@@ -100,26 +100,27 @@ fn same_pixels_on_any_thread_count() {
 
 #[test]
 fn preview_matches_final() {
-    // A 64 px render and a 256 px render box-filtered down to 64 px agree closely.
+    // A 96 px render and a 384 px render box-filtered down to 96 px agree closely.
     let r = reg();
+    const LO: usize = 96;
     for name in ["stone", "getgel", "suminagashi"] {
-        let lo = render_pattern(&r, name, 64, 400.0);
-        let hi = render_pattern(&r, name, 256, 400.0);
+        let lo = render_pattern(&r, name, LO, 400.0);
+        let hi = render_pattern(&r, name, LO * 4, 400.0);
         let mut err = 0.0f64;
-        for y in 0..64 {
-            for x in 0..64 {
+        for y in 0..LO {
+            for x in 0..LO {
                 for c in 0..4 {
                     let mut s = 0.0;
                     for j in 0..4 {
                         for i in 0..4 {
-                            s += hi.data[((y * 4 + j) * 256 + x * 4 + i) * 4 + c];
+                            s += hi.data[((y * 4 + j) * LO * 4 + x * 4 + i) * 4 + c];
                         }
                     }
-                    err += (s / 16.0 - lo.data[(y * 64 + x) * 4 + c]).abs() as f64;
+                    err += (s / 16.0 - lo.data[(y * LO + x) * 4 + c]).abs() as f64;
                 }
             }
         }
-        let mean = err / (64.0 * 64.0 * 4.0);
+        let mean = err / (LO * LO * 4) as f64;
         assert!(mean < 0.05, "{name}: mean difference {mean}");
     }
 }

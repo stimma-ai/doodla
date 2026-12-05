@@ -60,6 +60,10 @@ struct Px {
     key: u32,
     /// Premultiplied color of the center sample.
     c: [f32; 4],
+    /// The drop the center landed in, and its mottle there.
+    step: u32,
+    sub: u32,
+    mottle: f32,
 }
 
 /// Precomputed shading inputs.
@@ -95,18 +99,40 @@ impl Shader<'_> {
         }
     }
 
-    /// Premultiplied color of one sample. `boost` scales ink density (absorbency and
-    /// rocking bands).
+    /// Ink mottle at a sample: a density factor around 1, carried in the ink's own
+    /// frame. It was laid down with the drop, so combing stretches it into streaks.
+    #[inline]
+    fn mottle(&self, h: &Hit) -> f32 {
+        if self.variation <= 0.0 {
+            return 1.0;
+        }
+        let (r, salt) = if h.step == GROUND {
+            (self.ground_cell * 2.0, 0x47u32)
+        } else {
+            match self.bath.drop_of(h) {
+                Some((_, r, _)) => (r, h.step.wrapping_mul(131).wrapping_add(h.sub)),
+                None => return 1.0,
+            }
+        };
+        let cell = (r * 0.55).max(1e-3) as f64;
+        let x = h.q[0] as f64 / cell + (salt as f64) * 17.31;
+        let y = h.q[1] as f64 / cell + (salt as f64) * 9.87;
+        let n = 0.65 * self.noise.gradient2(x, y) + 0.35 * self.noise.gradient2(x * 3.1 + 5.3, y * 3.1 - 2.7);
+        1.0 + self.variation * n * 1.1
+    }
+
+    /// Premultiplied color of one sample. `boost` scales ink density (absorbency,
+    /// rocking bands and mottle).
     #[inline]
     fn shade(&self, h: &Hit, boost: f32) -> [f32; 4] {
-        let (ink, r, veins, salt) = if h.step == GROUND {
+        let (ink, r, veins) = if h.step == GROUND {
             match self.bath.ground {
-                Some(g) => (g, self.ground_cell * 2.0, 0.0, 0x47u32),
+                Some(g) => (g, 1.0, 0.0),
                 None => return [0.0; 4],
             }
         } else {
             match self.bath.drop_of(h) {
-                Some((ink, r, v)) => (ink, r, (v + self.veins).min(1.5), h.step.wrapping_mul(131).wrapping_add(h.sub)),
+                Some((ink, r, v)) => (ink, r, (v + self.veins).min(1.5)),
                 None => return [0.0; 4],
             }
         };
@@ -114,18 +140,7 @@ impl Shader<'_> {
         if c[3] <= 0.0 {
             return [0.0; 4];
         }
-        let mut d = boost;
-        if self.variation > 0.0 {
-            // Mottle in the ink's own frame: it was laid down with the drop, so the
-            // combing stretches it into streaks with the ink.
-            let cell = (r * 0.55).max(1e-3) as f64;
-            let ox = (salt as f64) * 17.31;
-            let oy = (salt as f64) * 9.87;
-            let x = h.q[0] as f64 / cell + ox;
-            let y = h.q[1] as f64 / cell + oy;
-            let n = 0.65 * self.noise.gradient2(x, y) + 0.35 * self.noise.gradient2(x * 3.1 + 5.3, y * 3.1 - 2.7);
-            d *= 1.0 + self.variation * n * 1.1;
-        }
+        let d = boost;
         let mut rgb = [c[0], c[1], c[2]];
         // Denser ink filters more light: c -> c^d, approximated around d = 1.
         let t = d - 1.0;
@@ -220,7 +235,10 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
             let base = std::array::from_fn(|l| boost_at(xi[l], y));
             let (hits, b) = batch(xs, ys, base);
             for l in 0..BATCH.min(w - x0) {
-                row[x0 + l] = Px { key: shader.key(&hits[l]), c: shader.shade(&hits[l], b[l]) };
+                let h = &hits[l];
+                let m = shader.mottle(h);
+                row[x0 + l] =
+                    Px { key: shader.key(h), c: shader.shade(h, b[l] * m), step: h.step, sub: h.sub, mottle: m };
             }
         }
     });
@@ -229,7 +247,13 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
     // the ink on the paper.
     let opacity = look.opacity.clamp(0.0, 1.0);
     let first = &first;
-    const PER: usize = BATCH / NSUB;
+    // Grain cells of about 1/90 inch, faded out as they shrink toward a pixel.
+    let grain = Noise::new(bath.seed ^ 0x6772_6169);
+    let grain_cell = bath.inch / 90.0;
+    let grain_fade = ((grain_cell * density - 0.9) / 1.2).clamp(0.0, 1.0) as f32;
+    let grain_amp = 0.22 * look.variation * grain_fade;
+    const HALF: usize = NSUB / 2;
+    const PER: usize = BATCH / HALF;
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         let key = |x: usize, y: usize| first[y * w + x].key;
         let mut color: Vec<[f32; 4]> = (0..w).map(|x| first[y * w + x].c).collect();
@@ -242,27 +266,57 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                     || (y + 1 < h && key(x, y + 1) != k)
             })
             .collect();
-        for group in edges.chunks(PER) {
-            let px = |l: usize| group[(l / NSUB).min(group.len() - 1)];
-            let xs = std::array::from_fn(|l| doc(px(l) as f32 + 0.5 + SUB[l % NSUB][0], 0.0)[0]);
-            let ys = std::array::from_fn(|l| doc(0.0, y as f32 + 0.5 + SUB[l % NSUB][1])[1]);
-            let base = std::array::from_fn(|l| boost_at(px(l), y));
-            let (hits, b) = batch(xs, ys, base);
-            for (g, &x) in group.iter().enumerate() {
-                let mut acc = color[x];
-                for l in g * NSUB..(g + 1) * NSUB {
-                    let s = shader.shade(&hits[l], b[l]);
-                    for k in 0..4 {
-                        acc[k] += s[k];
+        // Four subsamples first; four more only where they disagree with the center.
+        let mut mixed: Vec<(usize, [f32; 4])> = Vec::new();
+        for stage in 0..2 {
+            let todo: Vec<usize> = if stage == 0 { edges.clone() } else { mixed.iter().map(|m| m.0).collect() };
+            for (gi, group) in todo.chunks(PER).enumerate() {
+                let px = |l: usize| group[(l / HALF).min(group.len() - 1)];
+                let off = |l: usize| SUB[stage * HALF + l % HALF];
+                let xs = std::array::from_fn(|l| doc(px(l) as f32 + 0.5 + off(l)[0], 0.0)[0]);
+                let ys = std::array::from_fn(|l| doc(0.0, y as f32 + 0.5 + off(l)[1])[1]);
+                let base = std::array::from_fn(|l| boost_at(px(l), y));
+                let (hits, b) = batch(xs, ys, base);
+                for (g, &x) in group.iter().enumerate() {
+                    let me = first[y * w + x];
+                    let mut acc = if stage == 0 { me.c } else { mixed[gi * PER + g].1 };
+                    let mut differs = false;
+                    for l in g * HALF..(g + 1) * HALF {
+                        let h = &hits[l];
+                        let same = h.step == me.step && h.sub == me.sub;
+                        differs |= shader.key(h) != me.key;
+                        // Within the center's own drop the mottle barely changes.
+                        let m = if same { me.mottle } else { shader.mottle(h) };
+                        let s = shader.shade(h, b[l] * m);
+                        for k in 0..4 {
+                            acc[k] += s[k];
+                        }
+                    }
+                    if stage == 0 {
+                        if differs {
+                            mixed.push((x, acc));
+                        }
+                    } else {
+                        let n = 1.0 / (NSUB as f32 + 1.0);
+                        color[x] = [acc[0] * n, acc[1] * n, acc[2] * n, acc[3] * n];
                     }
                 }
-                let n = 1.0 / (NSUB as f32 + 1.0);
-                color[x] = [acc[0] * n, acc[1] * n, acc[2] * n, acc[3] * n];
             }
         }
-        for (x, c) in color.into_iter().enumerate() {
+        for (x, mut c) in color.into_iter().enumerate() {
             if c[3] <= 0.0 {
                 continue;
+            }
+            if grain_amp > 0.0 {
+                // Pigment grain, fixed to the sheet and finer than the mottle.
+                let p = doc(x as f32 + 0.5, y as f32 + 0.5);
+                let (gx, gy) = (p[0] as f64 / grain_cell, p[1] as f64 / grain_cell);
+                let g = 0.7 * grain.gradient2(gx, gy) + 0.3 * grain.gradient2(gx * 2.3 + 7.1, gy * 2.3 - 3.3);
+                let k = 1.0 + grain_amp * g;
+                let a = c[3];
+                for v in &mut c[..3] {
+                    *v = (*v * k).clamp(0.0, a);
+                }
             }
             let t = tooth.unwrap_or_else(|| tooth_grid[y * w + x]).clamp(0.0, 1.0);
             // Less ink transfers where the paper does not touch the bath.

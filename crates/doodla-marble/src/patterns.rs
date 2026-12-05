@@ -161,18 +161,18 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
         let mx = (ca * m_al + sa * m_ac + r) as f64;
         let my = (sa * m_al + ca * m_ac + r) as f64;
         let region = Rect::new(extent.x - mx, extent.y - my, extent.w + 2.0 * mx, extent.h + 2.0 * my);
-        sprinkle(b, region, r, 0.35, coverage, &inks, Order::Sequence, 0.0, rng);
+        sprinkle(b, region, r, 0.3, coverage, &inks, Order::Sequence, 0.0, rng);
     };
     // The nonpareil ground: stones raked back and forth both ways, then a fine comb.
     let nonpareil = |b: &mut Bath, rng: &mut Rng, extra: f32| {
-        stone(b, rng, 0.42 * u, 1.3 * u + extra, 0.5 * u + extra);
+        stone(b, rng, 0.5 * u, 1.3 * u + extra, 0.5 * u + extra);
         getgel(b, along, 0.6 * u, 0.7 * u, 0.2 * u, 0.0);
         getgel(b, across, 0.3 * u, 0.45 * u, 0.1 * u, 0.0);
         b.comb(along, 0.13 * u, [cx, cy], 0.55 * u, 0.045 * u, 0.0, 0.0, 0.0);
     };
     match name {
         "stone" => {
-            stone(b, rng, 0.26 * u, 0.0, 0.0);
+            stone(b, rng, 0.21 * u, 0.0, 0.0);
         }
         "getgel" => {
             stone(b, rng, 0.3 * u, 0.0, 0.9 * u);

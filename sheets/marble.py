@@ -29,6 +29,7 @@ SUMI_INDIGO = [("#141414", 1.0), ("#23395b", 1.0)]
 
 ARGS = {
     "marble": {"pattern": "nonpareil"},
+    "marble_bath": {"colors": ["#1c2a4a", "#d2a04a", "#ece2c8"]},
     "bath.drop": {"x": 500.0, "y": 500.0, "radius": 60.0},
 }
 TARGETS = {"marble": 300.0, "marble_bath": 5.0}
