@@ -34,6 +34,8 @@ pub fn register(reg: &mut Registry) {
         colonize::RIVERS,
         colonize::COLONIZE,
         vine::VINE,
+        vine::WREATH,
+        vine::GARLAND,
         vine::LIGHTNING,
         fracture::FROST,
         fracture::CRACKS,

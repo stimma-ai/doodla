@@ -357,9 +357,21 @@ impl Walk<'_> {
 const PLANTS: [(&str, &str, &str, f64, u32); 6] = [
     ("weed", "A", "A=F[+A][-A]FA; F=FF", 24.0, 5),
     ("bush", "A", "A=F[+A]F[-A][A]; F=F", 21.0, 5),
-    ("fern", "A", "A=F[+B]F[-B]A; B=F[+C]F[-C]C; C=F[+F]F[-F]F", 38.0, 6),
+    (
+        "fern",
+        "FFFF[+++!>>>>B][---!>>>>C]F(A",
+        "A=F[+++!>>>B][---!>>>C]F([+++!>>>B][---!>>>C]>A; B=F)[++!>>D][--!>>D]>>B; C=F([++!>>D][--!>>D]>>C; D=F",
+        22.0,
+        7,
+    ),
     ("seaweed", "A", "A=F[+A]F[-A]+A|F[-A]F[+A]-A", 16.0, 5),
-    ("herb", "A", "A=F[+B][-B]FA; B=FF[+F][-F]F", 33.0, 5),
+    (
+        "herb",
+        "FF[(-!>>A][)+!>>A]A",
+        "A=F(F[++!>>B][--!>>B]>A|F)F[--!>>B][++!>>B]>A; B=F[+!>>C][-!>>C]>>B; C=F[+!>E][-!>E]F; E=F",
+        25.0,
+        5,
+    ),
     ("twig", "A", "A=F[+A][-A]", 28.0, 8),
 ];
 
@@ -368,10 +380,11 @@ pub const LSYSTEM: OpSpec = OpSpec {
     name: "lsystem",
     family: "growth",
     kind: OpKind::Constructor,
-    doc: "Branches drawn by rewriting rules (an L-system): F draws forward, f moves, + and - turn, [ and ] \
-          start and end a branch, | turns around; other letters only rewrite. Pick a built-in plant or write \
-          your own axiom and rules. The result is scaled to height and stands on base. Returns tapered lines, a \
-          list of (n, 3) arrays of x, y and width.",
+    doc: "Branches drawn by rewriting rules (an L-system): F draws forward, f moves, + and - turn, ( and ) \
+          bend gently, > and < shorten or lengthen steps, ! thins branches, [ and ] start and end a branch, | \
+          turns around; other letters only rewrite. Pick a built-in plant or write your own axiom and rules. The \
+          result is scaled to height and stands on base. Returns tapered lines, a list of (n, 3) arrays of x, y \
+          and width.",
     params: &[
         ParamSpec::choice("plant", &["weed", "bush", "fern", "seaweed", "herb", "twig", "custom"], "weed")
             .doc("A built-in plant, or custom to use axiom and rules."),
@@ -492,11 +505,13 @@ fn lsystem_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let droop = p.f("droop");
     let mut tree = Tree::default();
     let h0 = p.angle("heading");
-    let mut stack: Vec<(u32, [f64; 2], f64, u32)> = Vec::new();
+    let mut stack: Vec<(u32, [f64; 2], f64, u32, f64, f64)> = Vec::new();
     let mut at = tree.push([0.0, 0.0], ROOT, 0.0);
     let mut pos = [0.0f64, 0.0];
     let mut heading = h0;
     let mut depth = 0u32;
+    let mut step_scale = 1.0f64;
+    let mut width_scale = 1.0f64;
     let mut steps_from_root: Vec<u32> = vec![0];
     for (k, &c) in s.iter().enumerate() {
         let h = hash2(seed ^ 0x15, k as i64, 3);
@@ -508,31 +523,39 @@ fn lsystem_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 let mut diff = (down - heading + PI).rem_euclid(TAU) - PI;
                 diff *= droop * 0.03 * depth as f64;
                 heading += diff;
-                let len = 1.0 + 0.3 * jit(7.0);
+                let len = step_scale * (1.0 + 0.3 * jit(7.0));
                 pos = [pos[0] + heading.cos() * len, pos[1] + heading.sin() * len];
                 let parent_steps = steps_from_root[at as usize];
                 at = tree.push(pos, at, (parent_steps + 1) as f32);
+                tree.nodes[at as usize].weight = width_scale as f32;
                 steps_from_root.push(parent_steps + 1);
             }
             'f' => {
-                let len = 1.0;
+                let len = step_scale;
                 pos = [pos[0] + heading.cos() * len, pos[1] + heading.sin() * len];
                 at = tree.push(pos, ROOT, 0.0);
                 steps_from_root.push(0);
             }
             '+' => heading += angle * (1.0 + 0.4 * jit(13.0)),
             '-' => heading -= angle * (1.0 + 0.4 * jit(19.0)),
+            '(' => heading += angle * 0.16 * (1.0 + 0.35 * jit(23.0)),
+            ')' => heading -= angle * 0.16 * (1.0 + 0.35 * jit(29.0)),
+            '>' => step_scale *= 0.87,
+            '<' => step_scale *= 1.15,
+            '!' => width_scale *= 0.78,
             '|' => heading += PI,
             '[' => {
-                stack.push((at, pos, heading, depth));
+                stack.push((at, pos, heading, depth, step_scale, width_scale));
                 depth += 1;
             }
             ']' => {
-                if let Some((a, q, hd, d)) = stack.pop() {
+                if let Some((a, q, hd, d, sc, wc)) = stack.pop() {
                     at = a;
                     pos = q;
                     heading = hd;
                     depth = d;
+                    step_scale = sc;
+                    width_scale = wc;
                 }
             }
             _ => {}

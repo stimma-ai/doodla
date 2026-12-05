@@ -1,9 +1,10 @@
 """Hand-written parts of the ``growth`` family.
 
 - The branching generators (``tree``, ``roots``, ``veins``, ``rivers``, ``vine``,
-  ``lightning``, ``frost``, ``cracks``, ``aggregate``, ``lsystem``, ``colonize``,
-  ``differential_growth``) size themselves from the canvas. Inside a program that is
-  the program's canvas; elsewhere pass ``like=<layer>`` or ``size=(w, h)``.
+  ``wreath``, ``garland``, ``lightning``, ``frost``, ``cracks``, ``aggregate``,
+  ``lsystem``, ``colonize``, ``differential_growth``) size themselves from the
+  canvas. Inside a program that is the program's canvas; elsewhere pass
+  ``like=<layer>`` or ``size=(w, h)``.
 - Path arguments (``along=``, ``path=``, ``shape=``...) also accept ``Path`` objects.
 - ``as_pressure(lines)`` turns grown lines (x, y, width) into pen and brush input:
   ``p.pen(points=pts, size=size)``.
@@ -20,8 +21,8 @@ from .. import _native
 from .._ops import ENV, camel
 
 #: Generators that take their extent from the canvas.
-_CANVAS_OPS = ("tree", "roots", "veins", "rivers", "colonize", "vine", "lightning", "frost", "cracks",
-               "aggregate", "lsystem", "differential_growth")
+_CANVAS_OPS = ("tree", "roots", "veins", "rivers", "colonize", "vine", "wreath", "garland",
+               "lightning", "frost", "cracks", "aggregate", "lsystem", "differential_growth")
 
 _GRID = [
     ("like", "A Layer whose extent the growth fills (default: the program's canvas)."),
