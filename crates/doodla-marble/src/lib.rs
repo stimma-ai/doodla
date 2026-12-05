@@ -31,6 +31,7 @@ pub fn register(reg: &mut Registry) {
         RINGS,
         TINE,
         COMB,
+        BOUQUET_COMB,
         STIR,
         VORTEX,
         STYLUS,
@@ -426,6 +427,55 @@ fn comb_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     })
 }
 
+/// `bath.bouquet_comb`.
+pub const BOUQUET_COMB: OpSpec = OpSpec {
+    name: "bath.bouquet_comb",
+    family: FAMILY,
+    kind: OpKind::Method,
+    doc: "Draws a traditional two-row staggered bouquet comb across the bath, sweeping paired curls along each \
+          row of tines to form closed peacock eyes or fanned bouquets.",
+    params: &[
+        ParamSpec::angle("angle", 0.0).doc("Direction the bouquet comb moves (0 = right, '90deg' = down)."),
+        ParamSpec::length("spacing", 0.0).optional().range(0.0, 1e7).doc("Distance between tines; default 0.75 inch."),
+        ParamSpec::length("wavelength", 0.0)
+            .optional()
+            .range(0.0, 1e7)
+            .doc("Distance between staggered curl rows along the stroke; default the spacing."),
+        ParamSpec::length("radius", 0.0)
+            .optional()
+            .range(0.0, 1e7)
+            .doc("Core radius of each curl; default a quarter of the spacing."),
+        ParamSpec::length("separation", 0.0)
+            .optional()
+            .range(0.0, 1e7)
+            .doc("Half-distance between each opposing curl pair; default 0.22 of the spacing."),
+        ParamSpec::float("turns", 0.75)
+            .range(-4.0, 4.0)
+            .sweep(0.2, 1.2)
+            .doc("Curl strength: higher closes tight peacock eyes, lower opens fanned bouquets."),
+        ParamSpec::length("offset", 0.0).doc("Moves the tines sideways (across the stroke)."),
+    ],
+    run: bouquet_comb_op,
+};
+
+fn bouquet_comb_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    with_bath(ctx, |b| {
+        let spacing = inch_len(b, p, "spacing", 0.75).max(1e-3);
+        let wl = opt_f(p, "wavelength").unwrap_or(spacing).max(1e-3);
+        let radius = opt_f(p, "radius").unwrap_or(0.25 * spacing).max(1e-4);
+        let sep = opt_f(p, "separation").unwrap_or(0.22 * spacing);
+        let a = p.angle("angle") as f32;
+        let off = p.f("offset") as f32;
+        let n = [-a.sin(), a.cos()];
+        let (cx, cy) = match b.extent {
+            Some(e) => ((e.x + e.w / 2.0) as f32, (e.y + e.h / 2.0) as f32),
+            None => (0.0, 0.0),
+        };
+        b.bouquet_comb(a, [cx + n[0] * off, cy + n[1] * off], spacing, wl, radius, sep, p.f("turns") as f32);
+        Ok(())
+    })
+}
+
 /// `bath.stir`.
 pub const STIR: OpSpec = OpSpec {
     name: "bath.stir",
@@ -589,21 +639,26 @@ pub const ROCK: OpSpec = OpSpec {
     name: "bath.rock",
     family: FAMILY,
     kind: OpKind::Method,
-    doc: "Rocks the paper as it is laid on the bath, leaving bands of darker and lighter ink that slip a little: \
-          the Spanish wave. Applies to the whole pattern, whenever it is called.",
+    doc: "Rocks the paper as it is laid on the bath, leaving soft undulating bands of darker and lighter ink that \
+          slip a little: the Spanish wave. Applies to the whole pattern, whenever it is called.",
     params: &[
         ParamSpec::angle("angle", std::f64::consts::FRAC_PI_4).doc("Direction across the bands."),
-        ParamSpec::length("spacing", 0.0).optional().range(0.0, 1e7).doc("Distance between bands; default 0.55 inch."),
-        ParamSpec::float("strength", 0.8).range(0.0, 1.0).sweep(0.0, 1.0).doc("How strong the bands are."),
+        ParamSpec::length("spacing", 0.0).optional().range(0.0, 1e7).doc("Distance between bands; default 0.48 inch."),
+        ParamSpec::float("strength", 0.78).range(0.0, 1.0).sweep(0.0, 1.0).doc("How strong the bands are."),
+        ParamSpec::length("undulate", 0.0)
+            .optional()
+            .range(0.0, 1e7)
+            .doc("Wavelength of the soft undulation along the bands; default 4.5 times spacing."),
     ],
     run: rock_op,
 };
 
 fn rock_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
-        let spacing = inch_len(b, p, "spacing", 0.55).max(1e-3);
+        let spacing = inch_len(b, p, "spacing", 0.48).max(1e-3);
+        let undulate = opt_f(p, "undulate").unwrap_or(spacing * 4.5).max(1e-3);
         let a = p.angle("angle") as f32;
-        b.rocks.push(bath::Rock { n: [a.cos(), a.sin()], spacing, strength: p.f("strength") as f32 });
+        b.rocks.push(bath::Rock { n: [a.cos(), a.sin()], spacing, strength: p.f("strength") as f32, undulate });
         Ok(())
     })
 }
@@ -682,6 +737,12 @@ pub const MARBLE: OpSpec = OpSpec {
         ParamSpec::new("colors", ParamKind::Any, DefaultValue::None).doc(COLORS_DOC),
         ParamSpec::new("weights", ParamKind::Any, DefaultValue::None).doc("Weights for the colors."),
         ParamSpec::new("ground", ParamKind::Color, DefaultValue::None).doc("Bath color where no ink lands."),
+        ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
+            "Paper color beneath un-inked areas (such as suminagashi); defaults to the layer beneath or warm paper \
+             for suminagashi. Pass 'transparent' or 'clear' to leave un-inked areas transparent.",
+        ),
+        ParamSpec::bool("transparent", false)
+            .doc("Leave un-inked areas transparent instead of laying them on a default paper color."),
         ParamSpec::float("scale", 1.0).range(0.05, 50.0).sweep(0.5, 2.0).doc("Pattern size relative to a real sheet."),
         ParamSpec::angle("angle", 0.0).doc("Turns the pattern's combing direction."),
         ParamSpec::float("veins", 0.0)
@@ -691,7 +752,7 @@ pub const MARBLE: OpSpec = OpSpec {
         ParamSpec::float("variation", 0.25)
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
-            .doc("Ink density variation, combed along with the ink."),
+            .doc("Ink density variation: fine granular pigment speckle and slight radial edge pooling."),
         ParamSpec::float("opacity", 0.93)
             .range(0.0, 1.0)
             .sweep(0.5, 1.0)
@@ -708,6 +769,7 @@ pub const MARBLE: OpSpec = OpSpec {
 };
 
 fn marble(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let explicit_transparent_ground = p.is_set("ground") && p.color("ground").a <= 0.0;
     let bath = match p.get("bath") {
         Value::Object(o) => o.with::<Bath, _>(|b| b.clone())?,
         _ => {
@@ -722,12 +784,21 @@ fn marble(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             b
         }
     };
+    let paper = if p.b("transparent") || explicit_transparent_ground {
+        None
+    } else if p.is_set("paper") {
+        let c = parse_color(p.get("paper"), "marble")?;
+        (c.a > 0.0).then_some([c.r, c.g, c.b, c.a])
+    } else {
+        bath.paper.map(|c| [c.r, c.g, c.b, c.a])
+    };
     let look = render::Look {
         veins: p.f("veins") as f32,
         variation: p.f("variation") as f32,
         opacity: p.f("opacity") as f32,
         tooth: p.scalar("tooth"),
         absorbency: p.scalar("absorbency"),
+        paper,
     };
     let layer = ctx.layer()?;
     render::render(layer, &bath, &look);

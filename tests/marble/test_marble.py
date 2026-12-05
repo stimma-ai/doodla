@@ -21,7 +21,31 @@ def test_every_pattern_inks_the_layer(pattern):
     a = lay.numpy()
     assert np.isfinite(a).all()
     cover = a[..., 3].mean()
-    assert cover > (0.2 if pattern == "suminagashi" else 0.85), cover
+    assert cover > 0.85, cover
+
+
+def test_suminagashi_paper_default_and_transparent_option():
+    # Default bare suminagashi lays onto warm paper (fully opaque).
+    bare = layer().marble(pattern="suminagashi", _inch=INCH, _seed=3).numpy()
+    assert bare[..., 3].min() > 0.99
+
+    # Explicit transparency options leave un-inked water clear.
+    trans = layer().marble(pattern="suminagashi", transparent=True, _inch=INCH, _seed=3).numpy()
+    assert trans[..., 3].min() < 0.01 and trans[..., 3].mean() < 0.85
+    clear_paper = layer().marble(pattern="suminagashi", paper="clear", _inch=INCH, _seed=3).numpy()
+    assert np.array_equal(trans, clear_paper)
+
+    # Custom paper color shows through un-inked areas.
+    tinted = layer().marble(pattern="suminagashi", paper="#cce0f0", _inch=INCH, _seed=3).numpy()
+    uninked = trans[..., 3] < 1e-4
+    assert uninked.sum() > 200
+    assert np.allclose(tinted[uninked, :3], [0xcc / 255.0, 0xe0 / 255.0, 0xf0 / 255.0], atol=0.01)
+
+    # Already-opaque layer beneath is preserved untouched where water is un-inked.
+    bg = np.zeros((96, 96, 4), dtype=np.float32)
+    bg[..., :] = [0.2, 0.35, 0.5, 1.0]
+    lay = dd.Layer.from_numpy(bg, density=96 / 200.0).marble(pattern="suminagashi", _inch=INCH, _seed=3).numpy()
+    assert np.allclose(lay[uninked, :3], [0.2, 0.35, 0.5], atol=1e-4)
 
 
 def test_bath_methods_chain_and_report_facts():
@@ -29,6 +53,7 @@ def test_bath_methods_chain_and_report_facts():
     assert isinstance(b, dd.Bath)
     out = (b.sprinkle(radius=12, coverage=1.5)
            .comb(angle="90deg", spacing=30)
+           .bouquet_comb(angle="90deg", spacing=40)
            .tine(x=100, y=100, angle=0.3, shift=40)
            .stir(x=100, y=100, radius=50)
            .vortex(x=60, y=60, radius=25, turns=0.8)
@@ -114,8 +139,15 @@ def test_deterministic_across_threads():
     assert_deterministic(
         """
         import doodla as dd
-        img = dd.Layer(300, 300, density=0.4)
+        img = dd.Layer(300, 300, density=0.48)
         img.marble(pattern="french_curl", _inch=100.0, _seed=2, veins=0.5)
+        """
+    )
+    assert_deterministic(
+        """
+        import doodla as dd
+        img = dd.Layer(300, 300, density=0.48)
+        img.marble(pattern="peacock", _inch=100.0, _seed=4)
         """
     )
 

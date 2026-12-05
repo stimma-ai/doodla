@@ -88,9 +88,10 @@ def steps(px):
             lambda: (b.comb(angle=d, spacing=0.6 * u, shift=0.45 * u, width=0.1 * u),
                      b.comb(angle=d, spacing=0.6 * u, shift=-0.45 * u, width=0.1 * u, offset=0.3 * u)),
             lambda: b.comb(angle=0, spacing=0.13 * u, shift=0.55 * u, width=0.045 * u),
-            lambda: (b.comb(angle=d, spacing=0.5 * u, shift=0.5 * u, width=0.15 * u, wave=0.25 * u,
-                            wavelength=0.5 * u),
-                     b.comb(angle=-d, spacing=0.25 * u, shift=0.3 * u, width=0.05 * u)),
+            lambda: (b.comb(angle=d, spacing=0.7 * u, shift=0.24 * u, width=0.18 * u),
+                     b.bouquet_comb(angle=d, spacing=0.7 * u, wavelength=0.65 * u, radius=0.182 * u,
+                                    separation=0.14 * u, turns=1.25),
+                     b.comb(angle=d, spacing=0.35 * u, shift=0.16 * u, width=0.08 * u)),
         ]
         for f in stages[:k]:
             f()
@@ -99,7 +100,7 @@ def steps(px):
         return lay
 
     labels = ["1 ground, first drops", "2 every color sprinkled", "3 rake back and forth",
-              "4 rake the other way", "5 fine comb: nonpareil", "6 wavy comb, comb back: peacock"]
+              "4 rake the other way", "5 fine comb: nonpareil", "6 bouquet comb: peacock"]
     return [stage(k + 1) for k in range(6)], labels
 
 
@@ -124,9 +125,8 @@ def tools(px):
                                           b.comb(angle=d, spacing=1.0 * u, shift=-0.6 * u, offset=0.5 * u)),
         "wavy comb": lambda b: b.comb(angle=d, spacing=0.6 * u, shift=0.6 * u, width=0.15 * u, wave=0.2 * u,
                                       wavelength=0.8 * u),
+        "bouquet comb": lambda b: b.bouquet_comb(angle=d, spacing=0.85 * u, wavelength=0.85 * u, turns=0.95),
         "stir": lambda b: b.stir(x=2 * u, y=2 * u, radius=1.1 * u, shift=1.4 * u, width=0.25 * u),
-        "stir, circular comb": lambda b: b.stir(x=2 * u, y=2 * u, radius=0.4 * u, shift=0.5 * u, width=0.1 * u,
-                                                spacing=0.4 * u),
         "vortex": lambda b: b.vortex(x=2 * u, y=2 * u, radius=0.9 * u, turns=1.2),
         "stylus": lambda b: b.stylus([(0.3 * u + t * 3.4 * u, 2 * u + 1.1 * u * math.sin(t * 2 * math.pi * 1.5))
                                       for t in [i / 80 for i in range(81)]], width=0.1 * u),

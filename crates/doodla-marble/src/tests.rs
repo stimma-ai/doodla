@@ -55,6 +55,7 @@ fn bath_methods_chain_and_render() {
     let call = |name: &str, a: &[(&str, Value)]| r.call(name, Target::Object(&o), args(a), env(200.0, 200.0)).unwrap();
     call("bath.sprinkle", &[("radius", Value::Float(15.0))]);
     call("bath.comb", &[("angle", Value::Str("90deg".into())), ("spacing", Value::Float(30.0))]);
+    call("bath.bouquet_comb", &[("angle", Value::Str("90deg".into())), ("spacing", Value::Float(40.0))]);
     call("bath.drop", &[("x", Value::Float(100.0)), ("y", Value::Float(100.0)), ("radius", Value::Float(20.0))]);
     call("bath.stylus", &[("points", Value::Points(vec![[10.0, 10.0], [190.0, 150.0]])), ("width", Value::Float(5.0))]);
     call("bath.spiral", &[("x", Value::Float(60.0)), ("y", Value::Float(60.0)), ("radius", Value::Float(40.0))]);
@@ -93,9 +94,96 @@ fn bad_arguments_are_explained() {
 #[test]
 fn same_pixels_on_any_thread_count() {
     let r = reg();
-    let a = doodla_core::par::with_threads(1, || render_pattern(&r, "nonpareil", 64, 300.0));
-    let b = doodla_core::par::with_threads(7, || render_pattern(&r, "nonpareil", 64, 300.0));
-    assert_eq!(a.data, b.data);
+    for name in ["nonpareil", "peacock", "spanish_wave", "stone"] {
+        // 128x128 exercises DropGrid, SIMD drop tracing, and warp-only fast paths.
+        let a = doodla_core::par::with_threads(1, || render_pattern(&r, name, 128, 300.0));
+        let b = doodla_core::par::with_threads(7, || render_pattern(&r, name, 128, 300.0));
+        assert_eq!(a.data, b.data, "{name} differed across thread counts");
+    }
+}
+
+#[test]
+fn suminagashi_defaults_to_paper_and_supports_transparency() {
+    let r = reg();
+    let e = Env { inch: 100.0, seed: 5, ..Default::default() };
+
+    // Default bare layer gets opaque warm paper beneath un-inked water.
+    let mut bare = Layer::with_doc_size(300.0, 300.0, 64.0 / 300.0);
+    r.call("marble", Target::Layer(&mut bare), args(&[("pattern", Value::Str("suminagashi".into()))]), e).unwrap();
+    let min_a = bare.data.chunks_exact(4).map(|p| p[3]).fold(1.0f32, f32::min);
+    assert!(min_a > 0.99, "bare suminagashi should be opaque on paper, min alpha={min_a}");
+
+    // transparent=true keeps un-inked areas transparent.
+    let mut trans = Layer::with_doc_size(300.0, 300.0, 64.0 / 300.0);
+    r.call(
+        "marble",
+        Target::Layer(&mut trans),
+        args(&[("pattern", Value::Str("suminagashi".into())), ("transparent", Value::Bool(true))]),
+        e,
+    )
+    .unwrap();
+    let min_a = trans.data.chunks_exact(4).map(|p| p[3]).fold(1.0f32, f32::min);
+    assert!(min_a < 0.01, "transparent=true should leave clear gaps, min alpha={min_a}");
+
+    // paper="clear" also keeps transparency.
+    let mut clear_paper = Layer::with_doc_size(300.0, 300.0, 64.0 / 300.0);
+    r.call(
+        "marble",
+        Target::Layer(&mut clear_paper),
+        args(&[("pattern", Value::Str("suminagashi".into())), ("paper", Value::Str("clear".into()))]),
+        e,
+    )
+    .unwrap();
+    let min_a = clear_paper.data.chunks_exact(4).map(|p| p[3]).fold(1.0f32, f32::min);
+    assert!(min_a < 0.01, "paper='clear' should leave clear gaps, min alpha={min_a}");
+
+    // An already-opaque underlying layer is preserved beneath un-inked water.
+    let mut under = Layer::with_doc_size(300.0, 300.0, 64.0 / 300.0);
+    for px in under.data.chunks_exact_mut(4) {
+        px.copy_from_slice(&[0.125, 0.25, 0.375, 1.0]);
+    }
+    r.call("marble", Target::Layer(&mut under), args(&[("pattern", Value::Str("suminagashi".into()))]), e).unwrap();
+    let preserved = under
+        .data
+        .chunks_exact(4)
+        .filter(|p| (p[0] - 0.125).abs() < 1e-4 && (p[1] - 0.25).abs() < 1e-4 && (p[2] - 0.375).abs() < 1e-4)
+        .count();
+    assert!(preserved > 500, "underlying opaque layer should show through un-inked gaps, preserved={preserved}");
+}
+
+#[test]
+fn spanish_wave_rock_modulates_smoothly() {
+    let r = reg();
+    // Uniform ground with a single rock pass should show smooth light/dark bands with no hard seams.
+    let bath = r
+        .call("marble_bath", Target::None, args(&[("ground", Value::Str("#4a7890".into()))]), env(200.0, 200.0))
+        .unwrap();
+    let Value::Object(o) = bath else { panic!("not an object") };
+    r.call("bath.rock", Target::Object(&o), args(&[("spacing", Value::Float(50.0))]), env(200.0, 200.0)).unwrap();
+    let mut l = Layer::with_doc_size(200.0, 200.0, 0.64);
+    r.call(
+        "marble",
+        Target::Layer(&mut l),
+        args(&[("bath", Value::Object(o)), ("variation", Value::Float(0.0))]),
+        env(200.0, 200.0),
+    )
+    .unwrap();
+    let mut min_g = 1.0f32;
+    let mut max_g = 0.0f32;
+    let mut max_jump = 0.0f32;
+    for y in 0..l.height {
+        for x in 0..l.width {
+            let g = l.data[(y * l.width + x) * 4 + 1];
+            min_g = min_g.min(g);
+            max_g = max_g.max(g);
+            if x + 1 < l.width {
+                let g2 = l.data[(y * l.width + x + 1) * 4 + 1];
+                max_jump = max_jump.max((g2 - g).abs());
+            }
+        }
+    }
+    assert!(max_g - min_g > 0.15, "rock bands should modulate ink density, range={}", max_g - min_g);
+    assert!(max_jump < 0.06, "rock bands should be smooth with no hard seams, max_jump={max_jump}");
 }
 
 #[test]

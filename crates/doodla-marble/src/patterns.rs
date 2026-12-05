@@ -170,6 +170,20 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
         getgel(b, across, 0.3 * u, 0.45 * u, 0.1 * u, 0.0);
         b.comb(along, 0.13 * u, [cx, cy], 0.55 * u, 0.045 * u, 0.0, 0.0, 0.0);
     };
+    // A richly colored, horizontally banded nonpareil ground for peacock and bouquet:
+    // medium-small stones with generous coverage and wide horizontal rakes stretch every
+    // pigment into continuous parallel bands with no wide blank gaps.
+    let fine_nonpareil = |b: &mut Bath, rng: &mut Rng, extra: f32, fine_sp: f32| {
+        let r = 0.30 * u;
+        let mx = (ca * (1.2 * u + extra) + sa * (1.0 * u + extra) + r) as f64;
+        let my = (sa * (1.2 * u + extra) + ca * (1.0 * u + extra) + r) as f64;
+        let region = Rect::new(extent.x - mx, extent.y - my, extent.w + 2.0 * mx, extent.h + 2.0 * my);
+        let rich_cov = (coverage * 1.45).clamp(1.6, 2.6);
+        sprinkle(b, region, r, 0.3, rich_cov, &inks, Order::Sequence, 0.0, rng);
+        getgel(b, across, 0.60 * u, 0.85 * u, 0.20 * u, 0.0);
+        getgel(b, along, 0.32 * u, 0.70 * u, 0.11 * u, 0.0);
+        b.comb(along, fine_sp, [cx, cy], 0.55 * u, 0.044 * u, 0.0, 0.0, 0.0);
+    };
     match name {
         "stone" => {
             stone(b, rng, 0.21 * u, 0.0, 0.0);
@@ -189,20 +203,25 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
             getgel(b, across, 0.45 * u, 0.4 * u, 0.12 * u, 0.0);
         }
         "bouquet" => {
-            // Nonpareil, a gently waving comb drawn down, then a coarse comb drawn back
-            // up between its tines: flame-like tufts.
-            nonpareil(b, rng, 0.7 * u);
-            b.comb(across, 0.5 * u, [cx, cy], 0.6 * u, 0.12 * u, 0.12 * u, 1.0 * u, 0.0);
-            let n = [-(across + PI).sin(), (across + PI).cos()];
-            let o = [cx + n[0] * 0.25 * u, cy + n[1] * 0.25 * u];
-            b.comb(across + PI, 0.5 * u, o, 0.5 * u, 0.06 * u, 0.0, 0.0, 0.0);
+            // Fine nonpareil, a sweeping fan comb drawn down, a staggered two-row bouquet
+            // comb fanning the bands outward, then a stem comb drawn back up between them.
+            fine_nonpareil(b, rng, 0.5 * u, 0.11 * u);
+            let s = 0.84 * u;
+            b.comb(across, s, [cx, cy], 0.58 * u, 0.25 * u, 0.0, 0.0, 0.0);
+            b.bouquet_comb(across, [cx, cy], s, 0.86 * u, 0.28 * s, 0.24 * s, 0.82);
+            let n = [-across.sin(), across.cos()];
+            let o = [cx + n[0] * 0.5 * s, cy + n[1] * 0.5 * s];
+            b.comb(across, s, o, -0.46 * u, 0.085 * u, 0.0, 0.0, 0.0);
         }
         "peacock" => {
-            // Nonpareil, a strongly waving comb drawn down, then a fine comb drawn back
-            // up through the waves: rows of nested eyes.
-            nonpareil(b, rng, 0.6 * u);
-            b.comb(across, 0.5 * u, [cx, cy], 0.5 * u, 0.15 * u, 0.25 * u, 0.5 * u, 0.0);
-            b.comb(across + PI, 0.25 * u, [cx, cy], 0.3 * u, 0.05 * u, 0.0, 0.0, 0.0);
+            // Fine nonpareil, a gentle arch comb, a staggered two-row bouquet comb tuned
+            // so the opposing curls close the bands into nested teardrop eyes, and a
+            // gentle shaping comb along the eye centers.
+            fine_nonpareil(b, rng, 0.4 * u, 0.105 * u);
+            let s = 0.70 * u;
+            b.comb(across, s, [cx, cy], 0.24 * u, 0.18 * u, 0.0, 0.0, 0.0);
+            b.bouquet_comb(across, [cx, cy], s, 0.65 * u, 0.26 * s, 0.20 * s, 1.25);
+            b.comb(across, 0.5 * s, [cx, cy], 0.16 * u, 0.08 * u, 0.0, 0.0, 0.0);
         }
         "french_curl" => {
             stone(b, rng, 0.4 * u, 1.3 * u, 0.8 * u);
@@ -225,10 +244,13 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
             }
         }
         "spanish_wave" => {
-            stone(b, rng, 0.3 * u, 0.3 * u, 0.9 * u);
-            getgel(b, across, 0.5 * u, 0.5 * u, 0.2 * u, 0.0);
+            // An ordinary medium-fine combed pattern (traditional Spanish wave is laid
+            // on a getgel or shell ground) rocked gently as the sheet meets the bath.
+            stone(b, rng, 0.26 * u, 0.6 * u, 0.9 * u);
+            getgel(b, across, 0.34 * u, 0.72 * u, 0.13 * u, 0.0);
+            b.comb(along, 0.22 * u, [cx, cy], 0.45 * u, 0.075 * u, 0.0, 0.0, 0.0);
             let n = [-(a + PI / 4.0).sin(), (a + PI / 4.0).cos()];
-            b.rocks.push(crate::bath::Rock { n, spacing: 0.55 * u, strength: 0.85 });
+            b.rocks.push(crate::bath::Rock { n, spacing: 0.48 * u, strength: 0.78, undulate: 2.2 * u });
         }
         "tiger_eye" => {
             stone(b, rng, 0.3 * u, 0.0, 0.0);
@@ -238,6 +260,16 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
             sprinkle(b, grow(extent, 0.2 * u), 0.075 * u, 0.5, 0.14, &light, Order::Mixed, 1.4, rng);
         }
         "suminagashi" => {
+            // Default to warm kozo paper under the un-inked water rings (unless the
+            // caller already chose a ground color or explicitly requested transparency).
+            if let Some(g) = b.ground.take() {
+                let c = b.inks[g as usize];
+                if c.a > 0.0 {
+                    b.paper = Some(c);
+                }
+            } else if b.paper.is_none() {
+                b.paper = Some(doodla_core::Color::parse("#f5f0e6").expect("paper color"));
+            }
             let clear = b.ink(doodla_core::Color::TRANSPARENT);
             let mut ring_inks = Vec::new();
             for &(i, _) in &inks {
