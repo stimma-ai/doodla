@@ -216,7 +216,7 @@ impl PyField {
         };
         let (h, w) = (*h, *w);
         let (x, y, ew, eh) = extent.unwrap_or((0.0, 0.0, w as f64, h as f64));
-        if !([x, y, ew, eh].iter().all(|v| v.is_finite()) && ew > 0.0 && eh > 0.0) {
+        if extent.is_some() && !([x, y, ew, eh].iter().all(|v| v.is_finite()) && ew > 0.0 && eh > 0.0) {
             return Err(PyValueError::new_err(format!(
                 "a Field's extent must be finite with a positive width and height, got {:?}",
                 (x, y, ew, eh)

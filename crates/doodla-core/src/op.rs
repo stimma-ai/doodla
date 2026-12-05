@@ -308,7 +308,7 @@ impl Reach {
                 let mut sum = *px;
                 for (name, k) in list.iter() {
                     let v = match p.get(name) {
-                        Value::None => 0.0,
+                        Value::None => p.value(name).as_f64().map_or(0.0, |x| (x * p.density).abs()),
                         Value::Field(_) => {
                             let (lo, hi) = p.len_scalar(name).bounds();
                             lo.abs().max(hi.abs())
@@ -509,6 +509,21 @@ impl Params {
         &self.values[self.idx(name)]
     }
 
+    /// The bound value, or the declared default when the caller passed an explicit
+    /// `None` (ops that give `None` a meaning, like "no fill", check
+    /// [`Params::is_set`] first). Typed accessors read through this, so `None` for a
+    /// parameter with a default never reaches them.
+    fn value(&self, name: &str) -> std::borrow::Cow<'_, Value> {
+        let i = self.idx(name);
+        match &self.values[i] {
+            Value::None => match default_value(&self.params[i]) {
+                Ok(v) => std::borrow::Cow::Owned(v),
+                Err(_) => std::borrow::Cow::Borrowed(&self.values[i]),
+            },
+            v => std::borrow::Cow::Borrowed(v),
+        }
+    }
+
     /// Whether the parameter has a value (optional parameters may be `None`).
     pub fn is_set(&self, name: &str) -> bool {
         !matches!(self.get(name), Value::None)
@@ -516,12 +531,12 @@ impl Params {
 
     /// A number (`Float`, `Int`, `Scalar` given as a number, `Length` in document units).
     pub fn f(&self, name: &str) -> f64 {
-        self.get(name).as_f64().unwrap_or_else(|| panic!("{}: '{name}' is not a number", self.op))
+        self.value(name).as_f64().unwrap_or_else(|| panic!("{}: '{name}' is not a number", self.op))
     }
 
     /// A whole number.
     pub fn i(&self, name: &str) -> i64 {
-        match self.get(name) {
+        match self.value(name).as_ref() {
             Value::Int(v) => *v,
             Value::Float(v) => *v as i64,
             v => panic!("{}: '{name}' is {}, not an int", self.op, v.type_name()),
@@ -530,7 +545,7 @@ impl Params {
 
     /// A boolean.
     pub fn b(&self, name: &str) -> bool {
-        match self.get(name) {
+        match self.value(name).as_ref() {
             Value::Bool(v) => *v,
             v => panic!("{}: '{name}' is {}, not a bool", self.op, v.type_name()),
         }
@@ -538,15 +553,17 @@ impl Params {
 
     /// Text or an enum choice.
     pub fn s(&self, name: &str) -> &str {
-        match self.get(name) {
-            Value::Str(v) => v,
-            v => panic!("{}: '{name}' is {}, not a str", self.op, v.type_name()),
+        let i = self.idx(name);
+        match (&self.values[i], self.params[i].default) {
+            (Value::Str(v), _) => v,
+            (Value::None, DefaultValue::Str(d)) => d,
+            (v, _) => panic!("{}: '{name}' is {}, not a str", self.op, v.type_name()),
         }
     }
 
     /// A color.
     pub fn color(&self, name: &str) -> Color {
-        match self.get(name) {
+        match self.value(name).as_ref() {
             Value::Color(c) => *c,
             v => panic!("{}: '{name}' is {}, not a color", self.op, v.type_name()),
         }
@@ -572,7 +589,7 @@ impl Params {
 
     /// A number or a field, in the parameter's own units.
     pub fn scalar(&self, name: &str) -> Scalar {
-        match self.get(name) {
+        match self.value(name).as_ref() {
             Value::Field(f) => Scalar::Field { field: f.clone(), scale: 1.0 },
             v => Scalar::Const(v.as_f64().unwrap_or_else(|| panic!("{}: '{name}' is not a scalar", self.op))),
         }
@@ -1207,11 +1224,6 @@ pub fn bind(spec: &OpSpec, args: Vec<(String, Value)>, env: &Env) -> Result<Para
         } else {
             provided_wide[i] = true;
         }
-        // An explicit None for a parameter with a real default means "use the default".
-        if matches!(v, Value::None) && !matches!(spec.params[i].default, DefaultValue::Required | DefaultValue::None) {
-            out[i] = default_value(&spec.params[i])?;
-            continue;
-        }
         out[i] = convert(spec, &spec.params[i], v, env)?;
     }
 
@@ -1297,7 +1309,10 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
             _ => Ok(Value::None),
         };
     }
-    if let Value::Field(f) = &v {
+    // Number-or-Field parameters are sampled by generic code (`Scalar::at`), which needs
+    // samples; a plain Field parameter is the op's to interpret (some read an empty
+    // Field as "none").
+    if let (Value::Field(f), true) = (&v, p.varying || p.kind == ParamKind::Scalar) {
         check_field(f, false).map_err(|m| Error::value(format!("{}: {m}", who())))?;
     }
     if let Value::Layer(l) = &v {
@@ -1985,6 +2000,10 @@ mod tests {
             .unwrap();
         assert_eq!(out.as_f64(), Some(2.0));
         assert_eq!(l.data[0], 0.5);
+        // The op can still tell an explicit None apart.
+        let p = bind(&ADD, args(&[("tint", Value::None)]), &Env::default()).unwrap();
+        assert!(!p.is_set("tint"));
+        assert_eq!(p.color("tint"), Color::rgb(1.0, 1.0, 1.0));
     }
 
     #[test]
