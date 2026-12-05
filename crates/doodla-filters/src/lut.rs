@@ -29,15 +29,33 @@ pub struct Cube {
 pub fn parse_cube(text: &str) -> Result<Cube> {
     let mut c = Cube { size3: 0, size1: 0, min: [0.0; 3], max: [1.0; 3], data: Vec::new() };
     let three = |rest: &str, what: &str| -> Result<[f32; 3]> {
-        let v: Vec<f32> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-        if v.len() != 3 {
+        let mut it = rest.split_whitespace();
+        let (Some(a), Some(b), Some(d), None) = (it.next(), it.next(), it.next(), it.next()) else {
             return Err(Error::value(format!("lut: {what} needs three numbers")));
-        }
-        Ok([v[0], v[1], v[2]])
+        };
+        let (Ok(a), Ok(b), Ok(d)) = (a.parse::<f32>(), b.parse::<f32>(), d.parse::<f32>()) else {
+            return Err(Error::value(format!("lut: {what} needs three numbers")));
+        };
+        Ok([a, b, d])
     };
     for (n, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
+            continue;
+        }
+        let first = line.as_bytes()[0];
+        if first.is_ascii_digit() || first == b'-' || first == b'+' || first == b'.' {
+            let mut it = line.split_whitespace();
+            let (Some(a), Some(b), Some(d), None) = (it.next(), it.next(), it.next(), it.next()) else {
+                return Err(Error::value(format!("lut: line {} should hold three numbers", n + 1)));
+            };
+            let (Ok(a), Ok(b), Ok(d)) = (a.parse::<f32>(), b.parse::<f32>(), d.parse::<f32>()) else {
+                return Err(Error::value(format!(
+                    "lut: line {} is neither a keyword nor three numbers: '{line}'",
+                    n + 1
+                )));
+            };
+            c.data.push([a, b, d]);
             continue;
         }
         let mut it = line.splitn(2, char::is_whitespace);
@@ -46,32 +64,33 @@ pub fn parse_cube(text: &str) -> Result<Cube> {
         match key.to_ascii_uppercase().as_str() {
             "TITLE" => {}
             "LUT_3D_SIZE" => {
-                c.size3 = rest.parse().map_err(|_| Error::value(format!("lut: bad LUT_3D_SIZE on line {}", n + 1)))?
+                c.size3 = rest.parse().map_err(|_| Error::value(format!("lut: bad LUT_3D_SIZE on line {}", n + 1)))?;
+                if c.size3 >= 2 && c.size3 <= 256 {
+                    c.data.reserve(c.size3 * c.size3 * c.size3);
+                }
             }
             "LUT_1D_SIZE" => {
-                c.size1 = rest.parse().map_err(|_| Error::value(format!("lut: bad LUT_1D_SIZE on line {}", n + 1)))?
+                c.size1 = rest.parse().map_err(|_| Error::value(format!("lut: bad LUT_1D_SIZE on line {}", n + 1)))?;
+                if c.size1 >= 2 && c.size1 <= 65536 {
+                    c.data.reserve(c.size1);
+                }
             }
             "DOMAIN_MIN" => c.min = three(rest, "DOMAIN_MIN")?,
             "DOMAIN_MAX" => c.max = three(rest, "DOMAIN_MAX")?,
             "LUT_3D_INPUT_RANGE" | "LUT_1D_INPUT_RANGE" => {
-                let v: Vec<f32> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-                if v.len() == 2 {
-                    c.min = [v[0]; 3];
-                    c.max = [v[1]; 3];
+                let mut vit = rest.split_whitespace();
+                if let (Some(a), Some(b), None) = (vit.next(), vit.next(), vit.next()) {
+                    if let (Ok(a), Ok(b)) = (a.parse::<f32>(), b.parse::<f32>()) {
+                        c.min = [a; 3];
+                        c.max = [b; 3];
+                    }
                 }
             }
             _ => {
-                let v: Vec<f32> = line
-                    .split_whitespace()
-                    .map(|t| t.parse::<f32>())
-                    .collect::<std::result::Result<_, _>>()
-                    .map_err(|_| {
-                        Error::value(format!("lut: line {} is neither a keyword nor three numbers: '{line}'", n + 1))
-                    })?;
-                if v.len() != 3 {
-                    return Err(Error::value(format!("lut: line {} should hold three numbers", n + 1)));
-                }
-                c.data.push([v[0], v[1], v[2]]);
+                return Err(Error::value(format!(
+                    "lut: line {} is neither a keyword nor three numbers: '{line}'",
+                    n + 1
+                )));
             }
         }
     }
@@ -94,52 +113,68 @@ impl Cube {
     /// Looks up an encoded color.
     #[inline]
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let u: [f32; 3] = std::array::from_fn(|k| {
-            let span = self.max[k] - self.min[k];
-            if span > 0.0 { ((rgb[k] - self.min[k]) / span).clamp(0.0, 1.0) } else { 0.0 }
-        });
+        let u = [
+            if self.max[0] > self.min[0] { ((rgb[0] - self.min[0]) / (self.max[0] - self.min[0])).clamp(0.0, 1.0) } else { 0.0 },
+            if self.max[1] > self.min[1] { ((rgb[1] - self.min[1]) / (self.max[1] - self.min[1])).clamp(0.0, 1.0) } else { 0.0 },
+            if self.max[2] > self.min[2] { ((rgb[2] - self.min[2]) / (self.max[2] - self.min[2])).clamp(0.0, 1.0) } else { 0.0 },
+        ];
         if self.size3 > 0 { self.tetra(u) } else { self.one_d(u) }
     }
 
+    #[inline]
     fn one_d(&self, u: [f32; 3]) -> [f32; 3] {
         let n = self.size1 - 1;
-        std::array::from_fn(|k| {
-            let f = u[k] * n as f32;
+        let nf = n as f32;
+        let lookup = |x: f32, k: usize| -> f32 {
+            let f = x * nf;
             let i = (f as usize).min(n - 1);
             let t = f - i as f32;
             self.data[i][k] + (self.data[i + 1][k] - self.data[i][k]) * t
-        })
+        };
+        [lookup(u[0], 0), lookup(u[1], 1), lookup(u[2], 2)]
     }
 
     /// Tetrahedral interpolation: the unit cell is split into six tetrahedra along
     /// its main diagonal; each lookup blends four corners, which keeps grays gray.
+    #[inline]
     fn tetra(&self, u: [f32; 3]) -> [f32; 3] {
         let n = self.size3;
+        let n2 = n * n;
         let m = (n - 1) as f32;
-        let f = [u[0] * m, u[1] * m, u[2] * m];
-        let i0: [usize; 3] = std::array::from_fn(|k| (f[k] as usize).min(n - 2));
-        let t: [f32; 3] = std::array::from_fn(|k| f[k] - i0[k] as f32);
-        let at = |dr: usize, dg: usize, db: usize| self.data[(i0[2] + db) * n * n + (i0[1] + dg) * n + i0[0] + dr];
-        let (r, g, b) = (t[0], t[1], t[2]);
-        let c000 = at(0, 0, 0);
-        let c111 = at(1, 1, 1);
+        let fr = u[0] * m;
+        let fg = u[1] * m;
+        let fb = u[2] * m;
+        let ir = (fr as usize).min(n - 2);
+        let ig = (fg as usize).min(n - 2);
+        let ib = (fb as usize).min(n - 2);
+        let r = fr - ir as f32;
+        let g = fg - ig as f32;
+        let b = fb - ib as f32;
+        let base = ib * n2 + ig * n + ir;
+        let d = &self.data;
+        let c000 = d[base];
+        let c111 = d[base + n2 + n + 1];
         // Corners visited from 000 to 111 in decreasing order of the fractions.
         let (w0, c1, w1, c2, w2, w3) = if r > g {
             if g > b {
-                (1.0 - r, at(1, 0, 0), r - g, at(1, 1, 0), g - b, b)
+                (1.0 - r, d[base + 1], r - g, d[base + n + 1], g - b, b)
             } else if r > b {
-                (1.0 - r, at(1, 0, 0), r - b, at(1, 0, 1), b - g, g)
+                (1.0 - r, d[base + 1], r - b, d[base + n2 + 1], b - g, g)
             } else {
-                (1.0 - b, at(0, 0, 1), b - r, at(1, 0, 1), r - g, g)
+                (1.0 - b, d[base + n2], b - r, d[base + n2 + 1], r - g, g)
             }
         } else if b > g {
-            (1.0 - b, at(0, 0, 1), b - g, at(0, 1, 1), g - r, r)
+            (1.0 - b, d[base + n2], b - g, d[base + n2 + n], g - r, r)
         } else if b > r {
-            (1.0 - g, at(0, 1, 0), g - b, at(0, 1, 1), b - r, r)
+            (1.0 - g, d[base + n], g - b, d[base + n2 + n], b - r, r)
         } else {
-            (1.0 - g, at(0, 1, 0), g - r, at(1, 1, 0), r - b, b)
+            (1.0 - g, d[base + n], g - r, d[base + n + 1], r - b, b)
         };
-        std::array::from_fn(|k| w0 * c000[k] + w1 * c1[k] + w2 * c2[k] + w3 * c111[k])
+        [
+            w0 * c000[0] + w1 * c1[0] + w2 * c2[0] + w3 * c111[0],
+            w0 * c000[1] + w1 * c1[1] + w2 * c2[1] + w3 * c111[1],
+            w0 * c000[2] + w1 * c1[2] + w2 * c2[2] + w3 * c111[2],
+        ]
     }
 }
 
@@ -155,7 +190,31 @@ pub const LUT: OpSpec = OpSpec {
 
 fn lut(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let cube = parse_cube(p.s("cube"))?;
-    map_rgb(ctx.layer()?, |c| cube.apply(c));
+    let inv = [
+        if cube.max[0] > cube.min[0] { 1.0 / (cube.max[0] - cube.min[0]) } else { 0.0 },
+        if cube.max[1] > cube.min[1] { 1.0 / (cube.max[1] - cube.min[1]) } else { 0.0 },
+        if cube.max[2] > cube.min[2] { 1.0 / (cube.max[2] - cube.min[2]) } else { 0.0 },
+    ];
+    let min = cube.min;
+    if cube.size3 > 0 {
+        map_rgb(ctx.layer()?, |c| {
+            let u = [
+                ((c[0] - min[0]) * inv[0]).clamp(0.0, 1.0),
+                ((c[1] - min[1]) * inv[1]).clamp(0.0, 1.0),
+                ((c[2] - min[2]) * inv[2]).clamp(0.0, 1.0),
+            ];
+            cube.tetra(u)
+        });
+    } else {
+        map_rgb(ctx.layer()?, |c| {
+            let u = [
+                ((c[0] - min[0]) * inv[0]).clamp(0.0, 1.0),
+                ((c[1] - min[1]) * inv[1]).clamp(0.0, 1.0),
+                ((c[2] - min[2]) * inv[2]).clamp(0.0, 1.0),
+            ];
+            cube.one_d(u)
+        });
+    }
     Ok(Value::None)
 }
 

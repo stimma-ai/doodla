@@ -5,6 +5,7 @@
 //! from the antialiased edge rather than from pixel centers, so growing by zero
 //! changes nothing and edges stay smooth at any distance.
 
+use crate::simd;
 use crate::util::{luma, smoothstep, unpremul};
 use doodla_core::blur::{self as core_blur, Edge};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
@@ -388,10 +389,176 @@ pub const ALPHA_FROM_LUMINANCE: OpSpec = OpSpec {
     run: alpha_from_luminance,
 };
 
+const CHUNK_FLOATS: usize = 4 * 4096;
+
+#[cfg(target_arch = "x86_64")]
+mod avx2_alpha {
+    use crate::simd::avx2::{load_rgba8, smoothstep8, store_rgba8};
+    use crate::util::{LUMA, luma, smoothstep, unpremul};
+    use doodla_core::Color;
+    use std::arch::x86_64::*;
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn alpha_from_luminance_chunk(chunk: &mut [f32], inv: bool, fill: Option<Color>) {
+        unsafe {
+            let zero = _mm256_setzero_ps();
+            let one = _mm256_set1_ps(1.0);
+            let lr = _mm256_set1_ps(LUMA[0]);
+            let lg = _mm256_set1_ps(LUMA[1]);
+            let lb = _mm256_set1_ps(LUMA[2]);
+            let eps = _mm256_set1_ps(1e-4);
+            let vbg = _mm256_set1_ps(if inv { 1.0 } else { 0.0 });
+            let n = chunk.len() / 4;
+            let mut i = 0;
+            let ptr = chunk.as_mut_ptr();
+            while i + 8 <= n {
+                let p = ptr.add(i * 4);
+                let (pr, pg, pb, a) = load_rgba8(p);
+                let pos = _mm256_cmp_ps(a, zero, _CMP_GT_OQ);
+                let inv_a = _mm256_and_ps(pos, _mm256_div_ps(one, _mm256_blendv_ps(one, a, pos)));
+                let r = _mm256_mul_ps(pr, inv_a);
+                let g = _mm256_mul_ps(pg, inv_a);
+                let b = _mm256_mul_ps(pb, inv_a);
+                let l = _mm256_min_ps(
+                    one,
+                    _mm256_max_ps(zero, _mm256_fmadd_ps(lr, r, _mm256_fmadd_ps(lg, g, _mm256_mul_ps(lb, b)))),
+                );
+                let k = if inv { _mm256_sub_ps(one, l) } else { l };
+                let na0 = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_mul_ps(k, a)));
+                if let Some(f) = fill {
+                    let na = _mm256_mul_ps(na0, _mm256_set1_ps(f.a));
+                    store_rgba8(
+                        p,
+                        _mm256_mul_ps(_mm256_set1_ps(f.r), na),
+                        _mm256_mul_ps(_mm256_set1_ps(f.g), na),
+                        _mm256_mul_ps(_mm256_set1_ps(f.b), na),
+                        na,
+                    );
+                } else {
+                    let unmix = _mm256_cmp_ps(na0, eps, _CMP_GT_OQ);
+                    let inv_k = _mm256_div_ps(one, _mm256_max_ps(k, eps));
+                    let ur = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_sub_ps(r, vbg), inv_k, vbg)));
+                    let ug = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_sub_ps(g, vbg), inv_k, vbg)));
+                    let ub = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_sub_ps(b, vbg), inv_k, vbg)));
+                    let cr = _mm256_blendv_ps(r, ur, unmix);
+                    let cg = _mm256_blendv_ps(g, ug, unmix);
+                    let cb = _mm256_blendv_ps(b, ub, unmix);
+                    store_rgba8(p, _mm256_mul_ps(cr, na0), _mm256_mul_ps(cg, na0), _mm256_mul_ps(cb, na0), na0);
+                }
+                i += 8;
+            }
+            for px in chunk[i * 4..].chunks_exact_mut(4) {
+                let (c, a) = unpremul(px);
+                let l = luma(c).clamp(0.0, 1.0);
+                let k = if inv { 1.0 - l } else { l };
+                let na = (k * a).clamp(0.0, 1.0);
+                let col = match fill {
+                    Some(f) => [f.r, f.g, f.b],
+                    None if na > 1e-4 => {
+                        let bg = if inv { 1.0 } else { 0.0 };
+                        std::array::from_fn(|j| (bg + (c[j] - bg) / k.max(1e-4)).clamp(0.0, 1.0))
+                    }
+                    None => c,
+                };
+                let na = na * fill.map_or(1.0, |f| f.a);
+                px[0] = col[0] * na;
+                px[1] = col[1] * na;
+                px[2] = col[2] * na;
+                px[3] = na;
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn threshold_alpha_chunk(chunk: &mut [f32], lv: f32, s: f32) {
+        unsafe {
+            let zero = _mm256_setzero_ps();
+            let one = _mm256_set1_ps(1.0);
+            let vlv = _mm256_set1_ps(lv);
+            let vlo = _mm256_set1_ps(lv - s);
+            let vhi = _mm256_set1_ps(lv + s);
+            let soft = s > 0.0;
+            let n = chunk.len() / 4;
+            let mut i = 0;
+            let ptr = chunk.as_mut_ptr();
+            while i + 8 <= n {
+                let p = ptr.add(i * 4);
+                let (pr, pg, pb, a) = load_rgba8(p);
+                let pos = _mm256_cmp_ps(a, zero, _CMP_GT_OQ);
+                let na = if soft {
+                    smoothstep8(vlo, vhi, a)
+                } else {
+                    let hit = _mm256_and_ps(_mm256_cmp_ps(a, vlv, _CMP_GE_OQ), pos);
+                    _mm256_and_ps(hit, one)
+                };
+                let scale = _mm256_and_ps(pos, _mm256_div_ps(na, _mm256_blendv_ps(one, a, pos)));
+                store_rgba8(p, _mm256_mul_ps(pr, scale), _mm256_mul_ps(pg, scale), _mm256_mul_ps(pb, scale), na);
+                i += 8;
+            }
+            for px in chunk[i * 4..].chunks_exact_mut(4) {
+                let (c, a) = unpremul(px);
+                let na = if soft {
+                    smoothstep(lv - s, lv + s, a)
+                } else if a >= lv && a > 0.0 {
+                    1.0
+                } else {
+                    0.0
+                };
+                px[0] = c[0] * na;
+                px[1] = c[1] * na;
+                px[2] = c[2] * na;
+                px[3] = na;
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn invert_alpha_chunk(chunk: &mut [f32], fill: Color) {
+        unsafe {
+            let zero = _mm256_setzero_ps();
+            let one = _mm256_set1_ps(1.0);
+            let fr = _mm256_set1_ps(fill.r);
+            let fg = _mm256_set1_ps(fill.g);
+            let fb = _mm256_set1_ps(fill.b);
+            let n = chunk.len() / 4;
+            let mut i = 0;
+            let ptr = chunk.as_mut_ptr();
+            while i + 8 <= n {
+                let p = ptr.add(i * 4);
+                let (pr, pg, pb, a) = load_rgba8(p);
+                let na = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_sub_ps(one, a)));
+                let pos = _mm256_cmp_ps(a, zero, _CMP_GT_OQ);
+                let scale = _mm256_div_ps(na, _mm256_blendv_ps(one, a, pos));
+                let or = _mm256_blendv_ps(_mm256_mul_ps(fr, na), _mm256_mul_ps(pr, scale), pos);
+                let og = _mm256_blendv_ps(_mm256_mul_ps(fg, na), _mm256_mul_ps(pg, scale), pos);
+                let ob = _mm256_blendv_ps(_mm256_mul_ps(fb, na), _mm256_mul_ps(pb, scale), pos);
+                store_rgba8(p, or, og, ob, na);
+                i += 8;
+            }
+            for px in chunk[i * 4..].chunks_exact_mut(4) {
+                let (c, a) = unpremul(px);
+                let col = if a > 0.0 { c } else { [fill.r, fill.g, fill.b] };
+                let na = (1.0 - a).clamp(0.0, 1.0);
+                px[0] = col[0] * na;
+                px[1] = col[1] * na;
+                px[2] = col[2] * na;
+                px[3] = na;
+            }
+        }
+    }
+}
+
 fn alpha_from_luminance(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inv = p.b("invert");
     let fill = if p.is_set("color") { Some(p.color("color")) } else { None };
     let layer = ctx.layer()?;
+    #[cfg(target_arch = "x86_64")]
+    if simd::has_avx2_fma() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            avx2_alpha::alpha_from_luminance_chunk(ch, inv, fill);
+        });
+        return Ok(Value::None);
+    }
     crate::util::map_px(layer, |_, _, px| {
         let (c, a) = unpremul(px);
         let l = luma(c).clamp(0.0, 1.0);
@@ -432,7 +599,15 @@ pub const THRESHOLD_ALPHA: OpSpec = OpSpec {
 fn threshold_alpha(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let lv = p.f("level") as f32;
     let s = p.f("softness") as f32 * 0.5;
-    crate::util::map_px(ctx.layer()?, |_, _, px| {
+    let layer = ctx.layer()?;
+    #[cfg(target_arch = "x86_64")]
+    if simd::has_avx2_fma() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            avx2_alpha::threshold_alpha_chunk(ch, lv, s);
+        });
+        return Ok(Value::None);
+    }
+    crate::util::map_px(layer, |_, _, px| {
         let (c, a) = unpremul(px);
         let na = if s > 0.0 {
             smoothstep(lv - s, lv + s, a)
@@ -461,7 +636,15 @@ pub const INVERT_ALPHA: OpSpec = OpSpec {
 
 fn invert_alpha(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let fill = p.color("color");
-    crate::util::map_px(ctx.layer()?, |_, _, px| {
+    let layer = ctx.layer()?;
+    #[cfg(target_arch = "x86_64")]
+    if simd::has_avx2_fma() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            avx2_alpha::invert_alpha_chunk(ch, fill);
+        });
+        return Ok(Value::None);
+    }
+    crate::util::map_px(layer, |_, _, px| {
         let (c, a) = unpremul(px);
         let col = if a > 0.0 { c } else { [fill.r, fill.g, fill.b] };
         let na = (1.0 - a).clamp(0.0, 1.0);

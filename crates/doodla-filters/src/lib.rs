@@ -17,6 +17,7 @@ pub mod lens;
 pub mod lut;
 pub mod morph;
 pub mod sharpen;
+pub mod simd;
 pub mod smooth;
 pub mod tone;
 pub mod util;

@@ -166,14 +166,134 @@ fn add_noise(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let uniform = p.s("distribution") == "uniform";
     let mono = p.b("monochrome");
     let seed = p.seed("seed");
+    let layer = ctx.layer()?;
+    if s == 0.0 {
+        return Ok(Value::None);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::has_avx2_fma() {
+        let w = layer.width;
+        par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
+            for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
+                unsafe { add_noise_row_avx2(row, w, y0 + dy, seed, s, uniform, mono) };
+            }
+        });
+        return Ok(Value::None);
+    }
     let draw = move |hsh: u64| if uniform { (unit_f32(hsh) * 2.0 - 1.0) * 3f32.sqrt() } else { normal(hsh) };
-    util::map_rgb_xy(ctx.layer()?, |x, y, c| {
+    util::map_rgb_xy(layer, |x, y, c| {
         let base = hash2(seed, x as i64, y as i64);
         let n: [f32; 3] =
             std::array::from_fn(|k| draw(rng::mix64(base ^ ((if mono { 0 } else { k } as u64 + 1) * 0x9e37_79b9))));
         in_range(c, [c[0] + s * n[0], c[1] + s * n[1], c[2] + s * n[2]])
     });
     Ok(Value::None)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn add_noise_row_avx2(
+    row: &mut [f32],
+    w: usize,
+    y: usize,
+    seed: u64,
+    s: f32,
+    uniform: bool,
+    mono: bool,
+) {
+    use crate::simd::avx2::{load_rgba8, normal8, store_rgba8};
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let zero = _mm256_setzero_ps();
+        let one = _mm256_set1_ps(1.0);
+        let vs = _mm256_set1_ps(s);
+        let sqrt3 = 3f32.sqrt();
+        let yi = y as i64;
+        let ptr = row.as_mut_ptr();
+        let mut x = 0usize;
+        while x + 8 <= w {
+            let p = ptr.add(x * 4);
+            let (pr, pg, pb, a) = load_rgba8(p);
+            let opaque = _mm256_movemask_ps(_mm256_cmp_ps(a, one, _CMP_EQ_OQ)) == 0xff;
+            let (r, g, b) = if opaque {
+                (pr, pg, pb)
+            } else {
+                let pos = _mm256_cmp_ps(a, zero, _CMP_GT_OQ);
+                let inv_a = _mm256_and_ps(pos, _mm256_div_ps(one, _mm256_blendv_ps(one, a, pos)));
+                (_mm256_mul_ps(pr, inv_a), _mm256_mul_ps(pg, inv_a), _mm256_mul_ps(pb, inv_a))
+            };
+            let (nr, ng, nb) = if mono {
+                let mut h = [0u64; 8];
+                for i in 0..8 {
+                    h[i] = rng::mix64(hash2(seed, (x + i) as i64, yi) ^ 0x9e37_79b9);
+                }
+                let n = if uniform {
+                    let mut u = [0.0f32; 8];
+                    for i in 0..8 {
+                        u[i] = (unit_f32(h[i]) * 2.0 - 1.0) * sqrt3;
+                    }
+                    _mm256_loadu_ps(u.as_ptr())
+                } else {
+                    normal8(h)
+                };
+                (n, n, n)
+            } else {
+                let mut hr = [0u64; 8];
+                let mut hg = [0u64; 8];
+                let mut hb = [0u64; 8];
+                for i in 0..8 {
+                    let base = hash2(seed, (x + i) as i64, yi);
+                    hr[i] = rng::mix64(base ^ 0x9e37_79b9);
+                    hg[i] = rng::mix64(base ^ (2 * 0x9e37_79b9));
+                    hb[i] = rng::mix64(base ^ (3 * 0x9e37_79b9));
+                }
+                if uniform {
+                    let mut ur = [0.0f32; 8];
+                    let mut ug = [0.0f32; 8];
+                    let mut ub = [0.0f32; 8];
+                    for i in 0..8 {
+                        ur[i] = (unit_f32(hr[i]) * 2.0 - 1.0) * sqrt3;
+                        ug[i] = (unit_f32(hg[i]) * 2.0 - 1.0) * sqrt3;
+                        ub[i] = (unit_f32(hb[i]) * 2.0 - 1.0) * sqrt3;
+                    }
+                    (_mm256_loadu_ps(ur.as_ptr()), _mm256_loadu_ps(ug.as_ptr()), _mm256_loadu_ps(ub.as_ptr()))
+                } else {
+                    (normal8(hr), normal8(hg), normal8(hb))
+                }
+            };
+            let clamp_in = |c: __m256, o: __m256| {
+                _mm256_min_ps(_mm256_max_ps(o, _mm256_min_ps(c, zero)), _mm256_max_ps(c, one))
+            };
+            let or = clamp_in(r, _mm256_fmadd_ps(vs, nr, r));
+            let og = clamp_in(g, _mm256_fmadd_ps(vs, ng, g));
+            let ob = clamp_in(b, _mm256_fmadd_ps(vs, nb, b));
+            if opaque {
+                store_rgba8(p, or, og, ob, a);
+            } else {
+                store_rgba8(p, _mm256_mul_ps(or, a), _mm256_mul_ps(og, a), _mm256_mul_ps(ob, a), a);
+            }
+            x += 8;
+        }
+        let draw = |hsh: u64| if uniform { (unit_f32(hsh) * 2.0 - 1.0) * sqrt3 } else { normal(hsh) };
+        while x < w {
+            let px = &mut row[x * 4..x * 4 + 4];
+            let a = px[3];
+            if a > 0.0 {
+                let inv = 1.0 / a;
+                let c = [px[0] * inv, px[1] * inv, px[2] * inv];
+                let base = hash2(seed, x as i64, yi);
+                let n: [f32; 3] = std::array::from_fn(|k| {
+                    draw(rng::mix64(base ^ ((if mono { 0 } else { k } as u64 + 1) * 0x9e37_79b9)))
+                });
+                let o = in_range(c, [c[0] + s * n[0], c[1] + s * n[1], c[2] + s * n[2]]);
+                px[0] = o[0] * a;
+                px[1] = o[1] * a;
+                px[2] = o[2] * a;
+            }
+            x += 1;
+        }
+    }
 }
 
 /// Salt and pepper noise.
@@ -197,13 +317,28 @@ fn salt_and_pepper(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let d = p.f("density") as f32;
     let salt = p.f("salt") as f32;
     let seed = p.seed("seed");
-    util::map_rgb_xy(ctx.layer()?, |x, y, c| {
-        let hsh = hash2(seed, x as i64, y as i64);
-        if unit_f32(hsh) >= d {
-            return c;
+    let layer = ctx.layer()?;
+    if d <= 0.0 {
+        return Ok(Value::None);
+    }
+    let w = layer.width;
+    par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
+        for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
+            let yi = (y0 + dy) as i64;
+            for x in 0..w {
+                let hsh = hash2(seed, x as i64, yi);
+                if unit_f32(hsh) < d {
+                    let px = &mut row[x * 4..x * 4 + 4];
+                    let a = px[3];
+                    if a > 0.0 {
+                        let v = if unit_f32(rng::mix64(hsh)) < salt { a } else { 0.0 };
+                        px[0] = v;
+                        px[1] = v;
+                        px[2] = v;
+                    }
+                }
+            }
         }
-        let v = if unit_f32(rng::mix64(hsh)) < salt { 1.0 } else { 0.0 };
-        [v, v, v]
     });
     Ok(Value::None)
 }

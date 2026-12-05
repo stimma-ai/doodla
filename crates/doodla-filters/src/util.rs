@@ -40,49 +40,62 @@ pub fn unpremul(p: &[f32]) -> ([f32; 3], f32) {
 /// `f` gets the pixel position too.
 pub fn map_rgb_xy(layer: &mut Layer, f: impl Fn(usize, usize, [f32; 3]) -> [f32; 3] + Sync + Send) {
     let w = layer.width;
-    doodla_core::par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            let (c, a) = unpremul(p);
-            if a <= 0.0 {
-                continue;
+    doodla_core::par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
+        let rows = band.len() / (w * 4);
+        for r in 0..rows {
+            let y = y0 + r;
+            let row = &mut band[r * w * 4..(r + 1) * w * 4];
+            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                let a = p[3];
+                if a == 1.0 {
+                    let o = f(x, y, [p[0], p[1], p[2]]);
+                    p[0] = o[0];
+                    p[1] = o[1];
+                    p[2] = o[2];
+                } else if a > 0.0 {
+                    let inv = 1.0 / a;
+                    let o = f(x, y, [p[0] * inv, p[1] * inv, p[2] * inv]);
+                    p[0] = o[0] * a;
+                    p[1] = o[1] * a;
+                    p[2] = o[2] * a;
+                }
             }
-            let o = f(x, y, c);
-            p[0] = o[0] * a;
-            p[1] = o[1] * a;
-            p[2] = o[2] * a;
         }
     });
 }
 
-/// Like [`map_rgb`] for a smooth color function that does not depend on position:
-/// on large layers `f` is baked into a 49 x 49 x 49 table (built in parallel) and
-/// looked up with tetrahedral interpolation; colors outside 0..1 still go through
-/// `f` exactly.
-pub fn map_rgb_smooth(layer: &mut Layer, f: impl Fn([f32; 3]) -> [f32; 3] + Sync + Send) {
-    const N: usize = 49;
-    if layer.width * layer.height < 4 * N * N * N {
-        map_rgb(layer, f);
-        return;
-    }
-    let k = 1.0 / (N - 1) as f32;
-    let data = doodla_core::par::map(N * N * N, |i| {
-        f([(i % N) as f32 * k, ((i / N) % N) as f32 * k, (i / (N * N)) as f32 * k])
-    });
-    let cube = crate::lut::Cube { size3: N, size1: 0, min: [0.0; 3], max: [1.0; 3], data };
-    map_rgb(layer, |c| if c.iter().all(|v| (0.0..=1.0).contains(v)) { cube.apply(c) } else { f(c) });
-}
-
 /// Applies `f` to the straight, encoded color of every visible pixel; alpha is kept.
 pub fn map_rgb(layer: &mut Layer, f: impl Fn([f32; 3]) -> [f32; 3] + Sync + Send) {
-    map_rgb_xy(layer, |_, _, c| f(c));
+    doodla_core::par::chunks_mut(&mut layer.data, 4 * 4096, |_, chunk| {
+        for p in chunk.chunks_exact_mut(4) {
+            let a = p[3];
+            if a == 1.0 {
+                let o = f([p[0], p[1], p[2]]);
+                p[0] = o[0];
+                p[1] = o[1];
+                p[2] = o[2];
+            } else if a > 0.0 {
+                let inv = 1.0 / a;
+                let o = f([p[0] * inv, p[1] * inv, p[2] * inv]);
+                p[0] = o[0] * a;
+                p[1] = o[1] * a;
+                p[2] = o[2] * a;
+            }
+        }
+    });
 }
 
 /// Applies `f` to every premultiplied pixel with its position.
 pub fn map_px(layer: &mut Layer, f: impl Fn(usize, usize, &mut [f32]) + Sync + Send) {
     let w = layer.width;
-    doodla_core::par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            f(x, y, p);
+    doodla_core::par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
+        let rows = band.len() / (w * 4);
+        for r in 0..rows {
+            let y = y0 + r;
+            let row = &mut band[r * w * 4..(r + 1) * w * 4];
+            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                f(x, y, p);
+            }
         }
     });
 }
