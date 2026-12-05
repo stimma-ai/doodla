@@ -375,12 +375,7 @@ fn leaf_veins(base: [f64; 2], dir: [f64; 2], len: f64, bend: f64, shape: &str) -
         "ivy" => {
             // Palmate venation radiating from the base into the lateral and basal lobes.
             for side in [1.0, -1.0] {
-                add_vein(
-                    &mut out,
-                    &[[0.04, 0.0], [0.22, 0.24 * side], [0.39, 0.48 * side]],
-                    len * 0.020,
-                    len * 0.005,
-                );
+                add_vein(&mut out, &[[0.04, 0.0], [0.22, 0.24 * side], [0.39, 0.48 * side]], len * 0.020, len * 0.005);
                 add_vein(&mut out, &[[0.03, 0.0], [0.05, 0.26 * side]], len * 0.014, len * 0.004);
             }
         }
@@ -651,7 +646,13 @@ fn draw_blossom(
                     let pb = [c[0] + ca * offset, c[1] + sa * offset];
                     let pcol = vary(whorl_base, roll((wi * 5 + k + 9) as u32), roll((k + 17) as u32), variety * 0.55);
                     let petal = rose_petal(pb, [ca, sa], p_len, p_len * w_scale, 10);
-                    doodla_vector::fill_polylines(layer, &[petal], &Paint::solid(pcol), Affine::IDENTITY, FillRule::NonZero);
+                    doodla_vector::fill_polylines(
+                        layer,
+                        &[petal],
+                        &Paint::solid(pcol),
+                        Affine::IDENTITY,
+                        FillRule::NonZero,
+                    );
                     // Delicate outer rim highlight on middle/inner petals for sculpted depth.
                     let inner_shadow = rose_petal(pb, [ca, sa], p_len * 0.52, p_len * w_scale * 0.78, 8);
                     let mut sp = Paint::solid(shift_tone(whorl_base, -0.24, 0.03));
@@ -689,7 +690,13 @@ fn draw_blossom(
             );
             let mut gp = Paint::solid(cc);
             gp.opacity = 0.65;
-            doodla_vector::fill_polylines(layer, &[circle_poly(c, r * 0.07, 8)], &gp, Affine::IDENTITY, FillRule::NonZero);
+            doodla_vector::fill_polylines(
+                layer,
+                &[circle_poly(c, r * 0.07, 8)],
+                &gp,
+                Affine::IDENTITY,
+                FillRule::NonZero,
+            );
         }
         "daisy" => {
             let c = [anchor[0] + dir[0] * r * 0.25, anchor[1] + dir[1] * r * 0.25];
@@ -707,7 +714,13 @@ fn draw_blossom(
                     vary(shade_ray, roll(k as u32 + 7), 0.5, variety * 0.35)
                 };
                 let petal = poly(&leaf_outline(pb, p_tip, r * 0.28, 9));
-                doodla_vector::fill_polylines(layer, &[petal], &Paint::solid(ray_col), Affine::IDENTITY, FillRule::NonZero);
+                doodla_vector::fill_polylines(
+                    layer,
+                    &[petal],
+                    &Paint::solid(ray_col),
+                    Affine::IDENTITY,
+                    FillRule::NonZero,
+                );
             }
             // Domed golden disc with darker rim and sunlit stipple.
             let disc_r = r * 0.34;
@@ -728,7 +741,11 @@ fn draw_blossom(
             let mut dots = Vec::with_capacity(6);
             for k in 0..6 {
                 let a = turn + TAU * k as f64 / 6.0;
-                dots.push(circle_poly([c[0] + a.cos() * disc_r * 0.52, c[1] + a.sin() * disc_r * 0.52], disc_r * 0.14, 6));
+                dots.push(circle_poly(
+                    [c[0] + a.cos() * disc_r * 0.52, c[1] + a.sin() * disc_r * 0.52],
+                    disc_r * 0.14,
+                    6,
+                ));
             }
             let mut dp = Paint::solid(shift_tone(cc, -0.32, 0.04));
             dp.opacity = 0.65;
@@ -786,7 +803,13 @@ fn draw_blossom(
                 let spec_c = [pos[0] - br * 0.34, pos[1] - br * 0.34];
                 let mut sp = Paint::solid(Color::rgba(1.0, 0.99, 0.97, 1.0));
                 sp.opacity = 0.68;
-                doodla_vector::fill_polylines(layer, &[circle_poly(spec_c, br * 0.24, 8)], &sp, Affine::IDENTITY, FillRule::NonZero);
+                doodla_vector::fill_polylines(
+                    layer,
+                    &[circle_poly(spec_c, br * 0.24, 8)],
+                    &sp,
+                    Affine::IDENTITY,
+                    FillRule::NonZero,
+                );
                 // Tiny dark calyx crown at bottom-right.
                 let calyx_c = [pos[0] + br * 0.38, pos[1] + br * 0.36];
                 let calyx_col = shift_tone(col, -0.55, 0.0);
@@ -811,7 +834,13 @@ fn draw_blossom(
                 let pb = [c[0] + ca * r * 0.07, c[1] + sa * r * 0.07];
                 let pcol = vary(bc, roll(k as u32 + 19), roll(k as u32 + 23), variety * 0.65);
                 let petal = cupped_petal(pb, [ca, sa], p_len, p_w, 10);
-                doodla_vector::fill_polylines(layer, &[petal], &Paint::solid(pcol), Affine::IDENTITY, FillRule::NonZero);
+                doodla_vector::fill_polylines(
+                    layer,
+                    &[petal],
+                    &Paint::solid(pcol),
+                    Affine::IDENTITY,
+                    FillRule::NonZero,
+                );
                 // Subtle warm throat flush near the blossom center.
                 let throat = cupped_petal(pb, [ca, sa], p_len * 0.42, p_w * 0.55, 8);
                 let mut tp = Paint::solid(mix_color(shift_tone(pcol, -0.18, 0.04), cc, 0.3));
@@ -861,11 +890,7 @@ fn stroke_branches(layer: &mut Layer, strokes: &[(Polyline, Vec<f64>)], color: C
         doodla_vector::stroke_with_radii(layer, strokes, &Paint::solid(color), style, Affine::IDENTITY);
         return;
     }
-    let max_r = strokes
-        .iter()
-        .flat_map(|(_, rs)| rs.iter().copied())
-        .fold(0.0f64, f64::max)
-        .max(1e-9);
+    let max_r = strokes.iter().flat_map(|(_, rs)| rs.iter().copied()).fold(0.0f64, f64::max).max(1e-9);
     const BUCKETS: usize = 10;
     let mut bins: Vec<Vec<(Polyline, Vec<f64>)>> = (0..BUCKETS).map(|_| Vec::new()).collect();
     for (pl, rs) in strokes {
@@ -1026,8 +1051,9 @@ fn draw_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 let bend = (roll(14 + k as u32) - 0.5) * 0.26 * (0.45 + 0.55 * variety);
                 let col = vary(cluster_col, roll(18 + k as u32), roll(22 + k as u32), variety * 0.45);
                 // Grown overlap order: larger/older background leaves behind, younger/smaller leaves interleaved in front.
-                let depth =
-                    (i as f64 / n_lines) * 0.25 - len / base_size.max(1e-6) * 0.35 + roll(26 + k as u32) * 0.75 + k as f64 * 0.12;
+                let depth = (i as f64 / n_lines) * 0.25 - len / base_size.max(1e-6) * 0.35
+                    + roll(26 + k as u32) * 0.75
+                    + k as f64 * 0.12;
                 leaf_items.push(LeafItem { depth, base: [e[0], e[1]], dir: d, len, bend, col });
             }
         }

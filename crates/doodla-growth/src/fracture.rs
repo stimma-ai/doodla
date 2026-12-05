@@ -91,36 +91,36 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut tips: Vec<Tip> = Vec::new();
 
     let base_period = (1.5 + 4.5 * (1.0 - feathery)).round().max(1.0) as u32;
-    let macro_levels = if feathery > 0.55 { 3 } else if feathery > 0.2 { 2 } else { 1 };
+    let macro_levels = if feathery > 0.55 {
+        3
+    } else if feathery > 0.2 {
+        2
+    } else {
+        1
+    };
     let med_levels = if feathery > 0.3 { 2 } else { 1 };
 
-    let mut spawn = |at: [f64; 2],
-                     dir: [f64; 2],
-                     len: f64,
-                     curl: f64,
-                     max_level: u32,
-                     period: u32,
-                     weight: f32,
-                     paired: bool| {
-        let id = t.push(at, ROOT, 0.0);
-        t.nodes[id as usize].weight = weight;
-        grid.insert(at, id);
-        let total = (len / step).round().max(2.0) as i32;
-        tips.push(Tip {
-            node: id,
-            dir,
-            level: 0,
-            max_level,
-            total,
-            left: total,
-            since: 0,
-            period,
-            curl,
-            side: 1.0,
-            weight,
-            paired,
-        });
-    };
+    let mut spawn =
+        |at: [f64; 2], dir: [f64; 2], len: f64, curl: f64, max_level: u32, period: u32, weight: f32, paired: bool| {
+            let id = t.push(at, ROOT, 0.0);
+            t.nodes[id as usize].weight = weight;
+            grid.insert(at, id);
+            let total = (len / step).round().max(2.0) as i32;
+            tips.push(Tip {
+                node: id,
+                dir,
+                level: 0,
+                max_level,
+                total,
+                left: total,
+                since: 0,
+                period,
+                curl,
+                side: 1.0,
+                weight,
+                paired,
+            });
+        };
 
     // 1. Multi-scale growth from corners and edges:
     //    (a) Macro sweeping corner & edge fern-plumes,
@@ -138,13 +138,15 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if !region.contains(corner[0], corner[1]) {
                 continue;
             }
-            let arms = if from_edges > 0.6 { 3 } else if from_edges > 0.3 { 2 } else { 1 };
+            let arms = if from_edges > 0.6 {
+                3
+            } else if from_edges > 0.3 {
+                2
+            } else {
+                1
+            };
             for a_idx in 0..arms {
-                let spread = if arms > 1 {
-                    (a_idx as f64 / (arms - 1) as f64 - 0.5) * 0.95
-                } else {
-                    0.0
-                };
+                let spread = if arms > 1 { (a_idx as f64 / (arms - 1) as f64 - 0.5) * 0.95 } else { 0.0 };
                 let d = rot(diag, spread + rng.range(-0.18, 0.18));
                 let l = scale * rng.range(1.25, 1.95) * (0.65 + 0.35 * from_edges);
                 let curl = rng.range(-0.024, 0.024);
@@ -165,7 +167,10 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let mut s = rng.f64() * med_spacing * 0.6;
             while s < len {
                 let u = s / len;
-                let q = [a[0] + (z[0] - a[0]) * u + inward[0] * step * 0.5, a[1] + (z[1] - a[1]) * u + inward[1] * step * 0.5];
+                let q = [
+                    a[0] + (z[0] - a[0]) * u + inward[0] * step * 0.5,
+                    a[1] + (z[1] - a[1]) * u + inward[1] * step * 0.5,
+                ];
                 if region.contains(q[0], q[1]) {
                     let is_macro = rng.f64() < 0.42;
                     let d = rot(inward, (rng.f64() - 0.5) * 1.05);
@@ -184,7 +189,10 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let mut sf = rng.f64() * fine_spacing;
             while sf < len {
                 let u = sf / len;
-                let q = [a[0] + (z[0] - a[0]) * u + inward[0] * step * 0.4, a[1] + (z[1] - a[1]) * u + inward[1] * step * 0.4];
+                let q = [
+                    a[0] + (z[0] - a[0]) * u + inward[0] * step * 0.4,
+                    a[1] + (z[1] - a[1]) * u + inward[1] * step * 0.4,
+                ];
                 if region.contains(q[0], q[1]) {
                     let d = rot(inward, (rng.f64() - 0.5) * 1.25);
                     let l = scale * rng.range(0.16, 0.38);
@@ -295,11 +303,12 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if !region.contains(q[0], q[1]) {
                 continue;
             }
-            let clear_r = step * match tip.level {
-                0 => 0.76,
-                1 => 0.56,
-                _ => 0.42,
-            };
+            let clear_r = step
+                * match tip.level {
+                    0 => 0.76,
+                    1 => 0.56,
+                    _ => 0.42,
+                };
             let clear2 = clear_r * clear_r;
             let mut blocked = false;
             grid.near(q, clear_r, |o| {
@@ -323,15 +332,13 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 // Plume-shaped feather envelope: fuller in the lower/mid body, tapering gracefully to a spear tip.
                 let env = (0.34 + 0.66 * (PI * pos.powf(0.70)).sin().max(0.0)) * (1.0 - 0.22 * pos);
                 let base_span = tip.total as f64 * if tip.level == 0 { 0.45 } else { 0.52 };
-                let child_len = (base_span * env * (0.78 + 0.44 * rng.f64())).min(tip.left as f64 * 1.15).max(1.0) as i32;
+                let child_len =
+                    (base_span * env * (0.78 + 0.44 * rng.f64())).min(tip.left as f64 * 1.15).max(1.0) as i32;
                 let jitter = (rng.f64() - 0.5) * 0.11;
                 let child_weight = (tip.weight * 0.74).max(0.30);
-                let child_period = if tip.level == 0 {
-                    (tip.period.saturating_sub(1)).max(1)
-                } else {
-                    1
-                };
-                let sides: &[f64] = if tip.paired || (tip.level == 0 && feathery > 0.35) { &[1.0, -1.0] } else { &[1.0] };
+                let child_period = if tip.level == 0 { (tip.period.saturating_sub(1)).max(1) } else { 1 };
+                let sides: &[f64] =
+                    if tip.paired || (tip.level == 0 && feathery > 0.35) { &[1.0, -1.0] } else { &[1.0] };
                 for &sd in sides {
                     let s = sd * tip.side;
                     next.push(Tip {

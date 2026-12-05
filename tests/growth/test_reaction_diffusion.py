@@ -64,6 +64,39 @@ def test_flow_and_angle_line_up_stripes():
     assert gy > 2 * gx
 
 
+@pytest.mark.parametrize("angle", [np.pi / 6, np.pi / 4, np.pi / 3])
+def test_off_axis_stripes_align_and_keep_width(angle):
+    a = rd(pattern="stripes", scale=14, angle=angle, anisotropy=0.95, size=(192, 192), seed=3)
+    gy, gx = np.gradient(a)
+    # Gradient along the stripe direction should be much smaller than perpendicular to it.
+    along = np.abs(gx * np.cos(angle) + gy * np.sin(angle)).mean()
+    across = np.abs(-gx * np.sin(angle) + gy * np.cos(angle)).mean()
+    assert across > 2.2 * along
+    # Strong alignment should not narrow stripes relative to weak alignment.
+    weak = rd(pattern="stripes", scale=14, angle=angle, anisotropy=0.25, size=(192, 192), seed=3)
+    edge_strong = np.hypot(gx, gy).mean()
+    gyw, gxw = np.gradient(weak)
+    edge_weak = np.hypot(gxw, gyw).mean()
+    assert 0.75 * edge_weak < edge_strong < 1.35 * edge_weak
+
+
+def test_cells_pattern_shows_dividing_cells():
+    a = rd(pattern="cells", scale=16, t=0.55, size=(192, 192), seed=4)
+    assert 0.14 < a.mean() < 0.75
+    assert a.std() > 0.25
+
+
+def test_spots_to_maze_mix_transition_is_clean():
+    b = dd.Layer(192, 192, density=1.0)
+    mix = dd.ramp(kind="linear", like=b).smoothstep(0.25, 0.75)
+    a = dd.reaction_diffusion(pattern="spots", pattern2="maze", mix=mix, scale=14, like=b, seed=2).numpy()
+    left = a[:, :56].mean()
+    mid = a[:, 68:124].mean()
+    right = a[:, 136:].mean()
+    assert 0.12 < left < right < 0.75
+    assert left < mid < right + 0.08
+
+
 def test_tiles_seamlessly():
     a = rd(pattern="maze", scale=12, tile=True)
     seam = np.abs(a[:, 0] - a[:, -1]).mean()

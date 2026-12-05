@@ -384,10 +384,10 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                 let (vsm, vsc, vsp) = (&vs[..m], &vs[1..m + 1], &vs[2..m + 2]);
                 let (ou, ov) = (&mut ou[1..m + 1], &mut ov[1..m + 1]);
                 for i in 0..m {
-                    let lu = 4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i])
-                        - 20.0 * ucc[i];
-                    let lv = 4.0 * (vnc[i] + vsc[i] + vcm[i] + vcp[i]) + (vnm[i] + vnp[i] + vsm[i] + vsp[i])
-                        - 20.0 * vcc[i];
+                    let lu =
+                        4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i]) - 20.0 * ucc[i];
+                    let lv =
+                        4.0 * (vnc[i] + vsc[i] + vcm[i] + vcp[i]) + (vnm[i] + vnp[i] + vsm[i] + vsp[i]) - 20.0 * vcc[i];
                     let u = ucc[i];
                     let v = vcc[i];
                     let ruvv = r0 * u * v * v;
@@ -424,10 +424,10 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                 let (f, k, r, d) = (&feed[1..m + 1], &kill[1..m + 1], &rate[1..m + 1], &diff[1..m + 1]);
                 let (ou, ov) = (&mut ou[1..m + 1], &mut ov[1..m + 1]);
                 for i in 0..m {
-                    let lu = 4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i])
-                        - 20.0 * ucc[i];
-                    let lv = 4.0 * (vnc[i] + vsc[i] + vcm[i] + vcp[i]) + (vnm[i] + vnp[i] + vsm[i] + vsp[i])
-                        - 20.0 * vcc[i];
+                    let lu =
+                        4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i]) - 20.0 * ucc[i];
+                    let lv =
+                        4.0 * (vnc[i] + vsc[i] + vcm[i] + vcp[i]) + (vnm[i] + vnp[i] + vsm[i] + vsp[i]) - 20.0 * vcc[i];
                     let u = ucc[i];
                     let v = vcc[i];
                     let uvv = u * v * v;
@@ -467,8 +467,8 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                 let (vsm, vsc, vsp) = (&vs[..m], &vs[1..m + 1], &vs[2..m + 2]);
                 let (ou, ov) = (&mut ou[1..m + 1], &mut ov[1..m + 1]);
                 for i in 0..m {
-                    let lu = 4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i])
-                        - 20.0 * ucc[i];
+                    let lu =
+                        4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i]) - 20.0 * ucc[i];
                     let v = vcc[i];
                     let lv = va0 * (vcm[i] + vcp[i])
                         + va90 * (vnc[i] + vsc[i])
@@ -488,22 +488,16 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
             let rate = c.rate.row(gy);
             let diff = c.diff.row(gy);
             let off = gy * t.w;
-            let (ta0, ta90, ta45, ta135) = (
-                &t.a0[off..off + w],
-                &t.a90[off..off + w],
-                &t.a45[off..off + w],
-                &t.a135[off..off + w],
-            );
+            let (ta0, ta90, ta45, ta135) =
+                (&t.a0[off..off + w], &t.a90[off..off + w], &t.a45[off..off + w], &t.a135[off..off + w]);
             let mut edge = |x: usize| {
                 let (xm, xp) = (col(x as isize - 1), col(x as isize + 1));
                 let lu = diff[x] * (DU / 6.0) * lap9(un, uc, us, x, xm, xp);
                 let (a0, a90, w45, w135) = (ta0[x], ta90[x], ta45[x] * 0.5, ta135[x] * 0.5);
                 let vc2 = 2.0 * (a0 + a90 + w45 + w135) * vc[x];
-                let lv = a0 * (vc[xm] + vc[xp])
-                    + a90 * (vn[x] + vs[x])
-                    + w45 * (vs[xp] + vn[xm])
-                    + w135 * (vs[xm] + vn[xp])
-                    - vc2;
+                let lv =
+                    a0 * (vc[xm] + vc[xp]) + a90 * (vn[x] + vs[x]) + w45 * (vs[xp] + vn[xm]) + w135 * (vs[xm] + vn[xp])
+                        - vc2;
                 let (a, b) = react(uc[x], vc[x], lu, lv, feed[x], kill[x], rate[x]);
                 ou[x] = a;
                 ov[x] = b;
@@ -526,8 +520,7 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                 for i in 0..m {
                     let u = ucc[i];
                     let v = vcc[i];
-                    let lu = 4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i])
-                        - 20.0 * u;
+                    let lu = 4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i]) - 20.0 * u;
                     let w45 = a45[i] * 0.5;
                     let w135 = a135[i] * 0.5;
                     let lv = a0[i] * (vcm[i] + vcp[i])

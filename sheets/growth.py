@@ -43,6 +43,8 @@ ARGS = {
     "cracks": {"style": "paint"},
     "lightning": {"start": None, "branches": 2.0},
     "vine": {"path": None, "spacing": 12.0},
+    "wreath": {"center": None, "radius": 380.0, "spacing": 14.0},
+    "garland": {"start": None, "end": None, "spacing": 14.0},
     "differential_growth": {"shape": None},
     "lsystem": {"plant": "fern", "iterations": 7},
     "leaf_outline": {"base": (500, 900), "tip": (500, 100)},
@@ -57,6 +59,8 @@ TARGETS = {
     "rivers": 300.0,
     "colonize": 300.0,
     "vine": 300.0,
+    "wreath": 300.0,
+    "garland": 300.0,
     "lightning": 300.0,
     "frost": 300.0,
     "cracks": 300.0,
@@ -189,6 +193,45 @@ def heart_vine():
     return layer
 
 
+def rd_off_axis():
+    b = board()
+    f = dd.reaction_diffusion(pattern="stripes", scale=18, angle=math.pi / 5, anisotropy=0.95, like=b, seed=4)
+    return swatch(f, ["#1d2a3a", "#e8d9b5"])
+
+
+def wreath_olive():
+    layer = page("#f6f0e2", stock="cotton_rag")
+    lines = dd.wreath(like=layer, seed=5, spacing=17, tendrils=0.25, shoots=0.18)
+    layer.draw_branches(lines, color="#4a3b23", leaves=0.92, leaf_shape="olive", leaf_color="#6b8352",
+                        blossoms=0.24, blossom_shape="berry", blossom_color="#7e2c3e", seed=5)
+    return layer
+
+
+def wreath_eucalyptus():
+    layer = page("#f5f1e8", stock="cold_press", tooth=0.4)
+    lines = dd.wreath(like=layer, seed=9, spacing=18, tendrils=0.18, shoots=0.22)
+    layer.draw_branches(lines, color="#495343", leaves=0.92, leaf_shape="eucalyptus", leaf_color="#5f867b",
+                        blossoms=0.22, blossom_shape="rose", blossom_color="#d97b8a", seed=9)
+    return layer
+
+
+def garland_ivy():
+    layer = page("#f6f0e2", stock="cotton_rag")
+    lines = dd.garland(like=layer, seed=6, spacing=17, tendrils=0.35, shoots=0.2)
+    layer.draw_branches(lines, color="#443823", leaves=0.9, leaf_shape="ivy", leaf_color="#3e723d",
+                        blossoms=0.24, blossom_shape="daisy", blossom_color="#f7f2e3", seed=6)
+    return layer
+
+
+def garland_fern():
+    layer = page("#f2efe4", stock="hot_press")
+    lines = dd.garland(like=layer, start=(35, 190), end=(465, 190), sag=110, seed=11, spacing=18,
+                       tendrils=0.2, shoots=0.15)
+    layer.draw_branches(lines, color="#3b4d2b", leaves=0.9, leaf_shape="fern", leaf_color="#497d3c",
+                        blossoms=0.18, blossom_shape="wild", blossom_color="#e89bb0", seed=11)
+    return layer
+
+
 def roots_cell():
     layer = page("#3b2a20")
     layer.draw_branches(dd.roots(like=layer, base=(250, 20), seed=5, branches=1.6), color="#e7d3b0")
@@ -216,15 +259,15 @@ def rivers_cell():
 def lightning_cell():
     layer = dd.Layer(DOC, DOC, density=PX / DOC, background="#0b0e1d")
     for s, (a, b) in enumerate([((230, 0), (300, 500)), ((420, 0), (470, 260))]):
-        layer.draw_branches(dd.lightning(start=a, end=b, like=layer, seed=9 + s, branches=1.0 - 0.4 * s),
-                            color="#eef2ff")
-    layer.glow(strength=0.7, radius=14)
+        layer.draw_branches(dd.lightning(start=a, end=b, like=layer, seed=9 + s, branches=1.1 - 0.4 * s),
+                            color="#eef2ff", fade=0.82)
+    layer.glow(strength=0.75, radius=14)
     return layer
 
 
 def frost_cell():
     layer = dd.Layer(DOC, DOC, density=PX / DOC, background="#1c3550")
-    layer.draw_branches(dd.frost(like=layer, seed=5, feathery=0.9, specks=1.1), color="#eef6fcdd")
+    layer.draw_branches(dd.frost(like=layer, seed=5, feathery=0.9, specks=1.1), color="#eef6fcdd", fade=0.45)
     layer.glow(strength=0.25, radius=5)
     return layer
 
@@ -255,10 +298,17 @@ def coral_dla_cell():
     return layer
 
 
+def fern_herb_cell():
+    layer = page("#f2efe4", stock="hot_press")
+    layer.draw_branches(dd.lsystem(plant="fern", base=(135, 475), height=390, like=layer, seed=2), color="#356835")
+    layer.draw_branches(dd.lsystem(plant="herb", base=(365, 475), height=360, like=layer, seed=4), color="#4a6b33")
+    return layer
+
+
 def plants_cell():
     layer = page("#f2efe4", stock="hot_press")
-    for x, name, col, seed in [(95, "fern", "#3f6b3a", 1), (250, "weed", "#566b2f", 2), (405, "seaweed", "#2f6b62", 3)]:
-        layer.draw_branches(dd.lsystem(plant=name, base=(x, 480), height=300 if name != "weed" else 380,
+    for x, name, col, seed in [(145, "weed", "#566b2f", 2), (360, "seaweed", "#2f6b62", 3)]:
+        layer.draw_branches(dd.lsystem(plant=name, base=(x, 480), height=370 if name == "weed" else 340,
                                        like=layer, seed=seed), color=col)
     return layer
 
@@ -323,9 +373,14 @@ def sheet():
     cells = []
     cells += rd_cells()
     cells += rd_varying()
+    cells.append(("stripes at 36 deg, strong alignment", rd_off_axis()))
     cells.append(("coral grown from text", coral_text()))
     cells.append(("vine border with leaves and blossoms", vine_border()))
     cells.append(("vine around a heart, heart leaves", heart_vine()))
+    cells.append(("wreath: olive leaves & berries", wreath_olive()))
+    cells.append(("wreath: eucalyptus & roses", wreath_eucalyptus()))
+    cells.append(("garland: ivy & daisies", garland_ivy()))
+    cells.append(("garland: fern & wild blossoms", garland_fern()))
     cells.append(("tree with leaves and blossoms", tree_cell()))
     cells.append(("autumn tree", tree_cell(autumn=True)))
     cells.append(("roots", roots_cell()))
@@ -339,7 +394,8 @@ def sheet():
     cells.append(("shattered glass", cracks_cell("shatter", "#9fb6c4", "#f5fbff")))
     cells.append(("aggregation from a point", dla_cell()))
     cells.append(("aggregation from an edge, drifting", coral_dla_cell()))
-    cells.append(("L-system plants: fern, weed, seaweed", plants_cell()))
+    cells.append(("L-system: fern and herb", fern_herb_cell()))
+    cells.append(("L-system: weed and seaweed", plants_cell()))
     cells.append(("differential growth", dg_cell()))
     for t, c in zip((0.15, 0.35, 0.6, 1.0), sequence(tree_at, (0.15, 0.35, 0.6, 1.0))):
         cells.append((f"tree, t = {t}", c))

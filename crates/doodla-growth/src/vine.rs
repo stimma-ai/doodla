@@ -113,16 +113,8 @@ fn grow_vine_strand(t: &mut Tree, path: &[[f64; 2]], opts: &StrandOpts) -> Resul
 
     let mut stem: Vec<u32> = Vec::with_capacity(n);
     for (k, &(q, s)) in samples.iter().enumerate() {
-        let a = if opts.closed && k == 0 {
-            samples[n - 2].0
-        } else {
-            samples[k.saturating_sub(1)].0
-        };
-        let b = if opts.closed && k + 1 == n {
-            samples[1].0
-        } else {
-            samples[(k + 1).min(n - 1)].0
-        };
+        let a = if opts.closed && k == 0 { samples[n - 2].0 } else { samples[k.saturating_sub(1)].0 };
+        let b = if opts.closed && k + 1 == n { samples[1].0 } else { samples[(k + 1).min(n - 1)].0 };
         let d = unit([b[0] - a[0], b[1] - a[1]]);
         let nrm = [-d[1], d[0]];
         let u = s / length;
@@ -352,11 +344,8 @@ pub const WREATH: OpSpec = OpSpec {
 
 fn wreath_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let e = canvas(ctx, "wreath")?;
-    let center = if p.is_set("center") {
-        point(p.get("center"), "wreath: center")?
-    } else {
-        [e.x + e.w * 0.5, e.y + e.h * 0.5]
-    };
+    let center =
+        if p.is_set("center") { point(p.get("center"), "wreath: center")? } else { [e.x + e.w * 0.5, e.y + e.h * 0.5] };
     let radius = if p.is_set("radius") { p.f("radius") } else { e.w.min(e.h) * 0.36 };
     if radius <= 0.0 {
         return Err(Error::value("wreath: radius must be positive"));
@@ -426,10 +415,7 @@ pub const GARLAND: OpSpec = OpSpec {
             .optional()
             .range(0.0, 1e6)
             .doc("How far each swag drapes downward. Default: 24% of the span."),
-        ParamSpec::int("swags", 1)
-            .range(1.0, 6.0)
-            .sweep(1.0, 3.0)
-            .doc("Number of draped arches across the span."),
+        ParamSpec::int("swags", 1).range(1.0, 6.0).sweep(1.0, 3.0).doc("Number of draped arches across the span."),
         ParamSpec::int("strands", 2)
             .range(1.0, 4.0)
             .sweep(1.0, 3.0)
@@ -464,16 +450,9 @@ pub const GARLAND: OpSpec = OpSpec {
 
 fn garland_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let e = canvas(ctx, "garland")?;
-    let start = if p.is_set("start") {
-        point(p.get("start"), "garland: start")?
-    } else {
-        [e.x + e.w * 0.08, e.y + e.h * 0.22]
-    };
-    let end = if p.is_set("end") {
-        point(p.get("end"), "garland: end")?
-    } else {
-        [e.x + e.w * 0.92, e.y + e.h * 0.22]
-    };
+    let start =
+        if p.is_set("start") { point(p.get("start"), "garland: start")? } else { [e.x + e.w * 0.08, e.y + e.h * 0.22] };
+    let end = if p.is_set("end") { point(p.get("end"), "garland: end")? } else { [e.x + e.w * 0.92, e.y + e.h * 0.22] };
     let span = ((end[0] - start[0]).powi(2) + (end[1] - start[1]).powi(2)).sqrt();
     if span < 1e-6 {
         return Err(Error::value("garland: start and end must differ"));
@@ -544,7 +523,13 @@ fn garland_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if l < spacing * 1.2 {
                 continue;
             }
-            let sway = if ai == 0 { -1.0 } else if ai == swags { 1.0 } else { 0.0 };
+            let sway = if ai == 0 {
+                -1.0
+            } else if ai == swags {
+                1.0
+            } else {
+                0.0
+            };
             let segs = 24usize;
             let path: Vec<[f64; 2]> = (0..=segs)
                 .map(|k| {
@@ -692,13 +677,7 @@ fn lightning_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if order < 4 && cur_w > 0.09 && rng.f64() < 0.10 * fork {
                 let side = if rng.f64() < 0.5 { -1.0 } else { 1.0 };
                 let child_strength = cur_w * rng.range(0.46, 0.62);
-                forks.push((
-                    at,
-                    rot(d, side * rng.range(0.30, 0.85)),
-                    child_strength,
-                    cur_birth,
-                    order + 1,
-                ));
+                forks.push((at, rot(d, side * rng.range(0.30, 0.85)), child_strength, cur_birth, order + 1));
             }
         }
     }
