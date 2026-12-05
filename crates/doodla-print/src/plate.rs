@@ -551,9 +551,10 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
 
             let (dx, dy) = doc(fx, fy);
             let absorb = p.absorbency.at(dx, dy).clamp(0.0, 1.0) as f32;
+            // Absorbent stock wicks ink sideways: edges soften, but the ink is only
+            // moved, so a tint keeps its tone at every density.
             if let Some(fe) = &feather {
-                let spread = 1.0 - (1.0 - fe[i]).powf(1.0 + 1.5 * absorb);
-                c += (c.max(spread) - c) * absorb;
+                c += (fe[i] - c) * absorb;
             }
             if c <= 0.0 {
                 continue;

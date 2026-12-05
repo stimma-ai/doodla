@@ -338,6 +338,7 @@ pub struct Fm {
     inv_grain: f32,
     off: (f32, f32),
     swap: bool,
+    supersample: bool,
     detail: f32,
 }
 
@@ -350,6 +351,7 @@ impl Fm {
             inv_grain: 1.0 / grain_px.max(1e-3) as f32,
             off: ((h & 63) as f32, ((h >> 8) & 63) as f32),
             swap: (h >> 16) & 1 == 1,
+            supersample: grain_px < 4.0,
             detail: smoothstep(0.6, 1.6, grain_px as f32),
         }
     }
@@ -367,14 +369,26 @@ impl Fm {
             return tone;
         }
         let thr = lut_at(grain_lut(), tone);
+        let c = if self.supersample {
+            0.25 * (self.sample(x - 0.25, y - 0.25, thr, 2.0)
+                + self.sample(x + 0.25, y - 0.25, thr, 2.0)
+                + self.sample(x - 0.25, y + 0.25, thr, 2.0)
+                + self.sample(x + 0.25, y + 0.25, thr, 2.0))
+        } else {
+            self.sample(x, y, thr, 1.0)
+        };
+        tone + (c - tone) * self.detail
+    }
+
+    #[inline]
+    fn sample(&self, x: f32, y: f32, thr: f32, sharp: f32) -> f32 {
         let (mut u, mut v) = (x * self.inv_grain + self.off.0, y * self.inv_grain + self.off.1);
         if self.swap {
             std::mem::swap(&mut u, &mut v);
         }
         let (s, du, dv) = bilinear(blue_noise(), u, v);
         let g = (du * du + dv * dv).sqrt() * self.inv_grain;
-        let c = (0.5 + (thr - s) / g.max(1e-6)).clamp(0.0, 1.0);
-        tone + (c - tone) * self.detail
+        (0.5 + (thr - s) * sharp / g.max(1e-6)).clamp(0.0, 1.0)
     }
 }
 

@@ -3,6 +3,7 @@ import pytest
 from conftest import assert_deterministic
 
 import doodla as dd
+from doodla import inputs
 
 PROCESSES = ["letterpress", "riso", "screenprint", "offset_print", "newsprint", "photocopy", "stamp", "woodblock",
              "linocut"]
@@ -126,3 +127,36 @@ def test_deterministic_across_threads():
         img.newsprint(dd.Field(a.T.copy(), extent=(0.0, 0.0, 80.0, 80.0)), _inch=25.0)
         """
     )
+
+
+@dd.program(size=("2in", "1.5in"))
+def preview_card(p, process: str = "riso", seed: int = 5):
+    fields = p.paper("cotton_rag")
+    g = p.create_graphics(p.width, p.height)
+    g.image(inputs.photo("pearl-earring", 256), 0, 0, p.width, p.width)
+    getattr(p, process)(g, paper=fields)
+    t = p.text_field("Ag", p.width * 0.55, p.height * 0.8, size=p.height * 0.5, font="serif", weight=700)
+    getattr(p, process)(t, ink="red", paper=fields)
+
+
+@pytest.mark.parametrize("process", ["riso", "letterpress", "offset_print", "screenprint", "newsprint"])
+def test_preview_matches_a_downsampled_final(process):
+    # Dots average optically, in linear light, as the renderer's own band limit does.
+    def lin(v):
+        v = np.clip(v, 0, 1)
+        return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+
+    def enc(v):
+        return np.where(v <= 0.0031308, v * 12.92, 1.055 * np.power(v, 1 / 2.4) - 0.055)
+
+    lo = dd.render(preview_card, {"process": process}, width=144, facts=False).numpy()[..., :3]
+    hi = lin(dd.render(preview_card, {"process": process}, width=576, facts=False).numpy()[..., :3])
+    hi = enc(hi.reshape(lo.shape[0], 4, lo.shape[1], 4, 3).mean((1, 3)))
+    k = 8  # compare what the eye sees at a glance: 8-pixel blocks of the preview
+    h, w = lo.shape[0] // k * k, lo.shape[1] // k * k
+
+    def blocks(a):
+        return a[:h, :w].reshape(h // k, k, w // k, k, 3).mean((1, 3))
+
+    err = np.abs(blocks(lo) - blocks(hi)).mean()
+    assert err < 0.03, f"{process}: {err:.4f}"
