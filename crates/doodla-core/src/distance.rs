@@ -435,6 +435,28 @@ fn coverage_offset(a: f32, nx: f32, ny: f32) -> f32 {
     if a > 0.5 { e - (k * (1.0 - a)).max(0.0).sqrt() } else { (k * a).max(0.0).sqrt() - e }
 }
 
+/// Box-filtered coverage of a unit pixel whose center is `s` inside a straight edge
+/// with normal components `nx`, `ny` (absolute): the inverse of [`coverage_offset`].
+#[inline]
+fn coverage_at(s: f32, nx: f32, ny: f32) -> f32 {
+    let (p, q) = if nx >= ny { (nx, ny) } else { (ny, nx) };
+    if q < 1.0e-4 {
+        return (s / p + 0.5).clamp(0.0, 1.0);
+    }
+    let (c, e) = (0.5 * (p - q), 0.5 * (p + q));
+    if s.abs() <= c {
+        0.5 + s / p
+    } else if s >= e {
+        1.0
+    } else if s <= -e {
+        0.0
+    } else if s > 0.0 {
+        1.0 - (e - s) * (e - s) / (2.0 * p * q)
+    } else {
+        (e + s) * (e + s) / (2.0 * p * q)
+    }
+}
+
 /// The edge pieces of boundary pixel `(x, y)`, pushed to `out`.
 #[inline]
 fn edge_points(v: &[f32], w: usize, h: usize, x: usize, y: usize, edge: Edge, out: &mut Vec<(u32, EdgePoint)>) {
@@ -495,9 +517,6 @@ fn edge_point(
     // Outward normal: down the Sobel gradient of the values.
     let gx = (at(xp, ym) + 2.0 * at(xp, y) + at(xp, yp)) - (at(xm, ym) + 2.0 * at(xm, y) + at(xm, yp));
     let gy = (at(xm, yp) + 2.0 * at(x, yp) + at(xp, yp)) - (at(xm, ym) + 2.0 * at(x, ym) + at(xp, ym));
-    // Slope in value per pixel (one-sided at the border).
-    let span = |a: usize, b: usize| if b > a { 4.0 * (b - a) as f32 } else { f32::INFINITY };
-    let slope = ((gx / span(xm, xp)).powi(2) + (gy / span(ym, yp)).powi(2)).sqrt();
     let len = (gx * gx + gy * gy).sqrt();
     let (mut nx, mut ny) = if len > 1.0e-6 { (-gx / len, -gy / len) } else { (0.0, 0.0) };
     if nx == 0.0 && ny == 0.0 && ns > 0 {
@@ -515,29 +534,34 @@ fn edge_point(
         // pixel is left to its neighbors, whose seeds outline its square.
         return partial.then_some(EdgePoint { x: cx, y: cy, nx: 0.0, ny: 0.0 });
     }
-    // A crisp antialiased edge (a steep ramp with a fully on or off neighbor along the
-    // normal's main axis): this pixel's coverage says where the edge crosses it.
+    // A crisp antialiased edge: the straight edge this pixel's coverage implies also
+    // explains its neighbors along the normal's main axis. Then the coverage says
+    // exactly where the edge crosses; otherwise (a soft ramp) interpolate.
     let crisp = coverage && {
-        let (b0, b1) = if nx.abs() >= ny.abs() { (at(xp, y), at(xm, y)) } else { (at(x, yp), at(x, ym)) };
-        slope >= 0.3 && (sat(b0) || sat(b1))
-    };
-    let off = if crisp {
-        coverage_offset(a.clamp(0.0, 1.0), nx.abs(), ny.abs())
-    } else if ns > 0 {
-        // Interpolate across the level toward each neighbor on the other side and
-        // measure along the normal.
-        let t = edge.level();
-        let mut sum = 0.0;
-        for &(b, ex, ey) in &straddle[..ns] {
-            let c = if (a - b).abs() > 1.0e-12 { ((a - t) / (a - b)).clamp(0.0, 1.0) } else { 0.5 };
-            sum += c * (ex * nx + ey * ny).abs().max(0.25);
+        let (p, q) = (nx.abs(), ny.abs());
+        let s = coverage_offset(a.clamp(0.0, 1.0), p, q);
+        let fits = |b: f32, step: f32| (coverage_at(s - step, p, q) - b.clamp(0.0, 1.0)).abs() <= 0.15;
+        if p >= q {
+            (xp == x || fits(at(xp, y), nx)) && (xm == x || fits(at(xm, y), -nx))
+        } else {
+            (yp == y || fits(at(x, yp), ny)) && (ym == y || fits(at(x, ym), -ny))
         }
-        let d = sum / ns as f32;
-        if inside { d } else { -d }
-    } else {
-        return None;
     };
-    Some(EdgePoint { x: cx + nx * off, y: cy + ny * off, nx, ny })
+    if crisp {
+        let off = coverage_offset(a.clamp(0.0, 1.0), nx.abs(), ny.abs());
+        return Some(EdgePoint { x: cx + nx * off, y: cy + ny * off, nx, ny });
+    }
+    // Interpolate across the level toward each neighbor on the other side: one piece per
+    // crossing, facing along the gradient unless that faces away from the crossing (a
+    // thin feature crossed on both sides).
+    let t = edge.level();
+    for &(b, ex, ey) in &straddle[..ns] {
+        let c = if (a - b).abs() > 1.0e-12 { ((a - t) / (a - b)).clamp(0.0, 1.0) } else { 0.5 };
+        let (ox, oy) = if inside { (ex, ey) } else { (-ex, -ey) };
+        let (px, py) = if nx * ox + ny * oy > 0.0 { (nx, ny) } else { (ox, oy) };
+        out.push((x as u32, EdgePoint { x: cx + c * ex, y: cy + c * ey, nx: px, ny: py }));
+    }
+    None
 }
 
 /// Edge pieces per row, sorted by x.
@@ -1014,7 +1038,26 @@ mod tests {
     }
 
     #[test]
+    fn coverage_round_trips() {
+        for &(nx, ny) in &[
+            (1.0f32, 0.0f32),
+            (0.8, 0.6),
+            (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2),
+            (0.28, 0.96),
+        ] {
+            for k in 1..20 {
+                let a = k as f32 / 20.0;
+                let s = coverage_offset(a, nx, ny);
+                assert!((coverage_at(s, nx, ny) - a).abs() < 1e-4, "{nx},{ny} {a}");
+            }
+        }
+    }
+
+    #[test]
     fn soft_ramps_cross_halfway() {
+        // Between full pixels, a two-pixel ramp is soft, not a crisp edge.
+        let sd = signed_distance(&[1.0, 1.0, 0.75, 0.25, 0.0, 0.0], 6, 1, Edge::Coverage);
+        assert!((sd[2] + 0.5).abs() < 1e-4 && (sd[3] - 0.5).abs() < 1e-4, "{sd:?}");
         let sd = signed_distance(&[0.75, 0.25], 2, 1, Edge::Coverage);
         assert!((sd[0] + 0.5).abs() < 1e-4 && (sd[1] - 0.5).abs() < 1e-4, "{sd:?}");
         // A wide ramp: 0.1 per pixel, crossing 0.5 halfway between pixels 5 and 6.

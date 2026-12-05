@@ -61,8 +61,22 @@ pub fn rows_value<const K: usize>(rows: &[[f64; K]]) -> Value {
     Value::Array(Array { shape: vec![rows.len(), K], data: rows.iter().flat_map(|r| r.map(|v| v as f32)).collect() })
 }
 
+/// Refuses NaN and infinite coordinates, which no geometry can place.
+pub fn finite_line(line: Line, what: &str) -> Result<Line> {
+    if line.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
+        Ok(line)
+    } else {
+        Err(Error::value(format!("{what} contains a coordinate that is not a finite number")))
+    }
+}
+
 /// Reads one polyline: an `(n, 2)` array, a list of points, or a list of `(x, y)` pairs.
+/// Coordinates must be finite.
 pub fn parse_line(v: &Value, what: &str) -> Result<Line> {
+    finite_line(parse_line_raw(v, what)?, what)
+}
+
+fn parse_line_raw(v: &Value, what: &str) -> Result<Line> {
     match v {
         Value::Points(p) => Ok(p.clone()),
         Value::Array(a) if a.shape.len() == 2 && a.shape[1] == 2 => {
@@ -98,11 +112,14 @@ pub fn parse_lines(v: &Value, what: &str) -> Result<Vec<Line>> {
     if let Value::Array(a) = v {
         if a.shape.len() == 3 && a.shape[2] == 2 {
             let n = a.shape[1] * 2;
-            return Ok(a
+            if n == 0 {
+                return Ok(vec![Vec::new(); a.shape[0]]);
+            }
+            return a
                 .data
                 .chunks_exact(n)
-                .map(|c| c.chunks_exact(2).map(|p| [p[0] as f64, p[1] as f64]).collect())
-                .collect());
+                .map(|c| finite_line(c.chunks_exact(2).map(|p| [p[0] as f64, p[1] as f64]).collect(), what))
+                .collect();
         }
     }
     Ok(vec![parse_line(v, what)?])
@@ -116,6 +133,9 @@ pub fn parse_rect(v: &Value, what: &str) -> Result<Option<Rect>> {
         Value::Array(a) => a.data.iter().map(|&x| x as f64).collect(),
         v => return Err(Error::type_(format!("{what} expects (x, y, width, height), got {}", v.type_name()))),
     };
+    if nums.iter().any(|v| !v.is_finite()) {
+        return Err(Error::value(format!("{what} must contain only finite numbers")));
+    }
     match nums.as_slice() {
         [x, y, w, h] => Ok(Some(Rect::new(*x, *y, *w, *h))),
         [w, h] => Ok(Some(Rect::new(0.0, 0.0, *w, *h))),

@@ -147,11 +147,28 @@ fn scatter_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
         _ => {
             let (lo, _) = spacing.bounds();
-            check(region.w * region.h / (lo.max(1e-6) * lo.max(1e-6)) * 1.2)?;
+            let lo = lo.max(1e-6);
+            check(region.w * region.h / (lo * lo) * 1.2)?;
+            // The acceleration grid is as long as the region in cells, even when the
+            // region is too thin to hold many points.
+            let cell = lo / std::f64::consts::SQRT_2;
+            let nx = ctx.check_count_f64("grid columns", (region.w / cell).ceil().max(1.0), POISSON_CELLS)?;
+            let ny = ctx.check_count_f64("grid rows", (region.h / cell).ceil().max(1.0), POISSON_CELLS)?;
+            ctx.check_grid("grid", nx, ny, POISSON_CELLS)?;
             out = poisson(region, &spacing, density.as_deref(), seed);
         }
     }
     Ok(rows_value(&out))
+}
+
+/// Most cells the Poisson acceleration grid may have.
+const POISSON_CELLS: usize = 20_000_000;
+
+/// Rounds a candidate to the float32 precision points are returned in, so spacing is
+/// checked on the coordinates the caller gets.
+#[inline]
+fn f32_exact(x: f64, y: f64) -> (f64, f64) {
+    (x as f32 as f64, y as f32 as f64)
 }
 
 /// One scale level of the multi-scale Poisson grid.
@@ -233,7 +250,7 @@ fn poisson(region: Rect, spacing: &Scalar, density: Option<&Field>, seed: u64) -
                 let ang = r.f64() * std::f64::consts::TAU;
                 let rad = sa * (1.0 + r.f64());
                 let (sn, cs) = ang.sin_cos();
-                let (x, y) = (a[0] + rad * cs, a[1] + rad * sn);
+                let (x, y) = f32_exact(a[0] + rad * cs, a[1] + rad * sn);
                 if !s.contains(x, y) {
                     continue;
                 }
@@ -266,8 +283,10 @@ fn poisson(region: Rect, spacing: &Scalar, density: Option<&Field>, seed: u64) -
             if s.base_occ[c] {
                 continue;
             }
-            let (x, y) =
-                (region.x + ((c % nx0) as f64 + r.f64()) * cell0, region.y + ((c / nx0) as f64 + r.f64()) * cell0);
+            // A random point of the cell's part of the region (cells overhang its far edges).
+            let (cx0, cy0) = ((c % nx0) as f64 * cell0, (c / nx0) as f64 * cell0);
+            let (cw, ch) = ((region.w - cx0).min(cell0), (region.h - cy0).min(cell0));
+            let (x, y) = f32_exact(region.x + cx0 + r.f64() * cw, region.y + cy0 + r.f64() * ch);
             if !s.contains(x, y) {
                 continue;
             }
@@ -642,7 +661,10 @@ pub fn parse_points(v: &Value, what: &str) -> Result<Vec<[f64; 2]>> {
     if let Value::Array(a) = v {
         if a.shape.len() == 2 && a.shape[1] >= 2 {
             let k = a.shape[1];
-            return Ok(a.data.chunks_exact(k).map(|c| [c[0] as f64, c[1] as f64]).collect());
+            return crate::util::finite_line(
+                a.data.chunks_exact(k).map(|c| [c[0] as f64, c[1] as f64]).collect(),
+                what,
+            );
         }
     }
     Ok(parse_lines(v, what)?.concat())
@@ -687,7 +709,9 @@ fn clip_into(poly: &[[f64; 2]], m: [f64; 2], d: [f64; 2], out: &mut Vec<[f64; 2]
     let mut sa = (a[0] - m[0]) * d[0] + (a[1] - m[1]) * d[1];
     for &b in poly {
         let sb = (b[0] - m[0]) * d[0] + (b[1] - m[1]) * d[1];
-        if (sa <= 0.0) != (sb <= 0.0) {
+        // Strictly on opposite sides: a vertex on the line is kept once, not again as
+        // a crossing.
+        if (sa < 0.0 && sb > 0.0) || (sa > 0.0 && sb < 0.0) {
             let t = sa / (sa - sb);
             out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
         }
@@ -709,6 +733,15 @@ pub fn voronoi_cells(pts: &[[f64; 2]], region: Rect) -> Vec<Line> {
         [region.x, region.y + region.h],
     ];
     let n = pts.len();
+    // A repeated site owns nothing: its first occurrence has the cell.
+    let mut dup = vec![false; n];
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| pts[a][0].total_cmp(&pts[b][0]).then(pts[a][1].total_cmp(&pts[b][1])).then(a.cmp(&b)));
+    for k in 1..n {
+        if pts[order[k]] == pts[order[k - 1]] {
+            dup[order[k]] = true;
+        }
+    }
     let chunk = (n / 32).max(16);
     let n_chunks = n.div_ceil(chunk);
     let parts: Vec<Vec<Line>> = doodla_core::par::map(n_chunks, |c| {
@@ -718,6 +751,10 @@ pub fn voronoi_cells(pts: &[[f64; 2]], region: Rect) -> Vec<Line> {
         let mut scratch: Vec<[f64; 2]> = Vec::with_capacity(16);
         for i in i0..i1 {
             let mut poly = Vec::with_capacity(12);
+            if dup[i] {
+                out.push(poly);
+                continue;
+            }
             poly.extend_from_slice(&rect);
             let a = pts[i];
             for &j in &nb[i] {
@@ -731,6 +768,15 @@ pub fn voronoi_cells(pts: &[[f64; 2]], region: Rect) -> Vec<Line> {
                 if poly.is_empty() {
                     break;
                 }
+            }
+            // Drop repeated corners (a cell corner where several bisectors meet).
+            let eps = 1e-9 * (region.w + region.h);
+            poly.dedup_by(|a, b| (a[0] - b[0]).abs() <= eps && (a[1] - b[1]).abs() <= eps);
+            while poly.len() > 1 && {
+                let (f, l) = (poly[0], poly[poly.len() - 1]);
+                (f[0] - l[0]).abs() <= eps && (f[1] - l[1]).abs() <= eps
+            } {
+                poly.pop();
             }
             out.push(poly);
         }

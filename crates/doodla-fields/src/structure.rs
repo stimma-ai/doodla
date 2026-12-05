@@ -10,7 +10,7 @@ use crate::util::{
     Affine, IDENTITY, Line, apply, compose, dict, lines_value, parse_line, parse_lines, parse_rect, rows_value,
 };
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
-use doodla_core::{Error, Result};
+use doodla_core::{Error, Rect, Result};
 use std::f64::consts::{PI, TAU};
 
 /// Motif along a path.
@@ -77,11 +77,13 @@ fn along_path_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if pts.len() < 2 {
         return Err(Error::value("along_path: the path needs at least two distinct points"));
     }
-    let closes = dist(pts[0], pts[pts.len() - 1]) < 1e-9;
-    if closes {
+    // A path that returns to its start is closed unless closed=False says otherwise; an
+    // open one keeps its last segment back to the start.
+    let explicit = p.is_set("closed").then(|| p.b("closed"));
+    if dist(pts[0], pts[pts.len() - 1]) < 1e-9 && explicit != Some(false) {
         pts.pop();
     }
-    let closed = if p.is_set("closed") { p.b("closed") } else { pts.len() > 2 };
+    let closed = explicit.unwrap_or(pts.len() > 2);
     let spacing = p.f("spacing");
     let corner_angle = p.angle("corner_angle");
     let (align, stretch, offset) = (p.b("align"), p.b("stretch"), p.f("offset"));
@@ -594,6 +596,100 @@ fn frieze_ops(g: &str) -> Vec<FracOp> {
     }
 }
 
+/// The lattice and placement of a frieze or wallpaper group.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tiling {
+    /// Repeat distance along the first lattice vector.
+    pub cell: f64,
+    /// Second lattice vector's length relative to the first (rectangular and oblique groups).
+    pub ratio: f64,
+    /// Angle between the lattice vectors of the oblique groups.
+    pub skew: f64,
+    /// Rotation of the whole arrangement.
+    pub angle: f64,
+    /// Lattice origin.
+    pub x: f64,
+    /// Lattice origin y.
+    pub y: f64,
+}
+
+/// Most copies a frieze or wallpaper may return.
+const MAX_COPIES: usize = 2_000_000;
+
+/// Whether `group` is one of the seven frieze groups.
+fn is_frieze(group: &str) -> bool {
+    matches!(group, "p1_frieze" | "p11g" | "p1m1" | "p2_frieze" | "p2mg" | "p11m" | "p2mm")
+}
+
+/// The transforms of a frieze or wallpaper group that cover `region`: every operation of
+/// the group's point group, at every lattice translation whose cell can reach the region.
+pub(crate) fn tiling_transforms(group: &str, t: Tiling, region: Rect) -> Result<Vec<Affine>> {
+    let a = t.cell;
+    let b = a * t.ratio;
+    let frieze = is_frieze(group);
+    // Lattice vectors as columns of M.
+    let (t1, t2) = if frieze {
+        ([a, 0.0], [0.0, 1.0])
+    } else {
+        match group {
+            "p1" | "p2" => ([a, 0.0], [b * t.skew.cos(), b * t.skew.sin()]),
+            "p4" | "p4m" | "p4g" => ([a, 0.0], [0.0, a]),
+            "p3" | "p3m1" | "p31m" | "p6" | "p6m" => ([a, 0.0], [-a / 2.0, a * 3f64.sqrt() / 2.0]),
+            _ => ([a, 0.0], [0.0, b]),
+        }
+    };
+    let ops = if frieze { frieze_ops(group) } else { wallpaper_ops(group) };
+    // M^-1, row-major.
+    let det = t1[0] * t2[1] - t2[0] * t1[1];
+    let minv = [t2[1] / det, -t2[0] / det, -t1[1] / det, t1[0] / det];
+    // An operation R + t in fractional coordinates becomes M R M^-1 x + M t.
+    let to_doc = |op: &FracOp, i: f64, j: f64| -> Affine {
+        let (r0, r1, r2, r3) = (op[0], op[1], op[2], op[3]);
+        let mr = [t1[0] * r0 + t2[0] * r2, t1[0] * r1 + t2[0] * r3, t1[1] * r0 + t2[1] * r2, t1[1] * r1 + t2[1] * r3];
+        let q00 = mr[0] * minv[0] + mr[1] * minv[2];
+        let q01 = mr[0] * minv[1] + mr[1] * minv[3];
+        let q10 = mr[2] * minv[0] + mr[3] * minv[2];
+        let q11 = mr[2] * minv[1] + mr[3] * minv[3];
+        let (tu, tv) = (op[4] + i, op[5] + j);
+        [q00, q10, q01, q11, t1[0] * tu + t2[0] * tv, t1[1] * tu + t2[1] * tv]
+    };
+    // Lattice range covering the region, in the arrangement's own frame.
+    let (s, c) = t.angle.sin_cos();
+    let frac = |x: f64, y: f64| {
+        let (dx, dy) = (x - t.x, y - t.y);
+        let (lx, ly) = (dx * c + dy * s, -dx * s + dy * c);
+        (minv[0] * lx + minv[1] * ly, minv[2] * lx + minv[3] * ly)
+    };
+    let (mut ulo, mut uhi, mut vlo, mut vhi) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for (x, y) in [
+        (region.x, region.y),
+        (region.x + region.w, region.y),
+        (region.x, region.y + region.h),
+        (region.x + region.w, region.y + region.h),
+    ] {
+        let (u, v) = frac(x, y);
+        ulo = ulo.min(u);
+        uhi = uhi.max(u);
+        vlo = vlo.min(v);
+        vhi = vhi.max(v);
+    }
+    let (i0, i1) = (ulo.floor() - 1.0, uhi.ceil() + 1.0);
+    let (j0, j1) = if frieze { (0.0, 0.0) } else { (vlo.floor() - 1.0, vhi.ceil() + 1.0) };
+    // Count in floating point before any integer conversion, so huge regions are refused.
+    let count = (i1 - i0 + 1.0) * (j1 - j0 + 1.0) * ops.len() as f64;
+    doodla_core::op::check_count_f64("symmetry", "copies (use a larger cell or a smaller region)", count, MAX_COPIES)?;
+    let place = crate::util::rotate_translate(t.angle, t.x, t.y);
+    let mut out = Vec::with_capacity(count as usize);
+    for j in j0 as i64..=j1 as i64 {
+        for i in i0 as i64..=i1 as i64 {
+            for op in &ops {
+                out.push(compose(&place, &to_doc(op, i as f64, j as f64)));
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn symmetry_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let group = p.s("group").to_string();
     let (cx, cy) = (p.f("x"), p.f("y"));
@@ -622,82 +718,8 @@ fn symmetry_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     )));
                 }
             };
-            let a = p.f("cell");
-            let frieze =
-                matches!(group.as_str(), "p1_frieze" | "p11g" | "p1m1" | "p2_frieze" | "p2mg" | "p11m" | "p2mm");
-            let b = a * p.f("ratio");
-            let (t1, t2) = if frieze {
-                ([a, 0.0], [0.0, 1.0])
-            } else {
-                match group.as_str() {
-                    "p1" | "p2" => {
-                        let g = p.angle("skew");
-                        ([a, 0.0], [b * g.cos(), b * g.sin()])
-                    }
-                    "p4" | "p4m" | "p4g" => ([a, 0.0], [0.0, a]),
-                    "p3" | "p3m1" | "p31m" | "p6" | "p6m" => ([a, 0.0], [-a / 2.0, a * 3f64.sqrt() / 2.0]),
-                    _ => ([a, 0.0], [0.0, b]),
-                }
-            };
-            let ops = if frieze { frieze_ops(&group) } else { wallpaper_ops(&group) };
-            // Fractional to document: M = [t1 t2]; an op becomes M R M^-1 x + M t.
-            let det = t1[0] * t2[1] - t2[0] * t1[1];
-            let minv = [t2[1] / det, -t1[1] / det, -t2[0] / det, t1[0] / det]; // [m00 m01; m10 m11] inverse, row-major
-            let to_doc = |op: &FracOp, i: f64, j: f64| -> Affine {
-                // R in fractional coords (row-major [r0 r1; r2 r3]).
-                let (r0, r1, r2, r3) = (op[0], op[1], op[2], op[3]);
-                // M R
-                let mr = [
-                    t1[0] * r0 + t2[0] * r2,
-                    t1[0] * r1 + t2[0] * r3,
-                    t1[1] * r0 + t2[1] * r2,
-                    t1[1] * r1 + t2[1] * r3,
-                ];
-                // (M R) M^-1, row-major: [q00 q01; q10 q11]
-                let q00 = mr[0] * minv[0] + mr[1] * minv[2];
-                let q01 = mr[0] * minv[1] + mr[1] * minv[3];
-                let q10 = mr[2] * minv[0] + mr[3] * minv[2];
-                let q11 = mr[2] * minv[1] + mr[3] * minv[3];
-                let (tu, tv) = (op[4] + i, op[5] + j);
-                let e = t1[0] * tu + t2[0] * tv;
-                let f = t1[1] * tu + t2[1] * tv;
-                // As [a, b, c, d, e, f] with x' = a x + c y + e.
-                [q00, q10, q01, q11, e, f]
-            };
-            // Lattice range covering the region, in the arrangement's own frame.
-            let inv_place = |x: f64, y: f64| {
-                let (dx, dy) = (x - cx, y - cy);
-                let (s, c) = angle.sin_cos();
-                (dx * c + dy * s, -dx * s + dy * c)
-            };
-            let corners = [
-                inv_place(region.x, region.y),
-                inv_place(region.x + region.w, region.y),
-                inv_place(region.x, region.y + region.h),
-                inv_place(region.x + region.w, region.y + region.h),
-            ];
-            let frac = |x: f64, y: f64| (minv[0] * x + minv[1] * y, minv[2] * x + minv[3] * y);
-            let (mut ulo, mut uhi, mut vlo, mut vhi) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-            for (x, y) in corners {
-                let (u, v) = frac(x, y);
-                ulo = ulo.min(u);
-                uhi = uhi.max(u);
-                vlo = vlo.min(v);
-                vhi = vhi.max(v);
-            }
-            let (i0, i1) = (ulo.floor() as i64 - 1, uhi.ceil() as i64 + 1);
-            let (j0, j1) = if frieze { (0, 0) } else { (vlo.floor() as i64 - 1, vhi.ceil() as i64 + 1) };
-            let count = ((i1 - i0 + 1) * (j1 - j0 + 1)) as usize * ops.len();
-            if count > 2_000_000 {
-                return Err(Error::value(format!("symmetry: {count} copies is too many; use a larger cell")));
-            }
-            for j in j0..=j1 {
-                for i in i0..=i1 {
-                    for op in &ops {
-                        out.push(compose(&place, &to_doc(op, i as f64, j as f64)));
-                    }
-                }
-            }
+            let tiling = Tiling { cell: p.f("cell"), ratio: p.f("ratio"), skew: p.angle("skew"), angle, x: cx, y: cy };
+            out = tiling_transforms(&group, tiling, region)?;
         }
     }
     Ok(rows_value(&out))
@@ -779,6 +801,248 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What distinguishes each plane group: the order of its point group, its largest
+    /// rotation, and for each mirror direction whether it has true mirrors and whether
+    /// it has glides that are not lattice translations along a mirror; and whether every
+    /// center of its largest rotation lies on a mirror.
+    struct Expect {
+        order: usize,
+        rot: usize,
+        /// (mirrors, essential glides) per reflection direction, sorted.
+        dirs: &'static [(bool, bool)],
+        centers_on_mirrors: Option<bool>,
+    }
+
+    fn expect(g: &str) -> Expect {
+        let e = |order, rot, dirs, c| Expect { order, rot, dirs, centers_on_mirrors: c };
+        const M: (bool, bool) = (true, false);
+        const G: (bool, bool) = (false, true);
+        const MG: (bool, bool) = (true, true);
+        match g {
+            "p1" => e(1, 1, &[], None),
+            "p2" => e(2, 2, &[], None),
+            "pm" => e(2, 1, &[M], None),
+            "pg" => e(2, 1, &[G], None),
+            "cm" => e(2, 1, &[MG], None),
+            "pmm" => e(4, 2, &[M, M], Some(true)),
+            "pmg" => e(4, 2, &[G, M], Some(false)),
+            "pgg" => e(4, 2, &[G, G], Some(false)),
+            "cmm" => e(4, 2, &[MG, MG], Some(false)),
+            "p4" => e(4, 4, &[], None),
+            "p4m" => e(8, 4, &[M, M, MG, MG], Some(true)),
+            "p4g" => e(8, 4, &[G, G, MG, MG], Some(false)),
+            "p3" => e(3, 3, &[], None),
+            "p3m1" => e(6, 3, &[MG, MG, MG], Some(true)),
+            "p31m" => e(6, 3, &[MG, MG, MG], Some(false)),
+            "p6" => e(6, 6, &[], None),
+            "p6m" => e(12, 6, &[MG, MG, MG, MG, MG, MG], Some(true)),
+            "p1_frieze" => e(1, 1, &[], None),
+            "p11g" => e(2, 1, &[G], None),
+            "p1m1" => e(2, 1, &[M], None),
+            "p2_frieze" => e(2, 2, &[], None),
+            "p2mg" => e(4, 2, &[G, M], Some(false)),
+            "p11m" => e(2, 1, &[M], None),
+            "p2mm" => e(4, 2, &[M, M], Some(true)),
+            _ => panic!("{g}"),
+        }
+    }
+
+    const TOL: f64 = 1e-6;
+
+    fn lin_eq(a: &Affine, b: &Affine) -> bool {
+        (0..4).all(|k| (a[k] - b[k]).abs() < TOL)
+    }
+
+    #[test]
+    fn every_frieze_and_wallpaper_group_matches_its_definition() {
+        let t = Tiling { cell: 10.0, ratio: 1.37, skew: 1.2, angle: 0.4, x: 3.3, y: -2.1 };
+        for g in &GROUPS[3..] {
+            let frieze = is_frieze(g);
+            let ex = expect(g);
+            let region = Rect::new(-40.0, -40.0, 80.0, 80.0);
+            let ts = tiling_transforms(g, t, region).unwrap();
+            // Isometries only: motifs are never sheared or scaled.
+            for m in &ts {
+                assert!((m[0] * m[0] + m[1] * m[1] - 1.0).abs() < TOL, "{g} scales");
+                assert!((m[2] * m[2] + m[3] * m[3] - 1.0).abs() < TOL, "{g} scales");
+                assert!((m[0] * m[2] + m[1] * m[3]).abs() < TOL, "{g} shears");
+            }
+            // Analyze in the lattice's own frame: undo the placement.
+            let (sa, ca) = t.angle.sin_cos();
+            let inv = [ca, -sa, sa, ca, -(ca * t.x + sa * t.y), -(-sa * t.x + ca * t.y)];
+            let raw = ts;
+            let ts: Vec<Affine> = raw.iter().map(|m| compose(&inv, m)).collect();
+            // Point group: distinct linear parts.
+            let mut lin: Vec<Affine> = Vec::new();
+            for m in &ts {
+                if !lin.iter().any(|l| lin_eq(l, m)) {
+                    lin.push(*m);
+                }
+            }
+            assert_eq!(lin.len(), ex.order, "{g} point group");
+            let rot_order = lin
+                .iter()
+                .filter(|m| m[0] * m[3] - m[1] * m[2] > 0.0)
+                .map(|m| {
+                    let a = m[1].atan2(m[0]).abs();
+                    if a < 1e-6 { 1 } else { (std::f64::consts::TAU / a).round() as usize }
+                })
+                .max()
+                .unwrap();
+            assert_eq!(rot_order, ex.rot, "{g} rotation order");
+
+            // Translations: the lattice, with the expected vectors.
+            let tr: Vec<[f64; 2]> = ts.iter().filter(|m| lin_eq(m, &IDENTITY)).map(|m| [m[4], m[5]]).collect();
+            let has = |v: [f64; 2]| tr.iter().any(|p| (p[0] - v[0]).abs() < TOL && (p[1] - v[1]).abs() < TOL);
+            let (a, b) = (t.cell, t.cell * t.ratio);
+            let expected_vecs: Vec<[f64; 2]> = match *g {
+                _ if frieze => vec![[a, 0.0]],
+                "p1" | "p2" => vec![[a, 0.0], [b * t.skew.cos(), b * t.skew.sin()]],
+                "p4" | "p4m" | "p4g" => vec![[a, 0.0], [0.0, a]],
+                "p3" | "p3m1" | "p31m" | "p6" | "p6m" => vec![[a, 0.0], [a / 2.0, a * 3f64.sqrt() / 2.0]],
+                "cm" | "cmm" => vec![[a, 0.0], [0.0, b], [a / 2.0, b / 2.0]],
+                _ => vec![[a, 0.0], [0.0, b]],
+            };
+            for v in &expected_vecs {
+                assert!(has(*v), "{g} lacks translation {v:?}");
+            }
+            // No translations beyond that lattice: the shortest one is as long as expected.
+            let shortest =
+                tr.iter().map(|p| (p[0] * p[0] + p[1] * p[1]).sqrt()).filter(|&l| l > TOL).fold(f64::MAX, f64::min);
+            let want = expected_vecs.iter().map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt()).fold(f64::MAX, f64::min);
+            let want = if *g == "p1" || *g == "p2" {
+                let (p, q) = (expected_vecs[0], expected_vecs[1]);
+                want.min(((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt())
+            } else {
+                want
+            };
+            assert!((shortest - want).abs() < TOL, "{g}: shortest translation {shortest}, want {want}");
+            if frieze {
+                assert!(tr.iter().all(|p| p[1].abs() < TOL), "{g} leaves its strip");
+            }
+
+            // Mirrors and glides per reflection direction. A reflection x -> Mx + t glides
+            // by g = (t + Mt) / 2 along its axis; g = 0 is a true mirror, and g outside
+            // the lattice is an essential glide.
+            let in_lattice = |v: [f64; 2]| {
+                v[0].abs() < TOL && v[1].abs() < TOL
+                    || tr.iter().any(|p| (p[0] - v[0]).abs() < 1e-5 && (p[1] - v[1]).abs() < 1e-5)
+            };
+            let mut dirs: Vec<(f64, bool, bool)> = Vec::new();
+            let mut mirrors: Vec<(f64, [f64; 2])> = Vec::new();
+            for m in ts.iter().filter(|m| m[0] * m[3] - m[1] * m[2] < 0.0) {
+                let (tx, ty) = (m[4], m[5]);
+                let mt = [m[0] * tx + m[2] * ty, m[1] * tx + m[3] * ty];
+                let gl = [(tx + mt[0]) / 2.0, (ty + mt[1]) / 2.0];
+                // Axis direction: the eigenvector with eigenvalue 1, angle in [0, pi).
+                let dir = (m[1].atan2(m[0]) / 2.0).rem_euclid(std::f64::consts::PI);
+                let mirror = gl[0].abs() < TOL && gl[1].abs() < TOL;
+                if mirror {
+                    // A point on the axis: half the translation.
+                    mirrors.push((dir, [tx / 2.0, ty / 2.0]));
+                }
+                let essential = !in_lattice(gl);
+                match dirs.iter_mut().find(|d| {
+                    let x = (d.0 - dir).rem_euclid(std::f64::consts::PI);
+                    x < 1e-6 || x > std::f64::consts::PI - 1e-6
+                }) {
+                    Some(d) => {
+                        d.1 |= mirror;
+                        d.2 |= essential;
+                    }
+                    None => dirs.push((dir, mirror, essential)),
+                }
+            }
+            let mut got: Vec<(bool, bool)> = dirs.iter().map(|d| (d.1, d.2)).collect();
+            got.sort();
+            let mut want: Vec<(bool, bool)> = ex.dirs.to_vec();
+            want.sort();
+            assert_eq!(got, want, "{g}: (mirror, glide) per direction");
+
+            // Centers of the largest rotation: on a mirror or not.
+            if let Some(on) = ex.centers_on_mirrors {
+                let turn = std::f64::consts::TAU / ex.rot as f64;
+                let mut all_on = true;
+                let mut centers = 0;
+                for m in ts.iter().filter(|m| (m[1].atan2(m[0]) - turn).abs() < 1e-6 && m[0] * m[3] - m[1] * m[2] > 0.0)
+                {
+                    // Fixed point of x -> Rx + t.
+                    let (a, b, c, d) = (1.0 - m[0], -m[2], -m[1], 1.0 - m[3]);
+                    let det = a * d - b * c;
+                    let p = [(d * m[4] - b * m[5]) / det, (-c * m[4] + a * m[5]) / det];
+                    if p[0].abs() > 30.0 || p[1].abs() > 30.0 {
+                        continue;
+                    }
+                    centers += 1;
+                    let on_mirror = mirrors.iter().any(|(dir, q)| {
+                        let (s, c) = dir.sin_cos();
+                        ((p[0] - q[0]) * -s + (p[1] - q[1]) * c).abs() < 1e-6
+                    });
+                    all_on &= on_mirror;
+                }
+                assert!(centers > 0, "{g} has no rotation centers in view");
+                assert_eq!(all_on, on, "{g}: rotation centers on mirrors");
+            }
+
+            // Closed in document space: every transform maps the orbit of a point into it.
+            let p0 = [t.x + 0.123 * a, t.y + 0.0371 * a];
+            let orbit: Vec<[f64; 2]> = raw.iter().map(|m| apply(m, p0)).collect();
+            let near = |q: [f64; 2]| orbit.iter().any(|o| (o[0] - q[0]).abs() < 1e-6 && (o[1] - q[1]).abs() < 1e-6);
+            let inner = |q: [f64; 2]| q[0].abs() < 25.0 && q[1].abs() < 25.0;
+            // The group's elements in document space are T o T0^-1, T0 the identity copy.
+            let group: Vec<Affine> = raw.iter().map(|m| compose(m, &inv)).collect();
+            for m in group.iter().filter(|m| inner([m[4], m[5]])) {
+                for q in orbit.iter().filter(|q| inner(**q)) {
+                    let r = apply(m, *q);
+                    if inner(r) {
+                        assert!(near(r), "{g} is not closed");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn far_regions_are_covered() {
+        // Copies land in and around the requested region, wherever it is.
+        for g in &GROUPS[3..] {
+            for (region, angle) in
+                [(Rect::new(1000.0, 0.0, 20.0, 20.0), 0.0), (Rect::new(-731.0, 512.0, 30.0, 12.0), 0.7)]
+            {
+                let t = Tiling { cell: 100.0, ratio: 1.0, skew: 1.309, angle, x: 0.0, y: 0.0 };
+                let ts = tiling_transforms(g, t, region).unwrap();
+                let (cx, cy) = (region.x + region.w / 2.0, region.y + region.h / 2.0);
+                let p0 = [3.0, 7.0];
+                let best = ts
+                    .iter()
+                    .map(|m| {
+                        let q = apply(m, p0);
+                        ((q[0] - cx).powi(2) + (q[1] - cy).powi(2)).sqrt()
+                    })
+                    .fold(f64::MAX, f64::min);
+                let reach = if is_frieze(g) {
+                    // A frieze runs along its strip: measure along it only.
+                    let (s, c) = angle.sin_cos();
+                    let along = cx * c + cy * s;
+                    ts.iter()
+                        .map(|m| (apply(m, p0)[0] * c + apply(m, p0)[1] * s - along).abs())
+                        .fold(f64::MAX, f64::min)
+                } else {
+                    best
+                };
+                assert!(reach < 100.0, "{g} {region:?}: nearest copy {reach}");
+            }
+        }
+    }
+
+    #[test]
+    fn absurd_copy_counts_are_refused_not_overflowed() {
+        let t = Tiling { cell: 1.0, ratio: 1.0, skew: 1.3, angle: 0.0, x: 0.0, y: 0.0 };
+        let r = Rect::new(0.0, 0.0, 4294967293.0, 4294967293.0);
+        assert!(tiling_transforms("pm", t, r).is_err());
+        assert!(tiling_transforms("p1_frieze", t, Rect::new(0.0, 0.0, 1e300, 1.0)).is_err());
     }
 
     #[test]

@@ -555,17 +555,24 @@ fn advance(flow: &FlowSampler<'_>, p: [f64; 2], h: f64) -> Option<[f64; 2]> {
     Some([p[0] + b.0 * h, p[1] + b.1 * h])
 }
 
+/// Most points one traced line may have.
+const MAX_TRACE_POINTS: usize = 10_000_000;
+/// Most points all traced lines together may have.
+const MAX_TRACE_TOTAL: usize = 20_000_000;
+
 fn trace_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let flow = this(ctx)?;
     let sampler = FlowSampler::new(&flow);
     let starts: Vec<[f64; 2]> = parse_lines(p.get("points"), "flow.trace: points")?.concat();
     let (len, step, both) = (p.f("length"), p.f("step"), p.b("both_ways"));
-    let n = (len / step).ceil().max(1.0) as usize;
+    let n = ctx.check_count_f64("points per line", (len / step).ceil().max(1.0), MAX_TRACE_POINTS)?;
+    ctx.check_count_f64("points", n as f64 * starts.len() as f64, MAX_TRACE_TOTAL)?;
     let ext = flow.x.extent;
     let inside = |q: [f64; 2]| q[0] >= ext.x && q[1] >= ext.y && q[0] <= ext.x + ext.w && q[1] <= ext.y + ext.h;
     let lines: Vec<Line> = doodla_core::par::map(starts.len(), |i| {
         let walk = |dir: f64, count: usize| {
-            let mut pts = Vec::with_capacity(count + 1);
+            // Lines usually stop at the edge long before `count`: grow as needed.
+            let mut pts = Vec::with_capacity((count + 1).min(1024));
             let mut q = starts[i];
             for _ in 0..count {
                 match advance(&sampler, q, step * dir) {
@@ -841,6 +848,22 @@ fn streamlines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         for (side, dir) in [1.0f64, -1.0].into_iter().enumerate() {
             own.clear();
             recent.clear();
+            if side == 1 {
+                // The backward half must not run into the forward one (a closed orbit
+                // would otherwise be traced twice). The forward points just past the
+                // seed are behind the backward head too, so they join the obstacles
+                // as it moves away, like the line's own trail.
+                let local = sp_at(seed);
+                let h = (base_step * local * inv_smin).min(local * 0.5);
+                let lag = ((2.0 * sep * local / h).ceil() as usize).max(2);
+                let fwd = &halves[0];
+                let k = fwd.len().min(lag);
+                for &q in &fwd[k..] {
+                    own.insert(q);
+                }
+                recent.extend(fwd[..k].iter().rev());
+                recent.push_back(seed);
+            }
             let mut q = seed;
             let mut local = sp_at(q);
             loop {
