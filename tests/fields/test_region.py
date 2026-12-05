@@ -1,0 +1,44 @@
+"""Field generators sample at document positions, so a region of the canvas
+matches the same area of the whole."""
+
+import numpy as np
+import pytest
+
+import doodla as dd
+
+def _crop(f, x, y, w, h):
+    return f.numpy()[y * 2:(y + h) * 2, x * 2:(x + w) * 2]
+
+
+def _at(op, region, **kw):
+    # A field op filling a grid whose origin is not (0, 0): call through the native
+    # dispatcher with an explicit extent, as the render layer does for regions.
+    from doodla import _native
+
+    x, y, w, h = region
+    layer = dd.Layer.from_numpy(np.zeros((h * 2, w * 2, 4), np.float32), density=2)
+    _native.set_origin(layer, x, y)
+    return getattr(dd, op)(like=layer, **kw)
+
+
+@pytest.mark.parametrize("op,kw", [
+    ("noise", {"scale": 40, "seed": 3}),
+    ("noise", {"scale": 40, "warp": 20, "style": "ridged", "seed": 3}),
+    ("cells", {"scale": 30, "seed": 3}),
+    ("pattern", {"kind": "dots", "spacing": 13, "x": 0, "y": 0}),
+    ("ramp", {"kind": "radial", "x": 100, "y": 75, "radius": 90}),
+    ("distance", {"source": [(20, 20), (180, 130)]}),
+])
+def test_region_matches_whole(op, kw):
+    full = _at(op, (0, 0, 200, 150), **kw)
+    part = _at(op, (70, 40, 50, 30), **kw)
+    assert np.allclose(part.numpy(), _crop(full, 70, 40, 50, 30), atol=1e-4)
+
+
+def test_curl_flow_region_matches_whole():
+    full = _at("curl_flow", (0, 0, 200, 150), scale=60, seed=2)
+    part = _at("curl_flow", (70, 40, 50, 30), scale=60, seed=2)
+    fx = full.fields()[0]
+    px = part.fields()[0]
+    # Gradients at the region's own border are one-sided; compare the interior.
+    assert np.allclose(px.numpy()[2:-2, 2:-2], _crop(fx, 70, 40, 50, 30)[2:-2, 2:-2], atol=1e-3)
