@@ -739,26 +739,169 @@ impl Grown {
     }
 }
 
-/// Lights a blind emboss/deboss on the full grid with feature-size-adapted shoulder
-/// and shadow readability on near-white stock.
-pub(crate) fn shade_press(layer: &mut Layer, hf: &Field, thin: &[f32], light: &Light, s: &ReliefShading) {
+/// Lights a blind emboss/deboss on the full grid with matte paper lighting.
+pub(crate) fn shade_press(layer: &mut Layer, hf: &Field, _thin: &[f32], light: &Light, s: &ReliefShading) {
     let terms = terms_on_grid(hf, layer.density, light, s);
-    apply_terms_fused_sub(layer, 0, 0, hf, &terms, light, s, s.linear, Some(thin));
+    apply_press_fused_sub(layer, 0, 0, hf, &terms, light, s, s.linear);
 }
 
 /// Lights a blind emboss/deboss on a sub-rectangle `(x0..x0+hf.width, y0..y0+hf.height)`
-/// with feature-size-adapted shoulder and shadow readability on near-white stock.
+/// with matte paper lighting.
 pub(crate) fn shade_press_sub(
     layer: &mut Layer,
     x0: usize,
     y0: usize,
     hf: &Field,
-    thin: &[f32],
+    _thin: &[f32],
     light: &Light,
     s: &ReliefShading,
 ) {
     let terms = terms_on_grid(hf, layer.density, light, s);
-    apply_terms_fused_sub(layer, x0, y0, hf, &terms, light, s, s.linear, Some(thin));
+    apply_press_fused_sub(layer, x0, y0, hf, &terms, light, s, s.linear);
+}
+
+/// Matte cotton/rag paper shading for blind emboss and deboss:
+/// - wrapped diffuse modeling cotton fiber subsurface scatter across rounded shoulders;
+/// - subtle warm-key / cool-bounce studio light split normalized so flat paper stays exact;
+/// - multi-bounce cavity radiosity for ambient occlusion so creases stay luminous and hue-rich;
+/// - velvety matte diffuse fiber grazing lift on dark uncoated cardstocks (zero plastic specular);
+/// - optional paper-tinted broad satin sheen only when explicitly requested (`specular > 0`).
+#[allow(clippy::too_many_arguments)]
+fn apply_press_fused_sub(
+    layer: &mut Layer,
+    x0: usize,
+    y0: usize,
+    hf: &Field,
+    t: &ReliefTerms,
+    light: &Light,
+    s: &ReliefShading,
+    convert_srgb: bool,
+) {
+    const WRAP: f32 = 0.18;
+    const INV_WRAP: f32 = 1.0 / (1.0 + WRAP);
+    // Subtle studio light temperature split (normalized at flat normal so flat areas never shift).
+    let key_tint = if convert_srgb { [1.020f32, 1.002, 0.974] } else { [1.0; 3] };
+    let amb_tint = if convert_srgb { [0.968f32, 0.990, 1.036] } else { [1.0; 3] };
+
+    let lw = layer.width;
+    let bw = t.width;
+    let bh = t.height;
+    let ext = layer.extent();
+    let (cx, cy) = (ext.x + ext.w * 0.5, ext.y + ext.h * 0.5);
+    let lref = light.dir_at(cx, cy, 0.0);
+    let amb = s.ambient.clamp(0.0, 1.0);
+    let dif = 1.0 - amb;
+    let lcol: [f32; 3] = std::array::from_fn(|c| light.color[c] * light.intensity * key_tint[c]);
+    let acol: [f32; 3] = std::array::from_fn(|c| s.ambient_color[c] * amb_tint[c]);
+    let flat_diff_ref = ((lref[2] + WRAP) * INV_WRAP).max(0.0);
+    let norm_ref: [f32; 3] = std::array::from_fn(|c| 1.0 / (amb * acol[c] + dif * lcol[c] * flat_diff_ref).max(1e-3));
+
+    // Broad satin sheen only when explicitly requested via `sheen > 0` (default is 0.0).
+    let has_sheen = s.specular > 0.0;
+    let exp = gloss_exponent(s.gloss.min(0.18));
+    let bprep = BlinnPrep::new(lref, exp);
+    let flat = [0.0, 0.0, 1.0];
+    let sheen_off_ref = if has_sheen { s.specular * bprep.eval(flat, lref[2].max(0.0)) } else { 0.0 };
+
+    let positioned = light.position.is_some();
+    let density = layer.density;
+    let origin = layer.origin;
+    let strength = s.strength as f64;
+
+    let slice = &mut layer.data[y0 * lw * 4..(y0 + bh) * lw * 4];
+    par::rows_mut(slice, lw * 4, |ly, row| {
+        let y = y0 + ly;
+        let mut l = lref;
+        for lx in 0..bw {
+            let i = ly * bw + lx;
+            let n = t.normals[i];
+            let lit = t.lit[i];
+            let open = t.open[i];
+            if n[0] == 0.0 && n[1] == 0.0 && lit == 1.0 && open == 1.0 {
+                continue;
+            }
+            let x = x0 + lx;
+            if positioned {
+                let px = origin.0 + (x as f64 + 0.5) / density;
+                let py = origin.1 + (y as f64 + 0.5) / density;
+                l = light.dir_at(px, py, hf.data[i] as f64 * strength);
+            }
+            let nl = n[0] * l[0] + n[1] * l[1] + n[2] * l[2];
+            let diff_term = ((nl + WRAP) * INV_WRAP).max(0.0);
+            let (flat_diff, norm, sheen_off) = if positioned {
+                let fd = ((l[2] + WRAP) * INV_WRAP).max(0.0);
+                let nm = std::array::from_fn(|c| 1.0 / (amb * acol[c] + dif * lcol[c] * fd).max(1e-3));
+                let so = if has_sheen { s.specular * blinn(flat, l, exp) } else { 0.0 };
+                (fd, nm, so)
+            } else {
+                (flat_diff_ref, norm_ref, sheen_off_ref)
+            };
+            let sheen = if has_sheen {
+                let b = if positioned { blinn(n, l, exp) } else { bprep.eval(n, nl.max(0.0)) };
+                (s.specular * b * lit - sheen_off) * 0.45
+            } else {
+                0.0
+            };
+
+            let p = &mut row[x * 4..x * 4 + 4];
+            let a = p[3];
+            if convert_srgb {
+                let (lin_rgb, unpremul) = if a > 0.0 && a != 1.0 {
+                    let inv = 1.0 / a;
+                    (
+                        [
+                            color::srgb_to_linear_fast(p[0] * inv),
+                            color::srgb_to_linear_fast(p[1] * inv),
+                            color::srgb_to_linear_fast(p[2] * inv),
+                        ],
+                        true,
+                    )
+                } else {
+                    (
+                        [
+                            color::srgb_to_linear_fast(p[0]),
+                            color::srgb_to_linear_fast(p[1]),
+                            color::srgb_to_linear_fast(p[2]),
+                        ],
+                        false,
+                    )
+                };
+                let lum = luminance(lin_rgb);
+                // Velvety matte fiber grazing diffuse lift for dark uncoated cardstock
+                // (depends strictly on wrapped N·L, never a plastic half-vector spike).
+                let delta_diff = (diff_term - flat_diff).max(0.0) * lit;
+                let dark_lift = if delta_diff > 0.0 && lum < 0.22 {
+                    let dark_w = smoothstep01((lum - 0.001) * (1.0 / 0.008))
+                        * (1.0 - smoothstep01((lum - 0.015) * (1.0 / 0.18)));
+                    0.044 * dark_w * delta_diff
+                } else {
+                    0.0
+                };
+                let inv_lum = 1.0 / lum.max(1e-4);
+                let sheen_a = if unpremul { 1.0 } else { a };
+                for c in 0..3 {
+                    let rho = lin_rgb[c].clamp(0.0, 0.95);
+                    // Multi-bounce diffuse radiosity inside paper creases:
+                    // light stock stays luminous and warm; colored stock deepens richly; black stays deep.
+                    let bounce_open = open / (1.0 - (1.0 - open) * rho * 0.50);
+                    let light_c = (amb * acol[c] * bounce_open + dif * lcol[c] * diff_term * lit) * norm[c];
+                    let fiber_tint = 0.35 + 0.65 * (lin_rgb[c] * inv_lum).min(2.0);
+                    let sheen_tint = 0.25 + 0.75 * rho;
+                    let out = (lin_rgb[c] * light_c
+                        + dark_lift * lcol[c] * fiber_tint * sheen_a
+                        + sheen * lcol[c] * sheen_tint * sheen_a)
+                        .max(0.0);
+                    let srgb = color::linear_to_srgb_fast(out);
+                    p[c] = if unpremul { srgb * a } else { srgb };
+                }
+            } else {
+                for c in 0..3 {
+                    let light_c = (amb * acol[c] * open + dif * lcol[c] * diff_term * lit) * norm[c];
+                    p[c] = (p[c] * light_c + sheen * lcol[c] * a).max(0.0);
+                }
+            }
+        }
+    });
 }
 
 /// Shades `layer` with precomputed terms, in whatever encoding the layer is in.
@@ -793,7 +936,7 @@ fn apply_terms_fused_sub(
     light: &Light,
     s: &ReliefShading,
     convert_srgb: bool,
-    thin: Option<&[f32]>,
+    _thin: Option<&[f32]>,
 ) {
     let lw = layer.width;
     let bw = t.width;
@@ -857,7 +1000,6 @@ fn apply_terms_fused_sub(
             };
             let p = &mut row[x * 4..x * 4 + 4];
             let a = p[3];
-            let th = thin.map_or(0.0, |tb| tb[i]);
             if convert_srgb {
                 let (lin_rgb, unpremul) = if a > 0.0 && a != 1.0 {
                     let inv = 1.0 / a;
@@ -879,37 +1021,9 @@ fn apply_terms_fused_sub(
                         false,
                     )
                 };
-                // On near-white stock, thin blind-embossed strokes lose their lit side to
-                // clipping; strengthen their shadow side and add a subtle fiber-compression
-                // darkening on sloped shoulders, leaving broad shapes (th ≈ 0) untouched.
-                let (sh_boost, shoulder_dark, white_w) = if th > 1e-3 {
-                    let lum = luminance(lin_rgb);
-                    let ws = smoothstep01((lum - 0.50) * (1.0 / 0.45));
-                    let w = th * ws;
-                    if w > 1e-3 {
-                        let slope = smoothstep01((1.0 - n[2]).max(0.0).sqrt() * 1.5);
-                        (0.78 * w, 0.16 * w * slope, w)
-                    } else {
-                        (0.0, 0.0, 0.0)
-                    }
-                } else {
-                    (0.0, 0.0, 0.0)
-                };
                 let spec_a = if unpremul { 1.0 } else { a };
                 for c in 0..3 {
-                    let mut light_c = (amb * acol[c] * open + dif * lcol[c] * nl * lit) * norm[c];
-                    if white_w > 0.0 {
-                        if light_c < 1.0 {
-                            light_c = (1.0 - (1.0 - light_c) * (1.0 + sh_boost)).max(0.0);
-                            light_c *= 1.0 - shoulder_dark;
-                        } else if shoulder_dark > 0.0 {
-                            // On the lit shoulder of near-white stock, highlights clip to 1.0;
-                            // gently pull down the compressed shoulder so the stroke edge reads.
-                            let clipped = (lin_rgb[c] * light_c).min(1.0);
-                            let toned = clipped * (1.0 - 0.85 * shoulder_dark);
-                            light_c = toned / lin_rgb[c].max(1e-4);
-                        }
-                    }
+                    let light_c = (amb * acol[c] * open + dif * lcol[c] * nl * lit) * norm[c];
                     let out = (lin_rgb[c] * light_c + spec * lcol[c] * spec_a).max(0.0);
                     let srgb = color::linear_to_srgb_fast(out);
                     p[c] = if unpremul { srgb * a } else { srgb };
@@ -1153,8 +1267,9 @@ pub(crate) fn burnish_sub(layer: &mut Layer, hf: &Field, hx0: usize, hy0: usize,
     if amount <= 0.0 || depth == 0.0 || radius < 0.3 {
         return;
     }
-    let k = amount.clamp(0.0, 1.0) / depth;
-    let Some((ax0, ay0, ax1, ay1)) = active_bbox(&hf.data, hf.width, hf.height, k) else {
+    let amt = amount.clamp(0.0, 1.0);
+    let inv_depth = 1.0 / depth;
+    let Some((ax0, ay0, ax1, ay1)) = active_bbox(&hf.data, hf.width, hf.height, inv_depth) else {
         return;
     };
     let (lw, lh) = (layer.width, layer.height);
@@ -1177,7 +1292,8 @@ pub(crate) fn burnish_sub(layer: &mut Layer, hf: &Field, hx0: usize, hy0: usize,
             let srow = &blurred[(oy + ly) * rw..(oy + ly + 1) * rw];
             let hrow = &hf.data[(ay0 + ly) * hw + ax0..(ay0 + ly) * hw + ax1];
             for lx in 0..bw {
-                let t = (hrow[lx] * k).clamp(0.0, 1.0);
+                let u = (hrow[lx] * inv_depth).clamp(0.0, 1.0);
+                let t = amt * u * u;
                 if t <= 0.0 {
                     continue;
                 }
@@ -1199,7 +1315,8 @@ pub(crate) fn burnish_sub(layer: &mut Layer, hf: &Field, hx0: usize, hy0: usize,
             let b_row = &blurred[r1 * rw..(r1 + 1) * rw];
             let hrow = &hf.data[(ay0 + ly) * hw + ax0..(ay0 + ly) * hw + ax1];
             for lx in 0..bw {
-                let t = (hrow[lx] * k).clamp(0.0, 1.0);
+                let u = (hrow[lx] * inv_depth).clamp(0.0, 1.0);
+                let t = amt * u * u;
                 if t <= 0.0 {
                     continue;
                 }

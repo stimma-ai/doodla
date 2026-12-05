@@ -278,29 +278,32 @@ fn relief_height_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 // emboss / deboss
 
 macro_rules! press_params {
-    ($depth_doc:expr) => {
+    ($depth_doc:expr, $burnish_default:expr) => {
         with_light![
             P_SHAPE,
             ParamSpec::length("depth", 0.0).optional().range(0.0, 1.0e5).doc($depth_doc),
             ParamSpec::length("width", 0.0)
                 .optional()
                 .range(0.0, 1.0e5)
-                .doc("Width of the sloped shoulder; default about 0.6 mm."),
+                .doc("Width of the sloped paper shoulder; default about 0.68 mm."),
             ParamSpec::choice("profile", &Profile::NAMES, "flat").doc("Shoulder cross-section (see relief_height)."),
             ParamSpec::length("soften", 0.0)
                 .optional()
                 .range(0.0, 1.0e5)
-                .doc("Softening of the die edge; default about 0.12 mm."),
-            ParamSpec::float("shadow", 0.45).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkness of the faint cast shadow."),
-            ParamSpec::float("occlusion", 0.25).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkening in the creases."),
-            ParamSpec::float("sheen", 0.06)
-                .range(0.0, 2.0)
-                .sweep(0.0, 0.5)
-                .doc("Highlight where pressed paper is burnished."),
-            ParamSpec::float("burnish", 0.8)
+                .doc("Softening of the die edge; default about 0.13 mm."),
+            ParamSpec::float("shadow", 0.46).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkness of the soft cast shadow."),
+            ParamSpec::float("occlusion", 0.42)
                 .range(0.0, 1.0)
                 .sweep(0.0, 1.0)
-                .doc("How much the die irons the paper's texture flat where it presses."),
+                .doc("Soft contact shading in the pressed creases."),
+            ParamSpec::float("sheen", 0.0)
+                .range(0.0, 2.0)
+                .sweep(0.0, 0.5)
+                .doc("Optional satin sheen where pressed paper is heavily calendered; 0 (default) keeps matte paper."),
+            ParamSpec::float("burnish", $burnish_default)
+                .range(0.0, 1.0)
+                .sweep(0.0, 1.0)
+                .doc("How much the die compresses fine paper tooth inside the pressed area."),
             ParamSpec::float("strength", 1.0).range(0.0, 20.0).sweep(0.25, 3.0).doc("Exaggerates the relief."),
             P_SOURCE,
             ParamSpec::bool("linear", true).doc("Light in linear light, like the real thing."),
@@ -313,8 +316,8 @@ pub const EMBOSS: OpSpec = OpSpec {
     name: "emboss",
     family: "relief",
     kind: OpKind::Material,
-    doc: "Blind emboss: pushes the sheet up in the shape, with no ink, as a die would; soft shoulders and a faint shadow.",
-    params: press_params!("How far the sheet is raised; default about 0.35 mm."),
+    doc: "Blind emboss: pushes the sheet up in the shape, with no ink, as a brass die would; soft rolled shoulders, continuous paper grain, and matte raking light.",
+    params: press_params!("How far the sheet is raised; default about 0.36 mm.", 0.34),
     run: emboss_op,
 };
 
@@ -323,8 +326,8 @@ pub const DEBOSS: OpSpec = OpSpec {
     name: "deboss",
     family: "relief",
     kind: OpKind::Material,
-    doc: "Blind deboss: presses the shape down into the sheet, with no ink; soft shoulders and a faint shadow inside the far wall.",
-    params: press_params!("How far the sheet is pressed in; default about 0.35 mm."),
+    doc: "Blind deboss: presses the shape down into the sheet, with no ink, as a letterpress die would; subtle fiber pillowing around the rim, soft contact crease shading, and compressed paper tooth inside.",
+    params: press_params!("How far the sheet is pressed in; default about 0.36 mm.", 0.44),
     run: deboss_op,
 };
 
@@ -341,20 +344,20 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
     let mut light = read_light(p, ctx)?;
     let spec = HeightSpec {
         profile: Profile::from_name(p.s("profile")).unwrap_or_default(),
-        width: len_or(p, "width", 0.6 * mm),
-        depth: sign * len_or(p, "depth", 0.35 * mm),
-        soften: len_or(p, "soften", 0.12 * mm),
+        width: len_or(p, "width", 0.68 * mm),
+        depth: sign * len_or(p, "depth", 0.36 * mm),
+        soften: len_or(p, "soften", 0.13 * mm),
         offset: 0.0,
     };
     let s = ReliefShading {
         strength: p.f("strength") as f32,
-        ambient: 0.25,
+        ambient: 0.40,
         specular: p.f("sheen") as f32,
-        gloss: 0.25,
+        gloss: 0.12,
         shadow: p.f("shadow") as f32,
-        shadow_softness: 0.25 * mm,
+        shadow_softness: 0.36 * mm,
         occlusion: p.f("occlusion") as f32,
-        occlusion_radius: 0.6 * mm,
+        occlusion_radius: 0.50 * mm,
         linear: p.b("linear"),
         ..Default::default()
     };
@@ -363,6 +366,7 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
         light.color = [c.r, c.g, c.b];
     }
     let burnish = p.f("burnish") as f32;
+    let burnish_radius_mm = 0.32 * mm;
     let shape = p.get("shape").clone();
     check_shape(&shape, if sign > 0.0 { "emboss" } else { "deboss" })?;
     let source = p.s("source").to_string();
@@ -376,7 +380,7 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
         let sd: Vec<f32> = g.data.iter().map(|v| -v * d).collect();
         let (hf, thin) = height::heights_from_px_adaptive(&sd, &g, d, &spec);
         if burnish > 0.0 {
-            crate::light::burnish(layer, &hf, spec.depth as f32, burnish, (0.5 * mm * layer.density) as f32);
+            crate::light::burnish(layer, &hf, spec.depth as f32, burnish, (burnish_radius_mm * layer.density) as f32);
         }
         crate::light::shade_press(layer, &hf, &thin, &light, &s);
         return Ok(Value::None);
@@ -387,14 +391,14 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
     let ldir = light.dir_at(ext.x + ext.w * 0.5, ext.y + ext.h * 0.5, 0.0);
     let horiz = (ldir[0] * ldir[0] + ldir[1] * ldir[1]).sqrt();
     let tan_e = if horiz > 1e-4 { (ldir[2] / horiz).max(0.05) } else { 1.0 };
-    let depth_px = (spec.depth.abs() as f32) * density * s.strength;
+    let depth_px = (spec.depth.abs() as f32) * density * s.strength * 1.15;
     let shadow_pad = if s.shadow > 0.0 {
         (depth_px / tan_e).min(layer.width.max(layer.height) as f32) + (s.shadow_softness as f32 * density * 2.5)
     } else {
         0.0
     };
     let ao_pad = if s.occlusion > 0.0 { s.occlusion_radius as f32 * density * 9.0 } else { 0.0 };
-    let margin = height::spec_margin_px(&spec, density) + shadow_pad.max(ao_pad) + 2.0;
+    let margin = height::press_margin_px(&spec, density) + shadow_pad.max(ao_pad) + 2.0;
     let bd = crate::distance::signed_distance_bounded_px(&cov.data, layer.width, layer.height, margin);
     if bd.empty && !bd.exterior_inside {
         return Ok(Value::None);
@@ -409,7 +413,7 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
                 bd.y0,
                 spec.depth as f32,
                 burnish,
-                (0.5 * mm * layer.density) as f32,
+                (burnish_radius_mm * layer.density) as f32,
             );
         }
         crate::light::shade_press_sub(layer, bd.x0, bd.y0, &hf, &thin, &light, &s);
@@ -427,7 +431,7 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
             height::heights_from_px_adaptive(&sd, &cov, density, &spec)
         };
         if burnish > 0.0 {
-            crate::light::burnish(layer, &hf, spec.depth as f32, burnish, (0.5 * mm * layer.density) as f32);
+            crate::light::burnish(layer, &hf, spec.depth as f32, burnish, (burnish_radius_mm * layer.density) as f32);
         }
         crate::light::shade_press(layer, &hf, &thin, &light, &s);
     }

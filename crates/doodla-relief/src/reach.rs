@@ -50,11 +50,11 @@ fn relief_height(p: &Params) -> f64 {
 }
 
 fn press(p: &Params) -> f64 {
-    let w = len_px(p, "width", 0.6);
-    let d = len_px(p, "depth", 0.35) * p.f("strength");
-    let heights = 2.0 * w + 4.0 * len_px(p, "soften", 0.12);
-    let light = (shadow_px(p, d) + 3.0 * 0.25 * mm_px(p)).max(12.0 * 0.6 * mm_px(p));
-    heights + light + 3.5 * 0.5 * mm_px(p) + 8.0
+    let w = len_px(p, "width", 0.68);
+    let d = len_px(p, "depth", 0.36) * p.f("strength") * 1.18;
+    let heights = 2.8 * w + 4.0 * len_px(p, "soften", 0.13);
+    let light = (shadow_px(p, d) + 3.0 * 0.36 * mm_px(p)).max(12.0 * 0.50 * mm_px(p));
+    heights + light + 3.5 * 0.32 * mm_px(p) + 8.0
 }
 
 fn foil(p: &Params) -> f64 {

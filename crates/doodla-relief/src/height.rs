@@ -138,6 +138,16 @@ pub(crate) fn spec_margin_px(spec: &HeightSpec, density: f32) -> f32 {
     width_px + offset_px + 3.5 * crest + 3.5 * soft + 2.0
 }
 
+/// Margin in pixels needed around boundary seeds for blind emboss/deboss,
+/// covering the outer elastic paper skirt, deboss counter-bulge, and local width window.
+pub(crate) fn press_margin_px(spec: &HeightSpec, density: f32) -> f32 {
+    let width_px = (spec.width as f32 * density).max(0.5);
+    let offset_px = (spec.offset as f32 * density).abs();
+    let crest = spec.profile.crest_round() * width_px;
+    let soft = (spec.soften as f32 * density).max(0.5);
+    2.6 * width_px + offset_px + 3.5 * crest + 3.5 * soft + 4.0
+}
+
 /// The same field on a grid with square samples (the finer of its two spacings),
 /// or `None` when its samples are square already.
 fn isotropic(f: &Field) -> Option<Field> {
@@ -358,12 +368,80 @@ fn max_positive_2d(sd_px: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     out
 }
 
-/// Feature-size-adaptive heights for blind emboss and deboss, returning `(heights, thin)`.
+/// C² quintic smoothstep on 0..1.
+#[inline]
+fn s5(x: f32) -> f32 {
+    let c = x.clamp(0.0, 1.0);
+    c * c * c * (c * (c * 6.0 - 15.0) + 10.0)
+}
+
+/// C²-smooth displaced-fiber counter-bulge outside a deboss rim.
+/// Compact support on `t in [-1.60, 0.20]`, peaking at `t = -0.57` with amplitude 1.0.
+#[inline]
+fn counter_bulge(t: f32) -> f32 {
+    let s = (t + 1.60) * (1.0 / 1.80);
+    if s <= 0.0 || s >= 1.0 {
+        return 0.0;
+    }
+    let s2 = s * s;
+    let u = 1.0 - s;
+    // Peak of s^4 * (1 - s)^3 at s = 4/7 is (4/7)^4 * (3/7)^3 = 0.008398916...
+    s2 * s2 * u * u * u * (1.0 / 0.008_398_916)
+}
+
+/// Evaluates the normalized signed brass-die paper deformation height at `t = d / w_eff`
+/// (positive inside the shape), with `wf = w_eff / width_px` in `(0, 1]`.
+/// Broad shapes (`wf == 1`) get the full elastic paper skirt and counter-bulge;
+/// fine hairlines (`wf -> 0`) keep a more localized ridge so thin strokes stay crisp.
+#[inline]
+fn eval_press_profile(profile: Profile, t: f32, wf: f32, is_deboss: bool) -> f32 {
+    match profile {
+        Profile::Flat => {
+            if is_deboss {
+                // Crisp-yet-soft rolled rim dipping into a cushioned basin, with displaced
+                // paper fibers pillowing gently upward right outside the die perimeter.
+                let skirt = 0.12 + 0.13 * wf;
+                let span = 0.78 + 0.32 * wf;
+                let wall = s5((t + skirt) / span);
+                let basin = 0.05 * wf * s5(t * 0.50);
+                let bulge = (0.10 + 0.06 * wf) * counter_bulge(t);
+                bulge - (wall + basin) / (1.0 + 0.05 * wf)
+            } else {
+                // Sheet tents smoothly upward outside the die edge (elastic paper skirt),
+                // rolls over a soft shoulder, and carries a subtle organic crown on the face.
+                let skirt = 0.14 + 0.31 * wf;
+                let span = 0.78 + 0.62 * wf;
+                let base = s5((t + skirt) / span);
+                let crown = 0.07 * wf * s5(t * 0.50);
+                (base + crown) / (1.0 + 0.07 * wf)
+            }
+        }
+        Profile::Ridge => {
+            let h = profile.eval(t);
+            if is_deboss { -h } else { h }
+        }
+        _ => {
+            if is_deboss {
+                let skirt = 0.15 * wf;
+                let u = (t + skirt) / (1.0 + skirt);
+                (0.08 + 0.04 * wf) * counter_bulge(t) - profile.eval(u)
+            } else {
+                let skirt = 0.18 * wf;
+                let u = (t + skirt) / (1.0 + skirt);
+                profile.eval(u)
+            }
+        }
+    }
+}
+
+/// Feature-size-adaptive brass-die paper heights for blind emboss and deboss,
+/// returning `(heights, thin)`.
 ///
-/// Broad shapes (local half-width >= `width`) get the exact unmodified profile and
-/// softening (`thin = 0`). Thin strokes and hairlines adapt their shoulder width,
-/// depth fraction, and softening down smoothly to fit the stroke so small type stays
-/// legible without making broad shapes heavy.
+/// Broad shapes (local half-width >= `width`) get the full paper-sheet profile
+/// (`thin = 0`): a soft elastic skirt and gentle crown for emboss, or a rolled
+/// rim with a subtle displaced-fiber counter-bulge for deboss. Thin strokes and
+/// hairlines adapt shoulder width, press height, and softening proportionally so
+/// slopes stay paper-realistic rather than turning into harsh vertical cliffs.
 pub(crate) fn heights_adaptive_buf(
     sd_px: &[f32],
     w: usize,
@@ -376,12 +454,15 @@ pub(crate) fn heights_adaptive_buf(
     }
     let width_px = (spec.width as f32 * density).max(0.5);
     let offset_px = spec.offset as f32 * density;
-    let depth = spec.depth as f32;
+    let is_deboss = spec.depth < 0.0;
+    let abs_depth = spec.depth.abs() as f32;
     let profile = spec.profile;
-    let r = (width_px * 0.85).ceil().max(1.0) as usize;
+    // Reach far enough outside the edge that the full counter-bulge / outer skirt
+    // sees the adjacent stroke's real half-width smoothly.
+    let r = (width_px * 1.65).ceil().max(1.0) as usize;
     let mut local_hw = max_positive_2d(sd_px, w, h, r);
     // Smooth transitions where thin serifs meet broad stems.
-    fast_blur_1ch(&mut local_hw, w, h, (width_px * 0.25).max(0.75));
+    fast_blur_1ch(&mut local_hw, w, h, (width_px * 0.30).max(0.75));
 
     let crest = profile.crest_round() * width_px;
     let smooth_sd = (crest > 0.5).then(|| {
@@ -390,9 +471,10 @@ pub(crate) fn heights_adaptive_buf(
         sm
     });
 
-    let ref_hw = (0.82 * width_px).max(0.5);
+    let ref_hw = (0.90 * width_px).max(0.5);
     let inv_ref = 1.0 / ref_hw;
-    let min_w = (width_px * 0.14).max(0.85).min(width_px);
+    let inv_w = 1.0 / width_px;
+    let min_w = (width_px * 0.09).max(0.55).min(width_px);
     let mut out = vec![0.0f32; w * h];
     let mut thin = vec![0.0f32; w * h];
     par::rows_mut(&mut out, w, |y, row| {
@@ -404,22 +486,22 @@ pub(crate) fn heights_adaptive_buf(
                 let inv_2c = 1.0 / (2.0 * crest);
                 for x in 0..w {
                     let d0 = src[x];
-                    let ratio = (lhw[x] * inv_ref).clamp(0.0, 1.0);
-                    let w_eff = (lhw[x] * 1.18).clamp(min_w, width_px);
-                    let h_scale = (0.44 + 0.56 * ratio.powf(0.52)).min(1.0);
+                    let w_eff = (lhw[x] * 0.95).clamp(min_w, width_px);
+                    let wf = (w_eff * inv_w).clamp(0.0, 1.0);
+                    let h_scale = (0.48 + 0.52 * wf.powf(0.55)).min(1.0);
                     let t = (d0 * inv_2c).clamp(0.0, 1.0);
                     let t = t * t * (3.0 - 2.0 * t);
                     let d = d0 + (srow[x].min(d0) - d0) * t;
-                    row[x] = depth * h_scale * profile.eval((d + offset_px) / w_eff);
+                    row[x] = abs_depth * h_scale * eval_press_profile(profile, (d + offset_px) / w_eff, wf, is_deboss);
                 }
             }
             None => {
                 for x in 0..w {
                     let d = src[x];
-                    let ratio = (lhw[x] * inv_ref).clamp(0.0, 1.0);
-                    let w_eff = (lhw[x] * 1.18).clamp(min_w, width_px);
-                    let h_scale = (0.44 + 0.56 * ratio.powf(0.52)).min(1.0);
-                    row[x] = depth * h_scale * profile.eval((d + offset_px) / w_eff);
+                    let w_eff = (lhw[x] * 0.95).clamp(min_w, width_px);
+                    let wf = (w_eff * inv_w).clamp(0.0, 1.0);
+                    let h_scale = (0.48 + 0.52 * wf.powf(0.55)).min(1.0);
+                    row[x] = abs_depth * h_scale * eval_press_profile(profile, (d + offset_px) / w_eff, wf, is_deboss);
                 }
             }
         }
@@ -436,7 +518,7 @@ pub(crate) fn heights_adaptive_buf(
 
     // Blend between gentler softening on thin strokes and full softening on broad shapes.
     let soft = (spec.soften as f32 * density).max(0.5);
-    let soft_min = (soft * 0.35).max(0.55);
+    let soft_min = (soft * 0.30).max(0.45);
     if soft > soft_min + 0.15 {
         fast_blur_1ch(&mut out, w, h, soft_min);
         let mut broad = out.clone();

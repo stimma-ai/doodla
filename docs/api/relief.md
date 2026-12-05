@@ -63,23 +63,23 @@ layer.clay(shape, color='#e2603a', puff=0.8, fingerprints=0.6, texture=1.0, ridg
 
 ### `deboss`
 
-*material*. Blind deboss: presses the shape down into the sheet, with no ink; soft shoulders and a faint shadow inside the far wall.
+*material*. Blind deboss: presses the shape down into the sheet, with no ink, as a letterpress die would; subtle fiber pillowing around the rim, soft contact crease shading, and compressed paper tooth inside.
 
 ```python
-layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.45, occlusion=0.25, sheen=0.06, burnish=0.8, strength=1.0, source='auto', linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.46, occlusion=0.42, sheen=0.0, burnish=0.44, strength=1.0, source='auto', linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
-| `depth` | length | `None` | 0 to 100000 | How far the sheet is pressed in; default about 0.35 mm. |
-| `width` | length | `None` | 0 to 100000 | Width of the sloped shoulder; default about 0.6 mm. |
+| `depth` | length | `None` | 0 to 100000 | How far the sheet is pressed in; default about 0.36 mm. |
+| `width` | length | `None` | 0 to 100000 | Width of the sloped paper shoulder; default about 0.68 mm. |
 | `profile` | `'flat'` \| `'round'` \| `'chisel'` \| `'pillow'` \| `'ridge'` \| `'cove'` | `'flat'` |  | Shoulder cross-section (see relief_height). |
-| `soften` | length | `None` | 0 to 100000 | Softening of the die edge; default about 0.12 mm. |
-| `shadow` | float | `0.45` | 0 to 1 | Darkness of the faint cast shadow. |
-| `occlusion` | float | `0.25` | 0 to 1 | Darkening in the creases. |
-| `sheen` | float | `0.06` | 0 to 2 | Highlight where pressed paper is burnished. |
-| `burnish` | float | `0.8` | 0 to 1 | How much the die irons the paper's texture flat where it presses. |
+| `soften` | length | `None` | 0 to 100000 | Softening of the die edge; default about 0.13 mm. |
+| `shadow` | float | `0.46` | 0 to 1 | Darkness of the soft cast shadow. |
+| `occlusion` | float | `0.42` | 0 to 1 | Soft contact shading in the pressed creases. |
+| `sheen` | float | `0.0` | 0 to 2 | Optional satin sheen where pressed paper is heavily calendered; 0 (default) keeps matte paper. |
+| `burnish` | float | `0.44` | 0 to 1 | How much the die compresses fine paper tooth inside the pressed area. |
 | `strength` | float | `1.0` | 0 to 20 | Exaggerates the relief. |
 | `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
 | `linear` | bool | `True` |  | Light in linear light, like the real thing. |
@@ -92,23 +92,23 @@ layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=
 
 ### `emboss`
 
-*material*. Blind emboss: pushes the sheet up in the shape, with no ink, as a die would; soft shoulders and a faint shadow.
+*material*. Blind emboss: pushes the sheet up in the shape, with no ink, as a brass die would; soft rolled shoulders, continuous paper grain, and matte raking light.
 
 ```python
-layer.emboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.45, occlusion=0.25, sheen=0.06, burnish=0.8, strength=1.0, source='auto', linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+layer.emboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.46, occlusion=0.42, sheen=0.0, burnish=0.34, strength=1.0, source='auto', linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
-| `depth` | length | `None` | 0 to 100000 | How far the sheet is raised; default about 0.35 mm. |
-| `width` | length | `None` | 0 to 100000 | Width of the sloped shoulder; default about 0.6 mm. |
+| `depth` | length | `None` | 0 to 100000 | How far the sheet is raised; default about 0.36 mm. |
+| `width` | length | `None` | 0 to 100000 | Width of the sloped paper shoulder; default about 0.68 mm. |
 | `profile` | `'flat'` \| `'round'` \| `'chisel'` \| `'pillow'` \| `'ridge'` \| `'cove'` | `'flat'` |  | Shoulder cross-section (see relief_height). |
-| `soften` | length | `None` | 0 to 100000 | Softening of the die edge; default about 0.12 mm. |
-| `shadow` | float | `0.45` | 0 to 1 | Darkness of the faint cast shadow. |
-| `occlusion` | float | `0.25` | 0 to 1 | Darkening in the creases. |
-| `sheen` | float | `0.06` | 0 to 2 | Highlight where pressed paper is burnished. |
-| `burnish` | float | `0.8` | 0 to 1 | How much the die irons the paper's texture flat where it presses. |
+| `soften` | length | `None` | 0 to 100000 | Softening of the die edge; default about 0.13 mm. |
+| `shadow` | float | `0.46` | 0 to 1 | Darkness of the soft cast shadow. |
+| `occlusion` | float | `0.42` | 0 to 1 | Soft contact shading in the pressed creases. |
+| `sheen` | float | `0.0` | 0 to 2 | Optional satin sheen where pressed paper is heavily calendered; 0 (default) keeps matte paper. |
+| `burnish` | float | `0.34` | 0 to 1 | How much the die compresses fine paper tooth inside the pressed area. |
 | `strength` | float | `1.0` | 0 to 20 | Exaggerates the relief. |
 | `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
 | `linear` | bool | `True` |  | Light in linear light, like the real thing. |

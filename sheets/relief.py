@@ -354,7 +354,84 @@ def blind(px):
     call("foil", lay, shape=s_, metal="gold", deboss="0.3mm", inch=INCH, **tooth(lay))
     cells.append(lay)
     labels.append("deboss and gold foil together")
-    return grid(cells, labels, cols=6, cell=px, title="Blind emboss and deboss on real papers")
+    main = grid(cells, labels, cols=6, cell=px, title="Blind emboss and deboss on real papers")
+
+    # High-resolution studio close-ups: stationery monograms, typography, and botanical crests.
+    cw, ch = 2 * px, int(1.25 * px)
+    close_cells, close_labels = [], []
+
+    # 1. Cotton rag: blind-embossed monogram seal and serif typography.
+    lay = sheet_of("cotton_rag", 2.0, 1.25, cw, seed=101)
+    emblem = _supersample(
+        lambda u, v: (
+            (np.hypot(u + 0.56, v) > 0.56) & (np.hypot(u + 0.56, v) < 0.61)
+            | (np.hypot(u + 0.56, v) > 0.49) & (np.hypot(u + 0.56, v) < 0.515)
+        ),
+        lay,
+    ).numpy()
+    x0, y0, w, h = lay.extent
+    mono = dd.text_field(
+        "M", x=x0 + w * 0.325, y=y0 + h * 0.50, size=h * 0.44, align="center", valign="center", font="display",
+        like=lay,
+    ).numpy()
+    title = dd.text_field(
+        "ATELIER", x=x0 + w * 0.72, y=y0 + h * 0.45, size=h * 0.16, align="center", valign="center", font="serif",
+        weight=600, like=lay,
+    ).numpy()
+    sub = dd.text_field(
+        "Est. 1894", x=x0 + w * 0.72, y=y0 + h * 0.63, size=h * 0.11, align="center", valign="center", font="serif",
+        like=lay,
+    ).numpy()
+    call("emboss", lay, shape=dd.Field(np.maximum.reduce([emblem, mono, title, sub]), extent=lay.extent), inch=INCH)
+    close_cells.append(lay)
+    close_labels.append("cotton rag: blind-embossed monogram & serif")
+
+    # 2. Laid paper: letterpress-debossed botanical crest and monogram.
+    lay = sheet_of("laid", 2.0, 1.25, cw, seed=102)
+    wreath = laurel(lay, scale=0.86).numpy()
+    x0, y0, w, h = lay.extent
+    crest_m = dd.text_field(
+        "V", x=x0 + w * 0.50, y=y0 + h * 0.48, size=h * 0.44, align="center", valign="center", font="serif",
+        weight=600, like=lay,
+    ).numpy()
+    call("deboss", lay, shape=dd.Field(np.maximum(wreath, crest_m), extent=lay.extent), depth="0.42mm", inch=INCH)
+    close_cells.append(lay)
+    close_labels.append("laid: letterpress-debossed botanical crest")
+
+    # 3. Dark matte cardstock: blind-embossed botanical rosette and debossed monogram.
+    lay = sheet_of("cardstock", 2.0, 1.25, cw, "#1d222b", seed=103)
+    x0, y0, w, h = lay.extent
+    rule = _supersample(
+        lambda u, v: (np.maximum(np.abs(u) / 1.48, np.abs(v) / 0.86) > 0.94)
+        & (np.maximum(np.abs(u) / 1.48, np.abs(v) / 0.86) < 0.975),
+        lay,
+    ).numpy()
+    left_rose = _supersample(
+        lambda u, v: (
+            (lambda r, t: (
+                ((r > 0.16) & (r < 0.16 + 0.44 * np.abs(np.cos(4 * t)) ** 1.6))
+                & ~((r > 0.27) & (r < 0.16 + 0.44 * np.abs(np.cos(4 * t)) ** 1.6 - 0.065))
+                | (r < 0.11)
+                | ((r > 0.66) & (r < 0.71))
+            ))(np.hypot(u + 0.56, v), np.arctan2(v, u + 0.56))
+        ),
+        lay,
+    ).numpy()
+    right_word = dd.text_field(
+        "Noir", x=x0 + w * 0.72, y=y0 + h * 0.46, size=h * 0.27, align="center", valign="center", font="serif",
+        weight=600, like=lay,
+    ).numpy()
+    right_sub = dd.text_field(
+        "PRESS", x=x0 + w * 0.72, y=y0 + h * 0.66, size=h * 0.11, align="center", valign="center", font="serif",
+        like=lay,
+    ).numpy()
+    call("emboss", lay, shape=dd.Field(np.maximum(rule, left_rose), extent=lay.extent), inch=INCH)
+    call("deboss", lay, shape=dd.Field(np.maximum(right_word, right_sub), extent=lay.extent), depth="0.40mm", inch=INCH)
+    close_cells.append(lay)
+    close_labels.append("dark cardstock: matte emboss crest & debossed type")
+
+    closeups = grid(close_cells, close_labels, cols=3, cell=(cw, ch), title="Blind press close-ups, 2 inches wide")
+    return [main, closeups]
 
 
 METALS = ["gold", "silver", "rose_gold", "copper", "bronze", "pewter"]
