@@ -236,10 +236,10 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 for c in 0..3 {
                     rgb[c] += light_col[c] * scatter;
                 }
-                if dust > 0.0 && vv > 0.02 {
+                if dust > 0.0 && vv > 0.05 {
                     let glint = dust_at(px, py, dust_cell, dust_r, dust, dseed, shape.t as f32);
                     for c in 0..3 {
-                        rgb[c] += light_col[c] * glint * vv * fall * 2.5 * shafts.max(0.3);
+                        rgb[c] += light_col[c] * glint * vv * vv * fall * 4.0 * shafts.max(0.3);
                     }
                 }
             }
@@ -260,7 +260,7 @@ fn dust_at(x: f32, y: f32, cell: f32, r: f32, amount: f32, seed: u64, t: f32) ->
         for di in -1..=1 {
             let (i, j) = (ci + di, cj + dj);
             let hsh = hash3(seed, i, j, 0);
-            if unit_f32(hsh) > amount * 0.6 {
+            if unit_f32(hsh) > amount * 0.4 {
                 continue;
             }
             let ox = unit_f32(hash3(seed, i, j, 1));
@@ -342,7 +342,7 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let warp = Noise::new(seed ^ 0xc10e);
     let (sx, sy, warp_k, gain): (f64, f64, f64, f32) = match kind.as_str() {
         "stratus" => (1.0, 0.3, 0.5, 0.5),
-        "cirrus" => (1.0, 0.22, 1.1, 0.55),
+        "cirrus" => (1.2, 0.16, 1.6, 0.6),
         _ => (1.0, 1.0, 0.35, 0.52),
     };
     let octs = octaves_for(scale * d * sy.min(1.0), 7.0);
@@ -370,10 +370,10 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 "cirrus" => {
                     // Thin curving strands, gathered into patches.
                     let env = smoothstep(0.0, 0.4, hb) * smoothstep(1.3, 0.8, hb);
-                    let strand = (1.0 - n.abs() * 1.8).max(0.0);
+                    let strand = (1.0 - n.abs() * 3.2).max(0.0);
                     let patch = warp.fbm3(NoiseKind::Gradient, u * 0.22 + 9.0, v * 0.1, z, 2.0, 0.5);
                     let mask = smoothstep(-0.35, 0.25, patch + (cover - 0.5) * 1.2);
-                    (strand * strand * 1.3 - 0.2) * mask * env
+                    (strand * strand * 1.4 - 0.05) * mask * env * 0.7
                 }
                 _ => {
                     // Cumulus: billowing heaps whose tops thin with height and whose

@@ -82,10 +82,8 @@ def trees(px: int = CELL, ink: str = "#07090d"):
     rng = np.random.default_rng(4)
     for x, w in [(90, 46), (250, 34), (420, 58), (610, 30), (760, 50), (930, 40)]:
         t.rect(x - w / 2, 0, w, 1000)
-        for _ in range(14):
-            cx = x + rng.normal(0, 70)
-            cy = rng.uniform(-40, 380)
-            t.circle(cx, cy, rng.uniform(60, 150))
+        for _ in range(6):
+            t.circle(x + rng.normal(0, 80), rng.uniform(-60, 300), rng.uniform(40, 120))
     t.rect(0, 900, DOC, 100)
     return t
 
@@ -233,8 +231,8 @@ def fog_cells():
     c = canvas("#0b1018", "#141b26")
     t = trees()
     c.image(t, 0, 0)
-    c.fog(kind="mist", t=0.0, density=0.55, color="#4a5566", light_x=860, light_y=-120, occluder=t, shafts=1.6,
-          dust=0.5)
+    c.fog(kind="mist", t=0.0, density=0.6, color="#4a5566", light_x=860, light_y=-120, occluder=t, shafts=2.6,
+          dust=0.6)
     out.append(("shafts through trees", c))
 
     c = canvas("#151312", "#1f1c1a")
@@ -247,7 +245,7 @@ def fog_cells():
     for (x0, y0) in [(600, 120), (735, 120), (600, 255), (735, 255)]:
         c.rect(x0, y0, 120, 120)
     occ = dd.Field(wall, extent=(0.0, 0.0, DOC, DOC))
-    c.fog(kind="haze", t=0.0, density=0.35, color="#3a3430", light_x=1100, light_y=-250, occluder=occ, shafts=2.2,
+    c.fog(kind="haze", t=0.0, density=0.45, color="#3a3430", light_x=1100, light_y=-250, occluder=occ, shafts=4.0,
           dust=0.8, light_color="#ffe2a8")
     out.append(("window light in haze", c))
 
