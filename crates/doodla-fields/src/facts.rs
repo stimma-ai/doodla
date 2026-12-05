@@ -291,7 +291,7 @@ pub fn measure(layer: &Layer, background: Color, threshold: f32, ncolors: usize,
         let mut samples = Vec::new();
         for y in y0..y1 {
             let row = &layer.data[y * w * 4..(y + 1) * w * 4];
-            let sample_row = y >= half_step && (y - half_step) % step == 0;
+            let sample_row = y >= half_step && (y - half_step).is_multiple_of(step);
             let mut row_first = usize::MAX;
             let mut row_last = 0usize;
             if let Some(bg) = bg {
@@ -311,7 +311,7 @@ pub fn measure(layer: &Layer, background: Color, threshold: f32, ncolors: usize,
                         mean[1] += s[1] as f64 * wt64;
                         mean[2] += s[2] as f64 * wt64;
                         mean[3] += wt64;
-                        if sample_row && x >= half_step && (x - half_step) % step == 0 {
+                        if sample_row && x >= half_step && (x - half_step).is_multiple_of(step) {
                             samples.push((to_oklab(s), wt));
                         }
                     }
@@ -333,7 +333,7 @@ pub fn measure(layer: &Layer, background: Color, threshold: f32, ncolors: usize,
                         mean[1] += s[1] as f64 * wt64;
                         mean[2] += s[2] as f64 * wt64;
                         mean[3] += wt64;
-                        if sample_row && x >= half_step && (x - half_step) % step == 0 {
+                        if sample_row && x >= half_step && (x - half_step).is_multiple_of(step) {
                             samples.push((to_oklab(s), wt));
                         }
                     }
@@ -637,7 +637,8 @@ fn contrast_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     } else {
         let band_rows = (rh / 32).max(16);
         let n_bands = rh.div_ceil(band_rows);
-        let parts: Vec<([f64; 4], [f64; 4], Vec<(f64, f64)>)> = doodla_core::par::map(n_bands, |b| {
+        type ContrastBand = ([f64; 4], [f64; 4], Vec<(f64, f64)>);
+        let parts: Vec<ContrastBand> = doodla_core::par::map(n_bands, |b| {
             let by0 = y0 + b * band_rows;
             let by1 = (by0 + band_rows).min(y1);
             let mut ink_col = [0.0f64; 4];

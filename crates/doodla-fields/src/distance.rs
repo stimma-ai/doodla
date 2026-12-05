@@ -47,13 +47,7 @@ struct EnvScratch {
 
 impl EnvScratch {
     fn new(w: usize) -> Self {
-        Self {
-            f: vec![0.0; w],
-            d: vec![0.0; w],
-            q: vec![0; w],
-            v: Vec::with_capacity(w),
-            z: Vec::with_capacity(w + 1),
-        }
+        Self { f: vec![0.0; w], d: vec![0.0; w], q: vec![0; w], v: Vec::with_capacity(w), z: Vec::with_capacity(w + 1) }
     }
 }
 
@@ -358,10 +352,7 @@ fn from_coverage_into(cov: CovSrc<'_>, w: usize, h: usize, signed: bool, scale: 
                 }
             }
         }
-        (
-            Strip { sw, g: g_in, r: r_in },
-            signed.then_some(Strip { sw, g: g_out, r: r_out }),
-        )
+        (Strip { sw, g: g_in, r: r_in }, signed.then_some(Strip { sw, g: g_out, r: r_out }))
     });
 
     doodla_core::par::rows_mut_init(

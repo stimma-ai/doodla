@@ -303,11 +303,8 @@ fn along_path_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     // Maps local +x along the leaving side (dout) and local +y along the arriving side (-din).
                     let det = dout[0] * (-din[1]) - dout[1] * (-din[0]);
                     if det.abs() > 0.05 {
-                        let (ax, ay) = if mirror {
-                            ([-dout[0], -dout[1]], [din[0], din[1]])
-                        } else {
-                            (dout, [-din[0], -din[1]])
-                        };
+                        let (ax, ay) =
+                            if mirror { ([-dout[0], -dout[1]], [din[0], din[1]]) } else { (dout, [-din[0], -din[1]]) };
                         [ax[0] * cs, ax[1] * cs, ay[0] * cs, ay[1] * cs, pos[0], pos[1]]
                     } else {
                         let (ni, no) = (normal(din), normal(dout));
@@ -825,10 +822,9 @@ mod tests {
     #[test]
     fn corner_modes_bisect_and_miter_align_on_rectangle_and_hexagon() {
         let rect = Value::Points(vec![[0.0, 0.0], [200.0, 0.0], [200.0, 200.0], [0.0, 200.0]]);
-        let Value::Dict(bi) = call(
-            "along_path",
-            vec![("path", rect.clone()), ("corner_mode", Value::Str("bisect".into()))],
-        ) else {
+        let Value::Dict(bi) =
+            call("along_path", vec![("path", rect.clone()), ("corner_mode", Value::Str("bisect".into()))])
+        else {
             panic!()
         };
         let bc = rows(&bi[1].1);
@@ -843,10 +839,9 @@ mod tests {
                 [100.0 + 100.0 * a.cos(), 100.0 + 100.0 * a.sin()]
             })
             .collect();
-        let Value::Dict(mi) = call(
-            "along_path",
-            vec![("path", Value::Points(hex.clone())), ("corner_mode", Value::Str("miter".into()))],
-        ) else {
+        let Value::Dict(mi) =
+            call("along_path", vec![("path", Value::Points(hex.clone())), ("corner_mode", Value::Str("miter".into()))])
+        else {
             panic!()
         };
         let mc = rows(&mi[1].1);
@@ -914,4 +909,3 @@ mod tests {
         assert_eq!(lines.len(), 20);
     }
 }
-

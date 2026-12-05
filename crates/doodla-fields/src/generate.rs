@@ -3,7 +3,7 @@
 //! Every generator fills the canvas grid (`ctx.new_field()`), works in document units,
 //! and band-limits its detail to the pixel size so a preview and a final match.
 
-use crate::util::{field_value, smoothstep};
+use crate::util::{fast_floor_i64, field_value, smoothstep};
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
 use doodla_core::rng::{hash2, hash3, mix64, unit_f32};
@@ -158,11 +158,11 @@ fn simplex3_tiled(n: &Noise, x: f64, y: f64, z: f64) -> f32 {
     let rz = -2.0 * v * INV_SQRT6 + w * INV_SQRT3;
 
     let s = (rx + ry + rz) * F3;
-    let (i, j, k) = ((rx + s).floor(), (ry + s).floor(), (rz + s).floor());
-    let t = (i + j + k) * G3 as f64;
-    let x0 = (rx - (i - t)) as f32;
-    let y0 = (ry - (j - t)) as f32;
-    let z0 = (rz - (k - t)) as f32;
+    let (i, j, k) = (fast_floor_i64(rx + s), fast_floor_i64(ry + s), fast_floor_i64(rz + s));
+    let t = (i + j + k) as f64 * G3 as f64;
+    let x0 = (rx - (i as f64 - t)) as f32;
+    let y0 = (ry - (j as f64 - t)) as f32;
+    let z0 = (rz - (k as f64 - t)) as f32;
     let (o1, o2) = if x0 >= y0 {
         if y0 >= z0 {
             ([1, 0, 0], [1, 1, 0])
@@ -178,7 +178,6 @@ fn simplex3_tiled(n: &Noise, x: f64, y: f64, z: f64) -> f32 {
     } else {
         ([0, 1, 0], [1, 1, 0])
     };
-    let (i, j, k) = (i as i64, j as i64, k as i64);
     let (mi, nyi) = (m as i64, ny as i64);
     let key = |a: i64, b: i64, c: i64| {
         let d = c.div_euclid(2 * nyi);
@@ -202,7 +201,7 @@ fn simplex3_tiled(n: &Noise, x: f64, y: f64, z: f64) -> f32 {
     val * 32.0
 }
 
-#[inline]
+#[inline(always)]
 fn fade(t: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
@@ -211,9 +210,8 @@ fn fade(t: f32) -> f32 {
 /// `Noise::value2` exactly, with the cell's corners cached.
 #[inline]
 fn lattice2(n: &Noise, value: bool, x: f64, y: f64, cache: &mut Corners) -> f32 {
-    let (fi, fj) = (x.floor(), y.floor());
-    let (i, j) = (fi as i64, fj as i64);
-    let (fx, fy) = ((x - fi) as f32, (y - fj) as f32);
+    let (i, j) = (fast_floor_i64(x), fast_floor_i64(y));
+    let (fx, fy) = ((x - i as f64) as f32, (y - j as f64) as f32);
     if cache.i != i || cache.j != j {
         let wrap = |v: i64, p: i64| if p > 0 { v.rem_euclid(p) } else { v };
         for (k, (di, dj)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
@@ -327,6 +325,264 @@ impl Fractal {
             Style::Ridged => (v - 0.1) / 0.9,
         }
     }
+
+    /// Returns true if `fill_row_lattice` supports this fractal's noise kind.
+    #[inline]
+    pub fn supports_fast_row(&self) -> bool {
+        matches!(self.kind, NoiseKind::Gradient | NoiseKind::Value)
+    }
+
+    /// Evaluates 2D gradient or value fractal noise across an entire row where
+    /// `(u, v)` advances linearly: `u(x) = u_start + x * du`, `v(x) = v_start + x * dv`.
+    ///
+    /// Evaluates octave-outer and groups consecutive pixels within each lattice cell into
+    /// branchless `f32` runs so the inner loop auto-vectorizes cleanly.
+    pub fn fill_row_lattice(&self, row: &mut [f32], u_start: f64, du: f64, v_start: f64, dv: f64) {
+        let w = row.len();
+        if w == 0 {
+            return;
+        }
+        let full = self.octaves.floor() as u32;
+        let frac = self.octaves - full as f32;
+        let mut norm = 0.0f32;
+        let mut amp = 1.0f32;
+        for o in 0..=full {
+            let wt = if o < full { 1.0 } else { frac };
+            if wt <= 0.0 {
+                break;
+            }
+            norm += wt * amp;
+            amp *= self.gain;
+        }
+        if norm <= 0.0 {
+            let zero_out = match self.style {
+                Style::Fbm | Style::Billow => 0.5,
+                Style::Turbulence => 0.0,
+                Style::Ridged => -0.1 / 0.9,
+            };
+            row.fill(zero_out);
+            return;
+        }
+
+        let inv_norm = 1.0 / norm;
+        let pre_scale = match self.style {
+            Style::Fbm | Style::Billow => {
+                row.fill(0.5);
+                0.5 * inv_norm
+            }
+            Style::Turbulence | Style::Ridged => {
+                row.fill(0.0);
+                inv_norm
+            }
+        };
+
+        let is_value = self.kind == NoiseKind::Value;
+        let style = self.style;
+        let mut amp = 1.0f32;
+        let mut freq = 1.0f64;
+        for o in 0..=full {
+            let wt = if o < full { 1.0 } else { frac };
+            if wt <= 0.0 {
+                break;
+            }
+            let k = (o as usize).min(16);
+            let n = &self.octs[k];
+            let [c, sn, ox, oy] = self.xf[k];
+            let px0 = (c * u_start - sn * v_start) * freq + ox;
+            let dpx = (c * du - sn * dv) * freq;
+            let py0 = (sn * u_start + c * v_start) * freq + oy;
+            let dpy = (sn * du + c * dv) * freq;
+            let oct_scale = wt * amp * pre_scale;
+            let p0 = n.period[0];
+            let p1 = n.period[1];
+
+            let mut x = 0usize;
+            while x < w {
+                let px = px0 + x as f64 * dpx;
+                let py = py0 + x as f64 * dpy;
+                let i = fast_floor_i64(px);
+                let j = fast_floor_i64(py);
+
+                let mut max_extra = (w - x - 1) as f64;
+                if dpx > 1e-15 {
+                    let rem = (i + 1) as f64 - px;
+                    max_extra = if rem > 0.0 { max_extra.min((rem * (1.0 - 1e-12)) / dpx) } else { 0.0 };
+                } else if dpx < -1e-15 {
+                    let rem = px - i as f64;
+                    max_extra = if rem > 0.0 { max_extra.min((rem * (1.0 - 1e-12)) / (-dpx)) } else { 0.0 };
+                }
+                if dpy > 1e-15 {
+                    let rem = (j + 1) as f64 - py;
+                    max_extra = if rem > 0.0 { max_extra.min((rem * (1.0 - 1e-12)) / dpy) } else { 0.0 };
+                } else if dpy < -1e-15 {
+                    let rem = py - j as f64;
+                    max_extra = if rem > 0.0 { max_extra.min((rem * (1.0 - 1e-12)) / (-dpy)) } else { 0.0 };
+                }
+                let run = (max_extra as usize) + 1;
+                let fx0 = (px - i as f64) as f32;
+                let fy0 = (py - j as f64) as f32;
+                let dfx = dpx as f32;
+                let dfy = dpy as f32;
+
+                let wi0 = if p0 > 0 { i.rem_euclid(p0) } else { i };
+                let wi1 = if p0 > 0 { (i + 1).rem_euclid(p0) } else { i + 1 };
+                let wj0 = if p1 > 0 { j.rem_euclid(p1) } else { j };
+                let wj1 = if p1 > 0 { (j + 1).rem_euclid(p1) } else { j + 1 };
+                let h00 = hash2(n.seed, wi0, wj0);
+                let h10 = hash2(n.seed, wi1, wj0);
+                let h01 = hash2(n.seed, wi0, wj1);
+                let h11 = hash2(n.seed, wi1, wj1);
+                let slice = &mut row[x..x + run];
+
+                if is_value {
+                    let v00 = unit_f32(h00) * 2.0 - 1.0;
+                    let v10 = unit_f32(h10) * 2.0 - 1.0;
+                    let v01 = unit_f32(h01) * 2.0 - 1.0;
+                    let v11 = unit_f32(h11) * 2.0 - 1.0;
+                    let dv0 = v10 - v00;
+                    let dv1 = v11 - v01;
+                    match style {
+                        Style::Fbm => {
+                            for (s, out) in slice.iter_mut().enumerate() {
+                                let sf = s as f32;
+                                let u = fade(fx0 + sf * dfx);
+                                let wf = fade(fy0 + sf * dfy);
+                                let a0 = v00 + dv0 * u;
+                                let a1 = v01 + dv1 * u;
+                                *out += oct_scale * (a0 + (a1 - a0) * wf);
+                            }
+                        }
+                        Style::Billow => {
+                            for (s, out) in slice.iter_mut().enumerate() {
+                                let sf = s as f32;
+                                let u = fade(fx0 + sf * dfx);
+                                let wf = fade(fy0 + sf * dfy);
+                                let a0 = v00 + dv0 * u;
+                                let a1 = v01 + dv1 * u;
+                                let v = a0 + (a1 - a0) * wf;
+                                *out += oct_scale * (2.0 * v.abs() - 1.0);
+                            }
+                        }
+                        Style::Turbulence => {
+                            for (s, out) in slice.iter_mut().enumerate() {
+                                let sf = s as f32;
+                                let u = fade(fx0 + sf * dfx);
+                                let wf = fade(fy0 + sf * dfy);
+                                let a0 = v00 + dv0 * u;
+                                let a1 = v01 + dv1 * u;
+                                *out += oct_scale * (a0 + (a1 - a0) * wf).abs();
+                            }
+                        }
+                        Style::Ridged => {
+                            for (s, out) in slice.iter_mut().enumerate() {
+                                let sf = s as f32;
+                                let u = fade(fx0 + sf * dfx);
+                                let wf = fade(fy0 + sf * dfy);
+                                let a0 = v00 + dv0 * u;
+                                let a1 = v01 + dv1 * u;
+                                let r = 1.0 - (a0 + (a1 - a0) * wf).abs();
+                                *out += oct_scale * (r * r);
+                            }
+                        }
+                    }
+                } else {
+                    let g00 = GRAD2[(h00 >> 61) as usize];
+                    let g10 = GRAD2[(h10 >> 61) as usize];
+                    let g01 = GRAD2[(h01 >> 61) as usize];
+                    let g11 = GRAD2[(h11 >> 61) as usize];
+                    match style {
+                        Style::Fbm => {
+                            let sc = oct_scale * std::f32::consts::SQRT_2;
+                            for (s, out) in slice.iter_mut().enumerate() {
+                                let sf = s as f32;
+                                let fx = fx0 + sf * dfx;
+                                let fy = fy0 + sf * dfy;
+                                let u = fade(fx);
+                                let wf = fade(fy);
+                                let d0 = g00[0] * fx + g00[1] * fy;
+                                let d1 = g10[0] * (fx - 1.0) + g10[1] * fy;
+                                let d2 = g01[0] * fx + g01[1] * (fy - 1.0);
+                                let d3 = g11[0] * (fx - 1.0) + g11[1] * (fy - 1.0);
+                                let a0 = d0 + (d1 - d0) * u;
+                                let a1 = d2 + (d3 - d2) * u;
+                                *out += sc * (a0 + (a1 - a0) * wf);
+                            }
+                        }
+                        Style::Billow => {
+                            for (s, out) in slice.iter_mut().enumerate() {
+                                let sf = s as f32;
+                                let fx = fx0 + sf * dfx;
+                                let fy = fy0 + sf * dfy;
+                                let u = fade(fx);
+                                let wf = fade(fy);
+                                let d0 = g00[0] * fx + g00[1] * fy;
+                                let d1 = g10[0] * (fx - 1.0) + g10[1] * fy;
+                                let d2 = g01[0] * fx + g01[1] * (fy - 1.0);
+                                let d3 = g11[0] * (fx - 1.0) + g11[1] * (fy - 1.0);
+                                let a0 = d0 + (d1 - d0) * u;
+                                let a1 = d2 + (d3 - d2) * u;
+                                let v = (a0 + (a1 - a0) * wf) * std::f32::consts::SQRT_2;
+                                *out += oct_scale * (2.0 * v.abs() - 1.0);
+                            }
+                        }
+                        Style::Turbulence => {
+                            let sc = oct_scale * std::f32::consts::SQRT_2;
+                            for (s, out) in slice.iter_mut().enumerate() {
+                                let sf = s as f32;
+                                let fx = fx0 + sf * dfx;
+                                let fy = fy0 + sf * dfy;
+                                let u = fade(fx);
+                                let wf = fade(fy);
+                                let d0 = g00[0] * fx + g00[1] * fy;
+                                let d1 = g10[0] * (fx - 1.0) + g10[1] * fy;
+                                let d2 = g01[0] * fx + g01[1] * (fy - 1.0);
+                                let d3 = g11[0] * (fx - 1.0) + g11[1] * (fy - 1.0);
+                                let a0 = d0 + (d1 - d0) * u;
+                                let a1 = d2 + (d3 - d2) * u;
+                                *out += sc * (a0 + (a1 - a0) * wf).abs();
+                            }
+                        }
+                        Style::Ridged => {
+                            for (s, out) in slice.iter_mut().enumerate() {
+                                let sf = s as f32;
+                                let fx = fx0 + sf * dfx;
+                                let fy = fy0 + sf * dfy;
+                                let u = fade(fx);
+                                let wf = fade(fy);
+                                let d0 = g00[0] * fx + g00[1] * fy;
+                                let d1 = g10[0] * (fx - 1.0) + g10[1] * fy;
+                                let d2 = g01[0] * fx + g01[1] * (fy - 1.0);
+                                let d3 = g11[0] * (fx - 1.0) + g11[1] * (fy - 1.0);
+                                let a0 = d0 + (d1 - d0) * u;
+                                let a1 = d2 + (d3 - d2) * u;
+                                let v = (a0 + (a1 - a0) * wf) * std::f32::consts::SQRT_2;
+                                let r = 1.0 - v.abs();
+                                *out += oct_scale * (r * r);
+                            }
+                        }
+                    }
+                }
+                x += run;
+            }
+            amp *= self.gain;
+            freq *= 2.0;
+        }
+
+        match style {
+            Style::Fbm | Style::Billow => {}
+            Style::Turbulence => {
+                for o in row.iter_mut() {
+                    *o = (*o * 1.9).min(1.0);
+                }
+            }
+            Style::Ridged => {
+                const INV_09: f32 = 1.0 / 0.9;
+                for o in row.iter_mut() {
+                    *o = (*o - 0.1) * INV_09;
+                }
+            }
+        }
+    }
 }
 
 fn noise_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
@@ -363,37 +619,49 @@ fn noise_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         ([c / (scale * stretch), s / (scale * stretch), -s / scale, c / scale], Noise::new(seed))
     };
     let main = Fractal::new(noise, kind, style, octaves, gain);
-    let warper = |k: u64| {
-        Fractal::new(
-            Noise { seed: mix64(seed ^ k), period: noise.period },
-            NoiseKind::Gradient,
-            Style::Fbm,
-            octaves.min(4.0),
-            0.5,
-        )
-    };
-    let (wx, wy) = (warper(0x51), warper(0x52));
     let (w, h) = (field.width, field.height);
     let (dw, dh) = (ext.w / w as f64, ext.h / h as f64);
     // Sample at document positions so a region of the canvas matches the same area of
     // the whole. Tiled noise repeats over this field's own extent.
     let (x0, y0) = if tile { (0.0, 0.0) } else { (ext.x, ext.y) };
-    doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
-        let (mut cm, mut cx_, mut cy_) = (NoiseCache::default(), NoiseCache::default(), NoiseCache::default());
-        let py = y0 + (y as f64 + 0.5) * dh;
-        for (x, out) in row.iter_mut().enumerate() {
-            let px = x0 + (x as f64 + 0.5) * dw;
-            let mut u = m[0] * px + m[1] * py;
-            let mut v = m[2] * px + m[3] * py;
-            if warp > 0.0 {
-                let qx = wx.at_cached(u + 0.31, v + 0.77, z, &mut cx_) * 2.0 - 1.0;
-                let qy = wy.at_cached(u + 0.53, v + 0.19, z, &mut cy_) * 2.0 - 1.0;
-                u += warp * qx as f64;
-                v += warp * qy as f64;
+    if warp <= 0.0 && z.is_none() && main.supports_fast_row() {
+        let px_start = x0 + 0.5 * dw;
+        let du = m[0] * dw;
+        let dv = m[2] * dw;
+        doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
+            let py = y0 + (y as f64 + 0.5) * dh;
+            let u_start = m[0] * px_start + m[1] * py;
+            let v_start = m[2] * px_start + m[3] * py;
+            main.fill_row_lattice(row, u_start, du, v_start, dv);
+        });
+    } else {
+        let warper = |k: u64| {
+            Fractal::new(
+                Noise { seed: mix64(seed ^ k), period: noise.period },
+                NoiseKind::Gradient,
+                Style::Fbm,
+                octaves.min(4.0),
+                0.5,
+            )
+        };
+        let (wx, wy) = (warper(0x51), warper(0x52));
+        doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
+            let (mut cm, mut cx_, mut cy_) = (NoiseCache::default(), NoiseCache::default(), NoiseCache::default());
+            let py = y0 + (y as f64 + 0.5) * dh;
+            for (x, out) in row.iter_mut().enumerate() {
+                let px = x0 + (x as f64 + 0.5) * dw;
+                let mut u = m[0] * px + m[1] * py;
+                let mut v = m[2] * px + m[3] * py;
+                if warp > 0.0 {
+                    let qx = wx.at_cached(u + 0.31, v + 0.77, z, &mut cx_) * 2.0 - 1.0;
+                    let qy = wy.at_cached(u + 0.53, v + 0.19, z, &mut cy_) * 2.0 - 1.0;
+                    u += warp * qx as f64;
+                    v += warp * qy as f64;
+                }
+                *out = main.at_cached(u, v, z, &mut cm);
             }
-            *out = main.at_cached(u, v, z, &mut cm);
-        }
-    });
+        });
+    }
     Ok(field_value(field))
 }
 
@@ -497,7 +765,7 @@ fn cells_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
         let v = v0 + (y as f64 + 0.5) * sy;
-        let j = v.floor() as i64;
+        let j = fast_floor_i64(v);
         let fy = (v - j as f64) as f32;
         // 5 x 5 block of feature points in coordinates relative to cell (i, j).
         let mut cached_i = i64::MIN;
@@ -509,7 +777,7 @@ fn cells_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let mut bis = [[0.0f32; 3]; 24];
         for (x, out) in row.iter_mut().enumerate() {
             let u = u0 + (x as f64 + 0.5) * sx;
-            let i = u.floor() as i64;
+            let i = fast_floor_i64(u);
             let fx = (u - i as f64) as f32;
             if i != cached_i {
                 if cached_i != i64::MIN && i == cached_i + 1 {
@@ -779,7 +1047,7 @@ fn field_from_layer_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = p
         .layer("layer")
         .map(|l| l.as_ref())
-        .or_else(|| ctx.target.as_deref())
+        .or(ctx.target.as_deref())
         .ok_or_else(|| Error::type_("field_from_layer needs layer="))?;
     let mut f = Field::like_layer(layer);
     let ch = p.s("channel").to_string();
@@ -899,5 +1167,27 @@ mod tests {
         };
         assert_eq!((f.width, f.height), (16, 16));
         assert!(f.data[0] > 0.15 && f.data[0] < 0.3);
+    }
+
+    #[test]
+    fn fast_row_lattice_matches_scalar() {
+        let mut row = vec![0.0f32; 257];
+        for noise in [Noise::new(13), Noise::tiled(13, 6, 4, 0)] {
+            for kind in [NoiseKind::Gradient, NoiseKind::Value] {
+                for style in [Style::Fbm, Style::Billow, Style::Turbulence, Style::Ridged] {
+                    let fr = Fractal::new(noise, kind, style, 4.35, 0.55);
+                    for (u0, du, v0, dv) in
+                        [(-2.3, 0.031, 1.7, 0.0), (0.4, 0.023, -1.2, 0.017), (3.1, -0.019, 0.5, -0.027)]
+                    {
+                        fr.fill_row_lattice(&mut row, u0, du, v0, dv);
+                        let mut cache = NoiseCache::default();
+                        for (x, &got) in row.iter().enumerate() {
+                            let want = fr.at_cached(u0 + x as f64 * du, v0 + x as f64 * dv, None, &mut cache);
+                            assert!((got - want).abs() < 1e-5, "mismatch at x={x}: got={got}, want={want}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -174,7 +174,16 @@ fn length(l: &Line) -> f64 {
 }
 
 #[inline]
-fn extract_tile(f: &Field, w: usize, i0: usize, i1: usize, j0: usize, j1: usize, level: f32, segs: &mut Vec<(u64, u64)>) {
+fn extract_tile(
+    f: &Field,
+    w: usize,
+    i0: usize,
+    i1: usize,
+    j0: usize,
+    j1: usize,
+    level: f32,
+    segs: &mut Vec<(u64, u64)>,
+) {
     let data = &f.data;
     for j in j0..j1 {
         let row0 = j * w;

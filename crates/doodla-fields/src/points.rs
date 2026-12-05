@@ -484,9 +484,7 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         f
     });
     // Circles are registered in every hash cell their disc touches, using a flat linked list.
-    let cell = (2.0 * rmin + pad)
-        .max((rmin * rmax).sqrt() + pad)
-        .max(region.w.max(region.h) / 2048.0);
+    let cell = (2.0 * rmin + pad).max((rmin * rmax).sqrt() + pad).max(region.w.max(region.h) / 2048.0);
     let inv_cell = 1.0 / cell;
     let nx = ((region.w / cell).ceil() as usize).max(1);
     let ny = ((region.h / cell).ceil() as usize).max(1);
@@ -510,7 +508,8 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // With a size field: first the candidates sorted by target, accepted only when they
     // reach most of their target size; then the same candidates in random order fill
     // the gaps with whatever fits.
-    let mut order: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(if size.is_some() { cands.len() * 2 } else { cands.len() });
+    let mut order: Vec<(f64, f64, f64, f64)> =
+        Vec::with_capacity(if size.is_some() { cands.len() * 2 } else { cands.len() });
     if size.is_some() {
         let mut sorted = cands.clone();
         sorted.sort_unstable_by(|a, b| b.2.total_cmp(&a.2));

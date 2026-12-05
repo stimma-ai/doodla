@@ -6,7 +6,7 @@
 //! operators (`a + b`, `a * 0.5`).
 
 use crate::flow::Flow;
-use crate::util::{field_value, on_grid, parse_line, smoothstep};
+use crate::util::{fast_floor_i32, field_value, on_grid, parse_line, smoothstep};
 use doodla_core::blur::{Edge, gaussian_field};
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value, to_color};
 use doodla_core::{Color, Error, Field, Layer, Result};
@@ -478,40 +478,64 @@ fn warp_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (ex, ey) = (ext.x as f32, ext.y as f32);
     let (dx_px, dy_px) = ((ext.w / w as f64) as f32, (ext.h / h as f64) as f32);
     let (kx, ky) = ((w as f64 / ext.w) as f32, (h as f64 / ext.h) as f32);
-    let (max_x, max_y) = ((w as isize - 1).max(0), (h as isize - 1).max(0));
+    let (fkx, fky) = (sampler.kx_f32, sampler.ky_f32);
+    let (fex, fey) = (sampler.ex_f32, sampler.ey_f32);
+    let same_grid = flow.x.width == w && flow.x.height == h && flow.x.extent == ext;
+    let a_to_f_x = dx_px * fkx;
+    let a_to_f_y = dy_px * fky;
+    let a_to_f_ox = (ex - fex) * fkx + 0.5 * a_to_f_x - 0.5;
+    let a_to_f_oy = (ey - fey) * fky + 0.5 * a_to_f_y - 0.5;
+    let f_to_a_x = kx / fkx;
+    let f_to_a_y = ky / fky;
+    let f_to_a_ox = (fex - ex) * kx + 0.5 * f_to_a_x - 0.5;
+    let f_to_a_oy = (fey - ey) * ky + 0.5 * f_to_a_y - 0.5;
+    let max_x_i32 = (w as i32 - 1).max(0);
+    let max_y_i32 = (h as i32 - 1).max(0);
+    let max_x_u32 = max_x_i32 as u32;
+    let max_y_u32 = max_y_i32 as u32;
     let src = &a.data;
     doodla_core::par::rows_mut(&mut out.data, w, |y, row| {
         let base = y * w;
-        let py0 = ey + (y as f32 + 0.5) * dy_px;
+        let fy0 = if same_grid { y as f32 } else { a_to_f_oy + y as f32 * a_to_f_y };
         for (x, o) in row.iter_mut().enumerate() {
-            let mut px = ex + (x as f32 + 0.5) * dx_px;
-            let mut py = py0;
+            let mut fx = if same_grid { x as f32 } else { a_to_f_ox + x as f32 * a_to_f_x };
+            let mut fy = fy0;
             let h_step = dist.at(base + x) * inv_steps;
-            let half_h = h_step * 0.5;
-            // Trace upstream with midpoint steps.
+            let hx = h_step * fkx;
+            let hy = h_step * fky;
+            let half_hx = hx * 0.5;
+            let half_hy = hy * 0.5;
+            // Trace upstream with midpoint steps in flow grid coordinates.
             for _ in 0..steps {
-                let (vx, vy) = sampler.at_f32(px, py);
-                let (mx, my) = sampler.at_f32(px - vx * half_h, py - vy * half_h);
-                px -= mx * h_step;
-                py -= my * h_step;
+                let (vx, vy) = sampler.at_grid_f32(fx, fy);
+                let (mx, my) = sampler.at_grid_f32(fx - vx * half_hx, fy - vy * half_hy);
+                fx -= mx * hx;
+                fy -= my * hy;
             }
-            let gx = (px - ex) * kx - 0.5;
-            let gy = (py - ey) * ky - 0.5;
-            let x0 = gx.floor();
-            let y0 = gy.floor();
-            let tx = gx - x0;
-            let ty = gy - y0;
-            let i = x0 as isize;
-            let j = y0 as isize;
-            let i0 = i.clamp(0, max_x) as usize;
-            let i1 = (i + 1).clamp(0, max_x) as usize;
-            let j0 = j.clamp(0, max_y) as usize;
-            let j1 = (j + 1).clamp(0, max_y) as usize;
-            let r0 = j0 * w;
-            let r1 = j1 * w;
-            let va = src[r0 + i0] + (src[r0 + i1] - src[r0 + i0]) * tx;
-            let vb = src[r1 + i0] + (src[r1 + i1] - src[r1 + i0]) * tx;
-            *o = va + (vb - va) * ty;
+            let (gx, gy) = if same_grid { (fx, fy) } else { (fx * f_to_a_x + f_to_a_ox, fy * f_to_a_y + f_to_a_oy) };
+            let i = fast_floor_i32(gx);
+            let j = fast_floor_i32(gy);
+            let tx = gx - i as f32;
+            let ty = gy - j as f32;
+            if (i as u32) < max_x_u32 && (j as u32) < max_y_u32 {
+                let r0 = j as usize * w + i as usize;
+                let r1 = r0 + w;
+                let s0 = &src[r0..r0 + 2];
+                let s1 = &src[r1..r1 + 2];
+                let va = s0[0] + (s0[1] - s0[0]) * tx;
+                let vb = s1[0] + (s1[1] - s1[0]) * tx;
+                *o = va + (vb - va) * ty;
+            } else {
+                let i0 = i.clamp(0, max_x_i32) as usize;
+                let i1 = (i + 1).clamp(0, max_x_i32) as usize;
+                let j0 = j.clamp(0, max_y_i32) as usize;
+                let j1 = (j + 1).clamp(0, max_y_i32) as usize;
+                let r0 = j0 * w;
+                let r1 = j1 * w;
+                let va = src[r0 + i0] + (src[r0 + i1] - src[r0 + i0]) * tx;
+                let vb = src[r1 + i0] + (src[r1 + i1] - src[r1 + i0]) * tx;
+                *o = va + (vb - va) * ty;
+            }
         }
     });
     Ok(field_value(out))

@@ -5,7 +5,7 @@
 //! follow the flow without crossing or crowding each other.
 
 use crate::generate::Fractal;
-use crate::util::{Line, field_value, lines_value, on_grid, parse_lines};
+use crate::util::{Line, fast_floor_i32, fast_floor_i64, field_value, lines_value, on_grid, parse_lines};
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
 use doodla_core::op::{DefaultValue, Object, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value};
 use doodla_core::rng::rng;
@@ -72,26 +72,46 @@ pub(crate) struct FlowSampler<'a> {
     w: usize,
     max_x: isize,
     max_y: isize,
+    max_x_i32: i32,
+    max_y_i32: i32,
+    max_x_u32: u32,
+    max_y_u32: u32,
     ex: f64,
     ey: f64,
     kx: f64,
     ky: f64,
+    pub(crate) ex_f32: f32,
+    pub(crate) ey_f32: f32,
+    pub(crate) kx_f32: f32,
+    pub(crate) ky_f32: f32,
 }
 
 impl<'a> FlowSampler<'a> {
     #[inline]
     pub(crate) fn new(flow: &'a Flow) -> Self {
         let f = &flow.x;
+        let max_x = (f.width as isize - 1).max(0);
+        let max_y = (f.height as isize - 1).max(0);
+        let kx = f.width as f64 / f.extent.w;
+        let ky = f.height as f64 / f.extent.h;
         Self {
             x: &flow.x.data,
             y: &flow.y.data,
             w: f.width,
-            max_x: (f.width as isize - 1).max(0),
-            max_y: (f.height as isize - 1).max(0),
+            max_x,
+            max_y,
+            max_x_i32: max_x as i32,
+            max_y_i32: max_y as i32,
+            max_x_u32: max_x as u32,
+            max_y_u32: max_y as u32,
             ex: f.extent.x,
             ey: f.extent.y,
-            kx: f.width as f64 / f.extent.w,
-            ky: f.height as f64 / f.extent.h,
+            kx,
+            ky,
+            ex_f32: f.extent.x as f32,
+            ey_f32: f.extent.y as f32,
+            kx_f32: kx as f32,
+            ky_f32: ky as f32,
         }
     }
 
@@ -99,12 +119,10 @@ impl<'a> FlowSampler<'a> {
     pub(crate) fn at(&self, px: f64, py: f64) -> (f64, f64) {
         let gx = (px - self.ex) * self.kx - 0.5;
         let gy = (py - self.ey) * self.ky - 0.5;
-        let x0 = gx.floor();
-        let y0 = gy.floor();
-        let tx = (gx - x0) as f32;
-        let ty = (gy - y0) as f32;
-        let i = x0 as isize;
-        let j = y0 as isize;
+        let i = fast_floor_i64(gx) as isize;
+        let j = fast_floor_i64(gy) as isize;
+        let tx = (gx - i as f64) as f32;
+        let ty = (gy - j as f64) as f32;
         let i0 = i.clamp(0, self.max_x) as usize;
         let i1 = (i + 1).clamp(0, self.max_x) as usize;
         let j0 = j.clamp(0, self.max_y) as usize;
@@ -122,29 +140,36 @@ impl<'a> FlowSampler<'a> {
     }
 
     #[inline(always)]
-    pub(crate) fn at_f32(&self, px: f32, py: f32) -> (f32, f32) {
-        let gx = (px - self.ex as f32) * self.kx as f32 - 0.5;
-        let gy = (py - self.ey as f32) * self.ky as f32 - 0.5;
-        let x0 = gx.floor();
-        let y0 = gy.floor();
-        let tx = gx - x0;
-        let ty = gy - y0;
-        let i = x0 as isize;
-        let j = y0 as isize;
-        let i0 = i.clamp(0, self.max_x) as usize;
-        let i1 = (i + 1).clamp(0, self.max_x) as usize;
-        let j0 = j.clamp(0, self.max_y) as usize;
-        let j1 = (j + 1).clamp(0, self.max_y) as usize;
+    pub(crate) fn at_grid_f32(&self, gx: f32, gy: f32) -> (f32, f32) {
+        let i = fast_floor_i32(gx);
+        let j = fast_floor_i32(gy);
+        let tx = gx - i as f32;
+        let ty = gy - j as f32;
+        if (i as u32) < self.max_x_u32 && (j as u32) < self.max_y_u32 {
+            let r0 = j as usize * self.w + i as usize;
+            let r1 = r0 + self.w;
+            let x0 = &self.x[r0..r0 + 2];
+            let x1 = &self.x[r1..r1 + 2];
+            let vx0 = x0[0] + (x0[1] - x0[0]) * tx;
+            let vx1 = x1[0] + (x1[1] - x1[0]) * tx;
+            let y0 = &self.y[r0..r0 + 2];
+            let y1 = &self.y[r1..r1 + 2];
+            let vy0 = y0[0] + (y0[1] - y0[0]) * tx;
+            let vy1 = y1[0] + (y1[1] - y1[0]) * tx;
+            return (vx0 + (vx1 - vx0) * ty, vy0 + (vy1 - vy0) * ty);
+        }
+        let i0 = i.clamp(0, self.max_x_i32) as usize;
+        let i1 = (i + 1).clamp(0, self.max_x_i32) as usize;
+        let j0 = j.clamp(0, self.max_y_i32) as usize;
+        let j1 = (j + 1).clamp(0, self.max_y_i32) as usize;
         let r0 = j0 * self.w;
         let r1 = j1 * self.w;
         let (k00, k10, k01, k11) = (r0 + i0, r0 + i1, r1 + i0, r1 + i1);
         let vx0 = self.x[k00] + (self.x[k10] - self.x[k00]) * tx;
         let vx1 = self.x[k01] + (self.x[k11] - self.x[k01]) * tx;
-        let vx = vx0 + (vx1 - vx0) * ty;
         let vy0 = self.y[k00] + (self.y[k10] - self.y[k00]) * tx;
         let vy1 = self.y[k01] + (self.y[k11] - self.y[k01]) * tx;
-        let vy = vy0 + (vy1 - vy0) * ty;
-        (vx, vy)
+        (vx0 + (vx1 - vx0) * ty, vy0 + (vy1 - vy0) * ty)
     }
 }
 
@@ -219,13 +244,21 @@ fn curl_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // the extent.
     let (u0, v0) = if tile { (0.0, 0.0) } else { (ext.x / scale, ext.y / scale) };
     let (du, dv) = (cx / w as f64, cy / h as f64);
-    doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
-        let v = v0 + (y as f64 + 0.5) * dv;
-        let mut cache = crate::generate::NoiseCache::default();
-        for (x, o) in row.iter_mut().enumerate() {
-            *o = fr.at_cached(u0 + (x as f64 + 0.5) * du, v, z, &mut cache);
-        }
-    });
+    if z.is_none() {
+        let u_start = u0 + 0.5 * du;
+        doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
+            let v = v0 + (y as f64 + 0.5) * dv;
+            fr.fill_row_lattice(row, u_start, du, v, 0.0);
+        });
+    } else {
+        doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
+            let v = v0 + (y as f64 + 0.5) * dv;
+            let mut cache = crate::generate::NoiseCache::default();
+            for (x, o) in row.iter_mut().enumerate() {
+                *o = fr.at_cached(u0 + (x as f64 + 0.5) * du, v, z, &mut cache);
+            }
+        });
+    }
     // Curl of the potential: (d/dy, -d/dx), scaled so typical length is 1.
     // The potential's slope averages about 0.6 per cell (measured over octave counts).
     let k = (scale / 0.6) as f32;

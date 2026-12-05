@@ -189,3 +189,19 @@ pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+/// Fast inline floor to `i64` without calling libm `floor` on baseline x86-64.
+/// Exact for all finite values with `|x| < 2^52`.
+#[inline(always)]
+pub fn fast_floor_i64(x: f64) -> i64 {
+    let i = x as i64;
+    i - i64::from(x < i as f64)
+}
+
+/// Fast inline floor to `i32` without calling libm `floorf` on baseline x86-64.
+/// Exact for all finite values with `|x| < 2^23`.
+#[inline(always)]
+pub fn fast_floor_i32(x: f32) -> i32 {
+    let i = x as i32;
+    i - i32::from(x < i as f32)
+}
