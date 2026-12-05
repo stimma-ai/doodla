@@ -15,22 +15,30 @@ pub fn line_screen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let ext = layer.extent();
     let d = doc_len(p, "spacing", inch / 24.0);
-    crate::engrave::check_budget(ext, d, 1, "line_screen")?;
+    let modulate = p.s("modulate");
+    let wavelength = doc_len(p, "wavelength", 0.5 * d);
+    // Waves are sampled against their own length in document units.
+    let step = if modulate == "wave" { (wavelength / 8.0).min(d / 3.0) } else { d / 3.0 };
+    crate::engrave::check_budget(ext, d, step, 1, "line_screen")?;
     let (src, is_self) = take_source(layer, p);
     let mut tone = Tone::from_value(&src, canvas, canvas, is_self, d / 4.0, "line_screen")?;
     tone.blur(0.3 * d);
     tone.shape(p.f("gamma"), p.f("contrast"));
-    let modulate = p.s("modulate");
     let weight = p.f("weight");
     let amp = p.f("amplitude");
-    let wavelength = doc_len(p, "wavelength", 0.5 * d);
-    let step = if modulate == "wave" { (wavelength / 8.0).min(d / 3.0) } else { d / 3.0 };
     let center = point_arg(p.get("center"), middle(canvas), "line_screen: center")?;
     let angle = p.angle("angle");
+    // Lines are laid out as far past the work as they can be pushed, so lines
+    // swinging in from outside are kept.
+    let ext = match modulate {
+        "wave" => crate::geom::grow(ext, 0.5 * amp * d),
+        "displace" => crate::geom::grow(ext, amp * d),
+        _ => ext,
+    };
     // Centerlines with the unclipped document-space coordinate waves are phased by.
     let lines: Vec<(Vec<[f64; 2]>, Vec<f64>)> = match p.s("layout") {
-        "spiral" => layout::spiral_arc(ext, center, d, step),
-        "circles" => layout::concentric_arc(ext, center, d, step),
+        "spiral" => layout::spiral_arc(ext, center, d, step, "line_screen")?,
+        "circles" => layout::concentric_arc(ext, center, d, step, "line_screen")?,
         _ => {
             let u = [angle.cos(), angle.sin()];
             layout::parallel(ext, angle, d, [0.0, 0.0], step)
@@ -72,7 +80,8 @@ pub fn line_screen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             }
         }
     }
-    let pitch = if modulate == "wave" { d.min(wavelength) } else { d };
+    // A wiggle is drawn as geometry until it nears the pixel Nyquist limit.
+    let pitch = if modulate == "wave" { d.min(1.5 * wavelength) } else { d };
     let ink = p.color("color");
-    Ok(finish(layer, p, &strokes, ink, pitch))
+    finish(layer, p, &strokes, ink, pitch)
 }

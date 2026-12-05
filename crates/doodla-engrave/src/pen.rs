@@ -619,7 +619,7 @@ pub fn pen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let ext = layer.extent();
     let d = doc_len(p, "spacing", inch / 20.0);
-    crate::engrave::check_budget(ext, d, 4, "pen_ink")?;
+    crate::engrave::check_budget(canvas, d, d / 3.0, 4, "pen_ink")?;
     let (src, is_self) = take_source(layer, p);
     let mut tone = Tone::from_value(&src, canvas, canvas, is_self, d / 4.0, "pen_ink")?;
     let raw = tone.clone();
@@ -656,7 +656,7 @@ pub fn pen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         doodla_core::par::map(sets.len(), |k| {
             let (kind, th) = &sets[k];
             let set_seed = seed.wrapping_add(k as u64 * 7919);
-            let lines = centerlines(kind, canvas, canvas, d, set_seed);
+            let lines = centerlines(kind, canvas, canvas, d, d / 3.0, set_seed).unwrap_or_default();
             let clip = grow(ext, d * 2.0);
             let mut out = Vec::new();
             for (li, c) in lines.iter().enumerate() {
@@ -693,5 +693,5 @@ pub fn pen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut all: Vec<&[Stroke]> = groups.iter().map(|g| g.as_slice()).collect();
     all.push(&edges);
     let ink = p.color("color");
-    Ok(finish_groups(layer, p, &all, ink, d))
+    finish_groups(layer, p, &all, ink, d)
 }

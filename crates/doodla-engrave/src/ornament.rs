@@ -6,7 +6,8 @@
 //! net of lozenges and the edges close into scallops. `twist` folds a slower phase
 //! wave into each line, which braids the net.
 
-use crate::geom::{Pt, Stroke, normals, resample};
+use crate::geom::{Pt, Stroke, dist, normals, resample};
+use crate::layout::MAX_POINTS;
 use crate::{doc_len, finish, middle, point_arg};
 use doodla_core::op::{OpCtx, Params, Value};
 use doodla_core::{Error, Rect, Result};
@@ -23,12 +24,26 @@ fn phase(x: f64, i: usize, n: usize, twist: f64, slow: f64) -> f64 {
     x + phi + twist * 1.6 * (x / slow + phi * 0.5).sin()
 }
 
-/// Rosette lines around `c` between radii `r0` and `r1`.
-pub fn rosette(c: Pt, r0: f64, r1: f64, n: usize, waves: usize, twist: f64, step: f64) -> Vec<Vec<Pt>> {
+/// Samples per wave so a sine of amplitude `amp` stays within `tol` of its chords.
+fn per_wave(amp: f64, tol: f64) -> f64 {
+    (TAU * (amp.max(0.0) / (8.0 * tol)).sqrt()).clamp(16.0, 1e9)
+}
+
+/// Samples around a whole rosette: enough for the waves to stay within `tol` of
+/// their chords, and for the circle itself, all in document units (never pixels),
+/// so the curve is the same at every render density.
+fn rosette_samples(r0: f64, r1: f64, waves: usize, twist: f64, tol: f64) -> f64 {
+    let amp = 0.5 * (r1 - r0) * (1.0 + 1.6 * twist);
+    let circle = TAU * (r1 / (8.0 * tol)).sqrt();
+    (waves.max(1) as f64 * per_wave(amp, tol)).max(circle).max(waves as f64 * 24.0)
+}
+
+/// Rosette lines around `c` between radii `r0` and `r1`, `samples` points per turn.
+pub fn rosette(c: Pt, r0: f64, r1: f64, n: usize, waves: usize, twist: f64, samples: usize) -> Vec<Vec<Pt>> {
     let k = waves.max(1) as f64;
     // A whole number of slow waves per turn, so every line closes on itself.
     let slow = k / (k / 3.0).round().max(1.0);
-    let samples = ((TAU * r1 / step).ceil() as usize).max(waves * 24);
+    let samples = samples.max(waves * 24).max(12);
     (0..n)
         .map(|i| {
             (0..=samples)
@@ -72,6 +87,16 @@ fn along(center: &[Pt], closed: bool, size: f64, n: usize, per: f64, waves: usiz
         .collect()
 }
 
+/// Length of one wave along a strip: `waves` per `per` (rounded to whole waves
+/// around a closed path of length `total`).
+fn wave_length(total: f64, per: f64, waves: usize, closed: bool) -> f64 {
+    let mut count = total / per * waves as f64;
+    if closed {
+        count = count.round().max(1.0);
+    }
+    total / count.max(1e-9)
+}
+
 /// A rounded rectangle's outline, corner radius `r`, about `step` between points.
 fn rounded_rect(r: Rect, rad: f64, step: f64) -> Vec<Pt> {
     let rad = rad.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
@@ -93,6 +118,55 @@ fn rounded_rect(r: Rect, rad: f64, step: f64) -> Vec<Pt> {
     resample(&pts, step)
 }
 
+/// A circle of radius `r` around `c`, about `step` between points, closed.
+fn circle(c: Pt, r: f64, step: f64) -> Vec<Pt> {
+    let n = ((TAU * r / step).ceil() as usize).max(24);
+    (0..=n)
+        .map(|j| {
+            let a = TAU * j as f64 / n as f64;
+            [c[0] + r * a.cos(), c[1] + r * a.sin()]
+        })
+        .collect()
+}
+
+/// Splits lines into the runs that stay outside every `(center, radius)` hole.
+fn cut_holes(lines: Vec<Vec<Pt>>, holes: &[(Pt, f64)]) -> Vec<Vec<Pt>> {
+    let mut out = Vec::new();
+    for l in lines {
+        let mut cur: Vec<Pt> = Vec::new();
+        for q in l {
+            if holes.iter().any(|&(c, r)| dist(c, q) < r) {
+                if cur.len() >= 2 {
+                    out.push(std::mem::take(&mut cur));
+                }
+                cur.clear();
+            } else {
+                cur.push(q);
+            }
+        }
+        if cur.len() >= 2 {
+            out.push(cur);
+        }
+    }
+    out
+}
+
+/// Refuses ornament that would need more points than any picture is worth.
+fn check_points(what: &str, n: f64) -> Result<()> {
+    doodla_core::op::check_count_f64("guilloche", what, n, MAX_POINTS)?;
+    Ok(())
+}
+
+/// The frame's outer rectangle: `rect`, or the canvas inset by half a strip.
+fn frame_rect(p: &Params, canvas: Rect, size: f64) -> Result<Rect> {
+    Ok(rect_arg(p.get("rect"), "guilloche: rect")?.unwrap_or(Rect::new(
+        canvas.x + size * 0.5,
+        canvas.y + size * 0.5,
+        canvas.w - size,
+        canvas.h - size,
+    )))
+}
+
 /// `guilloche`.
 pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (inch, canvas) = (ctx.inch, ctx.canvas);
@@ -102,15 +176,20 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let waves = p.i("waves").max(1) as usize;
     let twist = p.f("twist");
     let size = doc_len(p, "size", inch * 0.4);
-    let step = (width * 2.0).max(0.6 / layer.density).min(size.max(width) * 0.25);
-    let lines: Vec<Vec<Pt>>;
+    // How far the drawn polyline may stray from the true curve: a quarter of the
+    // line width, in document units, so the shape is the same at every density.
+    let tol_for = |extent: f64| (width * 0.25).max(extent * 1e-6);
+    let mut lines: Vec<Vec<Pt>>;
     let mut edges: Vec<Vec<Pt>> = Vec::new();
-    match p.s("shape") {
+    let shape = p.s("shape");
+    match shape {
         "rosette" => {
             let c = point_arg(p.get("center"), middle(canvas), "guilloche: center")?;
             let r1 = doc_len(p, "radius", inch * 1.5);
             let r0 = r1 * p.f("inner");
-            lines = rosette(c, r0, r1, n, waves, twist, step.min((r1 - r0).max(width) * 0.05));
+            let samples = rosette_samples(r0, r1, waves, twist, tol_for(r1));
+            check_points("points", samples * n as f64)?;
+            lines = rosette(c, r0, r1, n, waves, twist, samples as usize);
         }
         "band" => {
             let r = rect_arg(p.get("rect"), "guilloche: rect")?.unwrap_or(Rect::new(
@@ -127,37 +206,63 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             } else {
                 ([r.x + r.w / 2.0, r.y], [r.x + r.w / 2.0, r.y + r.h], r.w)
             };
+            let (len, bw) = (dist(a, b), waves.div_ceil(4).max(1));
+            let lambda = wave_length(len, h * 3.0, bw, false);
+            let step = lambda / per_wave(0.5 * h * (1.0 + 1.6 * twist), tol_for(len));
+            check_points("points", (len / step + 2.0) * (n + 2) as f64)?;
             let center = resample(&[a, b], step);
-            lines = along(&center, false, h, n, h * 3.0, waves.div_ceil(4).max(1), twist);
+            lines = along(&center, false, h, n, h * 3.0, bw, twist);
             let nv = normals(&center)[0];
             for sgn in [-0.5, 0.5] {
                 edges.push(center.iter().map(|q| [q[0] + nv[0] * h * sgn, q[1] + nv[1] * h * sgn]).collect());
             }
         }
         _ => {
-            let outer = rect_arg(p.get("rect"), "guilloche: rect")?.unwrap_or(Rect::new(
-                canvas.x + size * 0.5,
-                canvas.y + size * 0.5,
-                canvas.w - size,
-                canvas.h - size,
-            ));
+            let outer = frame_rect(p, canvas, size)?;
             let mid = Rect::new(outer.x + size / 2.0, outer.y + size / 2.0, outer.w - size, outer.h - size);
             if mid.w <= 0.0 || mid.h <= 0.0 {
                 return Err(Error::value("guilloche: the frame's rect is smaller than its strip"));
             }
-            let center = rounded_rect(mid, size * 0.9, step);
+            let cert = shape == "certificate";
+            // Certificate corners are covered by rosettes, so the strip turns tighter.
+            let corner = if cert { size * 0.5 } else { size * 0.9 };
             let side = (mid.w + mid.h) / 2.0;
+            let perimeter = 2.0 * (mid.w + mid.h);
+            let lambda = wave_length(perimeter, side, waves, true);
+            let step = lambda / per_wave(0.5 * size * (1.0 + 1.6 * twist), tol_for(perimeter));
+            check_points("points", (perimeter / step + 8.0) * (n + 2) as f64)?;
+            let center = rounded_rect(mid, corner, step);
             lines = along(&center, true, size, n, side, waves, twist);
             for k in [-0.5, 0.5] {
                 let r = Rect::new(mid.x - k * size, mid.y - k * size, mid.w + 2.0 * k * size, mid.h + 2.0 * k * size);
-                edges.push(rounded_rect(r, (size * 0.9 + k * size).max(0.0), step));
+                edges.push(rounded_rect(r, (corner + k * size).max(0.0), step));
+            }
+            if cert {
+                // A rosette over each corner; the strip stops cleanly at its rim.
+                let r1 = (size * 1.3).min(mid.w.min(mid.h) * 0.45);
+                let r0 = r1 * p.f("inner").min(0.6);
+                let cs =
+                    [[mid.x, mid.y], [mid.x + mid.w, mid.y], [mid.x, mid.y + mid.h], [mid.x + mid.w, mid.y + mid.h]];
+                let holes: Vec<(Pt, f64)> = cs.iter().map(|&c| (c, r1 + width * 2.5)).collect();
+                lines = cut_holes(lines, &holes);
+                edges = cut_holes(edges, &holes);
+                let rw = (waves / 3).clamp(6, 24);
+                let samples = rosette_samples(r0, r1, rw, twist, tol_for(r1));
+                check_points("points", samples * (n * 4) as f64)?;
+                for c in cs {
+                    lines.extend(rosette(c, r0, r1, n, rw, twist, samples as usize));
+                    edges.push(circle(c, r1 + width * 2.5, step.min(r1 * 0.05)));
+                    if r0 > width * 4.0 {
+                        edges.push(circle(c, r0 - width * 1.5, step.min(r0 * 0.05)));
+                    }
+                }
             }
         }
     }
     let mut strokes: Vec<Stroke> = lines.into_iter().map(|l| Stroke::even(l, width)).collect();
     strokes.extend(edges.into_iter().map(|l| Stroke::even(l, width * 1.6)));
     let ink = p.color("color");
-    Ok(finish(layer, p, &strokes, ink, width * 4.0))
+    finish(layer, p, &strokes, ink, width * 4.0)
 }
 
 #[cfg(test)]
@@ -166,7 +271,7 @@ mod tests {
 
     #[test]
     fn rosette_stays_between_its_radii() {
-        let lines = rosette([0.0, 0.0], 40.0, 100.0, 12, 10, 0.5, 1.0);
+        let lines = rosette([0.0, 0.0], 40.0, 100.0, 12, 10, 0.5, 600);
         assert_eq!(lines.len(), 12);
         for l in &lines {
             for q in l {

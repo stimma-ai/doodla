@@ -8,8 +8,8 @@
 
 use crate::geom::{Pt, clip_line, dist, grow, inside};
 use crate::tone::Orient;
-use doodla_core::Rect;
 use doodla_core::rng::rng;
+use doodla_core::{Rect, Result};
 use std::collections::VecDeque;
 use std::f64::consts::{PI, TAU};
 
@@ -94,72 +94,167 @@ fn radius_range(r: Rect, c: Pt) -> (f64, f64) {
     (near, far)
 }
 
-/// Concentric circles around `center`, `spacing` apart, returning `(points, unclipped_arc_lengths)`.
-pub fn concentric_arc(region: Rect, center: Pt, spacing: f64, step: f64) -> Vec<(Vec<Pt>, Vec<f64>)> {
+/// The angular interval `[a0, a1]` (radians) of the directions from `c` that can
+/// meet `r`: the whole turn when `c` lies inside `r`.
+fn angle_span(r: Rect, c: Pt) -> (f64, f64) {
+    if inside(r, c) {
+        return (0.0, TAU);
+    }
+    let mid = [r.x + r.w / 2.0, r.y + r.h / 2.0];
+    let am = (mid[1] - c[1]).atan2(mid[0] - c[0]);
+    let (mut lo, mut hi) = (0.0f64, 0.0f64);
+    for q in [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]] {
+        let a = (q[1] - c[1]).atan2(q[0] - c[0]) - am;
+        let a = (a + PI).rem_euclid(TAU) - PI;
+        lo = lo.min(a);
+        hi = hi.max(a);
+    }
+    // A little margin so the arcs run past the corners.
+    (am + lo - 1e-9, am + hi + 1e-9)
+}
+
+/// Refuses layouts that would need more than [`MAX_POINTS`] points.
+fn check_points(who: &str, what: &str, n: f64) -> Result<()> {
+    doodla_core::op::check_count_f64(who, what, n, MAX_POINTS)?;
+    Ok(())
+}
+
+/// Concentric circles around `center`, `spacing` apart, returning `(points,
+/// unclipped_arc_lengths)`. Only the arcs that can reach `region` are traced, at
+/// sample positions fixed on each whole circle, so a close-up draws the same points.
+pub fn concentric_arc(
+    region: Rect,
+    center: Pt,
+    spacing: f64,
+    step: f64,
+    who: &str,
+) -> Result<Vec<(Vec<Pt>, Vec<f64>)>> {
     let r = grow(region, spacing);
     let (near, far) = radius_range(r, center);
+    let (a0, a1) = angle_span(r, center);
+    let k0 = ((near / spacing).floor()).max(1.0);
+    let k1 = (far / spacing).ceil();
+    check_points(who, "rings", k1 - k0 + 1.0)?;
+    // Points over the visible arcs of every ring.
+    let frac = ((a1 - a0) / TAU).min(1.0);
+    check_points(who, "points along the rings", (k1 - k0 + 1.0) * (TAU * far / step * frac + 14.0))?;
+    let (k0, k1) = (k0 as i64, k1 as i64);
     let mut out = Vec::new();
-    let k0 = ((near / spacing).floor() as i64).max(1);
-    let k1 = (far / spacing).ceil() as i64;
     for k in k0..=k1 {
         let rad = k as f64 * spacing;
         let n = ((TAU * rad / step).ceil() as usize).max(12);
-        let pts = (0..=n).map(|i| {
+        let at = |i: usize| {
             let a = TAU * i as f64 / n as f64;
             ([center[0] + rad * a.cos(), center[1] + rad * a.sin()], a * rad)
-        });
+        };
         if near <= 0.0 && rad + spacing < far.min(r.w.min(r.h) / 2.0) {
-            let mut ps = Vec::with_capacity(n + 1);
-            let mut ss = Vec::with_capacity(n + 1);
-            for (p, s) in pts {
-                ps.push(p);
-                ss.push(s);
-            }
+            let (ps, ss) = (0..=n).map(at).unzip();
             out.push((ps, ss));
+        } else if a1 - a0 >= TAU {
+            clip_runs_arc((0..=n).map(at), r, &mut out);
         } else {
-            clip_runs_arc(pts, r, &mut out);
+            // Sample indices over [a0, a1], split where the circle's own start is.
+            let per = TAU / n as f64;
+            let (i0, i1) = ((a0 / per).floor() as i64, (a1 / per).ceil() as i64);
+            let wrap = |i: i64| i.rem_euclid(n as i64) as usize;
+            let (b0, b1) = (i0.div_euclid(n as i64), i1.div_euclid(n as i64));
+            if b0 == b1 {
+                clip_runs_arc((wrap(i0)..=wrap(i1)).map(at), r, &mut out);
+            } else {
+                clip_runs_arc((wrap(i0)..=n).map(at), r, &mut out);
+                clip_runs_arc((0..=wrap(i1)).map(at), r, &mut out);
+            }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Concentric circles around `center`, `spacing` apart.
 pub fn concentric(region: Rect, center: Pt, spacing: f64, step: f64) -> Vec<Vec<Pt>> {
-    concentric_arc(region, center, spacing, step).into_iter().map(|(p, _)| p).collect()
+    concentric_arc(region, center, spacing, step, "concentric")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// Arc length of the Archimedean spiral `r = b * theta` from its center to `theta`.
+#[inline]
+fn spiral_len(b: f64, th: f64) -> f64 {
+    0.5 * b * (th * (1.0 + th * th).sqrt() + th.asinh())
+}
+
+/// The angle at which the spiral `r = b * theta` has run `s` from its center.
+fn spiral_theta(b: f64, s: f64) -> f64 {
+    if s <= 0.0 {
+        return 0.0;
+    }
+    let mut th = (2.0 * s / b).sqrt();
+    for _ in 0..30 {
+        let f = spiral_len(b, th) - s;
+        let df = b * (1.0 + th * th).sqrt();
+        let next = (th - f / df).max(0.0);
+        if (next - th).abs() <= 1e-12 * th.max(1.0) {
+            return next;
+        }
+        th = next;
+    }
+    th
 }
 
 /// One Archimedean spiral around `center`, `spacing` between turns, returning
-/// `(points, unclipped_arc_lengths)` clipped to `region`.
-pub fn spiral_arc(region: Rect, center: Pt, spacing: f64, step: f64) -> Vec<(Vec<Pt>, Vec<f64>)> {
+/// `(points, unclipped_arc_lengths)` clipped to `region`. Points sit at whole
+/// multiples of `step` of arc length from the center, and only the stretches that
+/// can reach `region` are traced, so the work follows what is visible and a
+/// close-up draws the same points as the full render.
+pub fn spiral_arc(region: Rect, center: Pt, spacing: f64, step: f64, who: &str) -> Result<Vec<(Vec<Pt>, Vec<f64>)>> {
     let r = grow(region, spacing);
-    let (_, far) = radius_range(r, center);
+    let (near, far) = radius_range(r, center);
+    let (a0, a1) = angle_span(r, center);
     let b = spacing / TAU;
-    let mut theta = (step / b).sqrt().max(0.05);
-    let mut out = Vec::new();
-    let mut pts = Vec::new();
-    let mut arc = 0.0;
-    let mut prev: Option<Pt> = None;
-    while b * theta < far + spacing {
-        let rad = b * theta;
-        let p = [center[0] + rad * theta.cos(), center[1] + rad * theta.sin()];
-        if let Some(q) = prev {
-            arc += dist(q, p);
-        }
-        prev = Some(p);
-        pts.push((p, arc));
-        theta += step / (rad.max(step)).hypot(b);
-        if pts.len() > MAX_POINTS {
-            break;
+    let (t_near, t_far) = ((near - spacing).max(0.0) / b, (far + spacing) / b);
+    let k0 = (t_near / TAU).floor();
+    let k1 = (t_far / TAU).ceil();
+    check_points(who, "spiral turns", k1 - k0 + 1.0)?;
+    // The theta intervals worth tracing: each turn's visible directions.
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    for k in k0 as i64 - 1..=k1 as i64 {
+        let base = TAU * k as f64;
+        let (lo, hi) = if a1 - a0 >= TAU {
+            (base, base + TAU)
+        } else {
+            // Shift [a0, a1] into this turn (it may straddle the turn's start).
+            let s0 = a0.rem_euclid(TAU);
+            (base + s0, base + s0 + (a1 - a0))
+        };
+        let (lo, hi) = (lo.max(t_near), hi.min(t_far));
+        if hi > lo {
+            match spans.last_mut() {
+                Some(last) if lo <= last.1 + 1e-12 => last.1 = last.1.max(hi),
+                _ => spans.push((lo, hi)),
+            }
         }
     }
-    clip_runs_arc(pts.into_iter(), r, &mut out);
-    out
+    let total: f64 = spans.iter().map(|&(lo, hi)| (spiral_len(b, hi) - spiral_len(b, lo)) / step + 2.0).sum();
+    check_points(who, "points along the spiral", total)?;
+    let mut out = Vec::new();
+    for (lo, hi) in spans {
+        let (i0, i1) = ((spiral_len(b, lo) / step).floor() as i64, (spiral_len(b, hi) / step).ceil() as i64);
+        let pts = (i0.max(0)..=i1).map(|i| {
+            let s = i as f64 * step;
+            let th = spiral_theta(b, s);
+            let rad = b * th;
+            ([center[0] + rad * th.cos(), center[1] + rad * th.sin()], s)
+        });
+        clip_runs_arc(pts, r, &mut out);
+    }
+    Ok(out)
 }
 
 /// One Archimedean spiral around `center`, `spacing` between turns, out past every
 /// corner of `region`.
 pub fn spiral(region: Rect, center: Pt, spacing: f64, step: f64) -> Vec<Vec<Pt>> {
-    spiral_arc(region, center, spacing, step).into_iter().map(|(p, _)| p).collect()
+    spiral_arc(region, center, spacing, step, "spiral").unwrap_or_default().into_iter().map(|(p, _)| p).collect()
 }
 
 /// A compact spatial-hash entry: position in `f32`, line ID, step index, and next link.

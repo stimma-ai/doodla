@@ -32,7 +32,9 @@ pub mod screen;
 pub mod stipple;
 pub mod tone;
 
-use doodla_core::op::{Array, DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value};
+use doodla_core::op::{
+    Array, DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Value,
+};
 use doodla_core::{Color, Error, Layer, Rect, Result};
 use geom::{Pt, Stroke};
 use std::f64::consts::{FRAC_PI_4, FRAC_PI_6};
@@ -43,6 +45,39 @@ pub fn register(reg: &mut Registry) {
     for op in [ENGRAVE, PEN_INK, STIPPLE, CARVE, LINE_SCREEN, GUILLOCHE, INK_LINES] {
         reg.add(op);
     }
+    // Line work laid out in document coordinates from an explicit source draws the
+    // same lines in a region as in the full render, so a region needs only a margin
+    // for antialiasing and band limiting. Work traced across the whole picture
+    // (form lines, contour hatching, scribble, block cutting), or that reads the
+    // layer's own picture, depends on everything.
+    reg.set_reach("engrave", Reach::Fn(engrave_reach));
+    reg.set_reach("pen_ink", Reach::Fn(pen_reach));
+    reg.set_reach("stipple", Reach::Fn(source_reach));
+    reg.set_reach("carve", Reach::Fn(|_| f64::INFINITY));
+    reg.set_reach("line_screen", Reach::Fn(source_reach));
+    reg.set_reach("guilloche", Reach::Lengths(&[], MARGIN_PX));
+    reg.set_reach("ink_lines", Reach::Lengths(&[], MARGIN_PX));
+}
+
+/// Pixels a region needs around it for antialiasing and band limiting.
+const MARGIN_PX: f64 = 8.0;
+
+/// Local work from an explicit source; the layer's own picture is read everywhere.
+fn source_reach(p: &Params) -> f64 {
+    if matches!(p.get("source"), Value::None) { f64::INFINITY } else { MARGIN_PX }
+}
+
+fn engrave_reach(p: &Params) -> f64 {
+    let lines = p.s("lines");
+    let global_lines = p.is_set("flow") || lines == "form" || lines == "across";
+    // Dots between curved or single-set lines are placed along the lines' whole length.
+    let sets = engrave::distinct_offsets(&engrave::set_offsets(p.angle("cross"), p.i("layers"))).len();
+    let global_dots = p.f("dots") > 0.0 && !(lines == "parallel" && sets >= 2);
+    if global_lines || global_dots { f64::INFINITY } else { source_reach(p) }
+}
+
+fn pen_reach(p: &Params) -> f64 {
+    if matches!(p.s("style"), "contour" | "scribble") { f64::INFINITY } else { source_reach(p) }
 }
 
 const FAMILY: &str = "engrave";
@@ -283,10 +318,10 @@ pub const GUILLOCHE: OpSpec = OpSpec {
     name: "guilloche",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Guilloche ornament, the interlaced line patterns of banknotes and certificates: a rosette, a straight band, or a frame running around a rectangle.",
+    doc: "Guilloche ornament, the interlaced line patterns of banknotes and certificates: a rosette, a straight band, a frame running around a rectangle, or a certificate border (a frame with corner rosettes). Examples: `layer.guilloche(shape=\"certificate\")` borders the whole layer; `layer.guilloche(center=(300, 200), radius=\"1in\")` is one rosette.",
     params: &[
-        ParamSpec::choice("shape", &["rosette", "band", "frame"], "rosette").doc(
-            "rosette: a ring of woven waves around center; band: a straight strip across rect; frame: a strip running around rect's border.",
+        ParamSpec::choice("shape", &["rosette", "band", "frame", "certificate"], "rosette").doc(
+            "rosette: a ring of woven waves around center; band: a straight strip across rect; frame: a strip running around rect's border; certificate: a frame with a rosette over each corner, for a certificate or bond border.",
         ),
         center(),
         ParamSpec::length("radius", 0.0)
@@ -331,12 +366,16 @@ pub const INK_LINES: OpSpec = OpSpec {
     name: "ink_lines",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Draws line work given as paths: (n, 3) arrays of x, y and width (as the engrave ops return with paths=True) or (n, 2) arrays with one width, antialiased, in one ink.",
+    doc: "Draws line work given as paths: (n, 3) arrays of x, y and width (as the engrave ops return with paths=True) or (n, 2) arrays with one width, antialiased, in one ink. Example: `layer.ink_lines(photo_layer.engrave(paths=True), spacing=\"1/24in\")`.",
     params: &[
-        ParamSpec::new("paths", ParamKind::Any, DefaultValue::Required)
-            .doc("One path or a list: (n, 3) arrays of x, y, width, or (n, 2) arrays of x, y (drawn at width)."),
+        ParamSpec::new("paths", ParamKind::Any, DefaultValue::Required).doc(
+            "One path, a list of paths, or a list of groups (lists of paths): (n, 3) arrays of x, y, width, or (n, 2) arrays of x, y (drawn at width). Paths in one group keep the darker ink where they overlap; separate groups (crossing sets of lines) layer like films of ink.",
+        ),
         color(),
         ParamSpec::length("width", 1.0).range(0.0, 1e7).doc("Width of paths that give no width of their own."),
+        ParamSpec::length("spacing", 0.0).optional().range(1e-4, 1e7).doc(
+            "The pitch of the line work (the spacing it was made with), so work finer than a couple of pixels settles to its true tone; default three times the finest width.",
+        ),
     ],
     run: ink_lines_op,
 };
@@ -392,37 +431,37 @@ pub fn middle(r: Rect) -> Pt {
     [r.x + r.w / 2.0, r.y + r.h / 2.0]
 }
 
-/// Line work as the `paths=True` result.
-pub fn paths_value(strokes: &[Stroke]) -> Value {
-    Value::List(
-        strokes
-            .iter()
-            .filter(|s| !s.pts.is_empty())
-            .map(|s| {
-                let mut data = Vec::with_capacity(s.pts.len() * 3);
-                for (p, w) in s.pts.iter().zip(&s.w) {
-                    data.extend_from_slice(&[p[0] as f32, p[1] as f32, *w as f32]);
-                }
-                Value::Array(Array { shape: vec![s.pts.len(), 3], data })
-            })
-            .collect(),
-    )
+/// Line work as the `paths=True` result. Fails if a coordinate does not fit the
+/// returned float32 arrays (an ornament centered at 1e40, say).
+pub fn paths_value(strokes: &[Stroke]) -> Result<Value> {
+    let mut out = Vec::with_capacity(strokes.len());
+    for s in strokes.iter().filter(|s| !s.pts.is_empty()) {
+        let mut data = Vec::with_capacity(s.pts.len() * 3);
+        for (p, w) in s.pts.iter().zip(&s.w) {
+            data.extend_from_slice(&[p[0] as f32, p[1] as f32, *w as f32]);
+        }
+        if !data.iter().all(|v| v.is_finite()) {
+            return Err(Error::value("paths: a point lies too far away to return as float32 coordinates"));
+        }
+        out.push(Value::Array(Array { shape: vec![s.pts.len(), 3], data }));
+    }
+    Ok(Value::List(out))
 }
 
 /// Draws the strokes, or returns them when `paths=True`.
-pub fn finish(layer: &mut Layer, p: &Params, strokes: &[Stroke], ink: Color, pitch: f64) -> Value {
+pub fn finish(layer: &mut Layer, p: &Params, strokes: &[Stroke], ink: Color, pitch: f64) -> Result<Value> {
     finish_groups(layer, p, &[strokes], ink, pitch)
 }
 
 /// Draws groups of strokes that overlap like separate films of ink (crossing sets,
 /// dots, outlines), or returns all of them when `paths=True`.
-pub fn finish_groups(layer: &mut Layer, p: &Params, groups: &[&[Stroke]], ink: Color, pitch: f64) -> Value {
+pub fn finish_groups(layer: &mut Layer, p: &Params, groups: &[&[Stroke]], ink: Color, pitch: f64) -> Result<Value> {
     if p.b("paths") {
         let all: Vec<Stroke> = groups.iter().flat_map(|g| g.iter().cloned()).collect();
         return paths_value(&all);
     }
-    render::draw_groups(layer, groups, ink, pitch);
-    Value::None
+    render::draw_groups(layer, groups, ink, pitch)?;
+    Ok(Value::None)
 }
 
 fn parse_path(v: &Value, width: f64, who: &str) -> Result<Stroke> {
@@ -463,11 +502,10 @@ fn parse_path(v: &Value, width: f64, who: &str) -> Result<Stroke> {
     }
 }
 
-fn ink_lines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let width = p.f("width");
-    let v = p.get("paths");
-    // One path (an array, or a list of point rows) or a list of paths.
-    let one = match v {
+/// Whether `v` is one path (an array, a list of point rows, or points) rather than
+/// a list of paths.
+fn is_one_path(v: &Value) -> bool {
+    match v {
         Value::Array(a) => a.shape.len() == 2,
         Value::List(items) => items.first().is_some_and(|it| match it {
             Value::List(xs) => xs.iter().all(|x| x.as_f64().is_some()),
@@ -476,19 +514,63 @@ fn ink_lines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }),
         Value::Points(_) => true,
         _ => false,
+    }
+}
+
+/// Whether `v` is a list of groups (each a list of paths).
+fn is_groups(v: &Value) -> bool {
+    matches!(v, Value::List(items) if !items.is_empty()
+        && items.iter().all(|g| matches!(g, Value::List(_)) && !is_one_path(g)))
+}
+
+/// The most points `ink_lines` reads.
+const MAX_INK_POINTS: usize = 4 * layout::MAX_POINTS;
+
+fn ink_lines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let width = p.f("width");
+    let v = p.get("paths");
+    let who = "ink_lines";
+    // Paths can be large: count the points before copying them.
+    fn count(v: &Value) -> usize {
+        match v {
+            Value::Array(a) => a.shape.first().copied().unwrap_or(0),
+            Value::Points(p) => p.len(),
+            Value::List(items) if is_one_path(v) => items.len(),
+            Value::List(items) => items.iter().map(count).sum(),
+            _ => 0,
+        }
+    }
+    ctx.check_count("points", count(v), MAX_INK_POINTS)?;
+    let parse_list = |v: &Value| -> Result<Vec<Stroke>> {
+        if is_one_path(v) {
+            Ok(vec![parse_path(v, width, who)?])
+        } else if let Value::List(items) = v {
+            items.iter().map(|it| parse_path(it, width, who)).collect()
+        } else {
+            Err(Error::type_(format!("{who}: paths must be a path or a list of paths, not {}", v.type_name())))
+        }
     };
-    let strokes: Vec<Stroke> = if one {
-        vec![parse_path(v, width, "ink_lines")?]
-    } else if let Value::List(items) = v {
-        items.iter().map(|it| parse_path(it, width, "ink_lines")).collect::<Result<_>>()?
-    } else {
-        return Err(Error::type_(format!("ink_lines: paths must be a path or a list of paths, not {}", v.type_name())));
+    // A list of groups: each group is drawn as its own film of ink.
+    let groups: Vec<Vec<Stroke>> = match v {
+        Value::List(items) if is_groups(v) => items.iter().map(parse_list).collect::<Result<_>>()?,
+        _ => vec![parse_list(v)?],
     };
     let layer = ctx.layer()?;
-    let thinnest = strokes.iter().flat_map(|s| s.w.iter().copied()).filter(|w| *w > 0.0).fold(f64::INFINITY, f64::min);
-    // Line work this fine has no pitch to band-limit: treat its width as the pitch.
-    let pitch = if thinnest.is_finite() { thinnest * 3.0 } else { 1.0 };
-    render::draw(layer, &strokes, p.color("color"), pitch.max(3.0 / layer.density));
+    let pitch = if p.is_set("spacing") {
+        p.f("spacing")
+    } else {
+        // No pitch given: treat three times the finest width as the pitch, but never
+        // smooth work that is not known to be a fine screen.
+        let thinnest = groups
+            .iter()
+            .flatten()
+            .flat_map(|s| s.w.iter().copied())
+            .filter(|w| *w > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        (if thinnest.is_finite() { thinnest * 3.0 } else { 1.0 }).max(render::BAND_FROM / layer.density)
+    };
+    let refs: Vec<&[Stroke]> = groups.iter().map(|g| g.as_slice()).collect();
+    render::draw_groups(layer, &refs, p.color("color"), pitch)?;
     Ok(Value::None)
 }
 

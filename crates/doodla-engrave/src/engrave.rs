@@ -12,7 +12,7 @@ use crate::tone::{Orient, Tone};
 use crate::{doc_len, finish_groups, middle, pen, point_arg, take_source};
 use doodla_core::op::{OpCtx, Params, Value};
 use doodla_core::{Error, Field, Rect, Result};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// Thresholds at which each set of lines comes in, by number of sets.
 /// For 2 layers, cross-hatching enters only in the genuine darks (>= 0.56).
@@ -85,14 +85,16 @@ pub enum Lines {
     Form(Orient),
 }
 
-/// Centerlines of one set: analytic layouts (`Parallel`, `Rings`) are clipped to `ext`
-/// in global document coordinates; `Form` streamlines are laid out over `canvas` so
-/// region renders match the full render line for line.
-pub fn centerlines(lines: &Lines, ext: Rect, canvas: Rect, d: f64, seed: u64) -> Vec<Center> {
-    match lines {
+/// Centerlines of one set, with points about `step` apart: analytic layouts
+/// (`Parallel`, `Rings`) are clipped to `ext` in global document coordinates; `Form`
+/// streamlines are laid out over `canvas` so region renders match the full render
+/// line for line.
+pub fn centerlines(lines: &Lines, ext: Rect, canvas: Rect, d: f64, step: f64, seed: u64) -> Result<Vec<Center>> {
+    let step = step.min(d / 3.0);
+    Ok(match lines {
         Lines::Parallel(a) => {
             let u = [a.cos(), a.sin()];
-            layout::parallel(ext, *a, d, [0.0, 0.0], d / 3.0)
+            layout::parallel(ext, *a, d, [0.0, 0.0], step)
                 .into_iter()
                 .map(|(pts, _)| {
                     let s = pts.iter().map(|p| p[0] * u[0] + p[1] * u[1]).collect();
@@ -100,18 +102,21 @@ pub fn centerlines(lines: &Lines, ext: Rect, canvas: Rect, d: f64, seed: u64) ->
                 })
                 .collect()
         }
-        Lines::Rings(c) => layout::concentric_arc(ext, *c, d, d / 3.0)
+        Lines::Rings(c) => layout::concentric_arc(ext, *c, d, step, "engrave")?
             .into_iter()
             .map(|(pts, s)| Center { pts, s, clip_start: false, clip_end: false })
             .collect(),
         Lines::Form(o) => layout::streamlines_ex(o, canvas, d, 0.64, d / 3.0, seed)
             .into_iter()
             .map(|sl| {
-                let s = crate::geom::arc_lengths(&sl.pts);
-                Center { pts: sl.pts, s, clip_start: sl.clip_start, clip_end: sl.clip_end }
+                // Streamlines are traced at a third of the spacing; finer detail
+                // along them (short waves) needs more points.
+                let pts = if step < d / 3.0 - 1e-12 { crate::geom::resample(&sl.pts, step) } else { sl.pts };
+                let s = crate::geom::arc_lengths(&pts);
+                Center { pts, s, clip_start: sl.clip_start, clip_end: sl.clip_end }
             })
             .collect(),
-    }
+    })
 }
 
 /// Offsets lines sideways by `amp * sin(2 pi s / len)`.
@@ -162,16 +167,38 @@ fn taper_clipped_ends(c: &Center, w: &mut [f64], d: f64, taper_len: f64) {
     }
 }
 
-/// Fails early when the spacing would need more points than any picture is worth.
-pub fn check_budget(ext: Rect, d: f64, sets: usize, who: &str) -> Result<()> {
-    let pts = ext.w * ext.h / (d * d / 3.0).max(1e-12) * sets as f64;
-    if pts > MAX_POINTS as f64 * 2.0 {
+/// Fails early when lines `d` apart, sampled every `step`, would need more points
+/// than any picture is worth over `area` (the canvas, which form lines always cover).
+pub fn check_budget(area: Rect, d: f64, step: f64, sets: usize, who: &str) -> Result<()> {
+    let pts = (area.w + 2.0 * d) * (area.h + 2.0 * d) / (d * step.min(d)).max(1e-300) * sets as f64;
+    if !(pts <= MAX_POINTS as f64 * 2.0) {
         return Err(Error::value(format!(
-            "{who}: a spacing of {d:.3} units is too fine for a {:.0} x {:.0} area; use a larger spacing",
-            ext.w, ext.h
+            "{who}: a spacing of {d:.3} units (sampled every {step:.3}) is too fine for a {:.0} x {:.0} area; use a larger spacing or wavelength",
+            area.w, area.h
         )));
     }
     Ok(())
+}
+
+/// Angles of the line sets relative to the first, for `layers` sets crossing at `cross`.
+pub fn set_offsets(cross: f64, layers: i64) -> Vec<f64> {
+    [0.0, cross, -cross, FRAC_PI_2][..layers.clamp(1, 4) as usize].to_vec()
+}
+
+/// Distinct crossing offsets: sets whose lines would run the same way (a crossing
+/// angle of 0 or a half turn) are dropped, since they would only redraw the first set.
+pub fn distinct_offsets(offsets: &[f64]) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    for &o in offsets {
+        let same = out.iter().any(|&q| {
+            let a = (o - q).rem_euclid(PI);
+            a.min(PI - a) < 0.02
+        });
+        if !same {
+            out.push(o);
+        }
+    }
+    out
 }
 
 fn source_orient(p: &Params, tone: &Tone, d: f64, angle: f64, smooth: f64, who: &str) -> Result<Orient> {
@@ -197,8 +224,15 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let ext = layer.extent();
     let d = doc_len(p, "spacing", inch / 24.0);
-    let sets = p.i("layers").clamp(1, 4) as usize;
-    check_budget(ext, d, sets, "engrave")?;
+    let cross = p.angle("cross");
+    let offsets = distinct_offsets(&set_offsets(cross, p.i("layers")));
+    let sets = offsets.len();
+    let wave = p.f("wave") * d;
+    let wave_len = doc_len(p, "wavelength", 8.0 * d);
+    // Waves are sampled against their own length in document units (never the
+    // pixel grid), so a short wave is drawn the same at every density.
+    let step = if wave > 0.0 { (wave_len / 12.0).min(d / 3.0) } else { d / 3.0 };
+    check_budget(canvas, d, step, sets, "engrave")?;
     let (src, is_self) = take_source(layer, p);
     // Sample tone on canvas so orientation, streamlines and blurring are identical
     // between full renders and cropped region renders.
@@ -214,42 +248,53 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     soft.blur(1.2 * d);
     let tone_s = tone.sampler();
     let soft_s = soft.sampler();
-    let cross = p.angle("cross");
-    let offsets = [0.0, cross, -cross, FRAC_PI_2];
     let widths = Widths::new(sets, p.f("weight"));
-    let wave = p.f("wave") * d;
-    let wave_len = doc_len(p, "wavelength", 8.0 * d);
-    let min_w = 0.04 * d;
+    // Lines thinner than this break off: only the faintest highlights go bare.
+    let min_w = 0.012 * d;
     let dots = p.f("dots");
-    let need_base_centers = dots > 0.0 && !matches!(&first, Lines::Parallel(_) if sets >= 2);
+    // Dots take their share of the tone, so the lines thin to make room for them.
+    let lozenge = matches!(&first, Lines::Parallel(_) if sets >= 2);
+    let dot_cell = if lozenge { 1.0 / offsets[1].sin().abs().max(0.2) } else { 1.0 };
+    let line_t = |t: f64| if dots > 0.0 { (t - dot_cover(dots, t) / dot_cell).max(0.0) } else { t };
+    let need_base_centers = dots > 0.0 && !lozenge;
     let clip = grow(ext, d * 2.5 + wave);
 
     // Each set is laid out independently, so the sets run in parallel.
-    let per_set_with_base: Vec<(Vec<Stroke>, Option<Vec<Center>>)> = doodla_core::par::map(sets, |k| {
+    type SetOut = (Vec<Stroke>, Option<Vec<Center>>);
+    let per_set_with_base: Vec<Result<SetOut>> = doodla_core::par::map(sets, |k| {
         let kind = match (&first, k) {
             (_, 0) => None,
             (Lines::Form(o), _) => Some(Lines::Form(o.rotated(offsets[k]))),
             _ => Some(Lines::Parallel(angle + offsets[k])),
         };
         let mut out = Vec::new();
-        let mut lines = centerlines(kind.as_ref().unwrap_or(&first), ext, canvas, d, seed.wrapping_add(k as u64));
+        // Lines laid out a wave's amplitude past the work, so waves swinging in are kept.
+        let mut lines = centerlines(
+            kind.as_ref().unwrap_or(&first),
+            grow(ext, wave),
+            canvas,
+            d,
+            step,
+            seed.wrapping_add(k as u64),
+        )?;
         let ts = if k == 0 { &tone_s } else { &soft_s };
         for c in &mut lines {
             apply_wave(c, wave, wave_len);
             if !c.pts.iter().any(|&q| inside(clip, q)) {
                 continue;
             }
-            let mut w: Vec<f64> = c.pts.iter().map(|q| widths.at(ts.at(q[0], q[1]))[k] * d).collect();
+            let mut w: Vec<f64> = c.pts.iter().map(|q| widths.at(line_t(ts.at(q[0], q[1])))[k] * d).collect();
             taper_clipped_ends(c, &mut w, d, 1.2 * d);
             split_runs(&c.pts, &w, min_w, &mut out);
         }
         let saved = if k == 0 && need_base_centers { Some(lines) } else { None };
-        (out, saved)
+        Ok((out, saved))
     });
 
     let mut per_set: Vec<Vec<Stroke>> = Vec::with_capacity(sets);
     let mut base_centers: Option<Vec<Center>> = None;
-    for (strokes, saved) in per_set_with_base {
+    for r in per_set_with_base {
+        let (strokes, saved) = r?;
         per_set.push(strokes);
         if saved.is_some() {
             base_centers = saved;
@@ -259,7 +304,7 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut dot_strokes: Vec<Stroke> = Vec::new();
     if dots > 0.0 {
         let spots = match &first {
-            Lines::Parallel(a) if sets >= 2 => lozenge_centers(ext, *a, *a + cross, d),
+            Lines::Parallel(a) if lozenge => lozenge_centers(ext, *a, *a + offsets[1], d)?,
             _ => {
                 let centers = base_centers.as_deref().unwrap_or(&[]);
                 between_lines_clean(centers, canvas, ext, d)
@@ -267,8 +312,7 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         };
         for q in spots {
             let t = tone_s.at(q[0], q[1]);
-            let g = dots * smoothstep(0.08, 0.45, t) * (1.0 - smoothstep(0.54, 0.76, t));
-            let dia = 0.56 * d * g.sqrt();
+            let dia = DOT_DIA * d * dot_strength(dots, t).sqrt();
             if dia >= min_w {
                 dot_strokes.push(Stroke::dot(q[0], q[1], dia));
             }
@@ -277,32 +321,55 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ink = p.color("color");
     let mut groups: Vec<&[Stroke]> = per_set.iter().map(|g| g.as_slice()).collect();
     groups.push(&dot_strokes);
-    Ok(finish_groups(layer, p, &groups, ink, d))
+    finish_groups(layer, p, &groups, ink, d)
+}
+
+/// Diameter of a full-strength dot, as a fraction of the spacing.
+const DOT_DIA: f64 = 0.56;
+
+/// Strength 0..1 of the dots between the lines at darkness `t` (they live in the midtones).
+#[inline]
+fn dot_strength(dots: f64, t: f64) -> f64 {
+    dots * smoothstep(0.08, 0.45, t) * (1.0 - smoothstep(0.54, 0.76, t))
+}
+
+/// Paper the dots cover at darkness `t`, with one dot per spacing squared.
+#[inline]
+fn dot_cover(dots: f64, t: f64) -> f64 {
+    0.25 * PI * DOT_DIA * DOT_DIA * dot_strength(dots, t)
 }
 
 /// Centers of the lozenges between two families of parallel lines (through the
-/// document origin) at angles `a` and `b`.
-fn lozenge_centers(ext: Rect, a: f64, b: f64, d: f64) -> Vec<Pt> {
+/// document origin) at angles `a` and `b`, over `ext`.
+fn lozenge_centers(ext: Rect, a: f64, b: f64, d: f64) -> Result<Vec<Pt>> {
     let n0 = [-a.sin(), a.cos()];
     let n1 = [-b.sin(), b.cos()];
     let det = n0[0] * n1[1] - n0[1] * n1[0];
     if det.abs() < 0.2 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let r = grow(ext, d);
+    // One lozenge per d^2 / |det| of area: refuse before enumerating.
+    doodla_core::op::check_count_f64("engrave", "dots", r.w * r.h * det.abs() / (d * d), MAX_POINTS)?;
     let corners = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]];
-    let range = |n: Pt| {
-        let v: Vec<f64> = corners.iter().map(|c| c[0] * n[0] + c[1] * n[1]).collect();
-        let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        ((lo / d).floor() as i64 - 1, (hi / d).ceil() as i64)
+    let span = |n: Pt| {
+        let v = corners.map(|c| c[0] * n[0] + c[1] * n[1]);
+        (v.iter().copied().fold(f64::INFINITY, f64::min), v.iter().copied().fold(f64::NEG_INFINITY, f64::max))
     };
-    let (i0, i1) = range(n0);
-    let (j0, j1) = range(n1);
+    let (lo, hi) = span(n0);
+    let (i0, i1) = ((lo / d).floor() as i64 - 1, (hi / d).ceil() as i64);
+    let u0 = [n0[1], -n0[0]];
     let mut out = Vec::new();
     for i in i0..=i1 {
+        // Walk only the stretch of line i (n0 . x = p) that crosses the area.
+        let p = (i as f64 + 0.5) * d;
+        let Some((t0, t1)) = crate::geom::clip_line([n0[0] * p, n0[1] * p], u0, r) else { continue };
+        let at = |t: f64| [n0[0] * p + u0[0] * t, n0[1] * p + u0[1] * t];
+        let (qa, qb) = (at(t0), at(t1));
+        let (sa, sb) = (qa[0] * n1[0] + qa[1] * n1[1], qb[0] * n1[0] + qb[1] * n1[1]);
+        let (j0, j1) = ((sa.min(sb) / d).floor() as i64 - 1, (sa.max(sb) / d).ceil() as i64);
         for j in j0..=j1 {
-            let (p, q) = ((i as f64 + 0.5) * d, (j as f64 + 0.5) * d);
+            let q = (j as f64 + 0.5) * d;
             // Solve n0 . x = p, n1 . x = q.
             let x = [(p * n1[1] - q * n0[1]) / det, (n0[0] * q - n1[0] * p) / det];
             if inside(r, x) {
@@ -310,7 +377,7 @@ fn lozenge_centers(ext: Rect, a: f64, b: f64, d: f64) -> Vec<Pt> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Points cleanly centered in the open channels between curved lines: rejects any
@@ -442,7 +509,7 @@ pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let ext = layer.extent();
     let d = doc_len(p, "spacing", inch / if lino { 7.5 } else { 10.0 });
-    check_budget(ext, d, 1, "carve")?;
+    check_budget(canvas, d, d / 3.0, 1, "carve")?;
     let (src, is_self) = take_source(layer, p);
 
     // Sample finely enough that eyes, lips and jaw edges stay razor-sharp.
@@ -495,7 +562,7 @@ pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // - subtractive white gouge cuts biting into dark transition edges (`sub_strokes`).
     let mut add_strokes: Vec<Stroke> = Vec::new();
     let mut sub_strokes: Vec<Stroke> = Vec::new();
-    let base_lines = centerlines(&kind, ext, canvas, gd, seed);
+    let base_lines = centerlines(&kind, ext, canvas, gd, gd / 3.0, seed)?;
     for (li, mut c) in base_lines.into_iter().enumerate() {
         if !c.pts.iter().any(|&q| inside(clip, q)) {
             continue;
@@ -608,7 +675,7 @@ pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
     let ink = p.color("color");
     if want_paths {
-        return Ok(finish_groups(layer, p, &[&add_strokes, &edges], ink, gd));
+        return finish_groups(layer, p, &[&add_strokes, &edges], ink, gd);
     }
 
     // Crisp antialiased bold black carved shapes (shadows + eyes/nose/mouth/jaw features)
@@ -648,7 +715,7 @@ pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let sig = sig_s.at(x, y);
         smoothstep(mass_th - 0.032, mass_th + 0.032, sig) as f32
     };
-    crate::render::draw_carve(layer, mass_fn, &sub_strokes, &add_strokes, &edges, ink);
+    crate::render::draw_carve(layer, mass_fn, &sub_strokes, &add_strokes, &edges, ink)?;
     Ok(Value::None)
 }
 
@@ -689,7 +756,7 @@ mod tests {
 
     #[test]
     fn lozenges_sit_between_lines() {
-        let pts = lozenge_centers(Rect::new(0.0, 0.0, 50.0, 50.0), 0.0, 1.0, 5.0);
+        let pts = lozenge_centers(Rect::new(0.0, 0.0, 50.0, 50.0), 0.0, 1.0, 5.0).unwrap();
         assert!(pts.len() > 50);
         for q in pts {
             // Half a spacing from the nearest horizontal line.

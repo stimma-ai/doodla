@@ -36,6 +36,9 @@ const COVER: [(f64, f64); 11] = [
     (2.2, 1.0),
 ];
 
+/// Blue-noise dots per spacing squared at full density (see [`COVER`]).
+const DOTS_PER_SPACING2: f64 = 0.63;
+
 /// Coverage of dots `x` spacings across.
 pub fn cover(x: f64) -> f64 {
     if x <= 1.0 {
@@ -438,7 +441,7 @@ pub fn stipple_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         &tone.f,
         |v| {
             let t = v as f64;
-            if t < 0.012 {
+            if t < 0.004 {
                 0.0
             } else {
                 let dens = dot_at(t, size, var).1;
@@ -457,24 +460,27 @@ pub fn stipple_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 continue;
             }
             let t = tone.at(x, y);
-            if t >= 0.012 {
+            if t >= 0.004 {
                 let (dia, _) = dot_at(t, size, var);
                 strokes.push(Stroke::dot(x, y, dia * d));
             }
         }
-        return Ok(paths_value(&strokes));
+        return paths_value(&strokes);
     }
 
-    let mut dots: Vec<[f32; 3]> = Vec::with_capacity(pts.len());
+    let mut dots: Vec<[f32; 4]> = Vec::with_capacity(pts.len());
     for pt in &pts {
         let (x, y) = (pt[0] as f64, pt[1] as f64);
         if !inside(clip, [x, y]) {
             continue;
         }
         let t = tone.at(x, y);
-        if t >= 0.012 {
+        if t >= 0.004 {
             let (dia, _) = dot_at(t, size, var);
-            dots.push([pt[0], pt[1], (dia * d) as f32]);
+            // Each dot stands for the tone over its share of the paper (dots sit
+            // about DOTS_PER_SPACING2 per local spacing squared).
+            let sp = 2.0 * pt[2] as f64;
+            dots.push([pt[0], pt[1], (dia * d) as f32, (t * sp * sp / DOTS_PER_SPACING2) as f32]);
         }
     }
     let ink = p.color("color");

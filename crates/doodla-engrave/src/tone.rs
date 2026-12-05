@@ -52,7 +52,9 @@ pub fn darkness_of(layer: &Layer) -> Field {
         for (o, p) in out.iter_mut().zip(px.chunks_exact(4)) {
             let bg = 1.0 - p[3].clamp(0.0, 1.0);
             let c = |v: f32| (v + bg).clamp(0.0, 1.0);
-            *o = 1.0 - (0.2126 * c(p[0]) + 0.7152 * c(p[1]) + 0.0722 * c(p[2]));
+            let t = 1.0 - (0.2126 * c(p[0]) + 0.7152 * c(p[1]) + 0.0722 * c(p[2]));
+            // A pixel with no number in it carries no ink.
+            *o = if t.is_finite() { t } else { 0.0 };
         }
     });
     f
@@ -132,7 +134,10 @@ impl Tone {
     /// Tone from a Layer (its picture) or a Field (ink coverage), sampled every
     /// `cell` document units over `ext`, with any explicit Layer anchored to `canvas`.
     pub fn from_value(v: &Value, ext: Rect, canvas: Rect, is_self: bool, cell: f64, who: &str) -> Result<Tone> {
+        let empty = || Error::value(format!("{who}: source is empty (it has no pixels to read the tone from)"));
         match v {
+            Value::Layer(l) if l.width == 0 || l.height == 0 => Err(empty()),
+            Value::Field(f) if f.width == 0 || f.height == 0 || !(f.extent.w > 0.0 && f.extent.h > 0.0) => Err(empty()),
             Value::Layer(l) => Ok(Tone::from_layer(l, ext, canvas, is_self, cell)),
             Value::Field(f) => Ok(Tone::from_field(f, ext, cell)),
             other => Err(Error::type_(format!(
@@ -171,6 +176,36 @@ impl Tone {
 
     /// Tone from a field of ink coverage (read in document coordinates).
     pub fn from_field(src: &Field, ext: Rect, cell: f64) -> Tone {
+        // Samples with no number in them carry no ink (and must not spread through
+        // interpolation and blurring).
+        let clean;
+        let src = if src.data.iter().all(|v| v.is_finite()) {
+            src
+        } else {
+            // A missing sample takes the mean of its finite neighbors (none: no ink).
+            let (w, h) = (src.width, src.height);
+            let mut c = src.clone();
+            for j in 0..h {
+                for i in 0..w {
+                    if src.data[j * w + i].is_finite() {
+                        continue;
+                    }
+                    let (mut sum, mut n) = (0.0f32, 0);
+                    for y in j.saturating_sub(1)..(j + 2).min(h) {
+                        for x in i.saturating_sub(1)..(i + 2).min(w) {
+                            let v = src.data[y * w + x];
+                            if v.is_finite() {
+                                sum += v;
+                                n += 1;
+                            }
+                        }
+                    }
+                    c.data[j * w + i] = if n > 0 { sum / n as f32 } else { 0.0 };
+                }
+            }
+            clean = c;
+            &clean
+        };
         let (gw, gh) = grid_for(ext, cell);
         let mut f = Field::new(gw, gh, ext);
         par::rows_mut(&mut f.data, gw, |j, row| {
@@ -190,7 +225,10 @@ impl Tone {
 
     /// Softens detail finer than `sigma` document units.
     pub fn blur(&mut self, sigma: f64) {
-        let s = (sigma / self.cell()) as f32;
+        // Past a few grid widths a blur is already flat: cap it so a huge sigma
+        // costs nothing extra.
+        let cap = 4.0 * self.f.width.max(self.f.height) as f64;
+        let s = (sigma / self.cell()).min(cap) as f32;
         if s > 0.05 {
             gaussian_field(&mut self.f, s, s, Edge::Extend);
         }
@@ -377,6 +415,9 @@ impl Orient {
     /// settling to `fallback`.
     pub fn from_tone(tone: &Tone, scale: f64, fallback: f64) -> Orient {
         let ext = tone.f.extent;
+        // Smoothing much broader than the work settles to the same calm field; cap it
+        // so the derived blurs stay a few grid widths at most.
+        let scale = scale.min(2.0 * ext.w.max(ext.h)).max(1e-9);
         // Work on a grid a few samples per smoothing radius.
         let (gw, gh) = grid_for(ext, (scale / 5.0).max(tone.cell()));
         let mut t = if gw < tone.f.width { resample_field(&tone.f, gw, gh) } else { tone.f.clone() };
