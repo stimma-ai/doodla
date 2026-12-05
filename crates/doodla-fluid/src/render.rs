@@ -91,6 +91,9 @@ struct Prep {
     stain: Vec<f32>,
     /// Ring catchment (mm) for stains.
     catchment: Vec<f32>,
+    /// Pigment (liquid and stain) relative to the most within about 2 mm, 0..1:
+    /// low at the fading fringe of a spot.
+    fringe: Vec<f32>,
 }
 
 #[inline]
@@ -344,6 +347,28 @@ fn extend(data: &mut [f32], known: &mut [bool], nx: usize, ny: usize, ch: usize,
     }
 }
 
+/// Largest value within `r` cells (a square window), separably.
+fn max_filter(v: &[f32], nx: usize, ny: usize, r: usize) -> Vec<f32> {
+    let mut tmp = vec![0.0f32; nx * ny];
+    par::rows_mut(&mut tmp, nx, |y, row| {
+        let src = &v[y * nx..(y + 1) * nx];
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = src[x.saturating_sub(r)..(x + r + 1).min(nx)].iter().cloned().fold(0.0, f32::max);
+        }
+    });
+    let mut out = vec![0.0f32; nx * ny];
+    par::rows_mut(&mut out, nx, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let mut m = 0.0f32;
+            for j in y.saturating_sub(r)..(y + r + 1).min(ny) {
+                m = m.max(tmp[j * nx + x]);
+            }
+            *o = m;
+        }
+    });
+    out
+}
+
 /// A presence field softened over about a cell, so its midline is a smooth
 /// contour rather than the outline of square cells.
 fn soften(sim: &Sim, v: Vec<f32>) -> Vec<f32> {
@@ -441,7 +466,17 @@ fn prepare(sim: &Sim) -> Prep {
         conc[k * CC + NP] = catchment[k];
     }
     extend(&mut conc, &mut known, nx, ny, CC, 3);
-    Prep { nx, ny, h: hs, pres, conc, water, spres, ssharp, stain: stain_dil, catchment }
+    let pig: Vec<f32> = (0..n)
+        .map(|k| {
+            let c = &sim.state[k * ST..(k + 1) * ST];
+            (0..6).map(|i| c[I_M + P_K + i]).sum::<f32>() + stain_total[k]
+        })
+        .collect();
+    let r = ((2.0 / sim.dx()).round() as usize).clamp(1, 12);
+    let near = max_filter(&pig, nx, ny, r);
+    let fringe: Vec<f32> =
+        (0..n).map(|k| if near[k] > 1e-6 { (pig[k] / near[k]).clamp(0.0, 1.0) } else { 1.0 }).collect();
+    Prep { nx, ny, h: hs, pres, conc, water, spres, ssharp, stain: stain_dil, catchment, fringe }
 }
 
 /// Dots bucketed by tiles of the layer.
@@ -518,6 +553,20 @@ impl Edge {
         let amp = 1.4 * f * wet as f64;
         let slow = 1.6 * f * wet as f64;
         sim.to_grid(x + amp * rx + slow * sx, y + amp * ry + slow * sy)
+    }
+
+    /// Fibrous streaks, -1..1: fine lines whose direction turns slowly across the
+    /// sheet, as paper fibers lie.
+    #[inline]
+    fn fibers(&self, x: f64, y: f64) -> f32 {
+        let n = &self.noise;
+        let k = NoiseKind::Gradient;
+        let turn = 6.0 * self.feature;
+        let a = std::f64::consts::PI * n.fbm2(k, x / turn + 21.0, y / turn - 4.0, 2.0, 0.5) as f64;
+        let (sa, ca) = a.sin_cos();
+        let (u, v) = (x * ca + y * sa, -x * sa + y * ca);
+        let w = 0.45 * self.feature;
+        n.fbm2(k, u / w + 2.0, v / (5.0 * w), self.octaves, 0.6)
     }
 
     #[inline]
@@ -771,8 +820,17 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                     gloss_w += g * f;
                     liquid_h += hh;
                 };
+                // Where pigment fades out through wet paper it does so along the
+                // fibers: streaks of more and less in the fringe of a bloom.
+                let feather = if water > 0.05 {
+                    let r = taps.get(&prep.fringe, 1, 0);
+                    let f = 4.0 * r * (1.0 - r) * water;
+                    if f > 0.01 { (1.0 + 1.6 * edge.fibers(x, y) * f).max(0.0) } else { 1.0 }
+                } else {
+                    1.0
+                };
                 if mg > 0.0 {
-                    let hh = bicubic(&prep.h, nx, ny, gx, gy).max(0.0) * mg;
+                    let hh = bicubic(&prep.h, nx, ny, gx, gy).max(0.0) * mg * feather;
                     let mut cv = [0.0f32; CC];
                     for (ch, v) in cv.iter_mut().enumerate() {
                         *v = taps.get(&prep.conc, CC, ch);
@@ -808,7 +866,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                 for ch in 0..6 {
                     let soft_v = taps.get(stain, SS, ch);
                     let crisp = taps.get(&prep.stain, SS, ch) * ms;
-                    let v = (soft_v + (crisp - soft_v) * sharp) * sf;
+                    let v = (soft_v + (crisp - soft_v) * sharp) * sf * feather;
                     if ch < 3 {
                         kx[ch] += v;
                     } else {

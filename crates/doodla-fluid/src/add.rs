@@ -182,17 +182,25 @@ impl Sim {
             let w0 = core * rng.range(0.08, 0.2);
             let start = core * rng.range(0.55, 0.8);
             let steps = ((len / (0.6 * w0)).ceil() as usize).clamp(2, 60);
+            // The finger wanders a little and swells and pinches along its way.
+            let (mut px, mut py) = (x + start * c, y + start * s);
+            let mut dir = phi;
+            let bend = rng.normal() * 0.25;
+            let ds = len / steps as f64;
             for k in 0..=steps {
                 let t = k as f64 / steps as f64;
-                let rr = w0 * (1.0 - 0.6 * t);
-                let d = start + len * t;
-                self.deposit(x + d * c, y + d * s, rr * 1.3, 1.6, phi, cap(rr) * 0.8, liquid);
+                let pinch = 1.0 + 0.25 * (t * 9.0 + bend * 7.0).sin();
+                let rr = w0 * (1.0 - 0.6 * t) * pinch;
+                self.deposit(px, py, rr * 1.3, 1.6, dir, cap(rr) * 0.8, liquid);
+                dir += bend * ds / len.max(1e-9) + rng.normal() * 0.06;
+                px += ds * dir.cos();
+                py += ds * dir.sin();
             }
-            if rng.f64() < 0.7 {
+            if rng.f64() < 0.75 {
                 let gap = if rng.f64() < 0.4 { w0 * rng.range(1.0, 3.0) } else { 0.0 };
-                let d = start + len + gap + w0 * 0.6;
-                let rb = w0 * rng.range(0.7, 1.3);
-                self.deposit(x + d * c, y + d * s, rb, 1.0 + 0.4 * e, phi, cap(rb), liquid);
+                let d = gap + w0 * 0.6;
+                let rb = w0 * rng.range(0.8, 1.5);
+                self.deposit(px + d * dir.cos(), py + d * dir.sin(), rb, 1.0 + 0.3 * e, dir, cap(rb), liquid);
             }
         }
         // Satellites: many small droplets, elongated into streaks the further and

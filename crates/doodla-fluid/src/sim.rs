@@ -337,7 +337,7 @@ impl Sim {
         let nx = self.nx;
         let dx2 = (self.dx() * self.dx()) as f32;
         // Effective mixing diffusivity, mm^2/s, at the viscosity of water.
-        const D0: f32 = 1.2;
+        const D0: f32 = 0.6;
         // Channels that mix: pigment and liquid shares.
         const CH: [usize; 6 + SLOTS] = {
             let mut c = [0usize; 6 + SLOTS];
@@ -437,7 +437,7 @@ impl Sim {
     fn pass_x(&mut self, b: (usize, usize, usize, usize), p: LineParams, courant: &AtomicU32) {
         let (x0, y0, x1, y1) = b;
         let nx = self.nx;
-        let (ground, pin) = (&self.ground, &self.pin);
+        let (ground, pin, fiber) = (&self.ground, &self.pin, &self.fiber);
         par::rows_mut(&mut self.state, nx * ST, |y, row| {
             if y < y0 || y >= y1 {
                 return;
@@ -445,8 +445,9 @@ impl Sim {
             let mut scratch = Scratch::default();
             let z = &ground[y * nx..(y + 1) * nx];
             let pn = &pin[y * nx..(y + 1) * nx];
+            let fb = &fiber[y * nx..(y + 1) * nx];
             let line = &mut row[x0 * ST..x1 * ST];
-            let c = solve_runs(line, &z[x0..x1], &pn[x0..x1], &p, &mut scratch);
+            let c = solve_runs(line, &z[x0..x1], &pn[x0..x1], &fb[x0..x1], &p, &mut scratch);
             courant.fetch_max(c.to_bits(), Ordering::Relaxed);
         });
     }
@@ -458,11 +459,11 @@ impl Sim {
         const CW: usize = 16;
         let nchunks = (x1 - x0).div_ceil(CW);
         let state = &self.state;
-        let (ground, pin) = (&self.ground, &self.pin);
+        let (ground, pin, fiber) = (&self.ground, &self.pin, &self.fiber);
         let outs: Vec<ChunkOut> = par::map(nchunks, |c| {
             let mut out = ChunkOut::default();
             let mut scratch = Scratch::default();
-            let (mut line, mut z, mut pn) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut line, mut z, mut pn, mut fb) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let mut runs = Vec::new();
             for col in x0 + c * CW..(x0 + (c + 1) * CW).min(x1) {
                 find_runs(y1 - y0, |k| state[((y0 + k) * nx + col) * ST] > 0.0, &mut runs);
@@ -471,13 +472,15 @@ impl Sim {
                     line.clear();
                     z.clear();
                     pn.clear();
+                    fb.clear();
                     for y in ya..yb {
                         let k = y * nx + col;
                         line.extend_from_slice(&state[k * ST..(k + 1) * ST]);
                         z.push(ground[k]);
                         pn.push(pin[k]);
+                        fb.push(fiber[k]);
                     }
-                    let cr = solve_line(&mut line, &z, &pn, &p, &mut scratch);
+                    let cr = solve_line(&mut line, &z, &pn, &fb, &p, &mut scratch);
                     courant.fetch_max(cr.to_bits(), Ordering::Relaxed);
                     out.runs.push((col as u32, ya as u32, (yb - ya) as u32, (out.data.len() / ST) as u32));
                     out.data.extend_from_slice(&line);
@@ -748,13 +751,13 @@ fn find_runs(n: usize, wet: impl Fn(usize) -> bool, runs: &mut Vec<(usize, usize
 }
 
 /// Solves every wet run of a line of cells in place. Returns the Courant number.
-fn solve_runs(line: &mut [f32], z: &[f32], pin: &[f32], p: &LineParams, s: &mut Scratch) -> f32 {
+fn solve_runs(line: &mut [f32], z: &[f32], pin: &[f32], fib: &[f32], p: &LineParams, s: &mut Scratch) -> f32 {
     let n = z.len();
     let mut runs = std::mem::take(&mut s.runs);
     find_runs(n, |k| line[k * ST] > 0.0, &mut runs);
     let mut c = 0.0f32;
     for &(a, e) in &runs {
-        c = c.max(solve_line(&mut line[a * ST..e * ST], &z[a..e], &pin[a..e], p, s));
+        c = c.max(solve_line(&mut line[a * ST..e * ST], &z[a..e], &pin[a..e], &fib[a..e], p, s));
     }
     s.runs = runs;
     c
@@ -781,7 +784,7 @@ fn openness(hu: f32, m: &[f32], down: &[f32], pin_down: f32, wet_paper: f32) -> 
 
 /// Solves one line of `n` cells (`ST` floats each) for one step. Returns the
 /// Courant number (largest fraction of a cell crossed by liquid).
-fn solve_line(line: &mut [f32], z: &[f32], pin: &[f32], p: &LineParams, s: &mut Scratch) -> f32 {
+fn solve_line(line: &mut [f32], z: &[f32], pin: &[f32], fib: &[f32], p: &LineParams, s: &mut Scratch) -> f32 {
     let n = z.len();
     if n < 2 {
         return 0.0;
@@ -811,7 +814,11 @@ fn solve_line(line: &mut [f32], z: &[f32], pin: &[f32], p: &LineParams, s: &mut 
                 let inv = 1.0 / hu;
                 let mob = (m[P_MOB] * inv).exp();
                 let g = p.gn + m[P_CAP] * inv;
-                s.fa[f] = (k_press * mob * hu * hu * hu * g * open).min(1e7);
+                // On wet paper liquid runs along the fibers: some paths carry it
+                // far faster than others, which fingers a spreading bloom.
+                let wet = ci[I_W].min(cj[I_W]) > p.wet_paper;
+                let along = if wet { (fib[f] * fib[f + 1]).sqrt() } else { 1.0 };
+                s.fa[f] = (k_press * mob * hu * hu * hu * g * open * along).min(1e7);
             }
         }
         if p.gt != 0.0 {
