@@ -1,22 +1,23 @@
 //! The registered ops: the `fluid` constructor, its methods, and `draw_fluid`.
 
-use crate::liquid::{LIQUID_NAMES, Liquid};
+use crate::liquid::{LIQUID_NAMES, Liquid, NP};
 use crate::render::{DrawOpts, draw};
-use crate::sim::{I_W, ST, Sim};
+use crate::sim::{SS, Sim};
 use doodla_core::op::to_color;
 use doodla_core::op::{DefaultValue, Object, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
-use doodla_core::{Error, Field, Result};
+use doodla_core::{Error, Field, Result, par};
 use doodla_relief::Light;
 use doodla_relief::surface::Environment;
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Every op of the family, in registration order.
 pub const OPS: [OpSpec; 9] = [FLUID, DROP, SPLATTER, POUR, BRUSH, FILL, RUN, FIELD, DRAW_FLUID];
 
 const SEED: ParamSpec = ParamSpec::seed("seed").doc("Random seed; defaults to the program seed.");
-/// Water standing on fully wet paper, mm.
-const WET_FILM: f32 = 0.05;
+/// Water sheen standing on fully wet paper, mm.
+const WET_FILM: f32 = 0.028;
 
 // ---- Liquid parameters, shared by every way of adding liquid --------------------------
 
@@ -204,72 +205,164 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     sim.roughness = rough as f32;
     let n = doodla_core::noise::Noise::new(sim.seed ^ 0x9a1e);
     let (nx, ny) = (sim.nx, sim.ny);
-    let absorb = if p.is_set("absorbency") { Some(p.scalar("absorbency")) } else { None };
+    let (ox, oy) = sim.origin;
+    let absorb_param = if p.is_set("absorbency") { Some(p.scalar("absorbency")) } else { None };
     let wet = p.scalar("wet");
     let relief_mm = 0.08 * rough as f32;
-    let water = {
-        let i = sim.liquid(&Liquid::preset("water"));
-        sim.palette[i as usize].q
-    };
-    for j in 0..ny {
+    let cap = sim.cap;
+    let has_paper = paper_h.is_some() || paper_abs.is_some();
+
+    let any_absorb = AtomicU32::new(0);
+    let any_water = AtomicU32::new(0);
+
+    // Parallel initialization over rows for deterministic, fast sheet setup.
+    type InitRow<'a> = (&'a mut [f32], &'a mut [f32], &'a mut [f32], &'a mut [f32], &'a mut [f32], &'a mut [f32]);
+    let mut rows: Vec<InitRow<'_>> = sim
+        .absorb
+        .chunks_mut(nx)
+        .zip(sim.ground.chunks_mut(nx))
+        .zip(sim.grain.chunks_mut(nx))
+        .zip(sim.pin.chunks_mut(nx))
+        .zip(sim.fiber.chunks_mut(nx))
+        .zip(sim.w.chunks_mut(nx))
+        .map(|(((((a, g), gr), pn), fb), wr)| (a, g, gr, pn, fb, wr))
+        .collect();
+    let paper_h_ref = paper_h.as_deref();
+    let paper_abs_ref = paper_abs.as_deref();
+    let absorb_ref = absorb_param.as_ref();
+    let q_off = 0.33 * cell;
+
+    par::rows_mut(&mut rows, 1, |j, slot| {
+        let (arow, grow, grrow, prow, frow, wrow) = &mut slot[0];
+        let y = oy + (j as f64 + 0.5) * cell;
+        let ym = y * mm;
+        let mut row_abs = false;
+        let mut row_wet = false;
         for i in 0..nx {
-            let (x, y) = sim.cell_center(i, j);
-            let k = j * nx + i;
-            // The paper's relief averaged over the cell (point samples of fine
-            // texture would alias into blotches).
-            let ph = paper_h.as_ref().map(|f| {
-                let q = 0.33 * cell;
-                let mut acc = 0.0;
-                for (dx, dy) in [(-q, -q), (q, -q), (-q, q), (q, q), (0.0, 0.0)] {
-                    acc += f.sample(x + dx, y + dy);
-                }
-                acc / 5.0
+            let x = ox + (i as f64 + 0.5) * cell;
+            let xm = x * mm;
+            let ph = paper_h_ref.map(|f| {
+                0.2 * (f.sample(x - q_off, y - q_off)
+                    + f.sample(x + q_off, y - q_off)
+                    + f.sample(x - q_off, y + q_off)
+                    + f.sample(x + q_off, y + q_off)
+                    + f.sample(x, y))
             });
-            sim.absorb[k] = match (&absorb, &paper_abs) {
+            let ab = match (absorb_ref, paper_abs_ref) {
                 (Some(s), _) => s.at(x, y) as f32,
                 (None, Some(f)) => {
-                    let q = 0.33 * cell;
-                    let mut acc = 0.0;
-                    for (dx, dy) in [(-q, -q), (q, -q), (-q, q), (q, q), (0.0, 0.0)] {
-                        acc += f.sample(x + dx, y + dy);
-                    }
-                    acc / 5.0
+                    0.2 * (f.sample(x - q_off, y - q_off)
+                        + f.sample(x + q_off, y - q_off)
+                        + f.sample(x - q_off, y + q_off)
+                        + f.sample(x + q_off, y + q_off)
+                        + f.sample(x, y))
                 }
                 (None, None) => 0.3,
             }
             .clamp(0.0, 1.0);
-            // Relief: the paper's own, or a gentle noise for bare surfaces.
+            arow[i] = ab;
+            if ab > 0.0 {
+                row_abs = true;
+            }
             let bump = ph.unwrap_or_else(|| {
-                0.5 + 0.5 * n.fbm2(doodla_core::noise::NoiseKind::Gradient, x * mm / 1.2, y * mm / 1.2, 2.0, 0.5)
+                if rough > 0.01 {
+                    0.5 + 0.5 * n.fbm2(doodla_core::noise::NoiseKind::Gradient, xm / 1.2, ym / 1.2, 2.0, 0.5)
+                } else {
+                    0.5
+                }
             });
-            sim.ground[k] = relief_mm * bump;
-            sim.grain[k] = bump;
-            // Pinning: valleys and fibers snag the contact line.
-            let snag = n.fbm2(doodla_core::noise::NoiseKind::Gradient, x * mm / 6.0 + 17.0, y * mm / 6.0, 3.0, 0.45);
-            sim.pin[k] = (1.0 + rough as f32 * (0.7 * snag + 0.3 * (0.5 - bump))).clamp(0.3, 2.0);
-            // Fibers: mixing runs fast along some paths and barely along others,
-            // which feathers the edge of a bloom.
-            let fib =
-                n.fbm2(doodla_core::noise::NoiseKind::Gradient, x * mm / 0.9 + 41.0, y * mm / 0.9 - 7.0, 3.0, 0.6);
-            let streak =
-                n.fbm2(doodla_core::noise::NoiseKind::Gradient, x * mm / 0.35 - 3.0, y * mm / 2.2 + 9.0, 2.0, 0.5);
-            sim.fiber[k] = (2.6 * fib + 1.2 * streak).exp().clamp(0.05, 12.0);
+            grow[i] = relief_mm * bump;
+            grrow[i] = bump;
+            // Pinning: gentle long-wavelength variation on bare boards so drip spacing
+            // emerges from liquid thickness rather than noisy surface bumps; stronger catch on paper.
+            if has_paper {
+                let snag = n.fbm2(doodla_core::noise::NoiseKind::Gradient, xm / 6.0 + 17.0, ym / 6.0, 2.0, 0.45);
+                prow[i] = (1.0 + rough as f32 * (0.45 * snag + 0.35 * (0.5 - bump))).clamp(0.4, 1.8);
+            } else if rough > 0.01 {
+                let snag = n.fbm2(doodla_core::noise::NoiseKind::Gradient, xm / 18.0 + 17.0, ym / 18.0, 2.0, 0.35);
+                prow[i] = (1.0 + rough as f32 * (0.10 * snag + 0.05 * (0.5 - bump))).clamp(0.85, 1.18);
+            } else {
+                prow[i] = 1.0;
+            }
+            // Paper water & capillary fiber permeability (only needed when wet or absorbent).
             let wv = wet.at(x, y).clamp(0.0, 1.0) as f32;
             if wv > 0.0 {
-                // Wet paper: saturated, with a thin sheen of water on top.
-                sim.state[k * ST + I_W] = wv * sim.cap;
-                sim.add_cell(k, WET_FILM * wv, &water);
+                wrow[i] = wv * cap;
+                row_wet = true;
+            }
+            if wv > 0.0 || ab > 0.0 {
+                // Drive permeability from paper absorbency and valleys (1 - height),
+                // reinforced by directional fiber channels so wet-paper spreading and
+                // blooms form organic branching lobes and cauliflower fingers.
+                let valley = (0.5 - bump) * 2.0; // positive in valleys, negative on peaks
+                let abs_drive = (ab - 0.5) * 2.0;
+                let ang = std::f64::consts::PI
+                    * n.fbm2(doodla_core::noise::NoiseKind::Gradient, xm / 5.5 + 7.0, ym / 5.5 - 3.0, 2.0, 0.5) as f64;
+                let (sa, ca) = ang.sin_cos();
+                let (u, v) = (xm * ca + ym * sa, -xm * sa + ym * ca);
+                let s1 = 1.0
+                    - n.fbm2(doodla_core::noise::NoiseKind::Gradient, u / 0.55 + 11.0, v / 3.2 - 5.0, 2.0, 0.55).abs();
+                let s2 = 1.0
+                    - n.fbm2(doodla_core::noise::NoiseKind::Gradient, v / 0.65 - 19.0, u / 3.4 + 8.0, 2.0, 0.55).abs();
+                let chan = (s1 * s1).max(s2 * s2) * 2.0 - 0.8;
+                let p_term = if has_paper { 2.8 * valley + 2.6 * abs_drive } else { 0.8 * valley };
+                frow[i] = (p_term + 2.1 * chan).exp().clamp(0.04, 16.0);
+            } else {
+                frow[i] = 1.0;
             }
         }
+        if row_abs {
+            any_absorb.store(1, Ordering::Relaxed);
+        }
+        if row_wet {
+            any_water.store(1, Ordering::Relaxed);
+        }
+    });
+    drop(rows);
+
+    sim.has_absorb = any_absorb.load(Ordering::Relaxed) != 0;
+    sim.has_water = any_water.load(Ordering::Relaxed) != 0;
+
+    // Only register water and populate the wet-paper sheen when the sheet is actually wet.
+    if sim.has_water {
+        let wi = sim.liquid(&Liquid::preset("water"));
+        let q = sim.palette[wi as usize].q;
+        let inv_cap = 1.0 / cap.max(1e-6);
+        let w_ref = &sim.w;
+        let mut hm_rows: Vec<(&mut [f32], &mut [f32])> = sim.h.chunks_mut(nx).zip(sim.m.chunks_mut(nx * NP)).collect();
+        par::rows_mut(&mut hm_rows, 1, |j, slot| {
+            let (hrow, mrow) = &mut slot[0];
+            let wrow = &w_ref[j * nx..(j + 1) * nx];
+            for i in 0..nx {
+                let wv = wrow[i] * inv_cap;
+                if wv > 0.0 {
+                    let dh = WET_FILM * wv;
+                    hrow[i] += dh;
+                    for p in 0..NP {
+                        mrow[p * nx + i] += dh * q[p];
+                    }
+                }
+            }
+        });
     }
-    // Relief and grain at the scale of the cells.
+
+    // Smooth relief, grain, and absorbency at the scale of the simulation cells (skip
+    // unnecessary blurs when uniform).
     let gext = sim.grid_extent();
-    for v in [&mut sim.ground, &mut sim.grain, &mut sim.absorb] {
-        let mut f = Field::from_data(nx, ny, gext, std::mem::take(v));
+    if has_paper || rough > 0.01 {
+        for v in [&mut sim.ground, &mut sim.grain] {
+            let mut f = Field::from_data(nx, ny, gext, std::mem::take(v));
+            doodla_core::blur::gaussian_field(&mut f, 0.8, 0.8, doodla_core::blur::Edge::Extend);
+            *v = f.data;
+        }
+    }
+    if sim.has_absorb && (paper_abs.is_some() || absorb_param.is_some_and(|s| s.constant().is_none())) {
+        let mut f = Field::from_data(nx, ny, gext, std::mem::take(&mut sim.absorb));
         doodla_core::blur::gaussian_field(&mut f, 0.8, 0.8, doodla_core::blur::Edge::Extend);
-        *v = f.data;
+        sim.absorb = f.data;
     }
     sim.paper_height = paper_h;
+    sim.paper_absorb = paper_abs;
     Ok(Value::Object(Object::new("fluid", sim)))
 }
 
@@ -620,8 +713,8 @@ fn field_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_sim(ctx, |sim| {
         let ext = sim.grid_extent();
         let data: Vec<f32> = match p.s("quantity") {
-            "wet" => sim.state.chunks_exact(ST).map(|c| (c[I_W] / sim.cap).clamp(0.0, 1.0)).collect(),
-            "stain" => sim.stain.chunks_exact(crate::sim::SS).map(|c| c.iter().sum::<f32>()).collect(),
+            "wet" => sim.w.iter().map(|&w| (w / sim.cap).clamp(0.0, 1.0)).collect(),
+            "stain" => sim.stain.chunks_exact(SS).map(|c| c.iter().sum::<f32>()).collect(),
             _ => sim.thickness(),
         };
         Ok(Value::Field(Arc::new(Field::from_data(sim.nx, sim.ny, ext, data))))
@@ -682,7 +775,10 @@ fn draw_fluid_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         env: Environment::named(p.s("environment")).unwrap_or(doodla_relief::surface::STUDIO),
     };
     let layer = ctx.layer()?;
-    let drawn = obj.with::<Sim, _>(|sim| draw(layer, sim, &opts))?;
+    let drawn = obj.with::<Sim, _>(|sim| {
+        sim.sync_const_channels();
+        draw(layer, sim, &opts)
+    })?;
     Ok(Value::Dict(vec![
         ("height".into(), Value::Field(Arc::new(drawn.height))),
         ("coverage".into(), Value::Field(Arc::new(drawn.coverage))),

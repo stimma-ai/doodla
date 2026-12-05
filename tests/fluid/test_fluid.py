@@ -104,6 +104,64 @@ def test_same_pixels_on_any_thread_count():
     )
 
 
+def test_enamel_bead_forms_smooth_round_dome():
+    layer = dd.Layer(200, 200, density=1, background=28)
+    f = dd.fluid(canvas=layer, absorbency=0, roughness=0.05)
+    f.drop(100, 100, size=36, liquid="enamel", wetting=0.15, color="#d62839")
+    f.run(1)
+    out = layer.draw_fluid(f, relief=1.2)
+    h = np.asarray(out["height"].numpy())
+    # Dome peaks at the center and is radially smooth (nearly identical along cardinal and diagonal axes).
+    center = float(h[100, 100])
+    assert center > 0.0
+    card = np.mean([h[100, 110], h[100, 90], h[110, 100], h[90, 100]])
+    diag = np.mean([h[107, 107], h[107, 93], h[93, 107], h[93, 93]])
+    assert center > card > 0.2 * center
+    assert abs(card - diag) / center < 0.15
+
+
+def test_wet_paper_feathers_and_backruns():
+    @dd.program(size=(200, 200), inch=100)
+    def ink_drop(p, seed: int = 1, wet: float = 0.0):
+        sheet = p.paper("cold_press")
+        f = dd.fluid(paper=sheet, wet=wet)
+        f.drop(100, 100, size=36, liquid="ink", color="#1b2d6b", pigment=1.2)
+        f.run(4)
+        p.draw_fluid(f)
+
+    dry = dd.render(ink_drop, props={"wet": 0.0}, width=200).numpy()[..., :3]
+    wet = dd.render(ink_drop, props={"wet": 1.0}, width=200).numpy()[..., :3]
+    # Wet paper spreads ink farther and creates richer feathered edge texture than dry paper.
+    dry_ink = dry.mean(-1) < 0.80
+    wet_ink = wet.mean(-1) < 0.80
+    assert wet_ink.sum() > dry_ink.sum() * 1.2
+    # Perimeter-to-sqrt(area) ratio is higher on feathered wet drops than smooth dry drops.
+    def isoperimetric(mask):
+        perim = np.abs(np.diff(mask.astype(int), axis=0)).sum() + np.abs(np.diff(mask.astype(int), axis=1)).sum()
+        return perim / max(np.sqrt(mask.sum()), 1.0)
+
+    assert isoperimetric(wet_ink) > isoperimetric(dry_ink) * 1.15
+
+
+def test_preview_matches_final_for_wet_paper_and_drips():
+    @dd.program(size=(200, 200), inch=100)
+    def wet_and_drip(p, seed: int = 3):
+        sheet = p.paper("cold_press")
+        f = dd.fluid(paper=sheet, wet=0.9)
+        f.drop(70, 100, size=34, liquid="ink", color="#1b2d6b", pigment=1.1)
+        f.run(3)
+        p.draw_fluid(f)
+        g = dd.fluid(absorbency=0, roughness=0.2, tilt="80deg")
+        g.drop(145, 45, size=28, liquid="enamel", color="#c0392b")
+        g.run(15)
+        p.draw_fluid(g)
+
+    small = dd.render(wet_and_drip, width=128).numpy()[..., :3]
+    big = dd.render(wet_and_drip, width=512).numpy()[..., :3]
+    down = big.reshape(128, 4, 128, 4, 3).mean((1, 3))
+    assert np.abs(small - down).mean() < 0.03
+
+
 def test_golden_mixed_program():
     from conftest import assert_golden
 

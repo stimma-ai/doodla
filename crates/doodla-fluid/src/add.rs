@@ -107,20 +107,46 @@ impl Sim {
             return;
         }
         let q = self.palette[liquid as usize].q;
-        let (ca, sa) = angle.sin_cos();
+        let (sa, ca) = angle.sin_cos();
         let (gx, gy) = self.to_grid(x, y);
-        let rc = r / self.cell + 1.0;
+        let rc = r / self.cell + 1.5;
         let (i0, i1) = ((gx - rc).floor().max(0.0) as usize, ((gx + rc).ceil() as usize + 1).min(self.nx));
         let (j0, j1) = ((gy - rc).floor().max(0.0) as usize, ((gy + rc).ceil() as usize + 1).min(self.ny));
+        let cell = self.cell;
+        // 4x4 sub-cell quadrature near the rim gives exact sub-cell circularity even
+        // for small beads only a few grid cells across.
+        const SUB: [f64; 4] = [-0.375, -0.125, 0.125, 0.375];
+        let rim_margin = 1.6 * cell / minor;
         for j in j0..j1 {
             for i in i0..i1 {
                 let (cx, cy) = self.cell_center(i, j);
                 let (dx, dy) = (cx - x, cy - y);
-                let u = (dx * sa + dy * ca) / r;
-                let v = (-dx * ca + dy * sa) / minor;
+                let u = (dx * ca + dy * sa) / r;
+                let v = (-dx * sa + dy * ca) / minor;
                 let q2 = u * u + v * v;
-                if q2 < 1.0 {
+                let rq = q2.sqrt();
+                if rq > 1.0 + rim_margin {
+                    continue;
+                }
+                if rq < (1.0 - rim_margin).max(0.0) {
                     self.add_cell(j * self.nx + i, h0 * (1.0 - q2) as f32, &q);
+                } else {
+                    let mut acc = 0.0f64;
+                    for &sy in &SUB {
+                        for &sx in &SUB {
+                            let sdx = dx + sx * cell;
+                            let sdy = dy + sy * cell;
+                            let su = (sdx * ca + sdy * sa) / r;
+                            let sv = (-sdx * sa + sdy * ca) / minor;
+                            let sq2 = su * su + sv * sv;
+                            if sq2 < 1.0 {
+                                acc += 1.0 - sq2;
+                            }
+                        }
+                    }
+                    if acc > 0.0 {
+                        self.add_cell(j * self.nx + i, h0 * (acc / 16.0) as f32, &q);
+                    }
                 }
             }
         }
@@ -334,7 +360,11 @@ impl Sim {
         let sigma = (0.5 * width).max(self.cell); // document units
         let dx2 = self.dx() * self.dx();
         let len = path.length();
-        self.advance(duration, |sim, t0, dt| {
+        // Keep step size fine enough to resolve each color layer cleanly without ripples.
+        let n_layers = (cycles * liquids.len()).max(1) as f64;
+        let dt_cap = (0.45 * duration / n_layers).clamp(0.02, 0.08);
+        let mut wts = Vec::new();
+        self.advance_with_dt_cap(duration, dt_cap, |sim, t0, dt| {
             let tm = (t0 + 0.5 * dt).min(duration);
             let idx = schedule.iter().find(|s| s.0 >= tm).map_or(liquids[liquids.len() - 1], |s| s.1);
             let q = sim.palette[idx as usize].q;
@@ -349,7 +379,7 @@ impl Sim {
             let rc = 2.0 * sigma / sim.cell + 1.0;
             let (i0, i1) = ((gx - rc).floor().max(0.0) as usize, ((gx + rc).ceil() as usize + 1).min(sim.nx));
             let (j0, j1) = ((gy - rc).floor().max(0.0) as usize, ((gy + rc).ceil() as usize + 1).min(sim.ny));
-            let mut wts = Vec::with_capacity((i1 - i0) * (j1 - j0));
+            wts.clear();
             let mut sum = 0.0;
             for j in j0..j1 {
                 for i in i0..i1 {

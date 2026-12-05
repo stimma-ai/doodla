@@ -4,16 +4,70 @@
     "draw_fluid": {
       "kind": "material",
       "ms": {
-        "1024": 98.56,
-        "2048": 318.43
+        "1024": 54.36,
+        "2048": 142.68
       },
       "target_ms": 500.0
     },
     "fluid": {
       "kind": "constructor",
       "ms": {
-        "1024": 31.67,
-        "2048": 31.95
+        "1024": 8.65,
+        "2048": 8.8
+      },
+      "target_ms": 150.0
+    },
+    "fluid.brush": {
+      "kind": "method",
+      "ms": {
+        "1024": 31.2,
+        "2048": 31.18
+      },
+      "target_ms": 150.0
+    },
+    "fluid.drop": {
+      "error": "NeedsInput: fluid.drop needs x, y; give a value in ARGS in sheets/fluid.py",
+      "kind": "method",
+      "ms": {},
+      "target_ms": 150.0
+    },
+    "fluid.field": {
+      "kind": "method",
+      "ms": {
+        "1024": 1.77,
+        "2048": 1.31
+      },
+      "target_ms": 150.0
+    },
+    "fluid.fill": {
+      "kind": "method",
+      "ms": {
+        "1024": 2.42,
+        "2048": 2.41
+      },
+      "target_ms": 150.0
+    },
+    "fluid.pour": {
+      "kind": "method",
+      "ms": {
+        "1024": 19.35,
+        "2048": 17.46
+      },
+      "target_ms": 150.0
+    },
+    "fluid.run": {
+      "kind": "method",
+      "ms": {
+        "1024": 1.86,
+        "2048": 2.01
+      },
+      "target_ms": 150.0
+    },
+    "fluid.splatter": {
+      "kind": "method",
+      "ms": {
+        "1024": 1.41,
+        "2048": 1.94
       },
       "target_ms": 150.0
     }
@@ -22,24 +76,24 @@
     "drip_composition": {
       "kind": "program",
       "ms": {
-        "1024": 256.51,
-        "2048": 383.26
+        "1024": 79.12,
+        "2048": 174.22
       },
       "target_ms": 2000.0
     },
     "full_pour": {
       "kind": "program",
       "ms": {
-        "1024": 1494.81,
-        "2048": 1751.6
+        "1024": 288.75,
+        "2048": 506.18
       },
       "target_ms": 2000.0
     },
     "splatter_composition": {
       "kind": "program",
       "ms": {
-        "1024": 370.95,
-        "2048": 956.71
+        "1024": 138.19,
+        "2048": 437.46
       },
       "target_ms": 2000.0
     }
