@@ -193,7 +193,11 @@ impl PathSink for Sink {
     }
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
         let e = self.em;
-        self.cmds.push(Cmd::Cubic([cx0 as f64 * e, cy0 as f64 * e], [cx1 as f64 * e, cy1 as f64 * e], [x as f64 * e, y as f64 * e]));
+        self.cmds.push(Cmd::Cubic(
+            [cx0 as f64 * e, cy0 as f64 * e],
+            [cx1 as f64 * e, cy1 as f64 * e],
+            [x as f64 * e, y as f64 * e],
+        ));
     }
     fn close(&mut self) {
         self.cmds.push(Cmd::Close);

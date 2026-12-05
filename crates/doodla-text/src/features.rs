@@ -58,7 +58,8 @@ pub fn parse_features(spec: &str) -> Result<Vec<Feature>> {
             continue;
         }
         if let Some(n) = key.strip_prefix("stylistic_set_").or_else(|| key.strip_prefix("set_")) {
-            let n: u32 = n.parse().map_err(|_| Error::value(format!("'{item}' needs a set number, e.g. stylistic_set_2")))?;
+            let n: u32 =
+                n.parse().map_err(|_| Error::value(format!("'{item}' needs a set number, e.g. stylistic_set_2")))?;
             if !(1..=20).contains(&n) {
                 return Err(Error::value(format!("stylistic sets run from 1 to 20, got {n}")));
             }
@@ -75,7 +76,9 @@ pub fn parse_features(spec: &str) -> Result<Vec<Feature>> {
                 names[..8].join(", ")
             )));
         }
-        out.push(Feature::from_str(item).map_err(|_| Error::value(format!("cannot read the feature setting '{item}'")))?);
+        out.push(
+            Feature::from_str(item).map_err(|_| Error::value(format!("cannot read the feature setting '{item}'")))?,
+        );
     }
     Ok(out)
 }

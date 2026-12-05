@@ -76,8 +76,9 @@ impl Face {
     /// Builds a face from font data. `index` picks a font in a collection.
     pub fn from_bytes(data: Arc<Vec<u8>>, index: u32, bundled: bool) -> Result<Face> {
         let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = data;
-        let font = HrFont::new(harfrust::font::Blob::from(blob), index)
-            .ok_or_else(|| Error::value("the data is not a font doodla can read (TrueType, OpenType or a collection)"))?;
+        let font = HrFont::new(harfrust::font::Blob::from(blob), index).ok_or_else(|| {
+            Error::value("the data is not a font doodla can read (TrueType, OpenType or a collection)")
+        })?;
         Ok(Self::from_font(font, bundled))
     }
 
@@ -317,7 +318,10 @@ impl FontBook {
         let mut out = Vec::new();
         for mut f in added {
             if let Some(existing) = faces.iter().find(|g| {
-                !g.bundled && g.family == f.family && g.style_name == f.style_name && g.font.num_glyphs() == f.font.num_glyphs()
+                !g.bundled
+                    && g.family == f.family
+                    && g.style_name == f.style_name
+                    && g.font.num_glyphs() == f.font.num_glyphs()
             }) {
                 out.push(existing.clone());
                 continue;
@@ -398,7 +402,8 @@ impl FontBook {
     /// Faces to try, in order, for characters the requested face lacks.
     pub fn fallbacks(&self, italic: bool) -> Vec<Arc<Face>> {
         let mut out: Vec<Arc<Face>> = Vec::new();
-        let order = ["Inter", "Noto Naskh Arabic", "Noto Sans Hebrew", "Noto Sans Devanagari", "EB Garamond", "JetBrains Mono"];
+        let order =
+            ["Inter", "Noto Naskh Arabic", "Noto Sans Hebrew", "Noto Sans Devanagari", "EB Garamond", "JetBrains Mono"];
         for fam in order {
             if let Ok(f) = self.find(fam, 400.0, italic) {
                 out.push(f);

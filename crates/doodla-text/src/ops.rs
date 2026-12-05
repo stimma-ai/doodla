@@ -1,0 +1,868 @@
+//! The registered `text` ops.
+
+use crate::field::signed_distance;
+use crate::fonts::{Face, book};
+use crate::layout::{Fit, HAlign, Layout, LayoutOpts, VAlign, Wrap, layout_fit};
+use crate::onpath::{OnPathOpts, PathAlign, Polyline, circle_points, text_on_path};
+use crate::outline::{OutlineCache, Path, ink_bounds, text_path};
+use crate::shape::{BaseDirection, ShapeStyle, Shaped, shape};
+use doodla_core::op::{Array, Object, OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
+use doodla_core::{Error, Field, Layer, Result};
+use doodla_vector::{FillRule, Join, Paint, StrokeStyle};
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+/// Adds the text ops to the registry.
+pub fn register(reg: &mut Registry) {
+    reg.add(TEXT);
+    reg.add(TEXT_ON_PATH);
+    reg.add(TEXT_ON_CIRCLE);
+    reg.add(TEXT_LAYOUT);
+    reg.add(TEXT_PATHS);
+    reg.add(TEXT_FIELD);
+    reg.add(FONT);
+    reg.add(FONT_INFO);
+    reg.add(REGISTER_FONT);
+    reg.add(FONTS);
+}
+
+// ---------------------------------------------------------------------------
+// Shared parameters
+
+/// Parameters choosing the font and how it is shaped.
+const STYLE: [ParamSpec; 9] = [
+    ParamSpec::new("font", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::Str("sans")).doc(
+        "Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a \
+             generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font().",
+    ),
+    ParamSpec::length("size", 12.0).range(0.0, 1e6).sweep(6.0, 120.0).doc("Font size (the em) in document units."),
+    ParamSpec::float("weight", 400.0)
+        .optional()
+        .range(1.0, 1000.0)
+        .sweep(100.0, 900.0)
+        .doc("Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value."),
+    ParamSpec::choice("style", &["normal", "italic"], "normal")
+        .optional()
+        .doc("'italic' uses the family's italic, or slants the letters if it has none."),
+    ParamSpec::str("features", "").doc(
+        "OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', \
+             'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'.",
+    ),
+    ParamSpec::new("axes", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::None)
+        .doc("Variable font axis values, e.g. {'wght': 650, 'opsz': 32, 'wdth': 90}."),
+    ParamSpec::float("tracking", 0.0)
+        .range(-500.0, 5000.0)
+        .sweep(-50.0, 300.0)
+        .doc("Extra space between letters in thousandths of an em (100 = 0.1 em)."),
+    ParamSpec::str("language", "").doc("Language tag such as 'en', 'tr', 'ar'; picks language-specific forms."),
+    ParamSpec::choice("direction", &["auto", "ltr", "rtl"], "auto")
+        .doc("Paragraph direction; 'auto' follows the first strong letter."),
+];
+
+/// Parameters placing a block of text.
+const LAYOUT: [ParamSpec; 9] = [
+    ParamSpec::length("x", 0.0).doc("Anchor x, or the box's left edge when width is given."),
+    ParamSpec::length("y", 0.0).doc("Anchor y (see valign), or the box's top edge when width is given."),
+    ParamSpec::length("width", 0.0).optional().range(0.0, 1e9).doc("Box width: lines wrap to it."),
+    ParamSpec::length("height", 0.0).optional().range(0.0, 1e9).doc("Box height: lines that do not fit are dropped."),
+    ParamSpec::choice("align", &["left", "center", "right", "justify"], "left").doc("Horizontal alignment."),
+    ParamSpec::choice("valign", &["baseline", "top", "center", "bottom"], "baseline")
+        .doc("Vertical alignment: what y (or the box) lines up with."),
+    ParamSpec::length("leading", 0.0)
+        .optional()
+        .range(0.0, 1e6)
+        .doc("Distance between baselines in document units (default 1.25 x size)."),
+    ParamSpec::choice("wrap", &["word", "char", "none"], "word").doc("Where lines may break in a box."),
+    ParamSpec::choice("fit", &["none", "width", "box", "shrink"], "none").doc(
+        "Size the text to the box: 'width' makes the longest line exactly the box width, 'box' the largest \
+             size that fits, 'shrink' like 'box' but never larger than size.",
+    ),
+];
+
+/// Parameters painting glyphs.
+const PAINT: [ParamSpec; 6] = [
+    ParamSpec::color("fill", "black").doc("Letter color; None for outlines only."),
+    ParamSpec::color("stroke", "black").optional().doc("Outline color; None for no outline."),
+    ParamSpec::length("stroke_weight", 1.0).range(0.0, 1e6).sweep(0.0, 8.0).doc("Outline width in document units."),
+    ParamSpec::choice("stroke_join", &["round", "miter", "bevel"], "round").doc("How outline corners are drawn."),
+    ParamSpec::bool("stroke_behind", false)
+        .doc("Draw the outline under the letters, so only its outer half shows (poster style)."),
+    ParamSpec::new("transform", doodla_core::op::ParamKind::Array, doodla_core::op::DefaultValue::None)
+        .doc("Affine transform [a, b, c, d, e, f] applied to the text (x' = a x + c y + e, y' = b x + d y + f)."),
+];
+
+/// Joins parameter lists into one array at compile time.
+const fn join<const N: usize>(parts: &[&[ParamSpec]]) -> [ParamSpec; N] {
+    let mut out = [ParamSpec::bool("_", false); N];
+    let mut k = 0;
+    let mut i = 0;
+    while i < parts.len() {
+        let mut j = 0;
+        while j < parts[i].len() {
+            out[k] = parts[i][j];
+            k += 1;
+            j += 1;
+        }
+        i += 1;
+    }
+    assert!(k == N, "parameter count");
+    out
+}
+
+const TEXT_ARG: [ParamSpec; 1] = [ParamSpec::str("text", "").required().doc("The text; line feeds start new lines.")];
+const TEXT_PARAMS: [ParamSpec; 25] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &PAINT]);
+
+// ---------------------------------------------------------------------------
+// Reading parameters
+
+/// A font chosen by name or object, with its weight and style.
+#[derive(Clone)]
+pub struct FontRef {
+    /// The face.
+    pub face: Arc<Face>,
+    /// Weight.
+    pub weight: f32,
+    /// Italic asked for.
+    pub italic: bool,
+    /// Axis values.
+    pub axes: Vec<(String, f32)>,
+}
+
+fn read_axes(v: &Value) -> Result<Vec<(String, f32)>> {
+    match v {
+        Value::None => Ok(Vec::new()),
+        Value::Dict(items) => items
+            .iter()
+            .map(|(k, v)| {
+                let x = v.as_f64().ok_or_else(|| Error::type_(format!("axes: '{k}' needs a number")))?;
+                if k.len() > 4 || k.is_empty() {
+                    return Err(Error::value(format!(
+                        "axes: '{k}' is not a four-letter axis tag like 'wght' or 'opsz'"
+                    )));
+                }
+                Ok((k.clone(), x as f32))
+            })
+            .collect(),
+        Value::Str(s) => s
+            .split([',', ' '])
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                let (k, v) =
+                    t.split_once('=').ok_or_else(|| Error::value(format!("axes: write '{t}' as tag=value")))?;
+                let x: f32 = v.parse().map_err(|_| Error::value(format!("axes: '{v}' is not a number")))?;
+                Ok((k.to_string(), x))
+            })
+            .collect(),
+        v => Err(Error::type_(format!("axes expects a dict like {{'wght': 650}}, got {}", v.type_name()))),
+    }
+}
+
+fn font_ref_of(obj: &Object) -> Result<FontRef> {
+    if obj.type_name != "font" {
+        return Err(Error::type_(format!("font expects a family name or a Font, got a {}", obj.type_name)));
+    }
+    obj.with::<FontRef, _>(|f| f.clone())
+}
+
+/// The font a call asks for.
+fn read_font(p: &Params) -> Result<FontRef> {
+    let weight = if p.is_set("weight") { Some(p.f("weight") as f32) } else { None };
+    let italic = if p.is_set("style") { Some(p.s("style") == "italic") } else { None };
+    let mut axes = read_axes(p.get("axes"))?;
+    match p.get("font") {
+        Value::Object(o) => {
+            let mut f = font_ref_of(o)?;
+            if let Some(w) = weight {
+                f.weight = w;
+            }
+            if let Some(i) = italic {
+                if i != f.italic {
+                    let face = book().find(&f.face.family, f.weight, i)?;
+                    f.face = face;
+                    f.italic = i;
+                }
+            }
+            let mut all = f.axes.clone();
+            all.retain(|(t, _)| !axes.iter().any(|(u, _)| u == t));
+            all.append(&mut axes);
+            f.axes = all;
+            Ok(f)
+        }
+        Value::Str(name) => {
+            let w = weight.unwrap_or(400.0);
+            let i = italic.unwrap_or(false);
+            Ok(FontRef { face: book().find(name, w, i)?, weight: w, italic: i, axes })
+        }
+        Value::None => {
+            let w = weight.unwrap_or(400.0);
+            let i = italic.unwrap_or(false);
+            Ok(FontRef { face: book().find("sans", w, i)?, weight: w, italic: i, axes })
+        }
+        v => Err(Error::type_(format!("font expects a family name or a Font, got {}", v.type_name()))),
+    }
+}
+
+fn read_style(p: &Params, ctx: &OpCtx, size: f64) -> Result<ShapeStyle> {
+    let f = read_font(p)?;
+    let mut st = ShapeStyle::new(f.face.clone());
+    st.weight = f.weight;
+    st.italic = f.italic;
+    st.axes = f.axes;
+    st.features = p.s("features").to_string();
+    st.language = p.s("language").to_string();
+    st.direction = match p.s("direction") {
+        "ltr" => BaseDirection::Ltr,
+        "rtl" => BaseDirection::Rtl,
+        _ => BaseDirection::Auto,
+    };
+    // Optical size follows the printed size in points.
+    let inch = if ctx.inch > 0.0 { ctx.inch } else { 96.0 };
+    st.optical_size = Some((size * 72.0 / inch) as f32);
+    Ok(st)
+}
+
+fn opt_len(p: &Params, name: &str) -> Option<f64> {
+    p.is_set(name).then(|| p.f(name)).filter(|v| *v > 0.0)
+}
+
+fn read_layout(p: &Params) -> (LayoutOpts, Fit) {
+    let opts = LayoutOpts {
+        size: p.f("size"),
+        x: p.f("x"),
+        y: p.f("y"),
+        width: opt_len(p, "width"),
+        height: opt_len(p, "height"),
+        align: match p.s("align") {
+            "center" => HAlign::Center,
+            "right" => HAlign::Right,
+            "justify" => HAlign::Justify,
+            _ => HAlign::Left,
+        },
+        valign: match p.s("valign") {
+            "top" => VAlign::Top,
+            "center" => VAlign::Center,
+            "bottom" => VAlign::Bottom,
+            _ => VAlign::Baseline,
+        },
+        leading: opt_len(p, "leading"),
+        tracking: p.f("tracking"),
+        wrap: match p.s("wrap") {
+            "char" => Wrap::Char,
+            "none" => Wrap::None,
+            _ => Wrap::Word,
+        },
+    };
+    let fit = match p.s("fit") {
+        "width" => Fit::Width,
+        "box" => Fit::Box,
+        "shrink" => Fit::Shrink,
+        _ => Fit::None,
+    };
+    (opts, fit)
+}
+
+fn read_transform(p: &Params) -> Result<doodla_vector::Affine> {
+    match p.get("transform") {
+        Value::None => Ok(doodla_vector::Affine::IDENTITY),
+        Value::Array(a) if a.data.len() == 6 => {
+            let d: Vec<f64> = a.data.iter().map(|&v| v as f64).collect();
+            Ok(doodla_vector::Affine::new([d[0], d[1], d[2], d[3], d[4], d[5]]))
+        }
+        Value::List(items) if items.len() == 6 => {
+            let mut d = [0.0; 6];
+            for (o, v) in d.iter_mut().zip(items) {
+                *o = v.as_f64().ok_or_else(|| Error::type_("transform needs six numbers"))?;
+            }
+            Ok(doodla_vector::Affine::new(d))
+        }
+        v => Err(Error::type_(format!("transform expects six numbers [a, b, c, d, e, f], got {}", v.type_name()))),
+    }
+}
+
+/// Shapes and lays out the text a call describes.
+fn read_text(ctx: &OpCtx, p: &Params) -> Result<(Shaped, Layout)> {
+    let (opts, fit) = read_layout(p);
+    let style = read_style(p, ctx, opts.size)?;
+    let shaped = shape(p.s("text"), &style)?;
+    let lay = layout_fit(&shaped, &opts, fit);
+    Ok((shaped, lay))
+}
+
+/// Our path as a kurbo path for the vector crate.
+pub fn to_bez(path: &Path) -> doodla_vector::BezPath {
+    use crate::outline::Cmd;
+    use doodla_vector::Point;
+    let mut b = doodla_vector::BezPath::new();
+    let pt = |p: [f64; 2]| Point::new(p[0], p[1]);
+    for c in &path.cmds {
+        match *c {
+            Cmd::Move(p) => b.move_to(pt(p)),
+            Cmd::Line(p) => b.line_to(pt(p)),
+            Cmd::Quad(a, p) => b.quad_to(pt(a), pt(p)),
+            Cmd::Cubic(a, c2, p) => b.curve_to(pt(a), pt(c2), pt(p)),
+            Cmd::Close => b.close_path(),
+        }
+    }
+    b
+}
+
+/// Fills and strokes a glyph path as the paint parameters say.
+fn paint_path(layer: &mut Layer, path: &Path, p: &Params) -> Result<()> {
+    let xf = read_transform(p)?;
+    let bez = to_bez(path);
+    let stroke = p.is_set("stroke").then(|| p.color("stroke")).filter(|_| p.f("stroke_weight") > 0.0);
+    let style = StrokeStyle {
+        width: p.f("stroke_weight"),
+        join: Join::parse(p.s("stroke_join")).unwrap_or(Join::Round),
+        ..StrokeStyle::default()
+    };
+    let behind = p.b("stroke_behind");
+    if let (Some(c), true) = (stroke, behind) {
+        doodla_vector::stroke_path(layer, &bez, &Paint::solid(c), &style, xf);
+    }
+    if p.is_set("fill") {
+        doodla_vector::fill_path(layer, &bez, &Paint::solid(p.color("fill")), xf, FillRule::NonZero);
+    }
+    if let (Some(c), false) = (stroke, behind) {
+        doodla_vector::stroke_path(layer, &bez, &Paint::solid(c), &style, xf);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// text
+
+/// Draws text.
+pub const TEXT: OpSpec = OpSpec {
+    name: "text",
+    family: "text",
+    kind: OpKind::Filter,
+    doc: "Draws text with real shaping (kerning, ligatures, any script, right to left). With width (and height) \
+          the text wraps in a box; align, valign, leading, tracking and fit control the block.",
+    params: &TEXT_PARAMS,
+    run: run_text,
+};
+
+fn run_text(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let (shaped, lay) = read_text(ctx, p)?;
+    let mut cache = OutlineCache::default();
+    let path = text_path(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache);
+    paint_path(ctx.layer()?, &path, p)?;
+    Ok(Value::None)
+}
+
+// ---------------------------------------------------------------------------
+// text_on_path and text_on_circle
+
+const ON_PATH_HEAD: [ParamSpec; 3] = [
+    ParamSpec::str("text", "").required().doc("The text, one line."),
+    ParamSpec::new("path", doodla_core::op::ParamKind::Points, doodla_core::op::DefaultValue::Required)
+        .doc("Points (x, y) the baseline follows, in order; dense points give smooth curves."),
+    ParamSpec::bool("closed", false).doc("Join the last point back to the first (a loop)."),
+];
+const ON_PATH_ALL: [ParamSpec; 22] = join(&[&ON_PATH_HEAD, &ON_PATH_PARAMS, &STYLE, &PAINT]);
+const ON_PATH_PARAMS: [ParamSpec; 4] = [
+    ParamSpec::choice("align", &["start", "center", "end", "stretch"], "start")
+        .doc("Where the text sits along the path; 'stretch' spaces the letters to fill it."),
+    ParamSpec::length("offset", 0.0).doc("Shift along the path in document units."),
+    ParamSpec::length("shift", 0.0)
+        .doc("Lift the baseline off the path toward the letter tops (negative moves it below)."),
+    ParamSpec::bool("warp", false).doc("Bend each letter along the curve instead of turning it as a rigid piece."),
+];
+
+/// Draws text along a path.
+pub const TEXT_ON_PATH: OpSpec = OpSpec {
+    name: "text_on_path",
+    family: "text",
+    kind: OpKind::Filter,
+    doc: "Draws one line of text along a path given as points. Letters stand on the path, upright toward the \
+          left of the direction of travel.",
+    params: &ON_PATH_ALL,
+    run: run_text_on_path,
+};
+
+const CIRCLE_HEAD: [ParamSpec; 17] = [
+    ParamSpec::str("text", "").required().doc("The text, one line."),
+    ParamSpec::length("cx", 0.0).doc("Circle center x."),
+    ParamSpec::length("cy", 0.0).doc("Circle center y."),
+    ParamSpec::length("radius", 100.0).range(0.0, 1e9).sweep(20.0, 400.0).doc("Radius of the baseline."),
+    ParamSpec::angle("angle", -PI / 2.0)
+        .doc("Where the text is centered: radians or '90deg', 0 at the right, -90deg at the top, 90deg at the bottom."),
+    ParamSpec::choice("direction", &["clockwise", "counterclockwise"], "clockwise")
+        .doc("Which way the text runs around the circle."),
+    ParamSpec::bool("stretch", false).doc("Space the letters to go all the way around."),
+    ParamSpec::length("shift", 0.0).doc("Lift the baseline off the circle toward the letter tops."),
+    ParamSpec::bool("warp", false).doc("Bend each letter along the circle instead of turning it rigidly."),
+    // Shaping parameters (direction here is the circle's, so text direction is fixed to auto).
+    ParamSpec::new("font", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::Str("sans"))
+        .doc("Font family name, generic name, or a Font."),
+    ParamSpec::length("size", 12.0).range(0.0, 1e6).sweep(6.0, 120.0).doc("Font size in document units."),
+    ParamSpec::float("weight", 400.0).optional().range(1.0, 1000.0).doc("Weight 100..900."),
+    ParamSpec::choice("style", &["normal", "italic"], "normal").optional().doc("'italic' for the italic."),
+    ParamSpec::str("features", "").doc("OpenType features, as for text()."),
+    ParamSpec::new("axes", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::None)
+        .doc("Variable font axis values."),
+    ParamSpec::float("tracking", 0.0).range(-500.0, 5000.0).sweep(0.0, 400.0).doc("Letter spacing in 1/1000 em."),
+    ParamSpec::str("language", "").doc("Language tag."),
+];
+const CIRCLE_ALL: [ParamSpec; 23] = join(&[&CIRCLE_HEAD, &PAINT]);
+
+/// Draws text around a circle.
+pub const TEXT_ON_CIRCLE: OpSpec = OpSpec {
+    name: "text_on_circle",
+    family: "text",
+    kind: OpKind::Filter,
+    doc: "Draws one line of text around a circle, centered at an angle. Clockwise text reads over the top with \
+          letters pointing out; counterclockwise reads along the bottom with letters pointing in.",
+    params: &CIRCLE_ALL,
+    run: run_text_on_circle,
+};
+
+fn single_line(ctx: &OpCtx, p: &Params, text_dir: &str) -> Result<(Shaped, Layout)> {
+    let size = p.f("size");
+    let mut style = read_style_partial(p, ctx, size)?;
+    style.direction = match text_dir {
+        "rtl" => BaseDirection::Rtl,
+        "ltr" => BaseDirection::Ltr,
+        _ => BaseDirection::Auto,
+    };
+    let text: String = p.s("text").replace(['\n', '\r'], " ");
+    let shaped = shape(&text, &style)?;
+    let opts = LayoutOpts { size, tracking: p.f("tracking"), wrap: Wrap::None, ..LayoutOpts::default() };
+    Ok((shaped.clone(), crate::layout::layout(&shaped, &opts)))
+}
+
+/// Like `read_style` for ops without `direction` among their shaping params.
+fn read_style_partial(p: &Params, ctx: &OpCtx, size: f64) -> Result<ShapeStyle> {
+    let f = read_font(p)?;
+    let mut st = ShapeStyle::new(f.face.clone());
+    st.weight = f.weight;
+    st.italic = f.italic;
+    st.axes = f.axes;
+    st.features = p.s("features").to_string();
+    st.language = p.s("language").to_string();
+    let inch = if ctx.inch > 0.0 { ctx.inch } else { 96.0 };
+    st.optical_size = Some((size * 72.0 / inch) as f32);
+    Ok(st)
+}
+
+fn run_text_on_path(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let (shaped, lay) = single_line(ctx, p, p.s("direction"))?;
+    let pts = match p.get("path") {
+        Value::Points(v) => v.clone(),
+        _ => return Err(Error::type_("text_on_path: path needs a list of (x, y) points")),
+    };
+    if pts.len() < 2 {
+        return Err(Error::value("text_on_path: path needs at least two points"));
+    }
+    let line = Polyline::new(&pts, p.b("closed"));
+    let opts = OnPathOpts {
+        align: match p.s("align") {
+            "center" => PathAlign::Center,
+            "end" => PathAlign::End,
+            "stretch" => PathAlign::Stretch,
+            _ => PathAlign::Start,
+        },
+        offset: p.f("offset"),
+        baseline_shift: p.f("shift"),
+        warp: p.b("warp"),
+        tolerance: 0.15 / ctx.density.max(1e-9),
+    };
+    let mut cache = OutlineCache::default();
+    let (path, _) = text_on_path(&shaped, &lay, &line, &opts, &mut cache);
+    paint_path(ctx.layer()?, &path, p)?;
+    Ok(Value::None)
+}
+
+fn run_text_on_circle(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let (shaped, lay) = single_line(ctx, p, "auto")?;
+    let (cx, cy, r, a) = (p.f("cx"), p.f("cy"), p.f("radius"), p.angle("angle"));
+    let cw = p.s("direction") != "counterclockwise";
+    // Start opposite the center angle so the middle of the loop is at `angle`.
+    let start = if cw { a - PI } else { a + PI };
+    let segs = ((r * ctx.density * 2.0 * PI / 2.0).ceil() as usize).clamp(64, 8192);
+    let pts = circle_points(cx, cy, r, start, cw, segs);
+    let line = Polyline::new(&pts, true);
+    let opts = OnPathOpts {
+        align: if p.b("stretch") { PathAlign::Stretch } else { PathAlign::Center },
+        offset: 0.0,
+        baseline_shift: p.f("shift"),
+        warp: p.b("warp"),
+        tolerance: 0.15 / ctx.density.max(1e-9),
+    };
+    let mut cache = OutlineCache::default();
+    let (path, _) = text_on_path(&shaped, &lay, &line, &opts, &mut cache);
+    paint_path(ctx.layer()?, &path, p)?;
+    Ok(Value::None)
+}
+
+// ---------------------------------------------------------------------------
+// text_layout and text_paths
+
+const LAYOUT_TAIL: [ParamSpec; 1] = [ParamSpec::bool("glyphs", true).doc("Include per-glyph positions.")];
+const LAYOUT_ALL: [ParamSpec; 20] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &LAYOUT_TAIL]);
+
+/// Measures text without drawing.
+pub const TEXT_LAYOUT: OpSpec = OpSpec {
+    name: "text_layout",
+    family: "text",
+    kind: OpKind::Constructor,
+    doc: "Lays out text without drawing and returns its measurements: bounds (x, y, w, h) of the block, ink \
+          bounds of the letters, the size used, each line (text, x, baseline, width) and each glyph (text, x, y, \
+          advance, line).",
+    params: &LAYOUT_ALL,
+    run: run_text_layout,
+};
+
+fn rect(r: (f64, f64, f64, f64)) -> Value {
+    Value::List(vec![Value::Float(r.0), Value::Float(r.1), Value::Float(r.2), Value::Float(r.3)])
+}
+
+/// The text each glyph shows: from its cluster to the next cluster boundary.
+fn cluster_texts(shaped: &Shaped, lay: &Layout) -> Vec<(usize, usize)> {
+    let mut starts: Vec<u32> = shaped.glyphs.iter().map(|g| g.cluster).collect();
+    for para in &shaped.paragraphs {
+        starts.push(para.text.end as u32);
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    lay.glyphs
+        .iter()
+        .map(|g| {
+            let a = g.cluster as usize;
+            let i = starts.partition_point(|&s| s as usize <= a);
+            let b = starts.get(i).map(|&s| s as usize).unwrap_or(shaped.text.len()).min(shaped.text.len());
+            (a, b.max(a))
+        })
+        .collect()
+}
+
+fn layout_dict(shaped: &Shaped, lay: &Layout, glyphs: bool, ink: Option<(f64, f64, f64, f64)>) -> Value {
+    let char_index = |byte: usize| shaped.text[..byte.min(shaped.text.len())].chars().count() as i64;
+    let lines: Vec<Value> = lay
+        .lines
+        .iter()
+        .map(|l| {
+            Value::Dict(vec![
+                ("text".into(), Value::Str(shaped.text[l.text.clone()].to_string())),
+                ("x".into(), Value::Float(l.x)),
+                ("baseline".into(), Value::Float(l.baseline)),
+                ("width".into(), Value::Float(l.width)),
+                ("top".into(), Value::Float(l.baseline - lay.ascent)),
+                ("bottom".into(), Value::Float(l.baseline + lay.descent)),
+            ])
+        })
+        .collect();
+    let mut d = vec![
+        ("size".into(), Value::Float(lay.size)),
+        ("leading".into(), Value::Float(lay.leading)),
+        ("ascent".into(), Value::Float(lay.ascent)),
+        ("descent".into(), Value::Float(lay.descent)),
+        ("bounds".into(), rect(lay.bounds)),
+        ("ink".into(), ink.map(rect).unwrap_or(Value::None)),
+        ("overflow".into(), Value::Bool(lay.overflow)),
+        ("lines".into(), Value::List(lines)),
+    ];
+    if glyphs {
+        let texts = cluster_texts(shaped, lay);
+        let gl: Vec<Value> = lay
+            .glyphs
+            .iter()
+            .zip(&texts)
+            .map(|(g, &(a, b))| {
+                let fi = &shaped.insts[g.inst as usize];
+                Value::Dict(vec![
+                    ("text".into(), Value::Str(shaped.text[a..b].to_string())),
+                    ("index".into(), Value::Int(char_index(a))),
+                    ("x".into(), Value::Float(g.x)),
+                    ("y".into(), Value::Float(g.y)),
+                    ("advance".into(), Value::Float(g.advance)),
+                    ("line".into(), Value::Int(g.line as i64)),
+                    ("font".into(), Value::Str(fi.face.family.clone())),
+                ])
+            })
+            .collect();
+        d.push(("glyphs".into(), Value::List(gl)));
+    }
+    Value::Dict(d)
+}
+
+fn run_text_layout(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let (shaped, lay) = read_text(ctx, p)?;
+    let mut cache = OutlineCache::default();
+    let path = text_path(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache);
+    let ink = ink_bounds(&path, lay.size * 0.002);
+    Ok(layout_dict(&shaped, &lay, p.b("glyphs"), ink))
+}
+
+const PATHS_TAIL: [ParamSpec; 2] = [
+    ParamSpec::length("tolerance", 0.05).range(1e-6, 1e6).doc("Largest distance from the true curve."),
+    ParamSpec::length("spacing", 0.0).optional().range(0.0, 1e6).doc("Distance between evenly spaced points."),
+];
+const PATHS_ALL: [ParamSpec; 21] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &PATHS_TAIL]);
+
+/// Text as outlines.
+pub const TEXT_PATHS: OpSpec = OpSpec {
+    name: "text_paths",
+    family: "text",
+    kind: OpKind::Constructor,
+    doc: "Returns the letter outlines as point contours, one entry per glyph: {'text', 'x', 'y', 'contours'} \
+          where each contour is an (n, 2) array. With spacing, points are evenly spaced along the outlines \
+          (for dots, particles and stitching).",
+    params: &PATHS_ALL,
+    run: run_text_paths,
+};
+
+fn resample(contour: &[[f64; 2]], spacing: f64) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    if contour.len() < 2 || spacing <= 0.0 {
+        return contour.to_vec();
+    }
+    let mut carry = 0.0;
+    out.push(contour[0]);
+    for w in contour.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let seg = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let mut t = spacing - carry;
+        while t <= seg {
+            let k = t / seg;
+            out.push([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]);
+            t += spacing;
+        }
+        carry = seg - (t - spacing);
+    }
+    // Drop a last point that nearly repeats the first of a closed contour.
+    if out.len() > 2 {
+        let (f, l) = (out[0], out[out.len() - 1]);
+        if (f[0] - l[0]).hypot(f[1] - l[1]) < spacing * 0.5 {
+            out.pop();
+        }
+    }
+    out
+}
+
+fn run_text_paths(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let (shaped, lay) = read_text(ctx, p)?;
+    let mut cache = OutlineCache::default();
+    let paths = crate::outline::glyph_paths(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache);
+    let tol = p.f("tolerance");
+    let spacing = opt_len(p, "spacing");
+    let texts = cluster_texts(&shaped, &lay);
+    let glyphs: Vec<Value> = paths
+        .iter()
+        .zip(&lay.glyphs)
+        .zip(&texts)
+        .map(|((path, g), &(a, b))| {
+            let contours: Vec<Value> = path
+                .flatten(tol)
+                .into_iter()
+                .map(|c| {
+                    let c = match spacing {
+                        Some(s) => resample(&c, s),
+                        None => {
+                            let mut c = c;
+                            if c.len() > 2 && c.first() == c.last() {
+                                c.pop();
+                            }
+                            c
+                        }
+                    };
+                    Value::Array(Array {
+                        shape: vec![c.len(), 2],
+                        data: c.iter().flat_map(|q| [q[0] as f32, q[1] as f32]).collect(),
+                    })
+                })
+                .collect();
+            Value::Dict(vec![
+                ("text".into(), Value::Str(shaped.text[a..b].to_string())),
+                ("x".into(), Value::Float(g.x)),
+                ("y".into(), Value::Float(g.y)),
+                ("contours".into(), Value::List(contours)),
+            ])
+        })
+        .collect();
+    Ok(Value::Dict(vec![
+        ("glyphs".into(), Value::List(glyphs)),
+        ("bounds".into(), rect(lay.bounds)),
+        ("size".into(), Value::Float(lay.size)),
+    ]))
+}
+
+// ---------------------------------------------------------------------------
+// text_field
+
+const FIELD_TAIL: [ParamSpec; 3] = [
+    ParamSpec::choice("kind", &["coverage", "distance", "bevel", "halo"], "coverage").doc("What the field holds."),
+    ParamSpec::length("spread", 4.0).range(0.0, 1e6).sweep(0.5, 20.0).doc("Width of the bevel or halo ramp."),
+    ParamSpec::new("transform", doodla_core::op::ParamKind::Array, doodla_core::op::DefaultValue::None)
+        .doc("Affine transform [a, b, c, d, e, f] applied to the text."),
+];
+const FIELD_ALL: [ParamSpec; 22] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &FIELD_TAIL]);
+
+/// Text as a field.
+pub const TEXT_FIELD: OpSpec = OpSpec {
+    name: "text_field",
+    family: "text",
+    kind: OpKind::Field,
+    doc: "Text as a Field on the canvas grid, to emboss, foil, print, ink or mask with: 'coverage' (0..1 ink), \
+          'distance' (signed distance in document units, negative inside the letters), 'bevel' (0 at the \
+          edge rising to 1 at spread inside) or 'halo' (1 at the edge falling to 0 at spread outside).",
+    params: &FIELD_ALL,
+    run: run_text_field,
+};
+
+fn run_text_field(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let (shaped, lay) = read_text(ctx, p)?;
+    let mut cache = OutlineCache::default();
+    let path = text_path(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache);
+    let xf = read_transform(p)?;
+    let (w, h) = ctx.grid();
+    let mut f: Field = doodla_vector::coverage_on(&to_bez(&path), xf, FillRule::NonZero, w, h, ctx.extent);
+    let kind = p.s("kind");
+    if kind != "coverage" {
+        let px_per_unit = w as f64 / ctx.extent.w.max(1e-12);
+        let sd = signed_distance(&f.data, w, h);
+        let to_doc = (1.0 / px_per_unit) as f32;
+        let spread = (p.f("spread") as f32).max(1e-6);
+        f.data = match kind {
+            "distance" => sd.iter().map(|d| d * to_doc).collect(),
+            "bevel" => sd.iter().map(|d| (-d * to_doc / spread).clamp(0.0, 1.0)).collect(),
+            _ => sd.iter().map(|d| (1.0 - d * to_doc / spread).clamp(0.0, 1.0)).collect(),
+        };
+    }
+    Ok(Value::Field(Arc::new(f)))
+}
+
+// ---------------------------------------------------------------------------
+// Fonts
+
+/// Picks a font.
+pub const FONT: OpSpec = OpSpec {
+    name: "font",
+    family: "text",
+    kind: OpKind::Constructor,
+    doc: "Picks a font by family, weight and style, to pass as font= or keep for info(). Bundled: Inter (sans), \
+          EB Garamond (serif), Playfair Display (display), Great Vibes (script), JetBrains Mono (mono).",
+    params: &[
+        ParamSpec::str("family", "sans")
+            .doc("Family name or generic name ('sans', 'serif', 'display', 'script', 'mono')."),
+        ParamSpec::float("weight", 400.0).range(1.0, 1000.0).doc("Weight 100..900."),
+        ParamSpec::choice("style", &["normal", "italic"], "normal").doc("'normal' or 'italic'."),
+        ParamSpec::new("axes", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::None)
+            .doc("Variable font axis values, e.g. {'opsz': 32}."),
+    ],
+    run: run_font,
+};
+
+fn font_object(f: FontRef) -> Value {
+    Value::Object(Object::new("font", f))
+}
+
+fn run_font(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let weight = p.f("weight") as f32;
+    let italic = p.s("style") == "italic";
+    let face = book().find(p.s("family"), weight, italic)?;
+    Ok(font_object(FontRef { face, weight, italic, axes: read_axes(p.get("axes"))? }))
+}
+
+/// Describes a font.
+pub const FONT_INFO: OpSpec = OpSpec {
+    name: "font.info",
+    family: "text",
+    kind: OpKind::Method,
+    doc: "The font's family, style, weight, variable axes, OpenType features and metrics (per em).",
+    params: &[],
+    run: run_font_info,
+};
+
+fn face_dict(f: &Face) -> Vec<(String, Value)> {
+    let (lo, hi) = f.weight_range();
+    let m = f.metrics;
+    vec![
+        ("family".into(), Value::Str(f.family.clone())),
+        ("style".into(), Value::Str(f.style_name.clone())),
+        ("italic".into(), Value::Bool(f.italic)),
+        ("weight_range".into(), Value::List(vec![Value::Float(lo as f64), Value::Float(hi as f64)])),
+        (
+            "axes".into(),
+            Value::Dict(
+                f.axes
+                    .iter()
+                    .map(|a| {
+                        (
+                            a.tag.clone(),
+                            Value::List(vec![
+                                Value::Float(a.min as f64),
+                                Value::Float(a.default as f64),
+                                Value::Float(a.max as f64),
+                            ]),
+                        )
+                    })
+                    .collect(),
+            ),
+        ),
+        ("bundled".into(), Value::Bool(f.bundled)),
+    ]
+    .into_iter()
+    .chain([(
+        "metrics".into(),
+        Value::Dict(vec![
+            ("ascent".into(), Value::Float(m.ascent as f64)),
+            ("descent".into(), Value::Float(m.descent as f64)),
+            ("line_gap".into(), Value::Float(m.line_gap as f64)),
+            ("cap_height".into(), Value::Float(m.cap_height as f64)),
+            ("x_height".into(), Value::Float(m.x_height as f64)),
+        ]),
+    )])
+    .collect()
+}
+
+fn run_font_info(ctx: &mut OpCtx, _p: &Params) -> Result<Value> {
+    let f = font_ref_of(ctx.object()?)?;
+    let mut d = face_dict(&f.face);
+    d.push(("weight".into(), Value::Float(f.weight as f64)));
+    d.push(("features".into(), Value::List(f.face.feature_tags().into_iter().map(Value::Str).collect())));
+    Ok(Value::Dict(d))
+}
+
+/// Registers font data.
+pub const REGISTER_FONT: OpSpec = OpSpec {
+    name: "register_font",
+    family: "text",
+    kind: OpKind::Constructor,
+    doc: "Adds a font (TrueType, OpenType or a collection) from its bytes as a uint8 array, and returns a Font \
+          per face. load_font(path) is the usual way in.",
+    params: &[ParamSpec::new("data", doodla_core::op::ParamKind::Array, doodla_core::op::DefaultValue::Required)
+        .doc("The file's bytes as a uint8 array.")],
+    run: run_register_font,
+};
+
+fn run_register_font(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let Value::Array(a) = p.get("data") else { return Err(Error::type_("register_font: data must be an array")) };
+    let bytes: Vec<u8> = a.data.iter().map(|&v| v as u8).collect();
+    let faces = book().register(bytes)?;
+    Ok(Value::List(
+        faces
+            .into_iter()
+            .map(|f| {
+                let w = f.weight;
+                let i = f.italic;
+                font_object(FontRef { face: f, weight: w, italic: i, axes: Vec::new() })
+            })
+            .collect(),
+    ))
+}
+
+/// Lists fonts.
+pub const FONTS: OpSpec = OpSpec {
+    name: "fonts",
+    family: "text",
+    kind: OpKind::Constructor,
+    doc: "Every font face available, bundled first: family, style, italic, weight range and axes.",
+    params: &[],
+    run: run_fonts,
+};
+
+fn run_fonts(_ctx: &mut OpCtx, _p: &Params) -> Result<Value> {
+    Ok(Value::List(book().faces().iter().map(|f| Value::Dict(face_dict(f))).collect()))
+}

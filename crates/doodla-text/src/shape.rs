@@ -190,9 +190,8 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
         let mut script_of: Vec<unicode_script::Script> = Vec::with_capacity(chars.len());
         for (k, &(_, c)) in chars.iter().enumerate() {
             let prev = if k > 0 { Some(face_of[k - 1]) } else { None };
-            let face_has = |fi: i32| -> bool {
-                if fi < 0 { style.face.has_char(c) } else { fallbacks[fi as usize].has_char(c) }
-            };
+            let face_has =
+                |fi: i32| -> bool { if fi < 0 { style.face.has_char(c) } else { fallbacks[fi as usize].has_char(c) } };
             let sc = c.script();
             let f = if c == '\t' || c.is_control() {
                 prev.unwrap_or(-1)
@@ -264,12 +263,7 @@ fn make_inst(face: &Arc<Face>, style: &ShapeStyle, primary: bool) -> FontInst {
         }
     }
     let font = face.instance(style.weight, &axes);
-    FontInst {
-        face: face.clone(),
-        font,
-        em: 1.0 / face.upem,
-        synth_italic: primary && style.italic && !face.italic,
-    }
+    FontInst { face: face.clone(), font, em: 1.0 / face.upem, synth_italic: primary && style.italic && !face.italic }
 }
 
 fn inst_for(insts: &mut Vec<FontInst>, face: &Arc<Face>, style: &ShapeStyle) -> usize {

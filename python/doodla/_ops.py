@@ -105,7 +105,7 @@ def _bind(spec: dict, args: tuple, kwargs: dict) -> dict:
         if k in merged or snake(k) in merged:
             raise TypeError(f"{spec['name']}() got multiple values for argument '{k}'")
     merged.update(kwargs)
-    return merged
+    return {k: v._handle if isinstance(v, Object) else v for k, v in merged.items()}
 
 
 def _wrap(value: Any) -> Any:

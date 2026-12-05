@@ -1,0 +1,403 @@
+"""Hand-written parts of the ``text`` family.
+
+- ``load_font(path_or_bytes)`` and ``register_fonts(directory)`` read font files
+  (the engine never touches the disk) and add them to the font book.
+- The p5 text verbs on the canvas: ``text``, ``text_size``, ``text_font``,
+  ``text_align``, ``text_leading``, ``text_style``, ``text_weight``, ``text_wrap``,
+  ``text_width``, ``text_ascent``, ``text_descent``, ``text_bounds``, plus
+  ``text_tracking``, ``text_features``, ``text_axes``, ``text_layout``,
+  ``text_paths``, ``text_to_points``, ``text_field``, ``text_on_path`` and
+  ``text_on_circle``. They keep p5's text state per surface and pass it to the
+  registered ops, which do the work.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .. import _native
+from .._ops import _wrap
+
+_Layer = _native.Layer
+
+#: p5 constants accepted by the text verbs (strings, any case, also work).
+LEFT, CENTER, RIGHT, JUSTIFY = "left", "center", "right", "justify"
+TOP, BOTTOM, BASELINE = "top", "bottom", "baseline"
+NORMAL, ITALIC, BOLD, BOLDITALIC = "normal", "italic", "bold", "bolditalic"
+WORD, CHAR = "word", "char"
+
+FONT_SUFFIXES = (".ttf", ".otf", ".ttc", ".otc")
+
+
+@dataclass
+class TextState:
+    """p5's text settings for one drawing surface."""
+
+    font: Any = "sans"
+    size: float = 12.0
+    leading: float | None = None
+    align: str = "left"
+    valign: str = "baseline"
+    style: str = "normal"
+    weight: float | None = None
+    wrap: str = "word"
+    tracking: float = 0.0
+    features: str = ""
+    axes: dict = field(default_factory=dict)
+    language: str = ""
+
+    def kwargs(self) -> dict:
+        """The state as keyword arguments for the text ops."""
+        italic = self.style in ("italic", "bolditalic")
+        weight = self.weight if self.weight is not None else (700.0 if self.style in ("bold", "bolditalic") else None)
+        kw = dict(font=self.font, size=self.size, align=self.align, valign=self.valign, wrap=self.wrap,
+                  tracking=self.tracking, features=self.features, language=self.language,
+                  style="italic" if italic else "normal")
+        if weight is not None:
+            kw["weight"] = weight
+        if self.leading is not None:
+            kw["leading"] = self.leading
+        if self.axes:
+            kw["axes"] = dict(self.axes)
+        return kw
+
+
+_STATES: dict[int, TextState] = {}
+
+
+def _state(surface) -> TextState:
+    st = getattr(surface, "_text_state", None)
+    if isinstance(st, TextState):
+        return st
+    st = TextState()
+    try:
+        object.__setattr__(surface, "_text_state", st)
+    except (AttributeError, TypeError):
+        st = _STATES.setdefault(id(surface), st)
+    return st
+
+
+def push_text_state(surface) -> TextState:
+    """Saves the text state (for the canvas's ``push``); returns the saved copy."""
+    st = _state(surface)
+    return replace(st, axes=dict(st.axes))
+
+
+def pop_text_state(surface, saved: TextState) -> None:
+    """Restores a state saved by :func:`push_text_state` (for the canvas's ``pop``)."""
+    st = _state(surface)
+    for k, v in saved.__dict__.items():
+        setattr(st, k, v)
+
+
+def _paint(surface) -> dict:
+    """Fill, stroke and transform from the canvas's drawing state, when the canvas
+    shares it through ``_paint_state()``."""
+    get = getattr(surface, "_paint_state", None)
+    if callable(get):
+        try:
+            return dict(get())
+        except Exception:  # noqa: BLE001 - a canvas without paint state draws in black
+            return {}
+    return {}
+
+
+def _unwrap(v: Any) -> Any:
+    return getattr(v, "_handle", v)
+
+
+def _install(ns: dict) -> None:
+    register_font = ns["register_font"]
+    text_layout_op = ns["text_layout"]
+    text_paths_op = ns["text_paths"]
+    text_field_op = ns["text_field"]
+
+    # ------------------------------------------------------------------
+    # Fonts from files
+
+    def load_font(source, index: int = 0):
+        """Loads a font from a file path or bytes and returns a ``Font`` to pass as
+        ``font=`` or to ``text_font()``. Its family name also works by name
+        afterwards. ``index`` picks a font in a collection (.ttc)."""
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            data = bytes(source)
+        else:
+            path = Path(os.fspath(source)).expanduser()
+            if not path.is_file():
+                raise FileNotFoundError(f"load_font: no font file at '{path}'")
+            data = path.read_bytes()
+        faces = [_wrap(f) for f in register_font(np.frombuffer(data, np.uint8))]
+        if not faces:
+            raise ValueError("load_font: the file holds no fonts")
+        if not 0 <= index < len(faces):
+            raise IndexError(f"load_font: the file holds {len(faces)} fonts; index {index} is out of range")
+        return faces[index]
+
+    def register_fonts(directory=None, system: bool = False) -> list[str]:
+        """Registers every font file in ``directory`` (recursively), and the system's
+        font folders when ``system=True``. Returns the family names added. System
+        fonts are never scanned unless asked."""
+        dirs: list[Path] = []
+        if directory is not None:
+            dirs.append(Path(os.fspath(directory)).expanduser())
+        if system:
+            dirs += _system_font_dirs()
+        families: list[str] = []
+        for d in dirs:
+            if not d.is_dir():
+                continue
+            for p in sorted(d.rglob("*")):
+                if p.suffix.lower() in FONT_SUFFIXES and p.is_file():
+                    try:
+                        for f in register_font(np.frombuffer(p.read_bytes(), np.uint8)):
+                            fam = _wrap(f).info()["family"]
+                            if fam not in families:
+                                families.append(fam)
+                    except (ValueError, OSError):
+                        continue
+        return families
+
+    ns["load_font"] = load_font
+    ns["loadFont"] = load_font
+    ns["register_fonts"] = register_fonts
+    ns["registerFonts"] = register_fonts
+
+    # ------------------------------------------------------------------
+    # p5 text state
+
+    def text_size(self, size: float | None = None):
+        """Sets the font size in document units, or returns it."""
+        st = _state(self)
+        if size is None:
+            return st.size
+        st.size = float(size)
+        return self
+
+    def text_font(self, font=None, size: float | None = None):
+        """Sets the font (a family name, a generic name such as 'serif', or a Font),
+        and optionally the size. Without arguments, returns the current font."""
+        st = _state(self)
+        if font is None:
+            return st.font
+        st.font = font
+        if size is not None:
+            st.size = float(size)
+        return self
+
+    def text_align(self, horizontal: str | None = None, vertical: str | None = None):
+        """Sets horizontal ('left', 'center', 'right', 'justify') and vertical ('top',
+        'center', 'bottom', 'baseline') alignment. Without arguments, returns both."""
+        st = _state(self)
+        if horizontal is None and vertical is None:
+            return {"horizontal": st.align, "vertical": st.valign}
+        if horizontal is not None:
+            st.align = str(horizontal).lower()
+        if vertical is not None:
+            st.valign = str(vertical).lower()
+        return self
+
+    def text_leading(self, leading: float | None = None):
+        """Sets the distance between baselines in document units, or returns it."""
+        st = _state(self)
+        if leading is None:
+            return st.leading if st.leading is not None else 1.25 * st.size
+        st.leading = float(leading)
+        return self
+
+    def text_style(self, style: str | None = None):
+        """Sets 'normal', 'italic', 'bold' or 'bolditalic', or returns it."""
+        st = _state(self)
+        if style is None:
+            return st.style
+        s = str(style).lower().replace(" ", "").replace("_", "")
+        if s not in ("normal", "italic", "bold", "bolditalic"):
+            raise ValueError(f"text_style takes 'normal', 'italic', 'bold' or 'bolditalic', got '{style}'")
+        st.style = s
+        return self
+
+    def text_weight(self, weight: float | None = None):
+        """Sets the weight (100 thin .. 400 regular .. 700 bold .. 900 black), or
+        returns it. Variable fonts take any value."""
+        st = _state(self)
+        if weight is None:
+            return st.weight if st.weight is not None else (700.0 if "bold" in st.style else 400.0)
+        st.weight = float(weight)
+        return self
+
+    def text_wrap(self, mode: str | None = None):
+        """Sets how boxed text wraps: 'word' or 'char' (p5 WORD, CHAR), or returns it."""
+        st = _state(self)
+        if mode is None:
+            return st.wrap
+        st.wrap = str(mode).lower()
+        return self
+
+    def text_tracking(self, tracking: float | None = None):
+        """Sets letter spacing in thousandths of an em (100 = 0.1 em), or returns it."""
+        st = _state(self)
+        if tracking is None:
+            return st.tracking
+        st.tracking = float(tracking)
+        return self
+
+    def text_features(self, features: str | None = None):
+        """Sets OpenType features ('smcp onum', 'small_caps', 'swash', '-liga'), or
+        returns them."""
+        st = _state(self)
+        if features is None:
+            return st.features
+        st.features = str(features)
+        return self
+
+    def text_axes(self, axes: dict | None = None, **more):
+        """Sets variable font axes (``text_axes(wght=650, opsz=32)``), or returns them."""
+        st = _state(self)
+        if axes is None and not more:
+            return dict(st.axes)
+        st.axes = {**(axes or {}), **more}
+        return self
+
+    # ------------------------------------------------------------------
+    # Drawing and measuring
+
+    def _kw(self, overrides: dict) -> dict:
+        kw = _state(self).kwargs()
+        kw.update({k: _unwrap(v) for k, v in overrides.items()})
+        return kw
+
+    def text(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None, height: float | None = None,
+             **options):
+        """Draws text at ``(x, y)`` with the current text settings and fill. With
+        ``width`` (and ``height``) the text wraps in that box. Any keyword of
+        ``doodla.help('text')`` overrides the settings for this call."""
+        kw = _kw(self, options)
+        paint = _paint(self)
+        for k, v in paint.items():
+            kw.setdefault(k, v)
+        return _Layer.text(self, str(text), x, y, width, height, **kw)
+
+    def text_layout(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None,
+                    height: float | None = None, **options) -> dict:
+        """Lays out text with the current settings without drawing. Returns bounds,
+        ink bounds, size, lines and glyph positions (see ``doodla.help('text_layout')``)."""
+        return text_layout_op(str(text), x, y, width, height, **_kw(self, options))
+
+    def text_bounds(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None,
+                    height: float | None = None, **options) -> dict:
+        """The box ``{'x', 'y', 'w', 'h'}`` the text would take (p5 textBounds)."""
+        r = text_layout_op(str(text), x, y, width, height, glyphs=False, **_kw(self, options))
+        bx, by, bw, bh = r["bounds"]
+        return {"x": bx, "y": by, "w": bw, "h": bh}
+
+    def text_width(self, text, **options) -> float:
+        """Width of the text's widest line with the current settings."""
+        kw = _kw(self, options)
+        kw["wrap"] = "none"
+        r = text_layout_op(str(text), 0.0, 0.0, None, None, glyphs=False, **kw)
+        return max((ln["width"] for ln in r["lines"]), default=0.0)
+
+    def text_ascent(self, **options) -> float:
+        """Height of the font above the baseline at the current size."""
+        return text_layout_op("x", glyphs=False, **_kw(self, options))["ascent"]
+
+    def text_descent(self, **options) -> float:
+        """Depth of the font below the baseline at the current size (positive)."""
+        return text_layout_op("x", glyphs=False, **_kw(self, options))["descent"]
+
+    def text_paths(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None,
+                   height: float | None = None, **options) -> dict:
+        """Letter outlines as point contours, one entry per glyph (see
+        ``doodla.help('text_paths')``)."""
+        return text_paths_op(str(text), x, y, width, height, **_kw(self, options))
+
+    def text_to_points(self, text, x: float = 0.0, y: float = 0.0, spacing: float = 2.0, **options) -> list:
+        """Evenly spaced points along the letter outlines (p5 textToPoints), as a
+        list of ``(x, y)``."""
+        r = text_paths_op(str(text), x, y, spacing=spacing, **_kw(self, options))
+        pts: list = []
+        for g in r["glyphs"]:
+            for c in g["contours"]:
+                pts.extend(map(tuple, np.asarray(c).tolist()))
+        return pts
+
+    def text_field(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None,
+                   height: float | None = None, kind: str = "coverage", spread: float = 4.0, **options):
+        """Text as a Field on this surface's grid: 'coverage', 'distance', 'bevel' or
+        'halo' (see ``doodla.help('text_field')``)."""
+        kw = _kw(self, options)
+        tf = _paint(self).get("transform")
+        if tf is not None:
+            kw.setdefault("transform", tf)
+        return text_field_op(str(text), x, y, width, height, kind=kind, spread=spread, like=self, **kw)
+
+    def _one_line_kw(self, options: dict) -> dict:
+        kw = _kw(self, options)
+        for k in ("align", "valign", "wrap", "leading"):
+            if k not in options:
+                kw.pop(k, None)
+        paint = _paint(self)
+        for k, v in paint.items():
+            kw.setdefault(k, v)
+        return kw
+
+    def text_on_path(self, text, path, **options):
+        """Draws one line of text along ``path`` (a list of (x, y) points) with the
+        current text settings (see ``doodla.help('text_on_path')``)."""
+        kw = _one_line_kw(self, options)
+        if "align" not in options:
+            kw["align"] = "start"
+        return _Layer.text_on_path(self, str(text), path, **kw)
+
+    def text_on_circle(self, text, cx: float, cy: float, radius: float, **options):
+        """Draws one line of text around a circle (see ``doodla.help('text_on_circle')``)."""
+        kw = _one_line_kw(self, options)
+        return _Layer.text_on_circle(self, str(text), cx, cy, radius, **kw)
+
+    verbs = {
+        "text": text,
+        "text_size": text_size,
+        "text_font": text_font,
+        "text_align": text_align,
+        "text_leading": text_leading,
+        "text_style": text_style,
+        "text_weight": text_weight,
+        "text_wrap": text_wrap,
+        "text_tracking": text_tracking,
+        "text_features": text_features,
+        "text_axes": text_axes,
+        "text_width": text_width,
+        "text_ascent": text_ascent,
+        "text_descent": text_descent,
+        "text_bounds": text_bounds,
+        "text_layout": text_layout,
+        "text_paths": text_paths,
+        "text_to_points": text_to_points,
+        "text_field": text_field,
+        "text_on_path": text_on_path,
+        "text_on_circle": text_on_circle,
+    }
+    canvas = ns["Canvas"]
+    from .._ops import camel
+
+    for name, fn in verbs.items():
+        for n in {name, camel(name)}:
+            fn.__name__ = name
+            fn.__qualname__ = f"Canvas.{name}"
+            setattr(canvas, n, fn)
+
+
+def _system_font_dirs() -> list[Path]:
+    home = Path.home()
+    if sys.platform == "darwin":
+        return [Path("/System/Library/Fonts"), Path("/Library/Fonts"), home / "Library/Fonts"]
+    if sys.platform.startswith("win"):
+        windir = Path(os.environ.get("WINDIR", "C:/Windows"))
+        local = Path(os.environ.get("LOCALAPPDATA", home / "AppData/Local"))
+        return [windir / "Fonts", local / "Microsoft/Windows/Fonts"]
+    return [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".local/share/fonts", home / ".fonts"]

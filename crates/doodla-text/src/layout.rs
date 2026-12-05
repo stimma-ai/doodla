@@ -185,7 +185,8 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
         for i in 0..n {
             prefix[i + 1] = prefix[i] + adv[i];
         }
-        let width_of = |a: usize, b: usize| -> f64 { (prefix[b] - prefix[a] - if b > a { track } else { 0.0 }).max(0.0) };
+        let width_of =
+            |a: usize, b: usize| -> f64 { (prefix[b] - prefix[a] - if b > a { track } else { 0.0 }).max(0.0) };
         let visible_end = |a: usize, b: usize| -> usize {
             let mut e = b;
             while e > a {
@@ -198,8 +199,10 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
             }
             e
         };
-        let mut breaks: Vec<usize> =
-            linebreaks(ptext).filter(|(_, o)| matches!(o, BreakOpportunity::Allowed | BreakOpportunity::Mandatory)).map(|(i, _)| i).collect();
+        let mut breaks: Vec<usize> = linebreaks(ptext)
+            .filter(|(_, o)| matches!(o, BreakOpportunity::Allowed | BreakOpportunity::Mandatory))
+            .map(|(i, _)| i)
+            .collect();
         if breaks.last() != Some(&n) {
             breaks.push(n);
         }
@@ -337,7 +340,7 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
         let lw = if justify { box_w.unwrap_or(rl.width) } else { rl.width };
         let start_side_right = rl.rtl;
         let lx = match (box_w, opts.align) {
-            (Some(w), HAlign::Left) => opts.x + if w.is_finite() { 0.0 } else { 0.0 },
+            (Some(_), HAlign::Left) => opts.x,
             (Some(w), HAlign::Center) => opts.x + (w - lw) / 2.0,
             (Some(w), HAlign::Right) => opts.x + w - lw,
             (Some(w), HAlign::Justify) => {
