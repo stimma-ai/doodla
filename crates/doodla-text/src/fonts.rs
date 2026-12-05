@@ -1,0 +1,472 @@
+//! Fonts: the bundled set, registering more from bytes, and matching by family,
+//! weight and style.
+//!
+//! The bundled fonts are compiled into the library, so a default font always exists
+//! and nothing is read from disk. Fonts the program registers (from bytes the
+//! frontend read) join the same book. System fonts are never scanned here; a
+//! frontend may register them when asked.
+
+use doodla_core::{Error, Result};
+use harfrust::Tag;
+use harfrust::font::Font as HrFont;
+use harfrust::font::Variation;
+use read_fonts::TableProvider;
+use std::sync::{Arc, OnceLock, RwLock};
+
+/// A font face: one file (or one font of a collection) with what is needed to match
+/// and use it.
+pub struct Face {
+    /// The parsed font at its default location.
+    pub font: HrFont,
+    /// Family name (the typographic family when the font gives one).
+    pub family: String,
+    /// Style name, e.g. `"Regular"`, `"Bold Italic"`.
+    pub style_name: String,
+    /// Weight of the default instance, 1..1000.
+    pub weight: f32,
+    /// Whether the face is italic or oblique.
+    pub italic: bool,
+    /// Variation axes.
+    pub axes: Vec<AxisInfo>,
+    /// Units per em.
+    pub upem: f32,
+    /// Whether the face is one of the bundled fonts.
+    pub bundled: bool,
+    /// Position in the book, a stable id for this process.
+    pub id: usize,
+    /// Metrics per em (ascent and cap height positive up).
+    pub metrics: FaceMetrics,
+}
+
+/// A variation axis of a face.
+#[derive(Clone, Debug)]
+pub struct AxisInfo {
+    /// Four-letter tag, e.g. `"wght"`.
+    pub tag: String,
+    /// Smallest value.
+    pub min: f32,
+    /// Default value.
+    pub default: f32,
+    /// Largest value.
+    pub max: f32,
+}
+
+/// Vertical metrics of a face, as fractions of the em.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FaceMetrics {
+    /// Height above the baseline the font reserves (positive).
+    pub ascent: f32,
+    /// Depth below the baseline the font reserves (positive).
+    pub descent: f32,
+    /// Extra gap the font asks for between lines.
+    pub line_gap: f32,
+    /// Height of capital letters.
+    pub cap_height: f32,
+    /// Height of lowercase letters such as `x`.
+    pub x_height: f32,
+}
+
+impl std::fmt::Debug for Face {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Face({} {})", self.family, self.style_name)
+    }
+}
+
+impl Face {
+    /// Builds a face from font data. `index` picks a font in a collection.
+    pub fn from_bytes(data: Arc<Vec<u8>>, index: u32, bundled: bool) -> Result<Face> {
+        let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = data;
+        let font = HrFont::new(harfrust::font::Blob::from(blob), index)
+            .ok_or_else(|| Error::value("the data is not a font doodla can read (TrueType, OpenType or a collection)"))?;
+        Ok(Self::from_font(font, bundled))
+    }
+
+    /// Builds a face from static bytes (the bundled fonts).
+    fn from_static(data: &'static [u8], bundled: bool) -> Result<Face> {
+        let font = HrFont::new(harfrust::font::Blob::from(data), 0)
+            .ok_or_else(|| Error::runtime("a bundled font failed to parse"))?;
+        Ok(Self::from_font(font, bundled))
+    }
+
+    fn from_font(font: HrFont, bundled: bool) -> Face {
+        use harfrust::font::name::NameId;
+        let name = |id: NameId| -> Option<String> {
+            let names = font.names();
+            let n = names.get(id)?;
+            let loc = n.english_or_first()?;
+            let s: String = loc.name().chars().collect();
+            (!s.trim().is_empty()).then(|| s.trim().to_string())
+        };
+        let family = name(NameId::TYPOGRAPHIC_FAMILY_NAME)
+            .or_else(|| name(NameId::FAMILY_NAME))
+            .unwrap_or_else(|| "Unnamed".to_string());
+        let style_name = name(NameId::TYPOGRAPHIC_SUBFAMILY_NAME)
+            .or_else(|| name(NameId::SUBFAMILY_NAME))
+            .unwrap_or_else(|| "Regular".to_string());
+        let attrs = font.default_attributes();
+        let weight = attrs.weight.value();
+        let italic = !matches!(attrs.style, harfrust::font::attribute::Style::Normal)
+            || style_name.to_ascii_lowercase().contains("italic");
+        let axes = font
+            .axes()
+            .iter()
+            .map(|a| AxisInfo {
+                tag: a.tag().to_string(),
+                min: a.min_value(),
+                default: a.default_value(),
+                max: a.max_value(),
+            })
+            .collect();
+        let m = font.metrics();
+        let upem = m.units_per_em.max(1) as f32;
+        let (ascent, descent, line_gap) = match m.h_line() {
+            Some(l) => (l.ascender.to_f32(), -l.descender.to_f32(), l.line_gap.to_f32()),
+            None => (0.8 * upem, 0.2 * upem, 0.0),
+        };
+        let cap = m.cap_height.map(|v| v.to_f32()).unwrap_or(0.7 * upem);
+        let xh = m.x_height.map(|v| v.to_f32()).unwrap_or(0.5 * upem);
+        let metrics = FaceMetrics {
+            ascent: ascent / upem,
+            descent: descent / upem,
+            line_gap: line_gap / upem,
+            cap_height: cap / upem,
+            x_height: xh / upem,
+        };
+        Face { font, family, style_name, weight, italic, axes, upem, bundled, id: 0, metrics }
+    }
+
+    /// The axis with this tag, if the face is variable along it.
+    pub fn axis(&self, tag: &str) -> Option<&AxisInfo> {
+        self.axes.iter().find(|a| a.tag == tag)
+    }
+
+    /// Smallest and largest weight this face can draw.
+    pub fn weight_range(&self) -> (f32, f32) {
+        match self.axis("wght") {
+            Some(a) => (a.min, a.max),
+            None => (self.weight, self.weight),
+        }
+    }
+
+    /// Whether the face maps `c` to a glyph.
+    pub fn has_char(&self, c: char) -> bool {
+        self.font.charmap().map_unicode(c as u32).is_some()
+    }
+
+    /// OpenType layout feature tags the face offers (GSUB and GPOS), sorted.
+    pub fn feature_tags(&self) -> Vec<String> {
+        let tables = self.font.tables();
+        let mut out: Vec<String> = Vec::new();
+        if let Ok(gsub) = tables.gsub() {
+            if let Ok(list) = gsub.feature_list() {
+                out.extend(list.feature_records().iter().map(|r| r.feature_tag().to_string()));
+            }
+        }
+        if let Ok(gpos) = tables.gpos() {
+            if let Ok(list) = gpos.feature_list() {
+                out.extend(list.feature_records().iter().map(|r| r.feature_tag().to_string()));
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// A font instance at a weight (and other axis values). Axes the face lacks are
+    /// ignored; values are clamped to each axis range.
+    pub fn instance(&self, weight: f32, axes: &[(String, f32)]) -> HrFont {
+        if self.axes.is_empty() {
+            return self.font.clone();
+        }
+        let mut vars: Vec<(String, f32)> = Vec::new();
+        if let Some(a) = self.axis("wght") {
+            vars.push(("wght".to_string(), weight.clamp(a.min, a.max)));
+        }
+        for (tag, v) in axes {
+            let Some(a) = self.axis(tag) else { continue };
+            vars.retain(|x| &x.0 != tag);
+            vars.push((tag.clone(), v.clamp(a.min, a.max)));
+        }
+        let all_default = vars.iter().all(|(t, v)| self.axis(t).is_some_and(|a| a.default == *v));
+        if all_default {
+            return self.font.clone();
+        }
+        let vars: Vec<Variation> =
+            vars.iter().filter_map(|(t, v)| tag_from_str(t).map(|t| Variation::new(t, *v))).collect();
+        self.font.instance_builder().variations(vars).build()
+    }
+}
+
+/// A four-letter tag from text, padded with spaces.
+pub fn tag_from_str(s: &str) -> Option<Tag> {
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() > 4 || !b.iter().all(|c| c.is_ascii_graphic() || *c == b' ') {
+        return None;
+    }
+    let mut t = [b' '; 4];
+    t[..b.len()].copy_from_slice(b);
+    Some(Tag::new(&t))
+}
+
+/// One bundled font file.
+struct Bundled {
+    data: &'static [u8],
+}
+
+macro_rules! bundled {
+    ($path:literal) => {
+        Bundled { data: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/", $path)) }
+    };
+}
+
+/// The bundled fonts, in fallback order after the requested face.
+fn bundled_files() -> [Bundled; 12] {
+    [
+        bundled!("inter/Inter[opsz,wght].ttf"),
+        bundled!("inter/Inter-Italic[opsz,wght].ttf"),
+        bundled!("ebgaramond/EBGaramond[wght].ttf"),
+        bundled!("ebgaramond/EBGaramond-Italic[wght].ttf"),
+        bundled!("playfairdisplay/PlayfairDisplay[wght].ttf"),
+        bundled!("playfairdisplay/PlayfairDisplay-Italic[wght].ttf"),
+        bundled!("greatvibes/GreatVibes-Regular.ttf"),
+        bundled!("jetbrainsmono/JetBrainsMono[wght].ttf"),
+        bundled!("jetbrainsmono/JetBrainsMono-Italic[wght].ttf"),
+        bundled!("notonaskharabic/NotoNaskhArabic[wght].ttf"),
+        bundled!("notosanshebrew/NotoSansHebrew[wdth,wght].ttf"),
+        bundled!("notosansdevanagari/NotoSansDevanagari[wdth,wght].ttf"),
+    ]
+}
+
+/// Generic family names and the bundled family each stands for.
+pub const GENERIC_FAMILIES: &[(&str, &str)] = &[
+    ("sans", "Inter"),
+    ("sans-serif", "Inter"),
+    ("sans_serif", "Inter"),
+    ("default", "Inter"),
+    ("serif", "EB Garamond"),
+    ("text", "EB Garamond"),
+    ("display", "Playfair Display"),
+    ("script", "Great Vibes"),
+    ("cursive", "Great Vibes"),
+    ("calligraphy", "Great Vibes"),
+    ("mono", "JetBrains Mono"),
+    ("monospace", "JetBrains Mono"),
+    ("code", "JetBrains Mono"),
+];
+
+/// The default family.
+pub const DEFAULT_FAMILY: &str = "Inter";
+
+/// Every face this process knows: the bundled set first, then registered fonts.
+pub struct FontBook {
+    faces: RwLock<Vec<Arc<Face>>>,
+}
+
+/// The process-wide font book. Registering a font is idempotent for the same bytes.
+pub fn book() -> &'static FontBook {
+    static BOOK: OnceLock<FontBook> = OnceLock::new();
+    BOOK.get_or_init(|| {
+        let mut faces = Vec::new();
+        for b in bundled_files() {
+            if let Ok(mut f) = Face::from_static(b.data, true) {
+                f.id = faces.len();
+                faces.push(Arc::new(f));
+            }
+        }
+        FontBook { faces: RwLock::new(faces) }
+    })
+}
+
+fn norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+impl FontBook {
+    /// Every face, bundled first.
+    pub fn faces(&self) -> Vec<Arc<Face>> {
+        self.faces.read().map(|f| f.clone()).unwrap_or_default()
+    }
+
+    /// The face with this id.
+    pub fn face(&self, id: usize) -> Option<Arc<Face>> {
+        self.faces.read().ok()?.get(id).cloned()
+    }
+
+    /// Adds every font in `data` (one font or a collection). Returns the faces added,
+    /// or the existing faces when the same data was registered before.
+    pub fn register(&self, data: Vec<u8>) -> Result<Vec<Arc<Face>>> {
+        let data = Arc::new(data);
+        let mut added = Vec::new();
+        let mut index = 0u32;
+        loop {
+            match Face::from_bytes(data.clone(), index, false) {
+                Ok(f) => added.push(f),
+                Err(e) => {
+                    if index == 0 {
+                        return Err(e);
+                    }
+                    break;
+                }
+            }
+            index += 1;
+            if index > 256 {
+                break;
+            }
+        }
+        let mut faces = self.faces.write().map_err(|_| Error::runtime("font book is poisoned"))?;
+        let mut out = Vec::new();
+        for mut f in added {
+            if let Some(existing) = faces.iter().find(|g| {
+                !g.bundled && g.family == f.family && g.style_name == f.style_name && g.font.num_glyphs() == f.font.num_glyphs()
+            }) {
+                out.push(existing.clone());
+                continue;
+            }
+            f.id = faces.len();
+            let f = Arc::new(f);
+            faces.push(f.clone());
+            out.push(f);
+        }
+        Ok(out)
+    }
+
+    /// Family names, in book order, without repeats.
+    pub fn families(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for f in self.faces() {
+            if !out.contains(&f.family) {
+                out.push(f.family.clone());
+            }
+        }
+        out
+    }
+
+    /// The face of `family` closest to `weight` and `italic`. `family` may be a family
+    /// name (any case, spaces optional), a family plus style (`"Inter Bold"`), or a
+    /// generic name (`"serif"`, `"sans"`, `"script"`, `"mono"`, `"display"`).
+    pub fn find(&self, family: &str, weight: f32, italic: bool) -> Result<Arc<Face>> {
+        let faces = self.faces();
+        let want = norm(family);
+        let want = GENERIC_FAMILIES.iter().find(|(g, _)| norm(g) == want).map(|(_, f)| norm(f)).unwrap_or(want);
+        // Later registrations win over earlier ones with the same family.
+        let mut cands: Vec<&Arc<Face>> = faces.iter().rev().filter(|f| norm(&f.family) == want).collect();
+        if cands.is_empty() {
+            // "Family Style" written as one name.
+            let full: Vec<&Arc<Face>> =
+                faces.iter().rev().filter(|f| norm(&format!("{}{}", f.family, f.style_name)) == want).collect();
+            if let Some(f) = full.first() {
+                return Ok((*f).clone());
+            }
+            cands = faces.iter().rev().filter(|f| want.starts_with(&norm(&f.family)) && !f.family.is_empty()).collect();
+        }
+        if cands.is_empty() {
+            let names = self.families();
+            let mut all: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+            all.extend(GENERIC_FAMILIES.iter().map(|(g, _)| *g));
+            let hint = did_you_mean(family, &all);
+            return Err(Error::lookup(format!(
+                "there is no font family '{family}'.{hint} Known families: {}. Register more with load_font().",
+                names.join(", ")
+            )));
+        }
+        let score = |f: &Face| -> f32 {
+            let (lo, hi) = f.weight_range();
+            let wd = if weight < lo {
+                lo - weight
+            } else if weight > hi {
+                weight - hi
+            } else {
+                0.0
+            };
+            let style = if f.italic == italic { 0.0 } else { 10_000.0 };
+            style + wd
+        };
+        let best = cands
+            .iter()
+            .min_by(|a, b| score(a).partial_cmp(&score(b)).unwrap_or(std::cmp::Ordering::Equal))
+            .copied()
+            .cloned()
+            .ok_or_else(|| Error::lookup("no font"))?;
+        Ok(best)
+    }
+
+    /// The default face (Inter, upright).
+    pub fn default_face(&self) -> Arc<Face> {
+        self.find(DEFAULT_FAMILY, 400.0, false).unwrap_or_else(|_| self.faces()[0].clone())
+    }
+
+    /// Faces to try, in order, for characters the requested face lacks.
+    pub fn fallbacks(&self, italic: bool) -> Vec<Arc<Face>> {
+        let mut out: Vec<Arc<Face>> = Vec::new();
+        let order = ["Inter", "Noto Naskh Arabic", "Noto Sans Hebrew", "Noto Sans Devanagari", "EB Garamond", "JetBrains Mono"];
+        for fam in order {
+            if let Ok(f) = self.find(fam, 400.0, italic) {
+                out.push(f);
+            }
+        }
+        out
+    }
+}
+
+/// `" Did you mean 'x'?"` for the closest of `choices`, or an empty string.
+pub fn did_you_mean(word: &str, choices: &[&str]) -> String {
+    let w = norm(word);
+    let mut best: Option<(usize, &str)> = None;
+    for c in choices {
+        let d = edit_distance(&w, &norm(c));
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, c));
+        }
+    }
+    match best {
+        Some((d, c)) if d <= (w.len().max(3) / 2) => format!(" Did you mean '{c}'?"),
+        _ => String::new(),
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_fonts_load_and_match() {
+        let b = book();
+        assert!(b.faces().len() >= 12);
+        let fams = b.families();
+        for f in ["Inter", "EB Garamond", "Playfair Display", "Great Vibes", "JetBrains Mono"] {
+            assert!(fams.iter().any(|x| x == f), "missing {f}: {fams:?}");
+        }
+        let f = b.find("serif", 400.0, true).unwrap();
+        assert_eq!(f.family, "EB Garamond");
+        assert!(f.italic);
+        let f = b.find("inter", 700.0, false).unwrap();
+        assert!(!f.italic);
+        assert!(f.axis("wght").is_some());
+        assert!(b.find("Helvetca Neue", 400.0, false).is_err());
+        let e = b.find("Intr", 400.0, false).unwrap_err();
+        assert!(e.message.contains("Inter"), "{}", e.message);
+    }
+
+    #[test]
+    fn features_are_listed() {
+        let f = book().find("EB Garamond", 400.0, false).unwrap();
+        let tags = f.feature_tags();
+        assert!(tags.iter().any(|t| t == "smcp"), "{tags:?}");
+        assert!(tags.iter().any(|t| t == "onum"), "{tags:?}");
+    }
+}

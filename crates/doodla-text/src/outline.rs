@@ -1,0 +1,276 @@
+//! Glyph outlines and text as paths, in document units.
+
+use crate::layout::Layout;
+use crate::shape::{FontInst, Shaped};
+use harfrust::GlyphId;
+use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// One path command. Points are `(x, y)` in the path's units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cmd {
+    /// Start a contour.
+    Move([f64; 2]),
+    /// Straight segment.
+    Line([f64; 2]),
+    /// Quadratic curve: control, end.
+    Quad([f64; 2], [f64; 2]),
+    /// Cubic curve: control, control, end.
+    Cubic([f64; 2], [f64; 2], [f64; 2]),
+    /// Close the contour.
+    Close,
+}
+
+/// A 2D affine transform `[a, b, c, d, e, f]`: `x' = a x + c y + e`, `y' = b x + d y + f`
+/// (the canvas convention).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine(pub [f64; 6]);
+
+impl Affine {
+    /// The identity.
+    pub const IDENTITY: Affine = Affine([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+
+    /// Applies the transform to a point.
+    #[inline]
+    pub fn apply(&self, p: [f64; 2]) -> [f64; 2] {
+        let [a, b, c, d, e, f] = self.0;
+        [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f]
+    }
+
+    /// `self` after `other` (apply `other` first).
+    pub fn then(&self, other: &Affine) -> Affine {
+        let [a, b, c, d, e, f] = other.0;
+        let [a2, b2, c2, d2, e2, f2] = self.0;
+        Affine([
+            a2 * a + c2 * b,
+            b2 * a + d2 * b,
+            a2 * c + c2 * d,
+            b2 * c + d2 * d,
+            a2 * e + c2 * f + e2,
+            b2 * e + d2 * f + f2,
+        ])
+    }
+
+    /// How much the transform scales lengths, on average.
+    pub fn scale(&self) -> f64 {
+        let [a, b, c, d, _, _] = self.0;
+        (a * d - b * c).abs().sqrt()
+    }
+}
+
+/// A path: a list of contours drawn with the nonzero rule.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Path {
+    /// Commands.
+    pub cmds: Vec<Cmd>,
+}
+
+impl Path {
+    /// Appends `other` transformed by `t`.
+    pub fn extend_transformed(&mut self, other: &[Cmd], t: &Affine) {
+        self.cmds.extend(other.iter().map(|c| match *c {
+            Cmd::Move(p) => Cmd::Move(t.apply(p)),
+            Cmd::Line(p) => Cmd::Line(t.apply(p)),
+            Cmd::Quad(a, p) => Cmd::Quad(t.apply(a), t.apply(p)),
+            Cmd::Cubic(a, b, p) => Cmd::Cubic(t.apply(a), t.apply(b), t.apply(p)),
+            Cmd::Close => Cmd::Close,
+        }));
+    }
+
+    /// Bounds of the control points `(x0, y0, x1, y1)`, or `None` when empty.
+    pub fn control_bounds(&self) -> Option<[f64; 4]> {
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        let mut add = |p: [f64; 2]| {
+            b[0] = b[0].min(p[0]);
+            b[1] = b[1].min(p[1]);
+            b[2] = b[2].max(p[0]);
+            b[3] = b[3].max(p[1]);
+        };
+        for c in &self.cmds {
+            match *c {
+                Cmd::Move(p) | Cmd::Line(p) => add(p),
+                Cmd::Quad(a, p) => {
+                    add(a);
+                    add(p)
+                }
+                Cmd::Cubic(a, bb, p) => {
+                    add(a);
+                    add(bb);
+                    add(p)
+                }
+                Cmd::Close => {}
+            }
+        }
+        (b[0] <= b[2]).then_some(b)
+    }
+
+    /// The contours as polylines, curves flattened to within `tolerance`.
+    pub fn flatten(&self, tolerance: f64) -> Vec<Vec<[f64; 2]>> {
+        let mut out: Vec<Vec<[f64; 2]>> = Vec::new();
+        let mut cur: Vec<[f64; 2]> = Vec::new();
+        let mut last = [0.0, 0.0];
+        let mut start = [0.0, 0.0];
+        let tol = tolerance.max(1e-6);
+        for c in &self.cmds {
+            match *c {
+                Cmd::Move(p) => {
+                    if cur.len() > 1 {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    cur.clear();
+                    cur.push(p);
+                    last = p;
+                    start = p;
+                }
+                Cmd::Line(p) => {
+                    cur.push(p);
+                    last = p;
+                }
+                Cmd::Quad(a, p) => {
+                    let dd = ((last[0] - 2.0 * a[0] + p[0]).powi(2) + (last[1] - 2.0 * a[1] + p[1]).powi(2)).sqrt();
+                    let n = ((dd / (8.0 * tol)).sqrt().ceil() as usize).clamp(1, 64);
+                    for i in 1..=n {
+                        let t = i as f64 / n as f64;
+                        let mt = 1.0 - t;
+                        cur.push([
+                            mt * mt * last[0] + 2.0 * mt * t * a[0] + t * t * p[0],
+                            mt * mt * last[1] + 2.0 * mt * t * a[1] + t * t * p[1],
+                        ]);
+                    }
+                    last = p;
+                }
+                Cmd::Cubic(a, b, p) => {
+                    let d1 = ((last[0] - 2.0 * a[0] + b[0]).powi(2) + (last[1] - 2.0 * a[1] + b[1]).powi(2)).sqrt();
+                    let d2 = ((a[0] - 2.0 * b[0] + p[0]).powi(2) + (a[1] - 2.0 * b[1] + p[1]).powi(2)).sqrt();
+                    let dd = d1.max(d2);
+                    let n = ((6.0 * dd / (8.0 * tol)).sqrt().ceil() as usize).clamp(1, 96);
+                    for i in 1..=n {
+                        let t = i as f64 / n as f64;
+                        let mt = 1.0 - t;
+                        let (w0, w1, w2, w3) = (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
+                        cur.push([
+                            w0 * last[0] + w1 * a[0] + w2 * b[0] + w3 * p[0],
+                            w0 * last[1] + w1 * a[1] + w2 * b[1] + w3 * p[1],
+                        ]);
+                    }
+                    last = p;
+                }
+                Cmd::Close => {
+                    if cur.last() != Some(&start) && !cur.is_empty() {
+                        cur.push(start);
+                    }
+                    if cur.len() > 1 {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    last = start;
+                }
+            }
+        }
+        if cur.len() > 1 {
+            out.push(cur);
+        }
+        out
+    }
+}
+
+/// Collects outline commands in ems, y up.
+struct Sink {
+    cmds: Vec<Cmd>,
+    em: f64,
+}
+
+impl PathSink for Sink {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.cmds.push(Cmd::Move([x as f64 * self.em, y as f64 * self.em]));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.cmds.push(Cmd::Line([x as f64 * self.em, y as f64 * self.em]));
+    }
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let e = self.em;
+        self.cmds.push(Cmd::Quad([cx0 as f64 * e, cy0 as f64 * e], [x as f64 * e, y as f64 * e]));
+    }
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let e = self.em;
+        self.cmds.push(Cmd::Cubic([cx0 as f64 * e, cy0 as f64 * e], [cx1 as f64 * e, cy1 as f64 * e], [x as f64 * e, y as f64 * e]));
+    }
+    fn close(&mut self) {
+        self.cmds.push(Cmd::Close);
+    }
+}
+
+/// Glyph outlines in ems (y up), cached per font instance and glyph for one call.
+#[derive(Default)]
+pub struct OutlineCache {
+    map: HashMap<(u16, u32), Arc<Vec<Cmd>>>,
+}
+
+impl OutlineCache {
+    /// The outline of `gid` in instance `inst`, in ems with y up.
+    pub fn get(&mut self, insts: &[FontInst], inst: u16, gid: u32) -> Arc<Vec<Cmd>> {
+        self.map
+            .entry((inst, gid))
+            .or_insert_with(|| {
+                let fi = &insts[inst as usize];
+                let mut sink = Sink { cmds: Vec::new(), em: fi.em as f64 };
+                if let Some(g) = fi.font.outline_glyphs().get(GlyphId::new(gid)) {
+                    let _ = g.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink);
+                }
+                Arc::new(sink.cmds)
+            })
+            .clone()
+    }
+}
+
+/// The slant used to fake an italic.
+pub const SYNTH_SLANT: f64 = 0.2;
+
+/// The transform that puts one glyph (outline in ems, y up) on the page at `(x, y)`
+/// at `size`, then applies `t`.
+pub fn glyph_transform(x: f64, y: f64, size: f64, slant: bool, t: &Affine) -> Affine {
+    let k = if slant { SYNTH_SLANT } else { 0.0 };
+    t.then(&Affine([size, 0.0, k * size, -size, x, y]))
+}
+
+/// The outlines of every glyph of a layout, one path per glyph, transformed by `t`.
+pub fn glyph_paths(shaped: &Shaped, layout: &Layout, t: &Affine, cache: &mut OutlineCache) -> Vec<Path> {
+    layout
+        .glyphs
+        .iter()
+        .map(|g| {
+            let cmds = cache.get(&shaped.insts, g.inst, g.gid);
+            let slant = shaped.insts[g.inst as usize].synth_italic;
+            let gt = glyph_transform(g.x, g.y, layout.size, slant, t);
+            let mut p = Path::default();
+            p.extend_transformed(&cmds, &gt);
+            p
+        })
+        .collect()
+}
+
+/// All glyphs of a layout as one path, transformed by `t`.
+pub fn text_path(shaped: &Shaped, layout: &Layout, t: &Affine, cache: &mut OutlineCache) -> Path {
+    let mut p = Path::default();
+    for g in &layout.glyphs {
+        let cmds = cache.get(&shaped.insts, g.inst, g.gid);
+        let slant = shaped.insts[g.inst as usize].synth_italic;
+        let gt = glyph_transform(g.x, g.y, layout.size, slant, t);
+        p.extend_transformed(&cmds, &gt);
+    }
+    p
+}
+
+/// Ink bounds `(x, y, w, h)` of a path (from flattened contours), or `None` when empty.
+pub fn ink_bounds(path: &Path, tolerance: f64) -> Option<(f64, f64, f64, f64)> {
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for c in path.flatten(tolerance) {
+        for p in c {
+            b[0] = b[0].min(p[0]);
+            b[1] = b[1].min(p[1]);
+            b[2] = b[2].max(p[0]);
+            b[3] = b[3].max(p[1]);
+        }
+    }
+    (b[0] <= b[2]).then(|| (b[0], b[1], b[2] - b[0], b[3] - b[1]))
+}

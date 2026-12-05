@@ -1,4 +1,12 @@
-//! The `text` family of doodla ops. See `docs/DESIGN.md` for what this crate owns.
+//! The `text` family: fonts, shaping, layout, outlines, text on a path, and text as
+//! a field. See `docs/DESIGN.md` for what this crate owns.
+
+pub mod features;
+pub mod fonts;
+pub mod layout;
+pub mod outline;
+pub mod raster;
+pub mod shape;
 
 use doodla_core::op::Registry;
 
