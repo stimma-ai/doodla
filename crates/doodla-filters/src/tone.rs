@@ -440,7 +440,7 @@ pub const HUE_SATURATION: OpSpec = OpSpec {
         ParamSpec::angle("hue_center", 0.0)
             .optional()
             .range(-7.0, 7.0)
-            .sweep(0.0, 6.28)
+            .sweep(0.0, std::f64::consts::TAU)
             .doc("Center of a custom hue range (0 red, 2.09 green, 4.19 blue); overrides colors."),
         ParamSpec::angle("hue_width", std::f64::consts::FRAC_PI_3)
             .range(0.0, 6.3)
