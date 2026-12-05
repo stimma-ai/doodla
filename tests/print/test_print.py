@@ -270,9 +270,8 @@ def test_canvas_anchored_processes_match_across_region_renders(process):
         x, y, w, h = (int(v) for v in reg)
         part = dd.render(doc, density=1.0, region=reg, facts=False).numpy()
         ref = full[y:y + h, x:x + w]
-        # Ignore blur margin along the region cut boundary.
-        err = np.abs(part[10:-10, 10:-10, :3] - ref[10:-10, 10:-10, :3]).mean()
-        assert err < 0.002, f"{process} {reg}: {err:.5f}"
+        err = np.abs(part[..., :3] - ref[..., :3]).max()
+        assert err < 1e-5, f"{process} {reg}: {err:.6f}"
 
 
 

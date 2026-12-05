@@ -59,11 +59,11 @@ def desk(p):
 
 
 @pytest.mark.parametrize("region", REGIONS)
-@pytest.mark.parametrize("density,tol", [(1.0, 1e-4), (2.0, 2e-3)])
-def test_placed_pictures_and_fixings_match_in_regions(region, density, tol):
-    # Shadow blurs wider than 8 px run on the shared pyramid, anchored to each buffer's
-    # corner, so at the higher density the match is within half an 8-bit level.
-    part = region_matches(desk, region, density=density, tol=tol)
+@pytest.mark.parametrize("density", [1.0, 2.0])
+def test_placed_pictures_and_fixings_match_in_regions(region, density):
+    # At the higher density the shadow blurs are wider than 8 px and run on the shared
+    # pyramid, which is anchored to the document so region buffers reduce alike.
+    part = region_matches(desk, region, density=density)
     assert part.timings.get("region_passes", 1) <= 2
 
 

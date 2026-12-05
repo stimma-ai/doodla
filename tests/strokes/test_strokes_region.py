@@ -83,6 +83,4 @@ def test_ink_that_spreads_with_a_sheet_falls_back_to_the_full_render(region):
 
 @pytest.mark.parametrize("region", REGIONS[:3])
 def test_wet_media_match_at_print_density(region):
-    # Wider wet blurs run on the shared pyramid, anchored to each buffer's corner:
-    # within half an 8-bit level rather than bit-exact.
-    region_matches(wet, region, density=3.0, tol=2e-3)
+    region_matches(wet, region, density=3.0)

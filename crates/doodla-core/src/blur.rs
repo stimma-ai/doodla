@@ -7,10 +7,12 @@
 //! interpolation; the variance those steps add is subtracted from the kernel, so the
 //! whole chain stays within a fraction of a percent of the direct Gaussian while the
 //! cost per pixel stays bounded at any radius. The reduction weights each cell with a
-//! tent twice the cell spacing wide (a box would alias fine detail into the result),
-//! the grid is centered on the image so a mirrored image reduces to a mirrored grid,
-//! and it reaches past the edges far enough that the expansion always interpolates
-//! between blurred values that follow the edge rule. Rows are filtered in place;
+//! tent twice the cell spacing wide (a box would alias fine detail into the result).
+//! The cells sit on fixed blocks of document pixels, wherever the buffer starts, so a
+//! region render groups the same pixels as the full render and matches it exactly;
+//! an image that spans whole cells (or sits symmetrically on them) reduces to a
+//! mirrored grid when mirrored. The grid reaches past the edges far enough that the
+//! expansion always interpolates between blurred values that follow the edge rule. Rows are filtered in place;
 //! columns are filtered in cache-resident vertical strips with no full-image
 //! transpose. Box blur uses `f64` running sums.
 
@@ -48,25 +50,52 @@ impl Edge {
 
 /// Gaussian blur of a layer with standard deviation `sigma_x`, `sigma_y` in pixels.
 /// With `linear`, the blur runs in linear light.
+/// The layer's position on the document's pixel grid anchors the blur, so the same
+/// document pixels blur the same way in any buffer that holds them.
 pub fn gaussian_layer(layer: &mut Layer, sigma_x: f32, sigma_y: f32, edge: Edge, linear: bool) {
     let (w, h) = (layer.width, layer.height);
-    gaussian_any::<4>(&mut layer.data, w, h, sigma_x, sigma_y, edge, linear);
+    let at = (layer.origin.0 * layer.density, layer.origin.1 * layer.density);
+    gaussian_any::<4>(&mut layer.data, w, h, at, sigma_x, sigma_y, edge, linear);
 }
 
-/// Gaussian blur of a field with standard deviation `sigma` in samples.
+/// Gaussian blur of a field with standard deviation `sigma` in samples, anchored to
+/// the field's position on its own sample grid (see [`gaussian_layer`]).
 pub fn gaussian_field(field: &mut Field, sigma_x: f32, sigma_y: f32, edge: Edge) {
-    gaussian_planes::<1>(&mut field.data, field.width, field.height, sigma_x, sigma_y, edge);
+    let e = field.extent;
+    let at = |pos: f64, size: f64, n: usize| if size > 0.0 { pos * n as f64 / size } else { 0.0 };
+    let at = (at(e.x, e.w, field.width), at(e.y, e.h, field.height));
+    gaussian_any::<1>(&mut field.data, field.width, field.height, at, sigma_x, sigma_y, edge, false);
 }
 
-/// Gaussian blur of an interleaved buffer of `C`-value pixels.
+/// Gaussian blur of an interleaved buffer of `C`-value pixels, anchored to its first
+/// pixel. A buffer that is a window of a larger image should use
+/// [`gaussian_planes_at`] so it blurs exactly like the same pixels of the whole.
 pub fn gaussian_planes<const C: usize>(data: &mut [f32], w: usize, h: usize, sigma_x: f32, sigma_y: f32, edge: Edge) {
-    gaussian_any::<C>(data, w, h, sigma_x, sigma_y, edge, false);
+    gaussian_any::<C>(data, w, h, (0.0, 0.0), sigma_x, sigma_y, edge, false);
 }
 
+/// [`gaussian_planes`] for a buffer whose first pixel is pixel `at` (column, row, in
+/// pixels; fractions allowed) of a larger grid: the result inside the buffer, away
+/// from its edges, does not depend on where the buffer starts or how large it is.
+#[allow(clippy::too_many_arguments)]
+pub fn gaussian_planes_at<const C: usize>(
+    data: &mut [f32],
+    w: usize,
+    h: usize,
+    at: (f64, f64),
+    sigma_x: f32,
+    sigma_y: f32,
+    edge: Edge,
+) {
+    gaussian_any::<C>(data, w, h, at, sigma_x, sigma_y, edge, false);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn gaussian_any<const C: usize>(
     data: &mut [f32],
     w: usize,
     h: usize,
+    at: (f64, f64),
     sigma_x: f32,
     sigma_y: f32,
     edge: Edge,
@@ -86,8 +115,8 @@ fn gaussian_any<const C: usize>(
         separable_linear::<C>(data, w, h, &plan_gauss(sigma_x), &plan_gauss(sigma_y), edge, linear && C == 4);
         return;
     }
-    let ax = Axis::new(w, fx, edge);
-    let ay = Axis::new(h, fy, edge);
+    let ax = Axis::new(w, fx, edge, at.0);
+    let ay = Axis::new(h, fy, edge, at.1);
     let mut small = reduce::<C>(data, w, h, &ax, &ay, edge, linear && C == 4);
     separable::<C>(&mut small, ax.cells, ay.cells, &plan_gauss(ax.rest(sigma_x)), &plan_gauss(ay.rest(sigma_y)), edge);
     expand::<C>(&small, &ax, &ay, data, w, linear && C == 4);
@@ -142,13 +171,15 @@ struct Axis {
 }
 
 impl Axis {
-    /// The grid for reducing `n` samples by about `f`. Without wrapping, the grid is
-    /// centered on the samples and reaches far enough past both ends that the outermost
-    /// cells read nothing but what lies beyond the edge (zero, or the edge sample
-    /// repeated), so blurring the grid with the same edge rule is exact and every
-    /// sample interpolates between two real cells. With wrapping, the cells tile the
-    /// period exactly, so the spacing is `n` over a whole number of cells.
-    fn new(n: usize, f: usize, edge: Edge) -> Self {
+    /// The grid for reducing `n` samples by about `f`, the first of which is sample
+    /// `at` of the document's grid. Without wrapping, cells are centered on the blocks
+    /// `[k f, (k + 1) f)` of document samples, and the grid reaches far enough past both
+    /// ends that the cells beyond it would read nothing but what lies past the edge
+    /// (zero, or the edge sample repeated), so blurring the grid with the same edge rule
+    /// is exact and every sample interpolates between two real cells. With wrapping,
+    /// the buffer is the period: the cells tile it exactly, `n` over a whole number of
+    /// cells apart.
+    fn new(n: usize, f: usize, edge: Edge, at: f64) -> Self {
         if f <= 1 {
             return Axis {
                 cells: n,
@@ -165,12 +196,18 @@ impl Axis {
             let step = n as f64 / cells as f64;
             (cells, step, (step - 1.0) * 0.5)
         } else {
-            // A tent reaches one spacing from its center: two spare cells clear the
-            // edge with extended edges, one is enough when the outside is zero.
-            let spare = if edge == Edge::Extend { 2 } else { 1 };
-            let cells = n.div_ceil(f) + 2 * spare;
             let step = f as f64;
-            (cells, step, (n as f64 - 1.0) * 0.5 - (cells as f64 - 1.0) * 0.5 * step)
+            // Snap the anchor so tiny rounding in `origin * density` cannot move it.
+            let at = if at.is_finite() { (at * 1048576.0).round() / 1048576.0 } else { 0.0 };
+            let phase = ((step - 1.0) * 0.5 - at).rem_euclid(step);
+            // A tent reaches one spacing from its center. The cell past the first must
+            // read only outside samples: none at all when the outside is zero (first
+            // center at or before sample 0), only the edge sample when it repeats.
+            let reach = if edge == Edge::Extend { 1.0 - step } else { 0.0 };
+            let lo = phase + step * ((reach - phase) / step).floor();
+            let hi = phase + step * ((n as f64 - 1.0 - reach - phase) / step).ceil();
+            let cells = ((hi - lo) / step).round() as usize + 1;
+            (cells, step, lo)
         };
         let mut first = Vec::with_capacity(cells);
         let mut start = Vec::with_capacity(cells + 1);
@@ -821,6 +858,9 @@ mod tests {
         }
     }
 
+    /// How far a mirrored image may differ when it falls on the grid differently.
+    const MIRROR_TOL: f32 = 1e-3;
+
     #[test]
     fn blur_is_mirror_symmetric() {
         let flip_x = |d: &[f32], w: usize, h: usize, c: usize| -> Vec<f32> {
@@ -843,6 +883,12 @@ mod tests {
         for sigma in [2.0f32, 8.0, 9.0, 20.0, 60.0, 200.0] {
             for (w, h) in [(64usize, 48usize), (67, 41)] {
                 for edge in EDGES {
+                    // Exact when the buffer spans whole cells of the document grid (always,
+                    // when wrapping: the cells tile the period); otherwise a mirrored
+                    // image falls on the grid differently, within the chain's accuracy.
+                    let whole = edge == Edge::Wrap
+                        || (w.is_multiple_of(reduce_factor(sigma, w)) && h.is_multiple_of(reduce_factor(sigma, h)));
+                    let tol = if whole { 1e-5 } else { MIRROR_TOL };
                     let input = test_inputs(w, h).swap_remove(1);
                     let mut a = input.clone();
                     gaussian_planes::<1>(&mut a, w, h, sigma, sigma, edge);
@@ -853,7 +899,7 @@ mod tests {
                         gaussian_planes::<1>(&mut b, w, h, sigma, sigma, edge);
                         let b = flip(&b, w, h, 1);
                         let d = a.iter().zip(&b).map(|(p, q)| (p - q).abs()).fold(0.0, f32::max);
-                        assert!(d < 1e-5, "sigma {sigma} {w}x{h} {edge:?} flip {name}: {d}");
+                        assert!(d < tol, "sigma {sigma} {w}x{h} {edge:?} flip {name}: {d}");
                     }
                     // Layers, through linear light.
                     let mut l = Layer::new(w, h, 1.0);
@@ -868,9 +914,56 @@ mod tests {
                     gaussian_layer(&mut b, sigma, sigma, edge, true);
                     let b = flip_x(&b.data, w, h, 4);
                     let d = a.data.iter().zip(&b).map(|(p, q)| (p - q).abs()).fold(0.0, f32::max);
-                    assert!(d < 1e-5, "layer sigma {sigma} {w}x{h} {edge:?}: {d}");
+                    assert!(d < tol, "layer sigma {sigma} {w}x{h} {edge:?}: {d}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_window_blurs_like_the_same_pixels_of_the_whole() {
+        // Windows that start at odd document pixels and differ in size from the whole:
+        // away from the window's edges the result must be the same, so a region render
+        // matches the full render.
+        for (sigma, (w, h), (x0, y0, ww, wh)) in [
+            (12.0f32, (400usize, 300usize), (61usize, 37usize, 251usize, 200usize)),
+            (40.0, (700, 520), (123, 61, 451, 390)),
+            (9.0, (120, 90), (3, 5, 117, 85)),
+        ] {
+            let mut r = crate::rng::rng(11, 0);
+            let rect =
+                |x: usize, y: usize, w: usize, h: usize| crate::Rect::new(x as f64, y as f64, w as f64, h as f64);
+            let mut whole = Field::new(w, h, rect(0, 0, w, h));
+            whole.data.iter_mut().for_each(|v| *v = if r.f32() < 0.5 { 1.0 } else { 0.0 });
+            let mut part = Field::new(ww, wh, rect(x0, y0, ww, wh));
+            for y in 0..wh {
+                part.data[y * ww..(y + 1) * ww].copy_from_slice(&whole.data[(y0 + y) * w + x0..(y0 + y) * w + x0 + ww]);
+            }
+            let mut layer = Layer::new(ww, wh, 1.0);
+            layer.origin = (x0 as f64, y0 as f64);
+            for (px, &v) in layer.data.chunks_exact_mut(4).zip(&part.data) {
+                px.copy_from_slice(&[v, 0.5 * v, 0.2, 1.0]);
+            }
+            let mut whole_layer = Layer::new(w, h, 1.0);
+            for (px, &v) in whole_layer.data.chunks_exact_mut(4).zip(&whole.data) {
+                px.copy_from_slice(&[v, 0.5 * v, 0.2, 1.0]);
+            }
+            gaussian_field(&mut whole, sigma, sigma, Edge::Transparent);
+            gaussian_field(&mut part, sigma, sigma, Edge::Transparent);
+            gaussian_layer(&mut whole_layer, sigma, sigma, Edge::Extend, true);
+            gaussian_layer(&mut layer, sigma, sigma, Edge::Extend, true);
+            let m = (4.5 * sigma) as usize;
+            let (mut df, mut dl) = (0.0f32, 0.0f32);
+            for y in m..wh - m {
+                for x in m..ww - m {
+                    let (i, j) = ((y0 + y) * w + x0 + x, y * ww + x);
+                    df = df.max((whole.data[i] - part.data[j]).abs());
+                    for c in 0..4 {
+                        dl = dl.max((whole_layer.data[i * 4 + c] - layer.data[j * 4 + c]).abs());
+                    }
+                }
+            }
+            assert!(df < 1e-5 && dl < 1e-5, "sigma {sigma}: field {df}, layer {dl}");
         }
     }
 

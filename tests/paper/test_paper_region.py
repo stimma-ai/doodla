@@ -52,9 +52,9 @@ def test_local_paper_ops_match_in_regions(region, density):
 
 @pytest.mark.parametrize("region", REGIONS)
 def test_crumple_and_wrinkle_match_in_regions(region):
-    # Their ambient occlusion blurs on a pyramid anchored to the corner of the buffer,
-    # which moves with the region, so the match is within half an 8-bit level
-    # rather than bit-exact. The declared reach is what keeps it that close.
+    # Their ambient occlusion blurs on the relief family's own pyramid, anchored to the
+    # corner of the buffer, which moves with the region, so the match is within half an
+    # 8-bit level rather than bit-exact. The declared reach is what keeps it that close.
     part = region_matches(handled, region, density=3.0, tol=2e-3)
     assert part.timings.get("region_passes", 1) <= 2
 
