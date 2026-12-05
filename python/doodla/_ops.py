@@ -37,6 +37,32 @@ def _surface_in(kwargs: dict) -> Any:
     return None
 
 
+def _region_data(values: Any, doc: Any) -> bool:
+    """Whether any of ``values`` (searched through lists and tuples) is part of a region
+    render's document: one of its region-sized surfaces, or a Field on some grid other
+    than the whole document (one computed from such a surface)."""
+    for v in values:
+        if isinstance(v, (list, tuple)):
+            if _region_data(v, doc):
+                return True
+        elif isinstance(v, _native.Field):
+            if doc is not None and tuple(v.extent) != tuple(doc):
+                return True
+        elif getattr(v, "_document", None) is not None:
+            return True
+    return False
+
+
+def _untrack(kwargs: dict, touches: bool) -> None:
+    """In a region render, an op's reach only matters for the region when the op reads
+    or writes the region's surfaces. A layer built apart from the document (a photo
+    made into a sticker, an image a palette is taken from) is computed whole, and it
+    reaches the region only through the verb that draws it in, which counts its own
+    reach."""
+    if not touches:
+        kwargs.pop("_track", None)
+
+
 #: Keywords every filter and material accepts, handled once by the dispatcher.
 _MIX_PARAMS = [
     {"name": "mask", "kind": "field", "default": None, "required": False, "range": None, "sweep": None,
@@ -146,9 +172,13 @@ def _layer_method(spec: dict):
         _bind_into(name, names, args, kwargs)
         e = env_get()
         if e:
+            if "_track" in e:
+                touches = _region_data((self,), e.get("_canvas")) or _region_data(kwargs.values(), e.get("_canvas"))
             for k, v in e.items():
                 if k != "_like" and k not in kwargs:
                     kwargs[k] = v
+            if "_track" in e:
+                _untrack(kwargs, touches)
         result = call_op(name, self, **kwargs)
         return self if result is None else _wrap(result)
 
@@ -183,9 +213,17 @@ def _function(spec: dict):
         _bind_into(name, names, args, kwargs)
         e = env_get()
         if e:
+            if "_track" in e:
+                doc = e.get("_canvas")
+                touches = _region_data(kwargs.values(), doc)
+                if grid and not explicit_size and "_like" not in kwargs:
+                    # A field filled on the canvas's grid covers the region only.
+                    touches = touches or _region_data((e.get("_like"),), doc)
             for k, v in e.items():
                 if k not in kwargs and not (explicit_size and k == "_canvas"):
                     kwargs[k] = v
+            if "_track" in e:
+                _untrack(kwargs, touches)
         timer = timer_get()
         if timer is not None:
             into = _surface_in(kwargs)
