@@ -497,3 +497,30 @@ def test_gradient_text_on_a_path_keeps_the_leading():
     rows = lambda a: np.nonzero(a.max(axis=1) > 0.5)[0]
     assert rows(flat).max() > 60  # the second line sits one 40-unit leading down
     assert abs(rows(flat).max() - rows(rich).max()) <= 1
+
+
+def test_paint_and_overlap_paths_do_not_depend_on_thread_count():
+    from conftest import assert_deterministic
+
+    assert_deterministic(
+        """
+import math
+import doodla as dd
+img = dd.Canvas(400, 300, density=1)
+img.no_stroke()
+img.fill(img.linear_gradient(0, 0, 400, 300, ["#0b132b", "#3a86ff", "#ffbe0b"]))
+img.rect(0, 0, 400, 300)
+img.fill(img.radial_gradient(200, 150, 140, ["white", "#ff006e00"]))
+img.circle(200, 150, 280)
+img.fill_rule("evenodd")
+img.fill(20, 20, 20, 160)
+path = dd.Path()
+for k in range(6):
+    path.extend(dd.Path.circle(200 + 60 * math.cos(k), 150 + 60 * math.sin(k), 90))
+img.draw_path(path)
+img.stroke(255)
+img.stroke_weight(0.6)
+for k in range(60):
+    img.line(0, k * 5, 400, 300 - k * 5)
+"""
+    )
