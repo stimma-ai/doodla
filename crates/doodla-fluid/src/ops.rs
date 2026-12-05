@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub const OPS: [OpSpec; 9] = [FLUID, DROP, SPLATTER, POUR, BRUSH, FILL, RUN, FIELD, DRAW_FLUID];
 
 const SEED: ParamSpec = ParamSpec::seed("seed").doc("Random seed; defaults to the program seed.");
+/// Water standing on fully wet paper, mm.
+const WET_FILM: f32 = 0.05;
 
 // ---- Liquid parameters, shared by every way of adding liquid --------------------------
 
@@ -200,6 +202,10 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let absorb = if p.is_set("absorbency") { Some(p.scalar("absorbency")) } else { None };
     let wet = p.scalar("wet");
     let relief_mm = 0.08 * rough as f32;
+    let water = {
+        let i = sim.liquid(&Liquid::preset("water"));
+        sim.palette[i as usize].q
+    };
     for j in 0..ny {
         for i in 0..nx {
             let (x, y) = sim.cell_center(i, j);
@@ -216,12 +222,22 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 0.5 + 0.5 * n.fbm2(doodla_core::noise::NoiseKind::Gradient, x * mm / 1.2, y * mm / 1.2, 2.0, 0.5)
             });
             sim.ground[k] = relief_mm * bump;
+            sim.grain[k] = bump;
             // Pinning: valleys and fibers snag the contact line.
             let snag = n.fbm2(doodla_core::noise::NoiseKind::Gradient, x * mm / 6.0 + 17.0, y * mm / 6.0, 3.0, 0.45);
             sim.pin[k] = (1.0 + rough as f32 * (0.7 * snag + 0.3 * (0.5 - bump))).clamp(0.3, 2.0);
+            // Fibers: mixing runs fast along some paths and barely along others,
+            // which feathers the edge of a bloom.
+            let fib =
+                n.fbm2(doodla_core::noise::NoiseKind::Gradient, x * mm / 0.9 + 41.0, y * mm / 0.9 - 7.0, 3.0, 0.6);
+            let streak =
+                n.fbm2(doodla_core::noise::NoiseKind::Gradient, x * mm / 0.35 - 3.0, y * mm / 2.2 + 9.0, 2.0, 0.5);
+            sim.fiber[k] = (2.6 * fib + 1.2 * streak).exp().clamp(0.05, 12.0);
             let wv = wet.at(x, y).clamp(0.0, 1.0) as f32;
             if wv > 0.0 {
+                // Wet paper: saturated, with a thin sheen of water on top.
                 sim.state[k * ST + I_W] = wv * sim.cap;
+                sim.add_cell(k, WET_FILM * wv, &water);
             }
         }
     }

@@ -110,8 +110,12 @@ pub struct Sim {
     pub pin: Vec<f32>,
     /// Absorbency per cell, 0..1.
     pub absorb: Vec<f32>,
+    /// How easily liquids mix through each cell (the paper's fibers), about 0.1..10.
+    pub fiber: Vec<f32>,
     /// Paper relief 0..1 for granulation, when drawn on a paper.
     pub paper_height: Option<Arc<Field>>,
+    /// The surface's relief per cell, 0 valleys to 1 peaks (where pigment settles).
+    pub grain: Vec<f32>,
     /// Water the paper holds when saturated, mm.
     pub cap: f32,
     /// Roughness 0..1 (edge irregularity when drawn).
@@ -153,6 +157,8 @@ impl Sim {
             ground: vec![0.0; n],
             pin: vec![1.0; n],
             absorb: vec![0.0; n],
+            fiber: vec![1.0; n],
+            grain: vec![0.5; n],
             paper_height: None,
             cap: 0.1,
             roughness: 0.3,
@@ -313,9 +319,118 @@ impl Sim {
                 }
             }
         }
+        self.mix(dt as f32);
         self.time += dt;
         self.steps += 1;
         f32::from_bits(courant.load(Ordering::Relaxed))
+    }
+
+    /// Miscible liquids mix where they touch: pigment and liquid shares diffuse
+    /// through the film, fastest in thin liquids (diffusion goes as one over
+    /// viscosity) and unevenly along the paper's fibers, which gives blooms their
+    /// soft, irregular edges. Paints that resist mixing do not diffuse.
+    fn mix(&mut self, dt: f32) {
+        if !self.palette.iter().any(|e| e.q[P_SNAP] < 0.9) {
+            return;
+        }
+        let Some((x0, y0, x1, y1)) = self.wet_bounds(0) else { return };
+        let nx = self.nx;
+        let dx2 = (self.dx() * self.dx()) as f32;
+        // Effective mixing diffusivity, mm^2/s, at the viscosity of water.
+        const D0: f32 = 1.2;
+        // Channels that mix: pigment and liquid shares.
+        const CH: [usize; 6 + SLOTS] = {
+            let mut c = [0usize; 6 + SLOTS];
+            let mut i = 0;
+            while i < 6 {
+                c[i] = P_K + i;
+                i += 1;
+            }
+            while i < 6 + SLOTS {
+                c[i] = P_SLOT + i - 6;
+                i += 1;
+            }
+            c
+        };
+        let coef = |s: &[f32]| -> f32 {
+            let h = s[I_H];
+            if h <= 1e-6 {
+                return 0.0;
+            }
+            let inv = 1.0 / h;
+            let free = 1.0 - (s[I_M + P_SNAP] * inv).clamp(0.0, 1.0);
+            // rho / (3 mu) is about 0.34 for water.
+            let mob = (s[I_M + P_MOB] * inv).exp();
+            D0 * free * (mob / 0.34).sqrt().min(1.5)
+        };
+        // Largest coefficient decides the number of sub-steps (explicit, stable
+        // below 0.2 per sub-step).
+        let mut dmax = 0.0f32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let k = y * nx + x;
+                dmax = dmax.max(coef(&self.state[k * ST..(k + 1) * ST]) * self.fiber[k]);
+            }
+        }
+        let alpha = dmax * dt / dx2;
+        if alpha <= 0.0 {
+            return;
+        }
+        let subs = ((alpha / 0.2).ceil() as usize).clamp(1, 8);
+        let a = (dt / subs as f32 / dx2).min(0.2 / dmax.max(1e-6));
+        for _ in 0..subs {
+            let state = &self.state;
+            let fiber = &self.fiber;
+            let rows: Vec<Vec<f32>> = par::map(y1 - y0, |r| {
+                let y = y0 + r;
+                let mut out = vec![0.0f32; (x1 - x0) * CH.len()];
+                for x in x0..x1 {
+                    let k = y * nx + x;
+                    let sa = &state[k * ST..(k + 1) * ST];
+                    let ha = sa[I_H];
+                    if ha <= 1e-6 {
+                        continue;
+                    }
+                    let da = coef(sa) * fiber[k];
+                    let o = &mut out[(x - x0) * CH.len()..(x - x0 + 1) * CH.len()];
+                    for q in [
+                        (x > 0).then(|| k - 1),
+                        (x + 1 < nx).then(|| k + 1),
+                        (y > 0).then(|| k - nx),
+                        (y + 1 < self.ny).then(|| k + nx),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        let sb = &state[q * ST..(q + 1) * ST];
+                        let hb = sb[I_H];
+                        if hb <= 1e-6 {
+                            continue;
+                        }
+                        let db = coef(sb) * fiber[q];
+                        let d = 2.0 * da * db / (da + db + 1e-9);
+                        let w = a * d * ha.min(hb);
+                        for (c, &ch) in CH.iter().enumerate() {
+                            o[c] += w * (sb[I_M + ch] / hb - sa[I_M + ch] / ha);
+                        }
+                    }
+                }
+                out
+            });
+            par::rows_mut(&mut self.state, nx * ST, |y, row| {
+                if y < y0 || y >= y1 {
+                    return;
+                }
+                let d = &rows[y - y0];
+                for x in x0..x1 {
+                    let o = &d[(x - x0) * CH.len()..(x - x0 + 1) * CH.len()];
+                    let s = &mut row[x * ST..(x + 1) * ST];
+                    for (c, &ch) in CH.iter().enumerate() {
+                        s[I_M + ch] = (s[I_M + ch] + o[c]).max(0.0);
+                    }
+                }
+            });
+        }
     }
 
     /// Flow along rows.

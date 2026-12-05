@@ -170,7 +170,7 @@ impl Liquid {
         // Surface tension acting over about a millimeter pulls the surface level
         // like extra gravity: gamma / (rho L^2).
         let l = 1.6e-3;
-        q[P_CAP] = (0.35 * self.tension / (rho * l * l) * 1000.0) as f32;
+        q[P_CAP] = (0.8 * self.tension / (rho * l * l) * 1000.0) as f32;
         q[P_RING] = self.ring() as f32;
         let lv = self.viscosity.log10();
         q[P_SNAP] = ((lv + 2.0) / 1.4).clamp(0.0, 1.0) as f32;

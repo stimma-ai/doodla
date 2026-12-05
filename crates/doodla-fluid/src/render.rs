@@ -38,6 +38,8 @@ const RING_MM: f32 = 0.3;
 const DYE_SAT: f32 = 3.5;
 /// Thickness (mm) at which a cell reads as fully covered.
 const H_VIS: f32 = 0.006;
+/// Stain amount (absorption plus scattering optical depth) that reads as stained.
+const S_VIS: f32 = 0.08;
 /// Slope of a film's rounded edge (about 30 degrees).
 const EDGE_SLOPE: f32 = 0.6;
 
@@ -73,10 +75,22 @@ type RowSet<'a> = (&'a mut [f32], (&'a mut [f32], (&'a mut [f32], &'a mut [f32])
 struct Prep {
     nx: usize,
     ny: usize,
+    /// Thickness (mm), shaped by surface tension and softened.
     h: Vec<f32>,
+    /// Presence of liquid, 0..1.
     pres: Vec<f32>,
+    /// Carried quantities per mm, extended past each spot, plus the catchment.
     conc: Vec<f32>,
+    /// Paper water, 0..1 of saturation.
     water: Vec<f32>,
+    /// Presence of stain, 0..1.
+    spres: Vec<f32>,
+    /// How sharp the stain's edge is, 0 soft to 1 crisp.
+    ssharp: Vec<f32>,
+    /// Stain amounts, extended past each stained spot.
+    stain: Vec<f32>,
+    /// Ring catchment (mm) for stains.
+    catchment: Vec<f32>,
 }
 
 #[inline]
@@ -187,6 +201,9 @@ fn shape_by_tension(sim: &Sim, h: &[f32]) -> Vec<f32> {
             // Viscosity from the mobility rho / (3 mu) with rho about 1.2 g/cm^3.
             let mu = 1.2e-3 / (3.0 * (c[I_M + P_MOB] * inv).exp());
             weight[k] = (1.0 - mu.log10() / 1.5).clamp(0.15, 1.0);
+            // On wet paper there is no contact line to shape a drop.
+            let wet = (c[I_W] / sim.cap.max(1e-6)).clamp(0.0, 1.0);
+            weight[k] *= 1.0 - smoothstep(0.2, 0.6, wet);
         }
     }
     // Jacobi iterations restricted to the wet box; ping-pong buffers by rows.
@@ -282,6 +299,59 @@ fn label(nx: usize, ny: usize, inside: &[bool]) -> (Vec<u32>, usize) {
     (lab, n as usize)
 }
 
+/// Fills cells not yet `known` from known 4-neighbors, `iters` times, so bilinear
+/// sampling just outside a spot reads the spot's own values instead of zero.
+fn extend(data: &mut [f32], known: &mut [bool], nx: usize, ny: usize, ch: usize, iters: usize) {
+    for _ in 0..iters {
+        let prev = data.to_vec();
+        let prev_known = known.to_vec();
+        for y in 0..ny {
+            for x in 0..nx {
+                let k = y * nx + x;
+                if prev_known[k] {
+                    continue;
+                }
+                let mut cnt = 0.0;
+                let mut first = true;
+                for q in [
+                    (x > 0).then(|| k - 1),
+                    (x + 1 < nx).then(|| k + 1),
+                    (y > 0).then(|| k - nx),
+                    (y + 1 < ny).then(|| k + nx),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if prev_known[q] {
+                        if first {
+                            data[k * ch..(k + 1) * ch].fill(0.0);
+                            first = false;
+                        }
+                        for c in 0..ch {
+                            data[k * ch + c] += prev[q * ch + c];
+                        }
+                        cnt += 1.0;
+                    }
+                }
+                if cnt > 0.0 {
+                    for c in 0..ch {
+                        data[k * ch + c] /= cnt;
+                    }
+                    known[k] = true;
+                }
+            }
+        }
+    }
+}
+
+/// A presence field softened over about a cell, so its midline is a smooth
+/// contour rather than the outline of square cells.
+fn soften(sim: &Sim, v: Vec<f32>) -> Vec<f32> {
+    let mut f = Field::from_data(sim.nx, sim.ny, sim.grid_extent(), v);
+    doodla_core::blur::gaussian_field(&mut f, 0.75, 0.75, doodla_core::blur::Edge::Transparent);
+    f.data
+}
+
 fn prepare(sim: &Sim) -> Prep {
     let (nx, ny) = (sim.nx, sim.ny);
     let n = nx * ny;
@@ -292,11 +362,21 @@ fn prepare(sim: &Sim) -> Prep {
     let mut hs = Field::from_data(nx, ny, sim.grid_extent(), shaped);
     doodla_core::blur::gaussian_field(&mut hs, 0.6, 0.6, doodla_core::blur::Edge::Transparent);
     let hs = hs.data;
-    // Presence, softened over about a cell so its midline is a smooth contour rather
-    // than the outline of square cells.
-    let mut pres = Field::from_data(nx, ny, sim.grid_extent(), h.iter().map(|&v| smoothstep(0.0, H_VIS, v)).collect());
-    doodla_core::blur::gaussian_field(&mut pres, 0.75, 0.75, doodla_core::blur::Edge::Transparent);
-    let pres = pres.data;
+    // Presence relative to the thickest neighbor, so a dome's thin rim cells count
+    // partly and small drops come out round.
+    let pres_raw: Vec<f32> = (0..n)
+        .map(|k| {
+            let (x, y) = (k % nx, k / nx);
+            let mut m = 0.0f32;
+            for j in y.saturating_sub(1)..(y + 2).min(ny) {
+                for i in x.saturating_sub(1)..(x + 2).min(nx) {
+                    m = m.max(h[j * nx + i]);
+                }
+            }
+            smoothstep(0.0, H_VIS.max(0.35 * m), h[k])
+        })
+        .collect();
+    let pres = soften(sim, pres_raw);
     let water: Vec<f32> = sim.state.chunks_exact(ST).map(|c| (c[I_W] / sim.cap.max(1e-6)).clamp(0.0, 1.0)).collect();
     let mut conc = vec![0.0f32; n * CC];
     let mut known = vec![false; n];
@@ -310,8 +390,27 @@ fn prepare(sim: &Sim) -> Prep {
             known[k] = true;
         }
     }
-    // Ring catchment: half the inner radius of each spot, up to 3 mm.
-    let inside: Vec<bool> = pres.iter().map(|&p| p > 0.5).collect();
+    // Pigment in the paper: its presence, and how sharp its edge is (a drop that
+    // soaked into dry paper has a crisp edge; dye that spread through wet paper
+    // fades out softly).
+    let stain_total: Vec<f32> = sim.stain.chunks_exact(SS).map(|c| c.iter().sum()).collect();
+    let spres = soften(sim, stain_total.iter().map(|&t| smoothstep(0.0, S_VIS, t)).collect());
+    let ssharp: Vec<f32> = (0..n)
+        .map(|k| {
+            let (x, y) = (k % nx, k / nx);
+            let at = |i: usize, j: usize| spres[j * nx + i];
+            let gx = at((x + 1).min(nx - 1), y) - at(x.saturating_sub(1), y);
+            let gy = at(x, (y + 1).min(ny - 1)) - at(x, y.saturating_sub(1));
+            (1.6 * (gx * gx + gy * gy).sqrt()).clamp(0.0, 1.0)
+        })
+        .collect();
+    let mut stain_dil = sim.stain.clone();
+    let mut sknown: Vec<bool> = stain_total.iter().map(|&t| t > 0.25 * S_VIS).collect();
+    extend(&mut stain_dil, &mut sknown, nx, ny, SS, 3);
+    // Ring catchment: half the inner radius of each spot of liquid or stain, up to
+    // 1.5 mm.
+    let inside: Vec<bool> = (0..n).map(|k| pres[k] > 0.5 || spres[k] > 0.5).collect();
+    let mut catchment = vec![0.0f32; n];
     if inside.iter().any(|&b| b) {
         let mask = Field::from_data(nx, ny, sim.grid_extent(), inside.iter().map(|&b| b as u8 as f32).collect());
         let sd = signed_distance(&mask);
@@ -323,56 +422,21 @@ fn prepare(sim: &Sim) -> Prep {
                 deepest[l] = deepest[l].max(-sd.data[k] * sim.mm as f32);
             }
         }
+        let mut cknown = vec![false; n];
         for k in 0..n {
             let l = lab[k] as usize;
             if l > 0 {
-                conc[k * CC + NP] = (0.5 * deepest[l]).clamp(0.15, 1.5);
+                catchment[k] = (0.5 * deepest[l]).clamp(0.15, 1.5);
+                cknown[k] = true;
             }
         }
+        extend(&mut catchment, &mut cknown, nx, ny, 1, 3);
     }
-    // Extend concentrations a few cells past each spot so sampling near an edge
-    // reads the spot's own color.
-    for _ in 0..3 {
-        let prev = conc.clone();
-        let prev_known = known.clone();
-        for y in 0..ny {
-            for x in 0..nx {
-                let k = y * nx + x;
-                if prev_known[k] {
-                    continue;
-                }
-                let mut acc = [0.0f32; CC];
-                let mut cnt = 0.0;
-                let mut take = |q: usize| {
-                    if prev_known[q] {
-                        for c in 0..CC {
-                            acc[c] += prev[q * CC + c];
-                        }
-                        cnt += 1.0;
-                    }
-                };
-                if x > 0 {
-                    take(k - 1);
-                }
-                if x + 1 < nx {
-                    take(k + 1);
-                }
-                if y > 0 {
-                    take(k - nx);
-                }
-                if y + 1 < ny {
-                    take(k + nx);
-                }
-                if cnt > 0.0 {
-                    for c in 0..CC {
-                        conc[k * CC + c] = acc[c] / cnt;
-                    }
-                    known[k] = true;
-                }
-            }
-        }
+    for k in 0..n {
+        conc[k * CC + NP] = catchment[k];
     }
-    Prep { nx, ny, h: hs, pres, conc, water }
+    extend(&mut conc, &mut known, nx, ny, CC, 3);
+    Prep { nx, ny, h: hs, pres, conc, water, spres, ssharp, stain: stain_dil, catchment }
 }
 
 /// Dots bucketed by tiles of the layer.
@@ -423,6 +487,34 @@ struct Edge {
 }
 
 impl Edge {
+    /// Grid coordinates to sample at for the point `(x, y)`: on wet paper, pigment
+    /// creeps along the fibers, so the picture of the liquid is warped by fibrous
+    /// noise (two levels of warping give feathered tendrils); on dry surfaces it is
+    /// the point itself.
+    #[inline]
+    fn feather(&self, sim: &Sim, prep: &Prep, x: f64, y: f64) -> (f64, f64) {
+        let (gx, gy) = sim.to_grid(x, y);
+        let wet = bilinear(&prep.water, prep.nx, prep.ny, 1, 0, gx, gy);
+        if wet <= 0.02 {
+            return (gx, gy);
+        }
+        let f = 0.9 * self.feature / 0.45;
+        let n = &self.noise;
+        let k = NoiseKind::Gradient;
+        let o = self.octaves + 0.5;
+        let (qx, qy) =
+            (n.fbm2(k, x / f + 3.1, y / f - 1.7, o, 0.55) as f64, n.fbm2(k, x / f - 8.3, y / f + 4.9, o, 0.55) as f64);
+        let (ux, uy) = (x + 1.2 * f * qx, y + 1.2 * f * qy);
+        let (rx, ry) =
+            (n.fbm2(k, ux / f + 11.0, uy / f, o, 0.6) as f64, n.fbm2(k, ux / f, uy / f - 13.0, o, 0.6) as f64);
+        // A slow warp too, so spreading on wet paper is never a perfect circle.
+        let g = 5.5 * f;
+        let (sx, sy) = (n.fbm2(k, x / g + 5.0, y / g, 2.0, 0.5) as f64, n.fbm2(k, x / g, y / g + 6.0, 2.0, 0.5) as f64);
+        let amp = 1.4 * f * wet as f64;
+        let slow = 1.6 * f * wet as f64;
+        sim.to_grid(x + amp * rx + slow * sx, y + amp * ry + slow * sy)
+    }
+
     #[inline]
     fn displace(&self, x: f64, y: f64) -> f32 {
         if self.amp <= 0.0 {
@@ -430,6 +522,16 @@ impl Edge {
         }
         self.amp * self.noise.fbm2(NoiseKind::Gradient, x / self.feature, y / self.feature, self.octaves, 0.55)
     }
+}
+
+/// The crisp edge of stain at a point: its softened presence cut at the midline.
+#[inline]
+fn stain_mask(prep: &Prep, gx: f64, gy: f64, wob: f32, soft: f32) -> f32 {
+    let p = bicubic(&prep.spres, prep.nx, prep.ny, gx, gy);
+    if p <= 0.02 {
+        return 0.0;
+    }
+    smoothstep(0.5 - soft, 0.5 + soft, p + 0.6 * wob)
 }
 
 /// Where a pixel falls inside a dot: `(mask, normalized radius squared)`.
@@ -505,7 +607,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
     for (i, e) in sim.palette.iter().enumerate() {
         slot_q[i % SLOTS] = Some(e.q);
     }
-    let snap_half = (0.35 / cell_px as f32).clamp(0.02, 0.5);
+    let snap_half = (0.12 / cell_px as f32).clamp(0.01, 0.5);
     let dots = &sim.dots;
     let palette = &sim.palette;
 
@@ -562,11 +664,16 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
         for (rx, out) in row.iter_mut().enumerate() {
             let px = bx0 + rx;
             let (x, y) = center(px, py);
-            let (gx, gy) = sim.to_grid(x, y);
+            let (gx, gy) = edge.feather(sim, &prep, x, y);
             let wob = edge.displace(x, y);
             let p = bicubic(&prep.pres, nx, ny, gx, gy);
-            let soft = edge.half + 0.25 * bilinear(&prep.water, nx, ny, 1, 0, gx, gy);
+            let soft = edge.half + 0.12 * bilinear(&prep.water, nx, ny, 1, 0, gx, gy);
             let mut m = if p > 0.02 { smoothstep(0.5 - soft, 0.5 + soft, p + wob) } else { 0.0 };
+            // Crisp stains count as spots too (their rings need the distance).
+            let ms = stain_mask(&prep, gx, gy, wob, soft);
+            if ms > 0.0 {
+                m = m.max(ms * bilinear(&prep.ssharp, nx, ny, 1, 0, gx, gy));
+            }
             for &i in tiles.at(px, py) {
                 if let Some((dm, _)) = dot_hit(&dots[i as usize], x, y, px_doc, wob * 0.15) {
                     m = m.max(dm);
@@ -591,7 +698,6 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
     let mut height = vec![0.0f32; w * h];
     let mut gloss_cov = vec![0.0f32; w * h];
     let mut coverage = vec![0.0f32; w * h];
-    let paper_h = sim.paper_height.as_deref();
     let stain = &sim.stain;
     let stride = w * 4;
     {
@@ -608,11 +714,11 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
             let py = by0 + ry;
             for px in bx0..bx1 {
                 let (x, y) = center(px, py);
-                let (gx, gy) = sim.to_grid(x, y);
+                let (gx, gy) = edge.feather(sim, &prep, x, y);
                 let wob = edge.displace(x, y);
                 let p = bicubic(&prep.pres, nx, ny, gx, gy);
                 let water = bilinear(&prep.water, nx, ny, 1, 0, gx, gy);
-                let soft = edge.half + 0.25 * water;
+                let soft = edge.half + 0.12 * water;
                 let mg = if p > 0.02 { smoothstep(0.5 - soft, 0.5 + soft, p + wob) } else { 0.0 };
                 let taps = Taps::new(nx, ny, gx, gy);
                 let mut kx = [0.0f32; 3];
@@ -621,7 +727,9 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                 let mut gloss_w = 0.0f32;
                 let mut liquid_h = 0.0f32;
                 let ring_d = depth.as_ref().map(|dd| dd[ry * bw + px - bx0]);
-                let paper = paper_h.map(|f| f.sample(x, y));
+                // Where pigment settles: the surface's relief at the scale of the
+                // simulation (fine paper texture would read as speckle).
+                let paper = Some(bicubic(&sim.grain, nx, ny, gx, gy).clamp(0.0, 1.0));
                 let mut add = |c: &dyn Fn(usize) -> f32, hh: f32, a_mm: f32| {
                     if hh <= 0.0 {
                         return;
@@ -638,7 +746,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                     }
                     if o.dry {
                         if let Some(ph) = paper {
-                            amt *= (1.0 + 2.4 * c(P_GRAN) * (0.5 - ph)).max(0.15);
+                            amt *= (1.0 + 2.0 * c(P_GRAN) * (0.5 - ph)).max(0.15);
                         }
                     }
                     for ch in 0..3 {
@@ -671,15 +779,30 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                         add(&|ch| q[ch], hh, a_mm);
                     }
                 }
-                // Pigment held in the paper.
+                // Pigment held in the paper: a crisp edge where it soaked into dry
+                // paper, a soft fade where it spread through wet paper, and a darker
+                // rim where the spot dried.
                 let mut stained = 0.0f32;
-                for ch in 0..3 {
-                    let sk = taps.get(stain, SS, ch);
-                    let ss = taps.get(stain, SS, 3 + ch);
-                    let g = paper.map_or(1.0, |ph| (1.0 + 0.8 * (0.5 - ph)).max(0.3));
-                    kx[ch] += sk * g;
-                    sx[ch] += ss * g;
-                    stained += sk + ss;
+                let ms = stain_mask(&prep, gx, gy, wob, soft);
+                let sharp = taps.get(&prep.ssharp, 1, 0);
+                let mut sf = paper.map_or(1.0, |ph| (1.0 + 0.8 * (0.5 - ph)).max(0.3));
+                if o.dry && o.ring > 0.0 {
+                    if let Some(dm) = ring_d {
+                        let r = (0.35 * o.ring * sharp).clamp(0.0, 0.9);
+                        let a_mm = taps.get(&prep.catchment, 1, 0);
+                        sf *= (1.0 - r) + r * (a_mm / ring_w) * (-(dm.max(0.0)) / ring_w).exp();
+                    }
+                }
+                for ch in 0..6 {
+                    let soft_v = taps.get(stain, SS, ch);
+                    let crisp = taps.get(&prep.stain, SS, ch) * ms;
+                    let v = (soft_v + (crisp - soft_v) * sharp) * sf;
+                    if ch < 3 {
+                        kx[ch] += v;
+                    } else {
+                        sx[ch - 3] += v;
+                    }
+                    stained += v;
                 }
                 // Dye saturates (hue kept): scale absorption down where it is deep.
                 let kmax = kx[0].max(kx[1]).max(kx[2]);
@@ -736,13 +859,19 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                 // Surface tension rounds the film's edge: it rises from the contact
                 // line at about the contact angle instead of standing as a wall.
                 let film = match ring_d {
-                    Some(dm) => film.min(dm.max(0.0) * EDGE_SLOPE + 0.25 * px_mm * EDGE_SLOPE),
-                    None => film,
+                    Some(dm) if film > 0.0 => {
+                        let w = (film / EDGE_SLOPE).clamp(0.05, 0.4);
+                        let t = ((dm.max(0.0) + 0.5 * px_mm) / w).min(1.0);
+                        film * (1.0 - (1.0 - t) * (1.0 - t)).sqrt()
+                    }
+                    _ => film,
                 };
                 hrow[px] = film / mm;
                 let gl = if o.dry { gloss_w / film.max(1e-6) } else { 0.85 };
-                let thick = if o.dry { smoothstep(0.004, 0.05, film) } else { smoothstep(0.002, 0.03, liquid_h) };
-                grow[px] = (gl * m * thick).clamp(0.0, 1.0);
+                // Only a real film shines: a dried stain of ink is matte even if the
+                // ink had a little sheen.
+                let thick = if o.dry { smoothstep(0.01, 0.12, film) } else { smoothstep(0.002, 0.03, liquid_h) };
+                grow[px] = (gl * gl.sqrt() * m * thick).clamp(0.0, 1.0);
                 crow[px] = m.max(smoothstep(0.0, 0.05, stained));
             }
         });

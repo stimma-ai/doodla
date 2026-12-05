@@ -58,7 +58,7 @@ def drips(p, seed: int = 2):
     f = dd.fluid(absorbency=0, roughness=0.25)
     x = np.linspace(25, 275, 60)
     band = np.stack([x, 48 + 7 * np.sin(x / 19)], 1)
-    f.brush(band, size=30, load=0.85, liquid="enamel", color="#b5172b")
+    f.brush(band, size=30, load=0.6, liquid="enamel", color="#b5172b")
     f.run(25, tilt="90deg")
     p.draw_fluid(f)
 
@@ -68,7 +68,7 @@ def drips_tilted(p, seed: int = 5):
     p.background(232, 234, 236)
     f = dd.fluid(absorbency=0, roughness=0.3, tilt="55deg", direction="100deg")
     x = np.linspace(30, 270, 40)
-    f.pour(np.stack([x, 40 + 0 * x], 1), amount=1.2, duration=2.0, width=10, liquid="acrylic", color="#1d3f72")
+    f.pour(np.stack([x, 40 + 0 * x], 1), amount=0.9, duration=2.0, width=6, liquid="acrylic", color="#1d3f72")
     f.run(20)
     p.draw_fluid(f)
 
@@ -90,10 +90,12 @@ def splat(energy, angle=None, color="#121212"):
 def marble(p, seed: int = 11):
     p.background(242, 240, 236)
     f = dd.fluid(absorbency=0, roughness=0.1)
-    f.pour([[150, 150]], amount=3.2, duration=6, color=MARBLE, cycles=4)
-    f.run(4, tilt="25deg", direction="20deg")
-    f.run(4, tilt="25deg", direction="160deg")
-    f.run(3, tilt="20deg", direction="270deg")
+    t = np.linspace(0, 6 * np.pi, 200)
+    r = 10 + 60 * t / t[-1]
+    spiral = np.stack([150 + r * np.cos(t), 150 + r * np.sin(t)], 1)
+    f.pour(spiral, amount=4.0, duration=8, width=10, color=MARBLE, cycles=10)
+    f.run(3, tilt="25deg", direction="30deg")
+    f.run(3, tilt="25deg", direction="200deg")
     p.draw_fluid(f, relief=0.6)
 
 
@@ -152,12 +154,12 @@ def sheet():
         ("ink drops, dry cold-press", drops_dry),
         ("ink drops, wet paper", drops_wet),
         ("enamel drips, upright board", drips),
-        ("acrylic poured, 55 deg tilt", drips_tilted),
+        ("acrylic sheet sliding, 55 deg", drips_tilted),
         ("splatter, energy 0.15", splat(0.15)),
         ("splatter, energy 0.5", splat(0.5)),
         ("splatter, energy 0.9", splat(0.9)),
         ("flung sideways", splat(0.8, angle=0.15, color="#7a1020")),
-        ("poured marble, tilted 3 ways", marble),
+        ("dirty pour in a spiral, tilted", marble),
         ("ink blooming into a wet wash", bloom),
         ("enamel beads on dark glass", beads),
     ]
