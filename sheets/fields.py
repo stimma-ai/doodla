@@ -1,8 +1,8 @@
 """Showcase sheet for the fields family: generators, field math, flows, contours,
 structure helpers and measurement.
 
-Lines are drawn with the family's own distance fields (exact, antialiased strokes);
-filled polygons use Pillow at 3x until the vector family's fills are available here.
+Lines and fills are drawn with the native vector Canvas and the family's own
+distance fields.
 """
 
 import math
@@ -36,6 +36,7 @@ ARGS = {
 }
 
 PAPER = np.array([0.957, 0.937, 0.902], np.float32)
+PAPER_HEX = "#f4efe6"
 INK = "#1d2433"
 PALETTE = ["#1d2433", "#2e5e7e", "#e0a33a", "#c8553d", "#6b8f71", "#f4efe6"]
 
@@ -43,6 +44,13 @@ PALETTE = ["#1d2433", "#2e5e7e", "#e0a33a", "#c8553d", "#6b8f71", "#f4efe6"]
 def hexrgb(h: str) -> np.ndarray:
     h = h.lstrip("#")
     return np.array([int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)], np.float32)
+
+
+def rgbhex(rgb) -> str:
+    if isinstance(rgb, str):
+        return rgb
+    r, g, b = (int(np.clip(v, 0.0, 1.0) * 255 + 0.5) for v in rgb[:3])
+    return f"#{r:02x}{g:02x}{b:02x}"
 
 
 def board(px: int = 384, doc: float = 400.0, h: float | None = None):
@@ -73,26 +81,24 @@ def paint(like, *layers, paper=PAPER) -> np.ndarray:
     return rgb
 
 
-def polygons(like, items, ss: int = 3, outline=None, width: float = 1.0, paper=PAPER) -> np.ndarray:
-    """Fills ``(points, color)`` polygons with Pillow at ``ss``x and downsamples."""
-    from PIL import Image, ImageDraw
-
-    w, h = like.width * ss, like.height * ss
-    bg = tuple(int(v * 255 + 0.5) for v in paper)
-    im = Image.new("RGB", (w, h), bg)
-    dr = ImageDraw.Draw(im)
-    k = like.density * ss
+def polygons(like, items, outline=None, width: float = 1.0, paper=PAPER) -> np.ndarray:
+    """Fills ``(points, color)`` polygons natively with ``dd.Canvas``."""
+    _, _, w, h = like.extent
+    c = dd.Canvas(w, h, density=like.density, background=rgbhex(paper))
+    c.no_stroke()
     for pts, color in items:
-        xy = [(float(x) * k, float(y) * k) for x, y in pts]
-        if len(xy) >= 3:
-            dr.polygon(xy, fill=color, outline=None)
+        if len(pts) >= 3:
+            c.fill(color)
+            c.polygon(pts)
     if outline is not None:
-        for pts, _ in items:
-            xy = [(float(x) * k, float(y) * k) for x, y in pts]
-            if len(xy) >= 2:
-                dr.line(xy + [xy[0]], fill=outline, width=max(1, round(width * k)), joint="curve")
-    im = im.resize((like.width, like.height), Image.Resampling.LANCZOS)
-    return np.asarray(im, np.float32) / 255.0
+        c.no_fill()
+        c.stroke(outline)
+        c.stroke_weight(width)
+        c.stroke_join(c.ROUND)
+        polys = [pts for pts, _ in items if len(pts) >= 2]
+        if polys:
+            c.polylines(polys, close=True)
+    return c.numpy()[..., :3]
 
 
 def circle(x, y, r, n=None):
@@ -213,51 +219,600 @@ def topo_drawing():
     return rgb, f"topographic: {len(minor) + len(major)} contour lines at 31 levels"
 
 
-def leaf(size=1.0):
-    """A leaf pointing along +x, fuller on one side."""
-    u = np.linspace(0, 1, 24)
-    top = np.stack([(u - 0.5) * size, -0.30 * size * np.sin(np.pi * u) ** 0.9], 1)
-    bot = np.stack([(u[::-1] - 0.5) * size, 0.16 * size * np.sin(np.pi * u[::-1]) ** 1.2], 1)
-    return np.vstack([top, bot[1:]])
+def _border_botanical():
+    """Botanical laurel & berry stationery frame: alternating leaves, mirrored tapering sides, bisected rosettes."""
+    doc, density = 400.0, 1.5
+    c = dd.Canvas(doc, doc, density=density, background="#f7f3ea")
+    forest, sage, stem_ink, berry, gold = "#2f5339", "#5c7d56", "#1f3024", "#a83831", "#c5983e"
+
+    # Outer and inner engraved framing hairlines.
+    c.no_fill()
+    c.stroke("#7a8a78")
+    c.stroke_weight(0.75)
+    c.rect(20, 20, 360, 360)
+    c.rect(70, 70, 260, 260)
+    c.stroke(gold)
+    c.stroke_weight(0.65)
+    c.rect(75, 75, 250, 250)
+
+    rect = [(45, 45), (355, 45), (355, 355), (45, 355)]
+    # Stem segments trimmed back from corners so rosettes breathe cleanly.
+    c.stroke(stem_ink)
+    c.stroke_weight(1.25)
+    c.stroke_cap(c.ROUND)
+    m_trim = 24.0
+    for (x0, y0), (x1, y1) in zip(rect, rect[1:] + rect[:1]):
+        dx, dy = x1 - x0, y1 - y0
+        l = math.hypot(dx, dy)
+        ux, uy = dx / l, dy / l
+        c.line(x0 + ux * m_trim, y0 + uy * m_trim, x1 - ux * m_trim, y1 - uy * m_trim)
+
+    # Laurel leaves: alternating sides, bilaterally mirrored per side, tapering into corners.
+    b = dd.along_path(
+        rect,
+        spacing=18.5,
+        corner_margin=32,
+        corner_mode="bisect",
+        alternate="flip_y",
+        mirror_sides=True,
+        taper=0.66,
+    )
+    leaf_path = (
+        dd.Path()
+        .move_to(0.0, 0.0)
+        .curve_to(3.5, -6.5, 11.0, -8.2, 16.0, -4.4)
+        .curve_to(10.5, 1.0, 4.5, 1.8, 0.0, 0.0)
+        .close()
+    )
+    vein = dd.Path().move_to(1.2, -0.3).quad_to(7.8, -3.5, 13.5, -4.0)
+
+    def near_side_mid(t, rad=12.0):
+        x, y = t[4], t[5]
+        return any(math.hypot(x - mx, y - my) < rad for mx, my in ((200, 45), (355, 200), (200, 355), (45, 200)))
+
+    for grp, fill_col in ((b["even"], forest), (b["odd"], sage)):
+        for t in grp:
+            if near_side_mid(t, 11.0):
+                continue
+            c.push()
+            c.apply_matrix(t)
+            c.fill(fill_col)
+            c.stroke(stem_ink)
+            c.stroke_weight(0.7)
+            c.draw_path(leaf_path)
+            c.no_fill()
+            c.stroke("#dce5d5")
+            c.stroke_weight(0.5)
+            c.draw_path(vein)
+            c.pop()
+
+    # Crimson berry clusters tucked along the stem at alternating nodes.
+    berries = dd.along_path(
+        rect, spacing=37.0, corner_margin=44, alternate="flip_y", mirror_sides=True, taper=0.78
+    )
+    for t in berries["edges"]:
+        if near_side_mid(t, 14.0):
+            continue
+        c.push()
+        c.apply_matrix(t)
+        c.stroke(stem_ink)
+        c.stroke_weight(0.7)
+        c.line(0, 0, 4.6, 4.8)
+        c.no_stroke()
+        c.fill(berry)
+        c.circle(5.2, 5.4, 4.2)
+        c.circle(7.8, 3.4, 3.2)
+        c.fill("#e0887e")
+        c.circle(4.6, 4.8, 1.1)
+        c.pop()
+
+    # Small central gold-and-berry ribbon knot where mirrored branches meet on each side.
+    for mx, my, ang in ((200, 45, 0.0), (355, 200, math.pi / 2), (200, 355, math.pi), (45, 200, -math.pi / 2)):
+        c.push()
+        c.translate(mx, my)
+        c.rotate(ang)
+        c.fill(gold)
+        c.stroke(stem_ink)
+        c.stroke_weight(0.7)
+        c.polygon([(-7.5, 0), (0, -4.5), (7.5, 0), (0, 4.5)])
+        c.no_stroke()
+        c.fill(berry)
+        c.circle(0.0, 0.0, 3.6)
+        c.pop()
+
+    # Bisected botanical corner rosettes with inward calyx leaves.
+    calyx = (
+        dd.Path()
+        .move_to(6.0, 0.0)
+        .curve_to(11.0, -5.5, 19.0, -5.0, 25.0, 0.0)
+        .curve_to(19.0, 5.0, 11.0, 5.5, 6.0, 0.0)
+        .close()
+    )
+    petal = (
+        dd.Path()
+        .move_to(0.0, 0.0)
+        .curve_to(4.0, -4.8, 10.5, -4.4, 13.5, 0.0)
+        .curve_to(10.5, 4.4, 4.0, 4.8, 0.0, 0.0)
+        .close()
+    )
+    for t in b["corners"]:
+        c.push()
+        c.apply_matrix(t)
+        # Inward diagonal accent leaf pointing along +x (the inward bisector).
+        c.fill(sage)
+        c.stroke(stem_ink)
+        c.stroke_weight(0.75)
+        c.draw_path(calyx)
+        # 8-petal corner blossom.
+        for k in range(8):
+            c.push()
+            c.rotate(k * math.pi / 4.0)
+            c.fill(forest if k % 2 == 0 else "#ebe2cf")
+            c.stroke(stem_ink)
+            c.stroke_weight(0.7)
+            c.draw_path(petal)
+            c.pop()
+        c.fill(gold)
+        c.stroke(stem_ink)
+        c.stroke_weight(0.75)
+        c.circle(0, 0, 8.2)
+        c.no_stroke()
+        c.fill(berry)
+        c.circle(0, 0, 3.6)
+        c.pop()
+
+    return c.numpy()[..., :3], "botanical laurel & berry"
+
+
+def _border_art_deco():
+    """Geometric Art-Deco fretwork frame: stretched seamless edge key + mitered L-corners."""
+    doc, density = 400.0, 1.5
+    c = dd.Canvas(doc, doc, density=density, background="#f6f1e6")
+    navy, brass, cream = "#162742", "#c3933b", "#f6f1e6"
+
+    rect = [(46, 46), (354, 46), (354, 354), (46, 354)]
+    # Concentric frame rules.
+    c.no_fill()
+    for inset, col, w in [(29, navy, 2.2), (34, brass, 0.9), (58, brass, 0.9), (63, navy, 1.7), (69, "#6a798f", 0.6)]:
+        c.stroke(col)
+        c.stroke_weight(w)
+        c.rect(inset, inset, doc - 2 * inset, doc - 2 * inset)
+
+    b = dd.along_path(rect, spacing=22.0, stretch=True, corner_margin=22.0, corner_mode="miter")
+
+    # Continuous stepped Art-Deco fretwork spanning exact x in [-11, 11].
+    top_step = [(-11.0, -8.0), (-5.5, -8.0), (-5.5, -4.5), (5.5, -4.5), (5.5, -8.0), (11.0, -8.0)]
+    bot_step = [(x, -y) for x, y in top_step]
+    dia_even = [(0.0, -4.2), (4.6, 0.0), (0.0, 4.2), (-4.6, 0.0)]
+    dia_odd = [(0.0, -5.8), (3.0, 0.0), (0.0, 5.8), (-3.0, 0.0)]
+
+    for t in b["edges"]:
+        c.push()
+        c.apply_matrix(t)
+        c.no_fill()
+        c.stroke(brass)
+        c.stroke_weight(0.85)
+        c.line(-11.0, 0.0, 11.0, 0.0)
+        c.stroke(navy)
+        c.stroke_weight(1.45)
+        c.stroke_join(c.MITER)
+        c.polyline(top_step)
+        c.polyline(bot_step)
+        c.pop()
+
+    for t in b["even"]:
+        c.push()
+        c.apply_matrix(t)
+        c.fill(brass)
+        c.stroke(navy)
+        c.stroke_weight(0.85)
+        c.polygon(dia_even)
+        c.pop()
+
+    for t in b["odd"]:
+        c.push()
+        c.apply_matrix(t)
+        c.fill(navy)
+        c.no_stroke()
+        c.polygon(dia_odd)
+        c.fill(cream)
+        c.circle(0.0, 0.0, 2.2)
+        c.pop()
+
+    # Crisp mitered Art-Deco corner blocks (+x along leaving side, +y along arriving side).
+    for t in b["corners"]:
+        c.push()
+        c.apply_matrix(t)
+        # Background plaque clearing the corner junction.
+        c.fill(cream)
+        c.stroke(navy)
+        c.stroke_weight(1.8)
+        c.rect(-17.0, -17.0, 34.0, 34.0)
+        # Stepped brass inner frame.
+        c.no_fill()
+        c.stroke(brass)
+        c.stroke_weight(1.3)
+        c.rect(-12.5, -12.5, 25.0, 25.0)
+        # Mitered L-connectors joining flush onto the edge fretwork at x=22 and y=22.
+        c.stroke(navy)
+        c.stroke_weight(1.45)
+        c.line(17.0, -8.0, 22.0, -8.0)
+        c.line(17.0, 8.0, 22.0, 8.0)
+        c.line(-8.0, 17.0, -8.0, 22.0)
+        c.line(8.0, 17.0, 8.0, 22.0)
+        c.stroke(brass)
+        c.stroke_weight(0.85)
+        c.line(12.5, 0.0, 22.0, 0.0)
+        c.line(0.0, 12.5, 0.0, 22.0)
+        # Center Art-Deco sunburst diamond jewel.
+        c.fill(navy)
+        c.no_stroke()
+        c.polygon([(0, -9.5), (9.5, 0), (0, 9.5), (-9.5, 0)])
+        c.fill(brass)
+        c.polygon([(0, -5.5), (5.5, 0), (0, 5.5), (-5.5, 0)])
+        c.fill(cream)
+        c.circle(0.0, 0.0, 2.6)
+        c.pop()
+
+    return c.numpy()[..., :3], "geometric Art-Deco fretwork"
+
+
+def _border_rope_oval():
+    """Braided twisted-rope oval medallion: exact closed-loop spacing with bead & hairline tracks."""
+    doc, density = 400.0, 1.5
+    c = dd.Canvas(doc, doc, density=density, background="#f5efe2")
+    ink, bronze, sheen, cream = "#281d18", "#b37d3e", "#e3be79", "#f5efe2"
+
+    ts = np.linspace(0.0, 2.0 * np.pi, 240, endpoint=False)
+    oval = np.column_stack([200.0 + 132.0 * np.cos(ts), 200.0 + 162.0 * np.sin(ts)])
+
+    # Concentric engraved oval hairlines.
+    c.no_fill()
+    c.stroke("#8d7b66")
+    c.stroke_weight(0.7)
+    c.ellipse(200, 200, 298, 358)
+    c.stroke(ink)
+    c.stroke_weight(1.1)
+    c.ellipse(200, 200, 232, 292)
+    c.stroke(bronze)
+    c.stroke_weight(0.75)
+    c.ellipse(200, 200, 218, 278)
+
+    # Outer bronze micro-beads and inner espresso pearl ring via mitered offset.
+    outer_dots = dd.along_path(oval, spacing=10.5, offset=-13.0)
+    c.no_stroke()
+    c.fill(bronze)
+    for t in outer_dots["edges"]:
+        c.circle(t[4], t[5], 2.5)
+
+    inner_dots = dd.along_path(oval, spacing=11.0, offset=12.0)
+    c.fill(ink)
+    for t in inner_dots["edges"]:
+        c.circle(t[4], t[5], 2.7)
+
+    # Twisted rope braid: exact closed-loop stretch with shingled S-strands.
+    rope = dd.along_path(oval, spacing=12.0, stretch=True)
+    strand = dd.Path().move_to(-8.6, -5.0).curve_to(-2.6, -5.4, 2.6, 5.4, 8.6, 5.0)
+    strand_hi = dd.Path().move_to(-5.8, -4.3).curve_to(-1.6, -3.5, 1.6, 2.8, 5.8, 3.6)
+
+    def draw_strand(t):
+        c.push()
+        c.apply_matrix(t)
+        c.no_fill()
+        c.stroke_cap(c.ROUND)
+        c.stroke(cream)
+        c.stroke_weight(7.0)
+        c.draw_path(strand)
+        c.stroke(ink)
+        c.stroke_weight(5.4)
+        c.draw_path(strand)
+        c.stroke(bronze)
+        c.stroke_weight(3.4)
+        c.draw_path(strand)
+        c.stroke(sheen)
+        c.stroke_weight(1.1)
+        c.draw_path(strand_hi)
+        c.pop()
+
+    edges = rope["edges"]
+    # Draw in reverse so each strand's head overlaps the next strand's tail cleanly.
+    for t in reversed(edges):
+        draw_strand(t)
+    # Close the loop weave seamlessly: clip to y > 192 around the 3 o'clock seam so
+    # the last strand's head overlaps strand 0's tail without touching its own tail.
+    if len(edges):
+        c.push()
+        c.clip(lambda: c.rect(300, 192, 65, 30))
+        draw_strand(edges[-1])
+        c.pop()
+
+    return c.numpy()[..., :3], "braided rope oval medallion"
+
+
+def _border_double_ruled():
+    """Dotted-and-ruled engraved double border: mitered rules, alternating pearl/lozenge track, corner quatrefoils."""
+    doc, density = 400.0, 1.5
+    c = dd.Canvas(doc, doc, density=density, background="#f8f5ee")
+    navy, burgundy, gold, cream = "#1b2a4a", "#8c2d3b", "#c29642", "#f8f5ee"
+
+    # Outer and inner engraved rules.
+    c.no_fill()
+    for inset, col, w in [
+        (26, navy, 2.3),
+        (31.5, gold, 0.8),
+        (56.5, gold, 0.8),
+        (62, navy, 1.6),
+        (68, "#8c96a8", 0.55),
+    ]:
+        c.stroke(col)
+        c.stroke_weight(w)
+        c.rect(inset, inset, doc - 2 * inset, doc - 2 * inset)
+
+    mid = [(44, 44), (356, 44), (356, 356), (44, 356)]
+    # Odd motif count per side (19) so every side starts and ends symmetrically with a navy pearl.
+    b = dd.along_path(mid, spacing=14.0, corner_margin=24.0, corner_mode="bisect")
+
+    # Alternating pearls and burgundy lozenges along the bead channel.
+    loz = [(-3.8, 0.0), (0.0, -2.0), (3.8, 0.0), (0.0, 2.0)]
+    for t in b["even"]:
+        c.push()
+        c.apply_matrix(t)
+        c.fill(navy)
+        c.stroke(gold)
+        c.stroke_weight(0.65)
+        c.circle(0.0, 0.0, 5.2)
+        c.pop()
+
+    for t in b["odd"]:
+        c.push()
+        c.apply_matrix(t)
+        c.fill(burgundy)
+        c.no_stroke()
+        c.polygon(loz)
+        c.fill(gold)
+        c.circle(-5.8, 0.0, 1.5)
+        c.circle(5.8, 0.0, 1.5)
+        c.pop()
+
+    # Engraved square corner plaques with burgundy quatrefoil rosettes and inward finials.
+    petal = (
+        dd.Path()
+        .move_to(0.0, 0.0)
+        .curve_to(3.0, -4.6, 8.2, -4.6, 10.5, 0.0)
+        .curve_to(8.2, 4.6, 3.0, 4.6, 0.0, 0.0)
+        .close()
+    )
+    for t in b["corners"]:
+        c.push()
+        c.apply_matrix(t)
+        # Rotate -45deg so the corner box aligns cleanly with the horizontal/vertical rules.
+        c.push()
+        c.rotate(-math.pi / 4.0)
+        c.fill(cream)
+        c.stroke(navy)
+        c.stroke_weight(1.6)
+        c.rect(-18.0, -18.0, 36.0, 36.0)
+        c.no_fill()
+        c.stroke(gold)
+        c.stroke_weight(0.85)
+        c.rect(-14.0, -14.0, 28.0, 28.0)
+        c.pop()
+        # Quatrefoil rosette aligned along the corner diagonals.
+        for k in range(4):
+            c.push()
+            c.rotate(k * math.pi / 2.0)
+            c.fill(burgundy)
+            c.stroke(navy)
+            c.stroke_weight(0.65)
+            c.draw_path(petal)
+            c.pop()
+        c.fill(gold)
+        c.stroke(navy)
+        c.stroke_weight(0.75)
+        c.circle(0.0, 0.0, 6.0)
+        # Delicate graduated finial dots stepping inward along +x (bisector).
+        c.no_stroke()
+        c.fill(navy)
+        c.circle(31.0, 0.0, 3.6)
+        c.fill(gold)
+        c.circle(37.5, 0.0, 2.4)
+        c.fill(burgundy)
+        c.circle(42.5, 0.0, 1.6)
+        c.pop()
+
+    return c.numpy()[..., :3], "dotted-and-ruled double border"
+
+
+def _border_filigree():
+    """Ornate corner-piece filigree frame: sweeping mitered L-scrolls + mirrored tapering edge trim."""
+    doc, density = 400.0, 1.5
+    c = dd.Canvas(doc, doc, density=density, background="#f6f0e3")
+    burgundy, gold, ink, cream = "#5c1e2a", "#b58634", "#261f1d", "#f6f0e3"
+
+    rect = [(44, 44), (356, 44), (356, 356), (44, 356)]
+    margin = 68.0
+    b = dd.along_path(
+        rect,
+        spacing=18.5,
+        corner_margin=margin,
+        corner_mode="miter",
+        mirror_sides=True,
+        taper=0.72,
+    )
+
+    # Fine twin side rules spanning cleanly between the ornate corner pieces.
+    c.no_fill()
+    for (x0, y0), (x1, y1) in zip(rect, rect[1:] + rect[:1]):
+        dx, dy = x1 - x0, y1 - y0
+        l = math.hypot(dx, dy)
+        ux, uy = dx / l, dy / l
+        nx, ny = -uy, ux
+        ax, ay = x0 + ux * margin, y0 + uy * margin
+        bx, by = x1 - ux * margin, y1 - uy * margin
+        for off, col, w in [(-5.0, burgundy, 1.15), (5.0, burgundy, 1.15), (-9.0, gold, 0.65), (9.0, gold, 0.65)]:
+            c.stroke(col)
+            c.stroke_weight(w)
+            c.line(ax + nx * off, ay + ny * off, bx + nx * off, by + ny * off)
+
+    # Mirrored, tapering scalloped edge filigree along the center spans (leaving clean space for the midpoint clasp).
+    scallop = (
+        dd.Path()
+        .move_to(-6.5, 0.0)
+        .curve_to(-2.5, -4.6, 2.5, -4.6, 6.5, 0.0)
+        .curve_to(2.5, 4.6, -2.5, 4.6, -6.5, 0.0)
+        .close()
+    )
+    mids = ((200, 44), (356, 200), (200, 356), (44, 200))
+    for t in b["edges"]:
+        if any(math.hypot(t[4] - mx, t[5] - my) < 15.0 for mx, my in mids):
+            continue
+        c.push()
+        c.apply_matrix(t)
+        c.fill(cream)
+        c.stroke(gold)
+        c.stroke_weight(0.95)
+        c.draw_path(scallop)
+        c.no_stroke()
+        c.fill(burgundy)
+        c.circle(0.0, 0.0, 2.8)
+        c.pop()
+
+    # Central clasp medallions at the midpoint of each side.
+    for mx, my, ang in [(200, 44, 0.0), (356, 200, math.pi / 2), (200, 356, math.pi), (44, 200, -math.pi / 2)]:
+        c.push()
+        c.translate(mx, my)
+        c.rotate(ang)
+        c.fill(burgundy)
+        c.stroke(gold)
+        c.stroke_weight(1.0)
+        c.polygon([(-13, 0), (0, -7.5), (13, 0), (0, 7.5)])
+        c.fill(gold)
+        c.no_stroke()
+        c.polygon([(-6, 0), (0, -3.5), (6, 0), (0, 3.5)])
+        c.pop()
+
+    # Ornate sweeping L-scroll corner piece in miter coordinates (+x leaving side, +y arriving side).
+    scroll_outer = (
+        dd.Path()
+        .move_to(0.0, -9.0)
+        .curve_to(24.0, -13.5, 48.0, -9.0, 68.0, -9.0)
+    )
+    scroll_main = (
+        dd.Path()
+        .move_to(-4.0, -4.0)
+        .curve_to(14.0, -10.0, 34.0, -15.0, 50.0, -7.0)
+        .curve_to(60.0, -2.0, 56.0, 8.5, 46.5, 7.0)
+        .curve_to(39.0, 5.8, 39.0, -1.5, 45.5, -2.2)
+    )
+    scroll_inner = (
+        dd.Path()
+        .move_to(14.0, 14.0)
+        .curve_to(24.0, 2.0, 44.0, 14.0, 68.0, 5.0)
+    )
+    curl_accent = (
+        dd.Path()
+        .move_to(18.0, 5.0)
+        .curve_to(26.0, -6.0, 38.0, 0.0, 33.0, 8.5)
+        .curve_to(29.0, 14.5, 21.0, 11.5, 23.0, 7.0)
+    )
+    fleuron = (
+        dd.Path()
+        .move_to(2.0, 2.0)
+        .curve_to(14.0, 4.0, 26.0, 16.0, 32.0, 32.0)
+        .curve_to(16.0, 26.0, 4.0, 14.0, 2.0, 2.0)
+        .close()
+    )
+    fleuron_inner = (
+        dd.Path()
+        .move_to(8.0, 8.0)
+        .curve_to(15.0, 10.0, 22.0, 17.0, 25.0, 25.0)
+        .curve_to(17.0, 22.0, 10.0, 15.0, 8.0, 8.0)
+        .close()
+    )
+    bud = (
+        dd.Path()
+        .move_to(12.0, 0.0)
+        .curve_to(17.0, -3.5, 24.0, -2.5, 28.0, 0.0)
+        .curve_to(24.0, 2.5, 17.0, 3.5, 12.0, 0.0)
+        .close()
+    )
+
+    def draw_arm():
+        c.no_fill()
+        c.stroke_cap(c.ROUND)
+        c.stroke(gold)
+        c.stroke_weight(0.65)
+        c.draw_path(scroll_outer)
+        c.stroke(burgundy)
+        c.stroke_weight(1.9)
+        c.draw_path(scroll_main)
+        c.stroke(burgundy)
+        c.stroke_weight(1.15)
+        c.draw_path(scroll_inner)
+        c.stroke(gold)
+        c.stroke_weight(1.1)
+        c.draw_path(curl_accent)
+        # Bridging rail into the straight edge trim.
+        c.stroke(burgundy)
+        c.stroke_weight(1.15)
+        c.line(54.0, -5.0, 68.0, -5.0)
+        c.stroke(gold)
+        c.stroke_weight(0.65)
+        c.line(56.0, 9.0, 68.0, 9.0)
+        # Small gold accent bud & pearl.
+        c.fill(gold)
+        c.stroke(ink)
+        c.stroke_weight(0.55)
+        c.draw_path(bud)
+        c.no_stroke()
+        c.fill(burgundy)
+        c.circle(46.0, 1.5, 2.8)
+        c.fill(gold)
+        c.circle(63.0, 0.0, 3.2)
+
+    for t in b["corners"]:
+        c.push()
+        c.apply_matrix(t)
+        # Draw the +x arm, then mirror across x=y to draw the symmetric +y arm!
+        draw_arm()
+        c.push()
+        c.apply_matrix(0.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+        draw_arm()
+        c.pop()
+        # Diagonal acanthus fleuron blooming inward along (1, 1).
+        c.fill(burgundy)
+        c.stroke(ink)
+        c.stroke_weight(0.8)
+        c.draw_path(fleuron)
+        c.fill(gold)
+        c.no_stroke()
+        c.draw_path(fleuron_inner)
+        # Corner finial jewel & outer tip pearl.
+        c.fill(cream)
+        c.stroke(burgundy)
+        c.stroke_weight(1.2)
+        c.circle(0.0, 0.0, 11.0)
+        c.fill(gold)
+        c.no_stroke()
+        c.circle(0.0, 0.0, 5.5)
+        c.fill(burgundy)
+        c.circle(-9.0, -9.0, 4.0)
+        c.fill(gold)
+        c.circle(37.5, 37.5, 3.8)
+        c.circle(43.0, 43.0, 2.2)
+        c.pop()
+
+    return c.numpy()[..., :3], "ornate corner-piece filigree"
 
 
 def borders():
-    out = []
-    # Rectangle: leaves along the sides, rosettes on the corners, an inset rule.
-    px, doc = 600, 400.0
-    g = board(px, doc)
-    rect = [(30, 30), (370, 30), (370, 370), (30, 370)]
-    b = dd.along_path(rect, spacing=26)
-    leaves = dd.place(leaf(20), b["edges"])
-    ros = [circle(0, 0, 9)] + [np.array([(0, 0), (12 * math.cos(a), 12 * math.sin(a))]) for a in np.linspace(0, 2 * np.pi, 8, endpoint=False)]
-    corners = dd.place(ros, b["corners"])
-    rule = dd.along_path([(48, 48), (352, 48), (352, 352), (48, 352)], spacing=12)
-    dots = [circle(t[4], t[5], 1.6, 10) for t in rule["edges"]]
-    rgb = paint(g, (fill_ink(leaves, g), "#6b8f71"), (stroke(leaves, 0.8, g), INK),
-                (stroke(corners, 1.4, g), "#c8553d"), (fill_ink(dots, g), "#2e5e7e"))
-    out.append((rgb, "border: motif along a rectangle, corner motifs"))
-    # Circle: aligned motifs around a closed curve (no corners), offset inward.
-    g = board(px, doc)
-    ring = circle(200, 200, 150, 180)
-    b = dd.along_path(ring, spacing=22)
-    chev = np.array([(-6, -7), (4, 0), (-6, 7)], np.float32)
-    marks = dd.place(chev, b["edges"])
-    b2 = dd.along_path(ring, spacing=44, offset=-22)
-    leaves = dd.place(leaf(26), b2["edges"])
-    rgb = paint(g, (stroke(marks, 1.6, g), INK), (fill_ink(leaves, g), "#e0a33a"),
-                (stroke(leaves, 0.8, g), INK), (stroke([np.vstack([ring, ring[:1]])], 0.8, g), INK))
-    out.append((rgb, "border: around a circle, two offsets"))
-    # A hexagon with stretched links that meet exactly, corner diamonds.
-    g = board(px, doc)
-    hexa = [(200 + 165 * math.cos(a), 200 + 165 * math.sin(a)) for a in np.linspace(0, 2 * np.pi, 6, endpoint=False)]
-    b = dd.along_path(hexa, spacing=30, stretch=True)
-    link = [np.array([(-15, -5), (15, -5), (15, 5), (-15, 5), (-15, -5)], np.float32)]
-    links = dd.place(link, b["edges"])
-    dia = [np.array([(0, -11), (11, 0), (0, 11), (-11, 0)], np.float32)]
-    corners = dd.place(dia, b["corners"])
-    rgb = paint(g, (stroke(links, 1.4, g), INK), (fill_ink(corners, g), "#c8553d"))
-    out.append((rgb, "border: stretched links on a hexagon"))
-    return out
+    return [
+        _border_botanical(),
+        _border_art_deco(),
+        _border_rope_oval(),
+        _border_double_ruled(),
+        _border_filigree(),
+    ]
 
 
 def motif(a: float):
@@ -374,60 +929,61 @@ def tiles_section():
     fixed = plain.seamless(overlap=0.3)
     cells.append(np.tile(fixed.colorize(pal).numpy()[..., :3], (2, 2, 1)))
     labels.append(f"field_seamless: seam_error {fixed.seam_error():.2f}")
-    simp = dd.noise(scale=40, kind="simplex", tile=True, like=g, seed=9)
+    simp = dd.noise(scale=40, kind="simplex", z=0.4, tile=True, like=g, seed=9)
     cells.append(np.tile(simp.colorize(["#20123a", "#a23b72", "#f18f01", "#fff1d0"]).numpy()[..., :3], (2, 2, 1)))
-    labels.append(f"simplex tile=True: seam_error {simp.seam_error():.2f}")
+    labels.append(f"simplex 3D tile=True: seam_error {simp.seam_error():.2f}")
     return grid(cells, labels, cols=4, cell=300, title="Seamless tiles, each shown 2 x 2")
 
 
 def facts_section():
-    from PIL import Image, ImageDraw
-
     cells, labels = [], []
     for name in ["pearl-earring", "blue-marble"]:
         ph = inputs.photo(name, 384, 400.0)
         f = ph.facts(colors=6)
-        im = Image.fromarray((np.clip(ph.numpy()[..., :3], 0, 1) * 255).astype(np.uint8))
-        bar = Image.new("RGB", (384, 48), (244, 242, 238))
-        dr = ImageDraw.Draw(bar)
-        x = 0
+        c = dd.Canvas(400.0, 450.0, density=384 / 400.0, background="#f4f2ee")
+        c.image(ph, 0, 0, 400.0, 400.0)
+        c.no_stroke()
+        x = 0.0
         for d in f["dominant_colors"]:
-            w = max(1, round(d["share"] * 384))
-            dr.rectangle([x, 0, x + w, 48], fill=d["color"])
+            w = max(1.0, d["share"] * 400.0)
+            c.fill(d["color"])
+            c.rect(x, 400.0, w, 50.0)
             x += w
-        out = Image.new("RGB", (384, 432), (244, 242, 238))
-        out.paste(im, (0, 0))
-        out.paste(bar, (0, 384))
-        cells.append(out)
+        cells.append(c.numpy()[..., :3])
         labels.append(f"{name}: dominant colors (OKLab)")
     # Ink box and the largest clear rectangle of a drawn layer.
     g = board(384, 400.0)
-    cov = fill_ink([_star(150, 230, 110, 50, 5), circle(330, 90, 40)], g)
-    rgba = np.zeros((g.height, g.width, 4), np.float32)
-    rgba[..., :3] = hexrgb("#c8553d")
-    rgba[..., 3] = cov
-    layer = dd.Layer.from_numpy(rgba, density=g.density)
+    layer = dd.Canvas(400.0, 400.0, density=g.density)
+    layer.no_stroke()
+    layer.fill("#c8553d")
+    layer.polygon(_star(150, 230, 110, 50, 5))
+    layer.circle(330, 90, 80)
     f = layer.facts()
-    k = g.density
-    rgb = paint(g, (cov, "#c8553d"))
-    im = Image.fromarray((rgb * 255).astype(np.uint8))
-    dr = ImageDraw.Draw(im)
+    view = dd.Canvas(400.0, 400.0, density=g.density, background=PAPER_HEX)
+    view.image(layer, 0, 0, 400.0, 400.0)
+    view.no_fill()
     x, y, w, h = f["ink_box"]
-    dr.rectangle([x * k, y * k, (x + w) * k - 1, (y + h) * k - 1], outline=(29, 36, 51), width=2)
+    view.stroke("#1d2433")
+    view.stroke_weight(2.0)
+    view.rect(x, y, w, h)
     x, y, w, h = f["clear_rect"]
-    dr.rectangle([x * k + 3, y * k + 3, (x + w) * k - 4, (y + h) * k - 4], outline=(46, 94, 126), width=3)
-    cells.append(im)
+    view.stroke("#2e5e7e")
+    view.stroke_weight(3.0)
+    view.rect(x + 3.0, y + 3.0, max(0.0, w - 6.0), max(0.0, h - 6.0))
+    cells.append(view.numpy()[..., :3])
     labels.append(f"ink box (dark), clear rect (blue), coverage {f['coverage']:.2f}")
     # Contrast of text-like marks against two backgrounds.
     for bgc, name in [("#f4efe6", "on paper"), ("#7a8a99", "on slate")]:
-        back = dd.Layer.from_numpy(np.dstack([np.broadcast_to(hexrgb(bgc), (g.height, g.width, 3)),
-                                              np.ones((g.height, g.width))]).astype(np.float32), density=k)
-        marks = stroke([np.array([(60, 120 + 40 * i), (340, 120 + 40 * i)]) for i in range(5)], 10, g)
-        ink = np.zeros((g.height, g.width, 4), np.float32)
-        ink[..., :3] = hexrgb("#1d2433")
-        ink[..., 3] = marks
-        r = dd.Layer.from_numpy(ink, density=k).contrast(behind=back)
-        cells.append(paint(g, (marks, "#1d2433"), paper=hexrgb(bgc)))
+        back = dd.Canvas(400.0, 400.0, density=g.density, background=bgc)
+        ink = dd.Canvas(400.0, 400.0, density=g.density)
+        ink.stroke("#1d2433")
+        ink.stroke_weight(10.0)
+        ink.stroke_cap(ink.ROUND)
+        for i in range(5):
+            ink.line(60, 120 + 40 * i, 340, 120 + 40 * i)
+        r = ink.contrast(behind=back)
+        back.image(ink, 0, 0, 400.0, 400.0)
+        cells.append(back.numpy()[..., :3])
         labels.append(f"contrast {name}: {r['ratio']:.1f} ({r['passes']})")
     return grid(cells, labels, cols=5, cell=300, title="Measurement: facts and contrast")
 
@@ -440,8 +996,8 @@ def sheet():
     border_cells = borders()
     drawings = grid([flow_rgb, topo_rgb], [flow_lab, topo_lab], cols=2, cell=900,
                     title="Drawings from flows and contours")
-    border_sheet = grid([c for c, _ in border_cells], [lab for _, lab in border_cells], cols=3, cell=600,
-                        title="Borders: motifs along paths, with corners")
+    border_sheet = grid([c for c, _ in border_cells], [lab for _, lab in border_cells], cols=5, cell=440,
+                        title="Stationery borders: motifs along paths, mitered and bisected corners")
     parts = [generators(), math_section(), drawings, border_sheet, symmetry_section(), scatter_section(),
              tiles_section(), facts_section()]
     w = max(p.width for p in parts)
