@@ -6,24 +6,24 @@ Programs, rendering and inspection are below. Ops are listed per family; [p5.md]
 
 ## Programs and rendering
 
-### `dd.program(size: 'Any' = (1000, 1000), inch: 'float | str | None' = None)`
+### `dd.program(size=(1000, 1000), inch=None)`
 
 Marks a drawing program. ``size`` is in document units (``(1000, 1400)``) or
 physical (``("5in", "7in")``, ``"210mm"``, ``"a5"``), which sets the unit to
 points. ``inch`` is document units per inch (default: 72 for physical sizes,
 otherwise a tenth of the long edge).
 
-### `dd.prop(default: 'Any', *, min: 'float | None' = None, max: 'float | None' = None, choices: 'list | None' = None, doc: 'str' = '') -> 'Any'`
+### `dd.prop(default, *, min=None, max=None, choices=None, doc='')`
 
 A prop default with limits: ``margin: float = dd.prop(36, min=0, max=200,
 doc="Space at the edges.")``. ``choices`` restricts the value to a list.
 
-### `dd.props(prog: 'Program | str | Path') -> 'list[dict]'`
+### `dd.props(prog)`
 
 A program's props as plain data: name, type, default, required, min, max,
 choices and doc for each, including ``seed`` and ``t``.
 
-### `dd.render(program: 'Program | str | os.PathLike', props: 'dict | None' = None, *, width: 'int | None' = None, height: 'int | None' = None, dpi: 'float | None' = None, density: 'float | None' = None, seed: 'int | None' = None, t: 'float' = 0.0, region: 'tuple | None' = None, only: 'str | None' = None, facts: 'bool' = True) -> 'Image'`
+### `dd.render(program, props=None, *, width=None, height=None, dpi=None, density=None, seed=None, t=0.0, region=None, only=None, facts=True)`
 
 Renders a program (or a path ``"card.py"`` / ``"card.py:name"``) and returns
 an ``Image``.
@@ -31,10 +31,11 @@ an ``Image``.
 Size: ``width=`` and/or ``height=`` in pixels, ``dpi=``, or ``density=``
 (pixels per document unit); by default the long edge is 1024 pixels.
 ``seed`` and ``t`` override the props of those names. ``region=(x, y, w, h)``
-in document units keeps only that rectangle. ``only="name"`` returns one named
+in document units renders only that rectangle (plus a small margin, so blurs
+near its edge match the full render). ``only="name"`` returns one named
 layer alone, on transparency. ``facts=False`` skips measuring.
 
-### `dd.look(img: 'Any', grid: 'bool' = True, region: 'tuple | None' = None, only: 'str | None' = None, density: 'float | None' = None, step: 'float | None' = None, backdrop: 'str' = 'checker', path: 'str | Path | None' = None)`
+### `dd.look(img, grid=True, region=None, only=None, density=None, step=None, backdrop='checker', facts=False, path=None)`
 
 An inspection view of a render (an Image, a Layer or an image path).
 
@@ -42,23 +43,24 @@ An inspection view of a render (an Image, a Layer or an image path).
 (default: a round step giving about ten lines). ``region=(x, y, w, h)`` in
 document units crops to that rectangle, enlarged so pixels show; with
 ``density=`` and a rendered Image, the region is re-rendered at that density.
-``only`` shows one named layer alone on a checkerboard. Returns a Pillow image,
-also saved to ``path`` when given.
+``only`` shows one named layer alone on a checkerboard. ``facts`` outlines each
+named layer's ink box and the largest clear rectangle (dashed). Returns a
+Pillow image, also saved to ``path`` when given.
 
-### `dd.compare(a: 'Any', b: 'Any', labels: 'tuple[str, str]' = ('a', 'b'), path: 'str | Path | None' = None)`
+### `dd.compare(a, b, labels=('a', 'b'), path=None)`
 
 ``a`` and ``b`` side by side with a difference panel (brighter means more
 different, amplified so small changes show) and the mean and largest
 difference. ``b`` is resized to ``a`` if their sizes differ. Returns a Pillow
 image, also saved to ``path`` when given.
 
-### `dd.help(name: 'Any' = None) -> 'None'`
+### `dd.help(name=None)`
 
 Prints an op's documentation and parameters. Accepts the op name in
 ``snake_case`` or ``camelCase``, or a generated function or method. Without an
 argument, lists every op by family.
 
-### `dd.ops() -> 'list[dict]'`
+### `dd.ops()`
 
 Every op spec as plain data.
 
@@ -72,9 +74,9 @@ A rendered picture. ``.save(path)`` writes PNG (8 or 16 bit) or JPEG;
 ``.numpy()`` gives float RGBA; ``.facts``, ``.layers`` and ``.timings`` describe
 what was drawn. Also usable as a ``dd.Image`` prop value.
 
-- `save(self, path: 'str | os.PathLike', bits: 'int' = 8, dither: 'bool' = True, quality: 'int' = 92, background: 'Any' = 'white') -> 'Path'`: Writes ``.png`` (``bits`` 8 or 16; 8-bit is dithered unless ``dither`` is false) or ``.jpg`` (``quality`` 1..100, transparency flattened onto ``background``). Returns the path.
-- `numpy(self, premultiplied: 'bool' = False) -> 'np.ndarray'`: Float32 RGBA pixels, shape ``(h, w, 4)``, sRGB, straight alpha unless ``premultiplied``.
-- `look(self, **kwargs)`: Inspection view; see ``doodla.look``.
+- `save(path, bits=8, dither=True, quality=92, background='white')`: Writes ``.png`` (``bits`` 8 or 16; 8-bit is dithered unless ``dither`` is false) or ``.jpg`` (``quality`` 1..100, transparency flattened onto ``background``). Returns the path.
+- `numpy(premultiplied=False)`: Float32 RGBA pixels, shape ``(h, w, 4)``, sRGB, straight alpha unless ``premultiplied``.
+- `look(**kwargs)`: Inspection view; see ``doodla.look``.
 
 ## Families
 
@@ -82,3 +84,5 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 |---|---|
 | [fields](fields.md) | `contrast`, `facts`, `noise`, `seam_error` |
 | [filters](filters.md) | `blur` |
+| [paper](paper.md) | `paper` |
+| [text](text.md) | `font`, `font.info`, `fonts`, `register_font`, `text`, `text_field`, `text_layout`, `text_on_circle`, `text_on_path`, `text_paths` |

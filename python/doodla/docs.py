@@ -93,10 +93,13 @@ def _first_para(doc: str | None) -> str:
 
 
 def _sig(fn) -> str:
+    """A signature without ``self`` or annotations: ``(text, x=0.0, y=0.0)``."""
     try:
-        return str(inspect.signature(fn))
+        sig = inspect.signature(fn)
     except (TypeError, ValueError):
         return "(...)"
+    params = [p.replace(annotation=inspect.Parameter.empty) for n, p in sig.parameters.items() if n != "self"]
+    return str(sig.replace(parameters=params, return_annotation=inspect.Signature.empty))
 
 
 def p5_markdown() -> str:
@@ -115,7 +118,7 @@ def p5_markdown() -> str:
              "`camelCase`. Filters and materials from the other pages are methods on the canvas too.", ""]
     seen = set()
     rows = []
-    for n in names:
+    for n in sorted(names, key=lambda n: (any(c.isupper() for c in n), n)):
         attr = getattr(Canvas, n)
         key = n.lower().replace("_", "")
         if key in seen:
@@ -126,7 +129,7 @@ def p5_markdown() -> str:
         else:
             rows.append(f"| `{n}` | {_first_para(getattr(attr, '__doc__', ''))} |")
     if rows:
-        lines += ["| verb | |", "|---|---|"] + rows
+        lines += ["| verb | |", "|---|---|"] + sorted(rows)
     else:
         lines.append("*No drawing verbs are bound yet.*")
     lines += ["", "## Program extras", "",
