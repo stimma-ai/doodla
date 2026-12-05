@@ -340,11 +340,7 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             })
             .collect();
         let (d2, _) = edt(&outside, w, h);
-        f.data = d2
-            .iter()
-            .zip(&outside)
-            .map(|(d, o)| if *o { -1.0 } else { (d.sqrt() - 0.5) * cell as f32 })
-            .collect();
+        f.data = d2.iter().zip(&outside).map(|(d, o)| if *o { -1.0 } else { (d.sqrt() - 0.5) * cell as f32 }).collect();
         f
     });
     // Circles are registered in every hash cell their disc touches.

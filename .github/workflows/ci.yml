@@ -5,9 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Only the newest commit on a branch matters: a new push cancels the run in flight.
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,7 +16,25 @@ env:
   UV_PYTHON: "3.12"
 
 jobs:
+  lint:
+    name: Format and clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lint
+
+      - name: Format and clippy
+        run: ./dev lint
+
   test:
+    name: Build and test
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -26,14 +45,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: workspace
+          shared-key: test
 
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
-
-      - name: Format and clippy
-        run: ./dev lint
 
       - name: Rust tests
         run: cargo test --workspace --exclude doodla-py
