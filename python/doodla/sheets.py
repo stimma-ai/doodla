@@ -262,6 +262,24 @@ def _blob(like: Layer, n: int = 48) -> np.ndarray:
     return np.stack([x + w * (0.5 + r * np.cos(a)), y + h * (0.5 + r * np.sin(a))], -1).astype(np.float32)
 
 
+def _blob_layer(like: Layer) -> Layer:
+    """The ``_blob`` shape drawn as a layer: dark ink with antialiased alpha."""
+    x0, y0, w, h = like.extent
+    n_x, n_y = like.size
+    ys = (np.arange(n_y) + 0.5) / n_y - 0.5
+    xs = (np.arange(n_x) + 0.5) / n_x - 0.5
+    yy, xx = np.meshgrid(ys, xs, indexing="ij")
+    a = np.arctan2(yy, xx)
+    r = 0.3 * (1 + 0.12 * np.sin(3 * a) + 0.06 * np.cos(5 * a))
+    edge = 1.0 / max(n_x, n_y)
+    alpha = np.clip((r - np.hypot(xx, yy)) / edge + 0.5, 0, 1).astype(np.float32)
+    rgba = np.zeros((n_y, n_x, 4), np.float32)
+    rgba[..., :3] = 0.1
+    rgba[..., 3] = alpha
+    out = Layer.from_numpy(rgba, density=like.density)
+    return out
+
+
 def _scatter(like: Layer, n: int = 40) -> np.ndarray:
     """Evenly spread pseudo-random points (a fixed golden-ratio sequence)."""
     x, y, w, h = like.extent
@@ -285,6 +303,8 @@ def _standard_value(p: dict, like: Layer, op_kind: str = "") -> Any:
             return _stroke(like)
         if name in ("shape", "polygon", "area", "region_shape", "outline"):
             return _blob(like)
+        if name in ("art", "artwork", "design", "ink_art"):
+            return inputs.shapes(like.width, like.extent[2])
         if name in ("source", "layer", "image", "input"):
             return like
     lo_hi = p["sweep"] or p["range"]
@@ -310,7 +330,9 @@ def _standard_value(p: dict, like: Layer, op_kind: str = "") -> Any:
         t = np.linspace(0, 1, 32)
         return [(x + w * (0.1 + 0.8 * a), y + h * (0.5 + 0.3 * math.sin(a * 6.28))) for a in t]
     if kind == "str":
-        return "doodla"
+        if name in ("text", "label", "string", "words", "title"):
+            return "doodla"
+        return None
     return None
 
 
@@ -325,7 +347,7 @@ def input_for(op: str, px: int, module: ModuleType | None = None, doc: float = i
     if name is None:
         # Ops that draw along a path or into a shape read best on plain paper.
         s = spec(op)
-        geometric = any(p["required"] and p["name"] in ("points", "path", "shape") for p in s["params"])
+        geometric = any(p["required"] and p["name"] in ("points", "path", "shape", "art") for p in s["params"])
         name = "paper" if geometric and s["kind"] in ("filter", "material") else "scene"
     if name in ("scene", "shapes", "gradients", "paper"):
         return getattr(inputs, name)(px, doc)
@@ -369,19 +391,34 @@ def op_args(op: str, base: Layer, module: ModuleType | None = None, args: dict |
     return kw
 
 
+def working_args(op: str, base: Layer, module: ModuleType | None = None, args: dict | None = None,
+                 seed: int = 1) -> tuple[dict, Any]:
+    """Arguments that run ``op`` on ``base``, and the result of running it once.
+    Tries the standard arguments, then a drawn mask in place of a polygon shape,
+    then an optional path or flow for ops that need one of several inputs."""
+    s = spec(op)
+    kw = op_args(op, base, module, args)
+    missing = [p["name"] for p in s["params"] if p["required"] and kw.get(p["name"]) is None]
+    if missing:
+        raise NeedsInput(f"{op} needs {', '.join(missing)}; give a value in ARGS in sheets/{s['family']}.py")
+    try:
+        return kw, _run(s, op, base, kw, seed)
+    except TypeError as e:
+        if "expects a Layer or a Field" in str(e):
+            # A shape given as a polygon where the op wants a mask: draw it.
+            swapped = {k: (_blob_layer(base) if isinstance(v, np.ndarray) else v) for k, v in kw.items()}
+            return swapped, _run(s, op, base, swapped, seed)
+        fuller = op_args(op, base, module, args, fill_optional=True)
+        if fuller.keys() == kw.keys():
+            raise
+        return fuller, _run(s, op, base, fuller, seed)
+
+
 def run_op(op: str, base: Layer, args: dict | None = None, seed: int = 1, module: ModuleType | None = None) -> Any:
     """Runs ``op`` on a copy of ``base`` with its required parameters filled in and
     ``args`` applied. Returns the changed Layer, or the op's result for fields and
     constructors."""
-    s = spec(op)
-    kw = op_args(op, base, module, args)
-    try:
-        return _run(s, op, base, kw, seed)
-    except TypeError:
-        fuller = op_args(op, base, module, args, fill_optional=True)
-        if fuller == kw:
-            raise
-        return _run(s, op, base, fuller, seed)
+    return working_args(op, base, module, args, seed)[1]
 
 
 def _run(s: dict, op: str, base: Layer, kw: dict, seed: int) -> Any:
@@ -392,8 +429,35 @@ def _run(s: dict, op: str, base: Layer, kw: dict, seed: int) -> Any:
     return call(op, None, like=base, seed=seed, **kw)
 
 
+def sweep_range(p: dict) -> tuple[float, float] | None:
+    """The range a sweep steps a numeric parameter across: its declared ``sweep``
+    range, else its hard range, narrowed to 0..3x the default when the hard range
+    is far wider than the default suggests (a bare safety limit)."""
+    if p["sweep"]:
+        return tuple(p["sweep"])
+    r = p["range"]
+    d = p["default"]
+    if r and all(math.isfinite(v) for v in r):
+        lo, hi = r
+        if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0 and hi - lo > 50 * d:
+            return (max(lo, 0.0), min(hi, 3.0 * d))
+        if d is None and p["kind"] == "length" and hi - lo > 1000:
+            # An automatic length with only a safety limit: a fifth of an inch at
+            # the sheets' scale (100 units per inch) covers fine to bold.
+            return (max(lo, 0.0), min(hi, 20.0))
+        if abs(lo) < 1e7 and abs(hi) < 1e7:
+            return (lo, hi)
+    if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
+        return (0.0, 3.0 * d)
+    return None
+
+
 class NotDrawable(Exception):
     """An op whose result is data rather than a picture; it gets no sweep sheet."""
+
+
+class NeedsInput(TypeError):
+    """An op with a required input no standard value fits (a LUT file, say)."""
 
 
 def _fmt(v: Any) -> str:
@@ -426,8 +490,8 @@ def sweep(op: str, steps: int = 5, px: int = 320, module: ModuleType | None = No
         if p["choices"]:
             vals = list(p["choices"])[: max(steps, 6)]
         elif p["kind"] in ("float", "length", "angle", "scalar", "int"):
-            lo_hi = p["sweep"] or p["range"]
-            if not lo_hi or not all(math.isfinite(v) and abs(v) < 1e7 for v in lo_hi):
+            lo_hi = sweep_range(p)
+            if lo_hi is None:
                 continue
             lo, hi = lo_hi
             vals = list(np.linspace(lo, hi, steps))
@@ -521,7 +585,12 @@ def showcase(family: str, out: str | Path | None = None) -> list[Path]:
     if main is None:
         return []
     start = time.time() - 1
-    main([]) if not _callable_without_args(main) else main()
+    argv = sys.argv
+    sys.argv = [str(SHEETS_DIR / f"{family}.py")]  # scripts read their own arguments
+    try:
+        main([]) if not _callable_without_args(main) else main()
+    finally:
+        sys.argv = argv
     return sorted(p for p in OUT_DIR.glob(f"{family}*.png") if p.stat().st_mtime >= start)
 
 
@@ -531,6 +600,7 @@ def run(family: str = "all", sweeps: bool = True, ops: list[str] | None = None, 
     fams = families() if family == "all" else [family]
     written: list[Path] = []
     failures: list[str] = []
+    skipped: list[str] = []
     for fam in fams:
         t0 = time.perf_counter()
         try:
@@ -555,6 +625,9 @@ def run(family: str = "all", sweeps: bool = True, ops: list[str] | None = None, 
                 sheet = sweep(s["name"], module=mod)
             except NotDrawable:
                 continue
+            except NeedsInput as e:
+                skipped.append(str(e))
+                continue
             except Exception as e:  # noqa: BLE001
                 print(f"sweep {s['name']}: {type(e).__name__}: {e}", file=sys.stderr)
                 failures.append(f"{fam} sweep {s['name']}")
@@ -564,8 +637,13 @@ def run(family: str = "all", sweeps: bool = True, ops: list[str] | None = None, 
             if verbose:
                 print(f"{p.relative_to(ROOT)}  ({time.perf_counter() - t0:.1f} s)")
     last_failures[:] = failures
+    last_skipped[:] = skipped
+    if skipped and verbose:
+        print("no sweep (needs input):\n  " + "\n  ".join(skipped), file=sys.stderr)
     return written
 
 
 #: What failed in the most recent ``run`` (showcases and sweeps), for the CLI.
 last_failures: list[str] = []
+#: Ops the most recent ``run`` could not sweep because they need real input.
+last_skipped: list[str] = []

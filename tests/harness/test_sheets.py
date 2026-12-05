@@ -95,3 +95,12 @@ def test_showcase_runs_script_style_modules(tmp_path, monkeypatch):
     monkeypatch.setattr(sheets, "OUT_DIR", tmp_path / "out")
     written = sheets.showcase("demo")
     assert [p.name for p in written] == ["demo-part.png"]
+
+
+def test_sweep_range_narrows_bare_safety_limits():
+    p = {"sweep": None, "range": (0.0, 1e5), "default": 4.0, "kind": "float"}
+    assert sheets.sweep_range(p) == (0.0, 12.0)
+    assert sheets.sweep_range({**p, "sweep": (1.0, 2.0)}) == (1.0, 2.0)
+    assert sheets.sweep_range({**p, "range": (0.0, 1.0), "default": 0.5}) == (0.0, 1.0)
+    assert sheets.sweep_range({"sweep": None, "range": None, "default": None, "kind": "float"}) is None
+    assert sheets.sweep_range({"sweep": None, "range": (0.0, 1e5), "default": None, "kind": "length"}) == (0.0, 20.0)
