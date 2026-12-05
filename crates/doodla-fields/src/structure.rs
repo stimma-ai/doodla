@@ -18,7 +18,7 @@ pub const ALONG_PATH: OpSpec = OpSpec {
     name: "along_path",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "Places a motif evenly along a path, the way borders are built: returns {'edges': (n, 6) transforms, 'corners': (m, 6) transforms}. Each side between corners gets a whole number of motifs, centered, so corners stay symmetric. Corner transforms sit on the corner with x along the side arriving there.",
+    doc: "Places a motif evenly along a path, the way borders are built: returns {'edges': (n, 6), 'corners': (m, 6), 'even': (n0, 6), 'odd': (n1, 6)} transforms. Each side between corners gets a whole number of motifs, centered and inset by corner_margin, closing cleanly on closed paths.",
     params: &[
         ParamSpec::new("path", ParamKind::Any, DefaultValue::Required)
             .doc("The path: an (n, 2) array or list of (x, y). For a rectangle border: its four corners clockwise."),
@@ -36,14 +36,39 @@ pub const ALONG_PATH: OpSpec = OpSpec {
         ParamSpec::bool("stretch", false)
             .doc("Scale each motif along the path so neighbors meet exactly (for chains and links)."),
         ParamSpec::length("offset", 0.0).doc(
-            "Shift motifs sideways, in document units; positive is to the right of travel (inside a clockwise shape).",
+            "Shift the path sideways by mitered offset, in document units; positive is to the right of travel (inside a clockwise shape).",
         ),
+        ParamSpec::length("corner_margin", 0.0)
+            .range(0.0, 1e9)
+            .doc("Clearance left empty on each side of a sharp corner, in document units, so corner pieces do not collide with edge motifs."),
+        ParamSpec::choice("corner_mode", &["rotate", "bisect", "miter"], "rotate").doc(
+            "How corner transforms are oriented: 'rotate' aligns x with the arriving side; 'bisect' points x along the inward corner bisector; 'miter' maps +x to the leaving side and +y to the arriving side (exact mitered L-frame at any turn angle).",
+        ),
+        ParamSpec::float("corner_scale", 1.0)
+            .range(1e-6, 1e6)
+            .doc("Uniform scale applied to corner transforms."),
+        ParamSpec::choice("alternate", &["none", "flip_y", "flip_x", "turn"], "none").doc(
+            "Alternates every second edge motif: 'flip_y' mirrors across the path, 'flip_x' mirrors along the path, 'turn' rotates 180 degrees. On cornerless closed loops, forces an even motif count so alternation closes cleanly.",
+        ),
+        ParamSpec::bool("mirror", false).doc("Mirror edge motifs across the path (flips outside and inside)."),
+        ParamSpec::bool("mirror_sides", false)
+            .doc("Mirror the second half of each side so motifs run symmetrically from both corners toward the midpoint."),
+        ParamSpec::scalar("scale", 1.0)
+            .doc("Motif scale along the path: a number or a Field sampled at each motif position."),
+        ParamSpec::float("taper", 1.0)
+            .range(0.05, 4.0)
+            .doc("Scales edge motifs smoothly from taper at the ends of each side to 1.0 at the center of the side."),
     ],
     run: along_path_op,
 };
 
 fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
+}
+
+fn norm2(v: [f64; 2]) -> [f64; 2] {
+    let l = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    if l > 1e-12 { [v[0] / l, v[1] / l] } else { [1.0, 0.0] }
 }
 
 fn along_path_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
@@ -60,56 +85,138 @@ fn along_path_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let spacing = p.f("spacing");
     let corner_angle = p.angle("corner_angle");
     let (align, stretch, offset) = (p.b("align"), p.b("stretch"), p.f("offset"));
+    let corner_margin = p.f("corner_margin");
+    let corner_mode = p.s("corner_mode");
+    let corner_scale = p.f("corner_scale");
+    let alternate = p.s("alternate");
+    let mirror = p.b("mirror");
+    let mirror_sides = p.b("mirror_sides");
+    let scale = p.scalar("scale");
+    let taper = p.f("taper");
+
     let n = pts.len();
     let seg_count = if closed { n } else { n - 1 };
-    let seg = |k: usize| (pts[k % n], pts[(k + 1) % n]);
-    let dir = |k: usize| {
-        let (a, b) = seg(k);
+    let orig_seg = |k: usize| (pts[k % n], pts[(k + 1) % n]);
+    let orig_dir = |k: usize| {
+        let (a, b) = orig_seg(k);
         let l = dist(a, b).max(1e-12);
         [(b[0] - a[0]) / l, (b[1] - a[1]) / l]
     };
-    // Corner vertices.
+    let normal = |d: [f64; 2]| [-d[1], d[0]];
+
+    // Corner vertices on the original path.
     let turn = |v: usize| {
-        let (a, b) = (dir((v + seg_count - 1) % seg_count), dir(v % seg_count));
+        let (a, b) = (orig_dir((v + seg_count - 1) % seg_count), orig_dir(v % seg_count));
         (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1])
     };
-    let corners: Vec<usize> =
-        (0..n).filter(|&v| (closed || (v > 0 && v < n - 1)) && turn(v).abs() > corner_angle).collect();
-    // Runs of segments between corners: (first segment, segment count).
-    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut is_corner = vec![false; n];
+    let mut corners: Vec<usize> = Vec::new();
+    for v in 0..n {
+        if (closed || (v > 0 && v < n - 1)) && turn(v).abs() > corner_angle {
+            is_corner[v] = true;
+            corners.push(v);
+        }
+    }
+
+    // Miter-offset all vertices first so inset/outset side lengths and corners match exactly.
+    let opts: Vec<[f64; 2]> = if offset.abs() <= 1e-12 {
+        pts.clone()
+    } else {
+        (0..n)
+            .map(|v| {
+                if !closed && v == 0 {
+                    let nn = normal(orig_dir(0));
+                    [pts[0][0] + nn[0] * offset, pts[0][1] + nn[1] * offset]
+                } else if !closed && v == n - 1 {
+                    let nn = normal(orig_dir(seg_count - 1));
+                    [pts[v][0] + nn[0] * offset, pts[v][1] + nn[1] * offset]
+                } else {
+                    let (din, dout) = (orig_dir((v + seg_count - 1) % seg_count), orig_dir(v % seg_count));
+                    let (ni, no) = (normal(din), normal(dout));
+                    let k = offset / (1.0 + ni[0] * no[0] + ni[1] * no[1]).max(0.08);
+                    [pts[v][0] + (ni[0] + no[0]) * k, pts[v][1] + (ni[1] + no[1]) * k]
+                }
+            })
+            .collect()
+    };
+
+    // Runs of segments between corners: (first segment, segment count, has_start_corner, has_end_corner).
+    let mut runs: Vec<(usize, usize, bool, bool)> = Vec::new();
     if corners.is_empty() {
-        runs.push((0, seg_count));
+        runs.push((0, seg_count, false, false));
     } else if closed {
         for (i, &c) in corners.iter().enumerate() {
             let next = corners[(i + 1) % corners.len()];
             let count = (next + n - c) % n;
-            runs.push((c, if count == 0 { n } else { count }));
+            runs.push((c, if count == 0 { n } else { count }, true, true));
         }
     } else {
         let mut start = 0;
-        for &c in &corners {
-            runs.push((start, c - start));
+        for (i, &c) in corners.iter().enumerate() {
+            runs.push((start, c - start, i > 0, true));
             start = c;
         }
-        runs.push((start, seg_count - start));
+        runs.push((start, seg_count - start, true, false));
     }
-    let normal = |d: [f64; 2]| [-d[1], d[0]];
+
     let mut edges: Vec<[f64; 6]> = Vec::new();
-    for &(first, count) in &runs {
-        let lens: Vec<f64> = (0..count)
-            .map(|k| {
-                let (a, b) = seg(first + k);
-                dist(a, b)
-            })
-            .collect();
+    let mut even_edges: Vec<[f64; 6]> = Vec::new();
+    let mut odd_edges: Vec<[f64; 6]> = Vec::new();
+
+    for &(first, count, has_start_c, has_end_c) in &runs {
+        let mut lens: Vec<f64> = Vec::with_capacity(count);
+        let mut sdirs: Vec<[f64; 2]> = Vec::with_capacity(count);
+        for k in 0..count {
+            let sidx = (first + k) % seg_count;
+            let a = opts[sidx % n];
+            let b = opts[(sidx + 1) % n];
+            let od = orig_dir(sidx);
+            let vx = b[0] - a[0];
+            let vy = b[1] - a[1];
+            let proj = vx * od[0] + vy * od[1];
+            if proj <= 1e-9 {
+                lens.push(0.0);
+                sdirs.push(od);
+            } else {
+                let l = (vx * vx + vy * vy).sqrt();
+                lens.push(l);
+                sdirs.push([vx / l, vy / l]);
+            }
+        }
         let total: f64 = lens.iter().sum();
-        if total <= 1e-12 {
+        let m_start = if has_start_c { corner_margin } else { 0.0 };
+        let m_end = if has_end_c { corner_margin } else { 0.0 };
+        let usable = total - m_start - m_end;
+        if usable <= 1e-9 {
             continue;
         }
-        let m = ((total / spacing).round() as usize).max(1);
-        let slot = total / m as f64;
+
+        let is_smooth_loop = corners.is_empty() && closed;
+        let m = if is_smooth_loop && alternate != "none" {
+            // Even count so alternating motifs never clash across the loop closure.
+            ((usable / (2.0 * spacing)).round() as usize).max(1) * 2
+        } else {
+            ((usable / spacing).round() as usize).max(1)
+        };
+        let slot = usable / m as f64;
         // A closed loop with no corners starts at its first point; runs center motifs in slots.
-        let start = if corners.is_empty() && closed { 0.0 } else { 0.5 * slot };
+        let start = if is_smooth_loop { 0.0 } else { m_start + 0.5 * slot };
+
+        // Smooth vertex tangents for non-corner interior vertices along curved runs.
+        let v_tangents: Vec<[f64; 2]> = (0..=count)
+            .map(|k| {
+                let v = (first + k) % n;
+                if is_corner[v] || (!closed && (k == 0 && !has_start_c || k == count && !has_end_c)) {
+                    let s = if k < count { k } else { count - 1 };
+                    sdirs[s]
+                } else {
+                    let prev = if k > 0 { sdirs[k - 1] } else { sdirs[count - 1] };
+                    let next = if k < count { sdirs[k] } else { sdirs[0] };
+                    norm2([prev[0] + next[0], prev[1] + next[1]])
+                }
+            })
+            .collect();
+
         let mut k = 0usize;
         let mut acc = 0.0;
         for i in 0..m {
@@ -118,29 +225,114 @@ fn along_path_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 acc += lens[k];
                 k += 1;
             }
-            let (a, _) = seg(first + k);
-            let d = dir(first + k);
-            let t = (s - acc).clamp(0.0, lens[k]);
-            let nn = normal(d);
-            let (x, y) = (a[0] + d[0] * t + nn[0] * offset, a[1] + d[1] * t + nn[1] * offset);
-            let sx = if stretch { slot / spacing } else { 1.0 };
+            let sidx = (first + k) % seg_count;
+            let a = opts[sidx % n];
+            let l = lens[k];
+            let sd = sdirs[k];
+            let t = (s - acc).clamp(0.0, l);
+            let (x, y) = (a[0] + sd[0] * t, a[1] + sd[1] * t);
+            let d = if l > 1e-12 && count > 1 {
+                let u = t / l;
+                let d0 = v_tangents[k];
+                let d1 = v_tangents[k + 1];
+                norm2([d0[0] * (1.0 - u) + d1[0] * u, d0[1] * (1.0 - u) + d1[1] * u])
+            } else {
+                sd
+            };
+
+            let taper_mul = if is_smooth_loop || (taper - 1.0).abs() <= 1e-12 {
+                1.0
+            } else {
+                let u = if m > 1 { i as f64 / (m - 1) as f64 } else { 0.5 };
+                taper + (1.0 - taper) * (PI * u).sin()
+            };
+            let base_s = scale.at(x, y) * taper_mul;
+
+            let second_half = mirror_sides && !is_smooth_loop && 2 * i > m - 1;
+            let alt_idx = if second_half { m - 1 - i } else { i };
+            let is_odd = alt_idx % 2 == 1;
+
+            let mut flip_x = if second_half { -1.0 } else { 1.0 };
+            let mut flip_y = if mirror { -1.0 } else { 1.0 };
+            if is_odd {
+                match alternate {
+                    "flip_y" => flip_y = -flip_y,
+                    "flip_x" => flip_x = -flip_x,
+                    "turn" => {
+                        flip_x = -flip_x;
+                        flip_y = -flip_y;
+                    }
+                    _ => {}
+                }
+            }
+
+            let sx = (if stretch { slot / spacing } else { 1.0 }) * base_s * flip_x;
+            let sy = base_s * flip_y;
             let ang = if align { d[1].atan2(d[0]) } else { 0.0 };
             let (s_, c_) = ang.sin_cos();
-            edges.push([c_ * sx, s_ * sx, -s_, c_, x, y]);
+            let tr = [c_ * sx, s_ * sx, -s_ * sy, c_ * sy, x, y];
+            edges.push(tr);
+            if is_odd {
+                odd_edges.push(tr);
+            } else {
+                even_edges.push(tr);
+            }
         }
     }
-    let mut corner_ts: Vec<[f64; 6]> = Vec::new();
+
+    let mut corner_ts: Vec<[f64; 6]> = Vec::with_capacity(corners.len());
     for &v in &corners {
-        let (din, dout) = (dir((v + seg_count - 1) % seg_count), dir(v % seg_count));
-        let (ni, no) = (normal(din), normal(dout));
-        // Miter offset so an inset border's corner lands on the inset corner.
-        let k = offset / (1.0 + ni[0] * no[0] + ni[1] * no[1]).max(0.05);
-        let pos = [pts[v][0] + (ni[0] + no[0]) * k, pts[v][1] + (ni[1] + no[1]) * k];
-        let ang = if align { din[1].atan2(din[0]) } else { 0.0 };
-        let (s_, c_) = ang.sin_cos();
-        corner_ts.push([c_, s_, -s_, c_, pos[0], pos[1]]);
+        let pos = opts[v];
+        let (din, dout) = (orig_dir((v + seg_count - 1) % seg_count), orig_dir(v % seg_count));
+        let cs = corner_scale * scale.at(pos[0], pos[1]);
+        let tr = if !align {
+            [cs, 0.0, 0.0, cs, pos[0], pos[1]]
+        } else {
+            match corner_mode {
+                "bisect" => {
+                    let (ni, no) = (normal(din), normal(dout));
+                    let sum = [ni[0] + no[0], ni[1] + no[1]];
+                    let mut bx = if sum[0] * sum[0] + sum[1] * sum[1] > 1e-12 { norm2(sum) } else { ni };
+                    if mirror {
+                        bx = [-bx[0], -bx[1]];
+                    }
+                    let by = normal(bx);
+                    [bx[0] * cs, bx[1] * cs, by[0] * cs, by[1] * cs, pos[0], pos[1]]
+                }
+                "miter" => {
+                    // Maps local +x along the leaving side (dout) and local +y along the arriving side (-din).
+                    let det = dout[0] * (-din[1]) - dout[1] * (-din[0]);
+                    if det.abs() > 0.05 {
+                        let (ax, ay) = if mirror {
+                            ([-dout[0], -dout[1]], [din[0], din[1]])
+                        } else {
+                            (dout, [-din[0], -din[1]])
+                        };
+                        [ax[0] * cs, ax[1] * cs, ay[0] * cs, ay[1] * cs, pos[0], pos[1]]
+                    } else {
+                        let (ni, no) = (normal(din), normal(dout));
+                        let bx = norm2([ni[0] + no[0], ni[1] + no[1]]);
+                        let by = normal(bx);
+                        [bx[0] * cs, bx[1] * cs, by[0] * cs, by[1] * cs, pos[0], pos[1]]
+                    }
+                }
+                _ => {
+                    let ang = din[1].atan2(din[0]);
+                    let (s_, c_) = ang.sin_cos();
+                    let sy = if mirror { -cs } else { cs };
+                    [c_ * cs, s_ * cs, -s_ * sy, c_ * sy, pos[0], pos[1]]
+                }
+            }
+        };
+        corner_ts.push(tr);
     }
-    Ok(dict(vec![("edges", rows_value(&edges)), ("corners", rows_value(&corner_ts))]))
+
+    Ok(dict(vec![
+        ("edges", rows_value(&edges)),
+        ("corners", rows_value(&corner_ts)),
+        ("even", rows_value(&even_edges)),
+        ("odd", rows_value(&odd_edges)),
+    ]))
 }
 
 /// Place polylines by transforms.
@@ -148,12 +340,16 @@ pub const PLACE: OpSpec = OpSpec {
     name: "place",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "Copies a polyline motif by each transform (from along_path, symmetry or your own (n, 6) array) and returns all the copies as a list of (n, 2) arrays, ready to draw.",
+    doc: "Copies a polyline motif by each transform (an (n, 6) array from symmetry/along_path, or the full dict returned by along_path) and returns all copies as a list of (n, 2) arrays. Pass alt= for an alternating edge motif and corner= for a corner motif when given an along_path dict.",
     params: &[
         ParamSpec::new("motif", ParamKind::Any, DefaultValue::Required)
             .doc("A polyline or a list of polylines, drawn around (0, 0)."),
         ParamSpec::new("transforms", ParamKind::Any, DefaultValue::Required)
-            .doc("(n, 6) transforms [a, b, c, d, e, f]."),
+            .doc("(n, 6) transforms [a, b, c, d, e, f], or the dict returned by along_path."),
+        ParamSpec::new("corner", ParamKind::Any, DefaultValue::None)
+            .doc("Optional polyline or list of polylines placed at corners when transforms is an along_path dict."),
+        ParamSpec::new("alt", ParamKind::Any, DefaultValue::None)
+            .doc("Optional second motif placed on odd slots (using transforms['odd'] or every odd row)."),
     ],
     run: place_op,
 };
@@ -178,13 +374,75 @@ pub fn parse_transforms(v: &Value) -> Result<Vec<Affine>> {
         .collect()
 }
 
+fn dict_field<'a>(items: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    items.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
 fn place_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let motif = parse_lines(p.get("motif"), "place: motif")?;
-    let ts = parse_transforms(p.get("transforms"))?;
-    let mut out: Vec<Line> = Vec::with_capacity(motif.len() * ts.len());
-    for t in &ts {
-        for l in &motif {
-            out.push(l.iter().map(|&q| apply(t, q)).collect());
+    let alt = match p.get("alt") {
+        Value::None => None,
+        v => Some(parse_lines(v, "place: alt")?),
+    };
+    let corner = match p.get("corner") {
+        Value::None => None,
+        v => Some(parse_lines(v, "place: corner")?),
+    };
+
+    let mut out: Vec<Line> = Vec::new();
+    let emit = |out: &mut Vec<Line>, m: &[Line], ts: &[Affine]| {
+        for t in ts {
+            for l in m {
+                out.push(l.iter().map(|&q| apply(t, q)).collect());
+            }
+        }
+    };
+
+    match p.get("transforms") {
+        Value::Dict(items) => {
+            if let Some(alt_m) = &alt {
+                if let (Some(ev), Some(od)) = (dict_field(items, "even"), dict_field(items, "odd")) {
+                    let ev_ts = parse_transforms(ev)?;
+                    let od_ts = parse_transforms(od)?;
+                    out.reserve(motif.len() * ev_ts.len() + alt_m.len() * od_ts.len());
+                    emit(&mut out, &motif, &ev_ts);
+                    emit(&mut out, alt_m, &od_ts);
+                } else if let Some(ed) = dict_field(items, "edges") {
+                    let ts = parse_transforms(ed)?;
+                    for (i, t) in ts.iter().enumerate() {
+                        let m = if i % 2 == 1 { alt_m } else { &motif };
+                        for l in m {
+                            out.push(l.iter().map(|&q| apply(t, q)).collect());
+                        }
+                    }
+                }
+            } else if let Some(ed) = dict_field(items, "edges") {
+                let ts = parse_transforms(ed)?;
+                out.reserve(motif.len() * ts.len());
+                emit(&mut out, &motif, &ts);
+            } else {
+                return Err(Error::type_("place: dict transforms must have an 'edges' key"));
+            }
+            if let Some(corner_m) = &corner
+                && let Some(cval) = dict_field(items, "corners")
+            {
+                let cts = parse_transforms(cval)?;
+                emit(&mut out, corner_m, &cts);
+            }
+        }
+        v => {
+            let ts = parse_transforms(v)?;
+            out.reserve(motif.len() * ts.len());
+            if let Some(alt_m) = &alt {
+                for (i, t) in ts.iter().enumerate() {
+                    let m = if i % 2 == 1 { alt_m } else { &motif };
+                    for l in m {
+                        out.push(l.iter().map(|&q| apply(t, q)).collect());
+                    }
+                }
+            } else {
+                emit(&mut out, &motif, &ts);
+            }
         }
     }
     Ok(lines_value(&out))
@@ -540,4 +798,120 @@ mod tests {
         );
         assert_eq!(rows(&wall).len() % 8, 0);
     }
+
+    #[test]
+    fn offset_insets_side_lengths_and_corner_margin_clears_corners() {
+        let rect = Value::Points(vec![[0.0, 0.0], [200.0, 0.0], [200.0, 200.0], [0.0, 200.0]]);
+        let out = call(
+            "along_path",
+            vec![
+                ("path", rect),
+                ("spacing", Value::Float(20.0)),
+                ("offset", Value::Float(20.0)),
+                ("corner_margin", Value::Float(30.0)),
+            ],
+        );
+        let Value::Dict(items) = out else { panic!() };
+        let edges = rows(&items[0].1);
+        let corners = rows(&items[1].1);
+        // Inset square is [20, 180]^2 (side 160); minus 2*30 margin = 100 -> 5 motifs per side.
+        assert_eq!(edges.len(), 20);
+        assert!((corners[0][4] - 20.0).abs() < 1e-6 && (corners[0][5] - 20.0).abs() < 1e-6);
+        // Top side runs from x=20 to x=180 at y=20; with margin=30, first motif center is at x=20+30+10=60.
+        assert!((edges[0][4] - 60.0).abs() < 1e-6 && (edges[0][5] - 20.0).abs() < 1e-6);
+        assert!((edges[4][4] - 140.0).abs() < 1e-6 && (edges[4][5] - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn corner_modes_bisect_and_miter_align_on_rectangle_and_hexagon() {
+        let rect = Value::Points(vec![[0.0, 0.0], [200.0, 0.0], [200.0, 200.0], [0.0, 200.0]]);
+        let Value::Dict(bi) = call(
+            "along_path",
+            vec![("path", rect.clone()), ("corner_mode", Value::Str("bisect".into()))],
+        ) else {
+            panic!()
+        };
+        let bc = rows(&bi[1].1);
+        // Top-left corner (0,0) inward bisector points along (+1/sqrt2, +1/sqrt2).
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((bc[0][0] - s).abs() < 1e-6 && (bc[0][1] - s).abs() < 1e-6);
+
+        // Regular hexagon: miter corner maps +x to outgoing edge and +y to incoming edge (-din).
+        let hex: Vec<[f64; 2]> = (0..6)
+            .map(|k| {
+                let a = TAU * k as f64 / 6.0;
+                [100.0 + 100.0 * a.cos(), 100.0 + 100.0 * a.sin()]
+            })
+            .collect();
+        let Value::Dict(mi) = call(
+            "along_path",
+            vec![("path", Value::Points(hex.clone())), ("corner_mode", Value::Str("miter".into()))],
+        ) else {
+            panic!()
+        };
+        let mc = rows(&mi[1].1);
+        assert_eq!(mc.len(), 6);
+        let p_out = apply(&mc[0], [10.0, 0.0]);
+        let p_in = apply(&mc[0], [0.0, 10.0]);
+        // Must lie directly on the outgoing and incoming hexagon edges from vertex 0.
+        let dout = norm2([hex[1][0] - hex[0][0], hex[1][1] - hex[0][1]]);
+        let din_back = norm2([hex[5][0] - hex[0][0], hex[5][1] - hex[0][1]]);
+        assert!((p_out[0] - (hex[0][0] + 10.0 * dout[0])).abs() < 1e-5);
+        assert!((p_out[1] - (hex[0][1] + 10.0 * dout[1])).abs() < 1e-5);
+        assert!((p_in[0] - (hex[0][0] + 10.0 * din_back[0])).abs() < 1e-5);
+        assert!((p_in[1] - (hex[0][1] + 10.0 * din_back[1])).abs() < 1e-5);
+    }
+
+    #[test]
+    fn alternating_closed_loop_forces_even_count_and_place_supports_dict() {
+        let ring: Vec<[f64; 2]> = (0..120)
+            .map(|k| {
+                let a = TAU * k as f64 / 120.0;
+                [100.0 * a.cos(), 100.0 * a.sin()]
+            })
+            .collect();
+        let out = call(
+            "along_path",
+            vec![
+                ("path", Value::Points(ring)),
+                ("spacing", Value::Float(23.0)),
+                ("alternate", Value::Str("flip_y".into())),
+            ],
+        );
+        let Value::Dict(items) = &out else { panic!() };
+        let edges = rows(&items[0].1);
+        let even = rows(&items[2].1);
+        let odd = rows(&items[3].1);
+        assert_eq!(edges.len() % 2, 0);
+        assert_eq!(even.len(), odd.len());
+        // Last to first spacing matches step spacing cleanly across the closure.
+        let step0 = dist([edges[0][4], edges[0][5]], [edges[1][4], edges[1][5]]);
+        let step_wrap = dist([edges[edges.len() - 1][4], edges[edges.len() - 1][5]], [edges[0][4], edges[0][5]]);
+        assert!((step0 - step_wrap).abs() < 0.2);
+
+        // place accepts an along_path dict with alt= and corner= motifs.
+        let rect = Value::Points(vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]);
+        let border = call(
+            "along_path",
+            vec![
+                ("path", rect),
+                ("spacing", Value::Float(25.0)),
+                ("mirror_sides", Value::Bool(true)),
+                ("taper", Value::Float(0.5)),
+            ],
+        );
+        let placed = call(
+            "place",
+            vec![
+                ("motif", Value::Points(vec![[-4.0, 0.0], [4.0, 0.0]])),
+                ("transforms", border),
+                ("alt", Value::Points(vec![[0.0, -3.0], [0.0, 3.0]])),
+                ("corner", Value::Points(vec![[0.0, 0.0], [8.0, 0.0], [8.0, 8.0]])),
+            ],
+        );
+        let Value::List(lines) = placed else { panic!() };
+        // 4 sides * 4 motifs = 16 edges + 4 corners = 20 polylines.
+        assert_eq!(lines.len(), 20);
+    }
 }
+

@@ -198,3 +198,36 @@ def test_field_seamless():
 def test_help_lists_family():
     dd.help("field_remap")
     assert callable(dd.Field.remap) and callable(dd.Field.colorize)
+
+
+def test_along_path_border_helpers():
+    rect = [(20, 20), (180, 20), (180, 180), (20, 180)]
+    scale_f = dd.ramp(like=dd.Layer(200, 200)).remap(0.5, 1.5)
+    b = dd.along_path(
+        rect,
+        spacing=20,
+        offset=10,
+        corner_margin=20,
+        corner_mode="miter",
+        corner_scale=1.2,
+        alternate="flip_y",
+        mirror_sides=True,
+        scale=scale_f,
+        taper=0.6,
+    )
+    assert set(b.keys()) == {"edges", "corners", "even", "odd"}
+    assert len(b["corners"]) == 4
+    assert len(b["even"]) + len(b["odd"]) == len(b["edges"])
+    # Inset rect is [30, 170]^2 (side 140); minus 2*20 margin = 100 -> 5 motifs/side = 20 total.
+    assert len(b["edges"]) == 20
+    # Field-driven scale increases from left side (x=30) to right side (x=170).
+    left_scale = np.hypot(b["edges"][17, 0], b["edges"][17, 1])
+    right_scale = np.hypot(b["edges"][7, 0], b["edges"][7, 1])
+    assert right_scale > left_scale * 1.4
+    # place() accepts the full dict with alt and corner motifs.
+    motif = [(-4, 0), (4, 0)]
+    alt = [(0, -3), (0, 3)]
+    corner = [(0, 0), (10, 0), (10, 10)]
+    lines = dd.place(motif, b, alt=alt, corner=corner)
+    assert len(lines) == 24
+
