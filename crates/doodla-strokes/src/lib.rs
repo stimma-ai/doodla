@@ -21,7 +21,7 @@ pub mod path;
 pub mod raster;
 pub mod smudge;
 
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value};
+use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Value};
 use doodla_core::{Color, Result};
 use engine::{Hand, Wet};
 use fill::Style;
@@ -53,6 +53,129 @@ pub fn register(reg: &mut Registry) {
     ] {
         reg.add(op);
     }
+    // A stroke's deposit is computed from its path and the paper at each pixel, and
+    // composited onto that pixel alone. Paths are trimmed to the document, not to a
+    // region, so a region samples them exactly as the whole document does. What reaches
+    // further is the blur of wet media (and the region's clipped edge it would see).
+    for name in ["pencil", "charcoal", "pastel", "crayon", "airbrush", "erase", "hatch_lines"] {
+        reg.set_reach(name, Reach::Local);
+    }
+    // Ink spreads as far as the most absorbent spot of a paper Field allows, so with a
+    // Field the stroke depends on the whole sheet.
+    reg.set_reach("pen", Reach::Fn(|p| if absorbency(p, None).is_some() { 0.0 } else { f64::INFINITY }));
+    reg.set_reach("marker", Reach::Fn(|p| if absorbency(p, None).is_some() { 0.0 } else { f64::INFINITY }));
+    reg.set_reach("highlighter", Reach::Fn(|p| if absorbency(p, Some(0.1)).is_some() { 0.0 } else { f64::INFINITY }));
+    reg.set_reach("brush", Reach::Fn(brush_reach));
+    reg.set_reach("hatch", Reach::Fn(hatch_reach));
+    reg.set_reach("watercolor", Reach::Fn(watercolor_reach));
+    reg.set_reach("wash", Reach::Fn(wash_reach));
+    // The finger carries pigment along its whole path.
+    reg.set_reach("smudge", Reach::Fn(smudge_reach));
+}
+
+// ---- Reach ---------------------------------------------------------------------------
+
+/// Pixels a Gaussian of deviation `sigma` reads (the shared kernel's 3.5 deviations).
+fn gauss_reach(sigma: f64) -> f64 {
+    if sigma > 0.0 { (3.5 * sigma).ceil() + 1.0 } else { 0.0 }
+}
+
+/// The paper's absorbency when it is one number for the whole sheet, `None` when it
+/// comes from a Field. `fallback` is the op's own absorbency when it has no parameter.
+fn absorbency(p: &Params, fallback: Option<f64>) -> Option<f64> {
+    if let Value::Dict(items) = p.get("paper") {
+        if items.iter().any(|(k, v)| k == "absorbency" && matches!(v, Value::Field(_))) {
+            return None;
+        }
+    }
+    match fallback {
+        Some(a) => Some(a),
+        None => match p.get("absorbency") {
+            Value::Field(_) => None,
+            v => Some(v.as_f64().unwrap_or(0.3)),
+        },
+    }
+}
+
+/// A size parameter in pixels, or its default in inches.
+fn size_reach_px(p: &Params, default_in: f64) -> f64 {
+    if p.is_set("size") { p.len("size") } else { default_in * p.inch() * p.density() }
+}
+
+/// The ink brush's bleed into absorbent paper (see `engine::draw`).
+fn bleed_reach(size_px: f64, water: f64, absorb: f64, ppi: f64) -> f64 {
+    let bleed = water * water * size_px * 0.10 + absorb * (0.010 * ppi + 1.0) * (0.50 + 0.50 * water);
+    if bleed > 0.35 && (absorb > 0.04 || water > 0.15) { gauss_reach(bleed) } else { 0.0 }
+}
+
+fn brush_reach(p: &Params) -> f64 {
+    let Some(ab) = absorbency(p, None) else { return f64::INFINITY };
+    if p.s("paint") == "gouache" {
+        return 0.0;
+    }
+    bleed_reach(size_reach_px(p, 0.32), p.f("water"), ab, p.inch() * p.density())
+}
+
+fn hatch_reach(p: &Params) -> f64 {
+    let ppi = p.inch() * p.density();
+    match p.s("medium") {
+        "pen" | "fineliner" | "marker" => {
+            if absorbency(p, Some(0.2)).is_some() {
+                0.0
+            } else {
+                f64::INFINITY
+            }
+        }
+        "brush" => match absorbency(p, Some(0.2)) {
+            Some(ab) => bleed_reach(size_reach_px(p, 0.08), 0.3, ab, ppi),
+            None => f64::INFINITY,
+        },
+        _ => 0.0,
+    }
+}
+
+/// The wet pipeline's blurs (see `engine::wet_layer`): wet paper spreads by `r_px` and
+/// displaces its samples; dry paper softens by the water.
+fn wet_reach(water: f64, wet: bool, r_px: f64, ppi: f64) -> f64 {
+    if wet {
+        let s = (0.35 + 0.65 * water) * r_px * 0.85 + 0.01 * ppi;
+        gauss_reach(s) + (0.78 * s).ceil()
+    } else {
+        let s = 0.5 + water * water * 0.005 * ppi;
+        if s > 0.9 { gauss_reach(s) } else { 0.0 }
+    }
+}
+
+fn watercolor_reach(p: &Params) -> f64 {
+    let ppi = p.inch() * p.density();
+    wet_reach(p.f("water"), p.b("wet"), size_reach_px(p, 0.36) * 0.5, ppi) + 1.0
+}
+
+fn wash_reach(p: &Params) -> f64 {
+    let ppi = p.inch() * p.density();
+    let water = p.f("water");
+    let edge = gauss_reach(0.8 + 0.004 * ppi);
+    let rim = gauss_reach((0.007 + 0.018 * water) * ppi + 0.8);
+    edge + wet_reach(water, p.b("wet"), 0.12 * ppi, ppi) + rim + 1.0
+}
+
+/// Everything the finger passes over can end up anywhere else along its path: the
+/// extent of all its points, plus the finger's width on either side.
+fn smudge_reach(p: &Params) -> f64 {
+    let d = p.density();
+    let tol = (0.2 / d.max(1e-3)).clamp(0.01, 0.25);
+    let Ok(strokes) = input::strokes_with_tol(p.get("points"), tol, "points") else { return f64::INFINITY };
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for q in strokes.iter().flat_map(|s| s.pts.iter()) {
+        x0 = x0.min(q[0]);
+        y0 = y0.min(q[1]);
+        x1 = x1.max(q[0]);
+        y1 = y1.max(q[1]);
+    }
+    if x0 > x1 {
+        return 0.0;
+    }
+    ((x1 - x0).hypot(y1 - y0) * d + 2.0 * size_reach_px(p, 0.32)).ceil() + 2.0
 }
 
 // ---- Shared parameters -------------------------------------------------------------
@@ -141,6 +264,7 @@ fn hand(p: &Params, tilt: f32) -> Result<Hand> {
         wobble: p.f("wobble") as f32,
         tilt,
         seed: p.seed("seed"),
+        doc: None,
     })
 }
 
@@ -192,7 +316,8 @@ fn paper(p: &Params, ctx: &mut OpCtx, absorb_fallback: Option<f32>) -> Result<Pa
 fn draw(ctx: &mut OpCtx, p: &Params, mut m: Medium, tilt: f32, absorb_fallback: Option<f32>) -> Result<Value> {
     let tol = flatten_tol(ctx);
     let strokes = input::strokes_with_tol(p.get("points"), tol, "points")?;
-    let hand = hand(p, tilt)?;
+    let mut hand = hand(p, tilt)?;
+    hand.doc = Some(ctx.canvas);
     let paper = paper(p, ctx, absorb_fallback)?;
     m.absorb = paper.max_absorbency();
     let layer = ctx.layer()?;
@@ -790,6 +915,7 @@ fn hatch_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         wobble: 0.0,
         tilt: side,
         seed,
+        doc: Some(ctx.canvas),
     };
     let paper = paper(p, ctx, Some(m.absorb))?;
     m.absorb = paper.max_absorbency();
@@ -867,6 +993,7 @@ fn smudge_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let strength = p.f("strength") as f32;
     let ppi = ppi(ctx);
     let (smooth, seed) = (p.f("smooth") as f32, p.seed("seed"));
+    let doc = ctx.canvas;
     let layer = ctx.layer()?;
     let margin = size as f64 * 0.6 + 2.5 * smooth as f64 * (1.5 * size as f64 + 0.03 * ppi as f64) + 4.0;
     for (i, s) in strokes.iter().enumerate() {
@@ -882,7 +1009,7 @@ fn smudge_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             speed: 0.5,
             tilt: 0.0,
             seed: seed ^ i as u64,
-            clip: Some([-margin, -margin, layer.width as f64 + margin, layer.height as f64 + margin]),
+            clip: Some(engine::trim_box(layer, Some(doc), margin)),
         };
         if let Some(t) = path::build(s, pressure.list(i), &o, |q| size * 0.5 * (0.8 + 0.2 * q.p))? {
             smudge::smudge(layer, &t, strength, &paper);
@@ -932,6 +1059,7 @@ fn erase_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         wobble: 0.0,
         tilt: 0.0,
         seed: p.seed("seed"),
+        doc: Some(ctx.canvas),
     };
     let paper = paper(p, ctx, Some(0.0))?;
     let layer = ctx.layer()?;

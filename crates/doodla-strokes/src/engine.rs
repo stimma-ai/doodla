@@ -25,6 +25,10 @@ pub struct Hand {
     pub smooth: f32,
     /// Tremor.
     pub wobble: f32,
+    /// The document rectangle (document units) paths are trimmed to, besides the
+    /// layer, so a region of the document samples each path exactly as the whole
+    /// document does. `None` trims to the layer alone.
+    pub doc: Option<doodla_core::Rect>,
     /// Tilt level (side of a pencil or stick).
     pub tilt: f32,
     /// Seed.
@@ -67,7 +71,7 @@ fn track_for(
         speed: hand.speed,
         tilt: hand.tilt,
         seed: hash(hand.seed, &[i as i64, 0x7ac4]),
-        clip: Some([-margin, -margin, layer.width as f64 + margin, layer.height as f64 + margin]),
+        clip: Some(trim_box(layer, hand.doc, margin)),
     };
     let Some(mut t) = path::build(s, hand.pressure.list(i), &o, |q| m.radius(q))? else { return Ok(None) };
     let len = t.len;
@@ -80,6 +84,22 @@ fn track_for(
 }
 
 /// Shades a raster into a deposit.
+/// The box (layer pixels) a path is trimmed to: the layer, and the document when
+/// given, grown by `margin`. Trimming only saves work; what is kept is sampled from
+/// where the trimmed path starts, so the box must not depend on a region's edges.
+pub fn trim_box(layer: &Layer, doc: Option<doodla_core::Rect>, margin: f64) -> [f64; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (0.0, 0.0, layer.width as f64, layer.height as f64);
+    if let Some(r) = doc {
+        let d = layer.density;
+        let (dx0, dy0) = ((r.x - layer.origin.0) * d, (r.y - layer.origin.1) * d);
+        x0 = f64::min(x0, dx0);
+        y0 = f64::min(y0, dy0);
+        x1 = f64::max(x1, dx0 + r.w * d);
+        y1 = f64::max(y1, dy0 + r.h * d);
+    }
+    [x0 - margin, y0 - margin, x1 + margin, y1 + margin]
+}
+
 fn shade(m: &Medium, track: &Track, ras: &Raster, paper: &Paper, layer: &Layer, seed: u64) -> Deposit {
     let mut dep = Deposit::new(ras.x0, ras.y0, ras.w, ras.h);
     if let Kind::Watercolor { .. } = m.kind {
