@@ -1,0 +1,446 @@
+"""Contact sheets: labeled grids of rendered cells.
+
+- ``grid(cells, labels, cols=, cell=, title=)`` composes a sheet from Layers,
+  Fields, numpy arrays, Pillow images or image paths.
+- ``sweep(op)`` builds a sheet for any registered op automatically: one row per
+  numeric parameter, stepped across its ``sweep`` range on a standard input.
+- ``showcase(family)`` runs ``sheets/<family>.py`` and saves its sheet.
+- ``run(family)`` writes the showcase and every sweep for a family under
+  ``out/sheets/``.
+
+A showcase module ``sheets/<family>.py`` defines ``sheet()``, which returns a
+Pillow image, a Layer, or a list of ``(label, cell)`` pairs (laid out with
+``grid``). It may also define:
+
+- ``TITLE``: the sheet title (default: the family name).
+- ``ARGS``: ``{op: {param: value}}`` used by sweeps and benchmarks for required
+  parameters or better-looking defaults.
+- ``INPUTS``: ``{op: "scene" | "shapes" | "gradients" | <photo name>}``, the
+  standard input a sweep or benchmark uses for that op.
+- ``PROGRAMS``: ``{name: program}`` showcase programs the benchmark times.
+- ``TARGETS``: ``{op: milliseconds}`` benchmark targets at 1024 x 1024 that
+  differ from the defaults (simple filters 30, heavy filters 150, materials 500).
+- ``SKIP_SWEEP``: op names that get no automatic sweep sheet.
+
+Sheets need Pillow.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Iterable
+
+import numpy as np
+
+from . import _native, inputs
+from ._native import Field, Layer
+
+ROOT = inputs.ROOT
+SHEETS_DIR = ROOT / "sheets"
+OUT_DIR = ROOT / "out" / "sheets"
+
+BG = (244, 242, 238)
+INK = (32, 30, 40)
+MUTED = (120, 116, 126)
+#: Default inch for sheets and benchmarks: a 1000-unit document is 10 inches.
+INCH = 100.0
+
+
+# ---------------------------------------------------------------------------
+# Conversion to Pillow
+
+
+def checker(w: int, h: int, size: int = 12):
+    """A light gray checkerboard, the usual backdrop for transparency."""
+    from PIL import Image
+
+    yy, xx = np.mgrid[0:h, 0:w]
+    c = (((xx // size) + (yy // size)) % 2).astype(np.float32)
+    v = (0.80 + 0.12 * c)[..., None]
+    return Image.fromarray((np.repeat(v, 3, -1) * 255).astype(np.uint8))
+
+
+def field_rgb(a: np.ndarray) -> np.ndarray:
+    """A field as gray RGB, rescaled to 0..1 when its values fall outside."""
+    lo, hi = float(np.nanmin(a)), float(np.nanmax(a))
+    if lo < -1e-6 or hi > 1 + 1e-6:
+        a = (a - lo) / max(hi - lo, 1e-12)
+    a = np.clip(a, 0, 1)
+    return np.repeat(a[..., None], 3, -1)
+
+
+def to_pil(cell: Any, backdrop: str = "checker"):
+    """Converts a Layer, Field, numpy array, Pillow image or image path to an RGB
+    Pillow image. Transparency is shown over ``backdrop`` ("checker", "white",
+    "black")."""
+    from PIL import Image
+
+    if isinstance(cell, (str, Path)):
+        cell = Image.open(cell)
+    if isinstance(cell, Image.Image):
+        if cell.mode in ("RGBA", "LA", "P"):
+            rgba = cell.convert("RGBA")
+            return _over_backdrop(np.asarray(rgba, np.float32) / 255.0, backdrop)
+        return cell.convert("RGB")
+    if hasattr(cell, "layers") and hasattr(cell, "layer"):  # a rendered Image
+        cell = cell.layer
+    if isinstance(cell, Layer):
+        return _over_backdrop(cell.numpy(), backdrop)
+    if isinstance(cell, Field):
+        return Image.fromarray((field_rgb(cell.numpy()) * 255 + 0.5).astype(np.uint8))
+    a = np.asarray(cell)
+    if a.dtype == np.uint8:
+        a = a.astype(np.float32) / 255.0
+    if a.ndim == 2:
+        return Image.fromarray((field_rgb(a) * 255 + 0.5).astype(np.uint8))
+    if a.shape[-1] == 4:
+        return _over_backdrop(a, backdrop)
+    return Image.fromarray((np.clip(a[..., :3], 0, 1) * 255 + 0.5).astype(np.uint8))
+
+
+def _over_backdrop(rgba: np.ndarray, backdrop: str):
+    from PIL import Image
+
+    h, w = rgba.shape[:2]
+    a = np.clip(rgba[..., 3:4], 0, 1)
+    rgb = np.clip(rgba[..., :3], 0, 1)
+    if np.all(a >= 1.0):
+        out = rgb
+    else:
+        if backdrop == "checker":
+            bg = np.asarray(checker(w, h, max(6, min(w, h) // 32)), np.float32) / 255.0
+        else:
+            bg = np.full((h, w, 3), 1.0 if backdrop == "white" else 0.0, np.float32)
+        out = rgb * a + bg * (1 - a)
+    return Image.fromarray((out * 255 + 0.5).astype(np.uint8))
+
+
+# ---------------------------------------------------------------------------
+# Grid
+
+
+def _font(size: int):
+    return inputs._font(size)
+
+
+def grid(
+    cells: Iterable[Any],
+    labels: Iterable[str] | None = None,
+    cols: int | None = None,
+    cell: int | tuple[int, int] | None = None,
+    title: str | None = None,
+    notes: str | None = None,
+    row_labels: Iterable[str] | None = None,
+    backdrop: str = "checker",
+    path: str | Path | None = None,
+):
+    """Composes a labeled contact sheet and returns it as a Pillow image (saved to
+    ``path`` when given).
+
+    ``cells`` are Layers, Fields, arrays, Pillow images or paths; ``None`` leaves a
+    blank slot. ``cell`` is the size of each slot in pixels (an int or ``(w, h)``);
+    by default the largest cell's size, capped at 512. Cells are scaled to fit
+    without cropping. ``row_labels`` puts a name at the left of each row.
+    """
+    from PIL import Image, ImageDraw
+
+    items = list(cells)
+    labs = list(labels) if labels is not None else [""] * len(items)
+    labs += [""] * (len(items) - len(labs))
+    pics = [None if c is None else to_pil(c, backdrop) for c in items]
+    if cols is None:
+        cols = max(1, min(len(items), math.ceil(math.sqrt(len(items) * 1.4))))
+    rows = max(1, math.ceil(len(items) / cols))
+    if cell is None:
+        sizes = [p.size for p in pics if p is not None] or [(256, 256)]
+        cw, ch = max(s[0] for s in sizes), max(s[1] for s in sizes)
+        k = min(1.0, 512 / max(cw, ch))
+        cw, ch = int(cw * k), int(ch * k)
+    elif isinstance(cell, int):
+        cw = ch = cell
+    else:
+        cw, ch = cell
+    pad = max(10, cw // 24)
+    lab_size = max(12, min(22, cw // 18))
+    lab_h = int(lab_size * 1.9) if any(labs) else pad // 2
+    rlabs = list(row_labels) if row_labels is not None else []
+    rl_size = lab_size
+    rl_w = 0
+    if rlabs:
+        f = _font(rl_size)
+        rl_w = int(max(f.getlength(r) for r in rlabs)) + pad
+    title_size = max(18, min(40, (cw * cols) // 30))
+    title_h = int(title_size * 2.2) if title else 0
+    notes_h = int(lab_size * 1.8) if notes else 0
+    W = pad + rl_w + cols * (cw + pad)
+    H = title_h + notes_h + pad + rows * (ch + lab_h + pad)
+    sheet = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(sheet)
+    if title:
+        draw.text((pad, title_h // 2), title, fill=INK, font=_font(title_size), anchor="lm")
+    if notes:
+        draw.text((pad, title_h + notes_h // 2), notes, fill=MUTED, font=_font(lab_size), anchor="lm")
+    lf = _font(lab_size)
+    for i, (pic, lab) in enumerate(zip(pics, labs)):
+        r, c = divmod(i, cols)
+        x0 = pad + rl_w + c * (cw + pad)
+        y0 = title_h + notes_h + pad + r * (ch + lab_h + pad)
+        if pic is not None:
+            k = min(cw / pic.width, ch / pic.height)
+            size = (max(1, round(pic.width * k)), max(1, round(pic.height * k)))
+            if size != pic.size:
+                pic = pic.resize(size, Image.Resampling.LANCZOS)
+            sheet.paste(pic, (x0 + (cw - size[0]) // 2, y0 + (ch - size[1]) // 2))
+        if lab:
+            text = lab
+            while lf.getlength(text) > cw and len(text) > 4:
+                text = text[:-2] + "…"
+            draw.text((x0 + cw // 2, y0 + ch + lab_h // 2), text, fill=INK, font=lf, anchor="mm")
+    for r, rl in enumerate(rlabs[:rows]):
+        y0 = title_h + notes_h + pad + r * (ch + lab_h + pad)
+        draw.text((pad, y0 + ch // 2), rl, fill=MUTED, font=_font(rl_size), anchor="lm")
+    if path is not None:
+        save(sheet, path)
+    return sheet
+
+
+def save(sheet, path: str | Path) -> Path:
+    """Saves a sheet (Pillow image or Layer), creating folders. Returns the path."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(sheet, Layer):
+        sheet.save(str(path))
+    else:
+        to_pil(sheet).save(path, optimize=False, compress_level=6)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Calling ops generically
+
+
+def spec(name: str) -> dict:
+    """An op's spec as plain data."""
+    for s in _native.ops():
+        if s["name"] == name:
+            return s
+    raise ValueError(f"there is no op named '{name}'")
+
+
+def specs(family: str | None = None) -> list[dict]:
+    """Every op spec, or a family's."""
+    out = [s for s in _native.ops() if family in (None, "all") or s["family"] == family]
+    return sorted(out, key=lambda s: s["name"])
+
+
+def families() -> list[str]:
+    """Every family with at least one op or a showcase sheet."""
+    fams = {s["family"] for s in _native.ops()}
+    if SHEETS_DIR.is_dir():
+        fams |= {p.stem for p in SHEETS_DIR.glob("*.py") if not p.stem.startswith("_")}
+    return sorted(fams)
+
+
+def _standard_value(p: dict, like: Layer) -> Any:
+    """A sensible value for a required parameter, by kind."""
+    kind = p["kind"]
+    lo_hi = p["sweep"] or p["range"]
+    if p["choices"]:
+        return p["choices"][0]
+    if kind in ("float", "length", "angle", "scalar"):
+        return float(sum(lo_hi) / 2) if lo_hi else 1.0
+    if kind == "int":
+        return int(sum(lo_hi) / 2) if lo_hi else 1
+    if kind == "bool":
+        return False
+    if kind == "color":
+        return "#1b1b3a"
+    if kind == "seed":
+        return 1
+    if kind == "field":
+        w, h = like.extent[2], like.extent[3]
+        return _native.call_op("noise", None, scale=w / 5, _like=like) if _has("noise") else None
+    if kind == "layer":
+        return inputs.shapes(like.width, like.extent[2])
+    if kind == "points":
+        x, y, w, h = like.extent
+        t = np.linspace(0, 1, 32)
+        return [(x + w * (0.1 + 0.8 * a), y + h * (0.5 + 0.3 * math.sin(a * 6.28))) for a in t]
+    if kind == "str":
+        return "doodla"
+    return None
+
+
+def _has(op: str) -> bool:
+    return any(s["name"] == op for s in _native.ops())
+
+
+def input_for(op: str, px: int, module: ModuleType | None = None, doc: float = inputs.DOC) -> Layer:
+    """The standard input an op is shown and timed on (``INPUTS`` in its family's
+    sheet module, else the scene)."""
+    name = getattr(module, "INPUTS", {}).get(op, "scene") if module else "scene"
+    if name in ("scene", "shapes", "gradients"):
+        return getattr(inputs, name)(px, doc)
+    return inputs.photo(name, px, doc)
+
+
+def call(op: str, layer: Layer | None = None, *, seed: int = 1, inch: float = INCH, like: Layer | None = None,
+         **kwargs) -> Any:
+    """Calls any op generically. Filters and materials run on ``layer`` in place;
+    fields fill ``like``'s grid (default: ``layer``'s)."""
+    s = spec(op)
+    env = {"_seed": seed, "_inch": inch}
+    if s["kind"] in ("filter", "material", "method"):
+        return _native.call_op(op, layer, **kwargs, **env)
+    return _native.call_op(op, None, **kwargs, _like=like or layer, **env)
+
+
+def run_op(op: str, base: Layer, args: dict | None = None, seed: int = 1) -> Any:
+    """Runs ``op`` on a copy of ``base`` with its required parameters filled in and
+    ``args`` applied. Returns the changed Layer, or the op's result for fields and
+    constructors."""
+    s = spec(op)
+    kw = {p["name"]: _standard_value(p, base) for p in s["params"] if p["required"]}
+    kw.update(args or {})
+    if s["kind"] in ("filter", "material"):
+        out = base.copy()
+        call(op, out, seed=seed, **kw)
+        return out
+    return call(op, None, like=base, seed=seed, **kw)
+
+
+def _fmt(v: Any) -> str:
+    if isinstance(v, float):
+        return f"{v:.3g}"
+    return str(v)
+
+
+def sweep(op: str, steps: int = 5, px: int = 320, module: ModuleType | None = None, args: dict | None = None):
+    """An automatic sheet for one op: one row per numeric parameter, stepped across
+    its ``sweep`` range (or its hard range) on a standard input, everything else at
+    its default. Enum parameters get a row of their choices. Returns a Pillow image."""
+    s = spec(op)
+    base = input_for(op, px, module)
+    fixed = dict(getattr(module, "ARGS", {}).get(op, {}) if module else {})
+    fixed.update(args or {})
+    rows: list[tuple[str, list[Any], list[str]]] = []
+    for p in s["params"]:
+        name = p["name"]
+        if name in fixed:
+            continue
+        if p["choices"]:
+            vals = list(p["choices"])[: max(steps, 6)]
+        elif p["kind"] in ("float", "length", "angle", "scalar", "int"):
+            lo_hi = p["sweep"] or p["range"]
+            if not lo_hi or not all(math.isfinite(v) and abs(v) < 1e7 for v in lo_hi):
+                continue
+            lo, hi = lo_hi
+            vals = list(np.linspace(lo, hi, steps))
+            if p["kind"] == "int":
+                vals = sorted({int(round(v)) for v in vals})
+            else:
+                vals = [float(v) for v in vals]
+        else:
+            continue
+        cells, labels = [], []
+        for v in vals:
+            try:
+                cells.append(run_op(op, base, {**fixed, name: v}))
+                labels.append(f"{name}={_fmt(v)}")
+            except Exception as e:  # noqa: BLE001 - a failing cell is shown, not fatal
+                cells.append(None)
+                labels.append(f"{name}={_fmt(v)}: {type(e).__name__}")
+        rows.append((name, cells, labels))
+    ncols = max([len(r[1]) for r in rows] + [1])
+    cells, labels, rnames = [], [], []
+    if s["kind"] in ("filter", "material"):
+        cells.append(base)
+        labels.append("input")
+        cells += [None] * (ncols - 1)
+        labels += [""] * (ncols - 1)
+        rnames.append("")
+    if not rows:
+        cells.append(run_op(op, base, fixed))
+        labels.append("defaults")
+        cells += [None] * (ncols - 1)
+        labels += [""] * (ncols - 1)
+        rnames.append("")
+    for name, rc, rl in rows:
+        rc = rc + [None] * (ncols - len(rc))
+        rl = rl + [""] * (ncols - len(rl))
+        cells += rc
+        labels += rl
+        rnames.append(name)
+    title = f"{op}  [{s['family']} {s['kind']}]"
+    return grid(cells, labels, cols=ncols, cell=px, title=title, notes=s["doc"], row_labels=rnames)
+
+
+# ---------------------------------------------------------------------------
+# Showcase modules
+
+
+def module(family: str) -> ModuleType | None:
+    """Imports ``sheets/<family>.py`` (or returns None when there is none)."""
+    path = SHEETS_DIR / f"{family}.py"
+    if not path.is_file():
+        return None
+    key = f"_doodla_sheet_{family}"
+    if key in sys.modules:
+        return sys.modules[key]
+    if str(SHEETS_DIR) not in sys.path:
+        sys.path.insert(0, str(SHEETS_DIR))  # so modules can import _common
+    spec_ = importlib.util.spec_from_file_location(key, path)
+    mod = importlib.util.module_from_spec(spec_)
+    sys.modules[key] = mod
+    spec_.loader.exec_module(mod)
+    return mod
+
+
+def showcase(family: str, out: str | Path | None = None) -> Path | None:
+    """Renders ``sheets/<family>.py`` to ``out/sheets/<family>.png``. Returns the path,
+    or None when the family has no showcase module."""
+    mod = module(family)
+    if mod is None or not hasattr(mod, "sheet"):
+        return None
+    result = mod.sheet()
+    if isinstance(result, list):
+        labels = [lab for lab, _ in result]
+        result = grid([c for _, c in result], labels, title=getattr(mod, "TITLE", family))
+    return save(result, out or OUT_DIR / f"{family}.png")
+
+
+def run(family: str = "all", sweeps: bool = True, ops: list[str] | None = None, verbose: bool = True) -> list[Path]:
+    """Writes the showcase sheet and the sweep sheets for ``family`` (or every
+    family) under ``out/sheets/``. Returns the paths written."""
+    fams = families() if family == "all" else [family]
+    written: list[Path] = []
+    for fam in fams:
+        t0 = time.perf_counter()
+        mod = module(fam)
+        p = showcase(fam)
+        if p:
+            written.append(p)
+            if verbose:
+                print(f"{p.relative_to(ROOT)}  ({time.perf_counter() - t0:.1f} s)")
+        if not sweeps:
+            continue
+        skip = set(getattr(mod, "SKIP_SWEEP", ()) if mod else ())
+        for s in specs(fam):
+            if s["name"] in skip or s["kind"] == "method" or (ops and s["name"] not in ops):
+                continue
+            t0 = time.perf_counter()
+            try:
+                sheet = sweep(s["name"], module=mod)
+            except Exception as e:  # noqa: BLE001
+                print(f"sweep {s['name']}: {type(e).__name__}: {e}", file=sys.stderr)
+                continue
+            p = save(sheet, OUT_DIR / fam / f"sweep-{s['name'].replace('.', '-')}.png")
+            written.append(p)
+            if verbose:
+                print(f"{p.relative_to(ROOT)}  ({time.perf_counter() - t0:.1f} s)")
+    return written

@@ -4,6 +4,10 @@
 #   ./dev test [family]    cargo tests and pytest (all, or one family)
 #   ./dev fmt              format Rust and Python
 #   ./dev lint             clippy and format checks
+#   ./dev sheet [family]   contact sheets under out/sheets/ (default: all)
+#   ./dev bench [family]   benchmarks; writes bench/<family>.json (default: all)
+#   ./dev docs             generate docs/api/
+#   ./dev gallery          out/gallery/index.html with every sheet and benchmark
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -39,8 +43,24 @@ case "${1:-}" in
         cargo fmt --all --check
         cargo clippy --workspace --all-targets -- -D warnings
         ;;
+    sheet)
+        build
+        uv run --no-sync python -m doodla sheet "${@:2}"
+        ;;
+    bench)
+        build
+        uv run --no-sync python -m doodla bench "${@:2}"
+        ;;
+    docs)
+        build
+        uv run --no-sync python -m doodla docs "${@:2}"
+        ;;
+    gallery)
+        build
+        uv run --no-sync python -m doodla gallery "${@:2}"
+        ;;
     *)
-        sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
         exit 2
         ;;
 esac
