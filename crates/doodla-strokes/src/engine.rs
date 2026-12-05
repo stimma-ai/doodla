@@ -3,7 +3,7 @@
 
 use crate::composite::{self, Comp, Deposit};
 use crate::input::{PerPoint, StrokeIn};
-use crate::media::{Kind, Medium, Px};
+use crate::media::{Kind, Medium, Px, add_halo, log_t};
 use crate::paper::Paper;
 use crate::path::{self, Profile, Track, TrackOpts};
 use crate::raster::{self, Raster, Tip};
@@ -37,7 +37,24 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn track_for(layer: &Layer, m: &Medium, hand: &Hand, s: &StrokeIn, i: usize) -> Option<Track> {
+/// Builds stroke `i`'s track, sampling only the part of the path that can reach the
+/// layer: within `pad` pixels of a mark, plus room for the widest tip, smoothing and
+/// tremor.
+fn track_for(
+    layer: &Layer,
+    m: &Medium,
+    hand: &Hand,
+    s: &StrokeIn,
+    i: usize,
+    pad: f32,
+) -> doodla_core::Result<Option<Track>> {
+    let size = m.size_px as f64;
+    let ppi = m.ppi as f64;
+    let margin = pad as f64
+        + 3.5 * size
+        + 2.5 * hand.smooth as f64 * (1.5 * size + 0.03 * ppi)
+        + hand.wobble as f64 * (0.7 * size + 0.013 * ppi)
+        + 4.0;
     let o = TrackOpts {
         origin: layer.origin,
         density: layer.density,
@@ -50,14 +67,16 @@ fn track_for(layer: &Layer, m: &Medium, hand: &Hand, s: &StrokeIn, i: usize) -> 
         speed: hand.speed,
         tilt: hand.tilt,
         seed: hash(hand.seed, &[i as i64, 0x7ac4]),
+        clip: Some([-margin, -margin, layer.width as f64 + margin, layer.height as f64 + margin]),
     };
-    let mut t = path::build(s, hand.pressure.list(i), &o, |q| m.radius(q))?;
+    let Some(mut t) = path::build(s, hand.pressure.list(i), &o, |q| m.radius(q))? else { return Ok(None) };
     let len = t.len;
     m.finish_radii(&mut t.pts, len);
+    // Flat edges thinner than can be drawn are handled by the medium (`flat_fade`).
     if m.tip() == Tip::Round {
-        path::hairline(&mut t, 0.5);
+        path::hairline(&mut t, m.min_r());
     }
-    Some(t)
+    Ok(Some(t))
 }
 
 /// Shades a raster into a deposit.
@@ -70,6 +89,7 @@ fn shade(m: &Medium, track: &Track, ras: &Raster, paper: &Paper, layer: &Layer, 
     let pad = m.pad() + 0.5;
     let (ox, oy) = ((layer.origin.0 * layer.density) as f32, (layer.origin.1 * layer.density) as f32);
     let soft = paper.soft();
+    let soft_f = paper.soft_fine();
     doodla_core::par::rows_mut(&mut dep.data, ras.w, |ry, row| {
         let cells = &ras.cells[ry * ras.w..(ry + 1) * ras.w];
         let y = (ras.y0 + ry) as f32 + 0.5;
@@ -78,7 +98,9 @@ fn shade(m: &Medium, track: &Track, ras: &Raster, paper: &Paper, layer: &Layer, 
                 continue;
             }
             let x = (ras.x0 + k) as f32 + 0.5;
-            let a = track.attrs(cell[1]);
+            let mut a = track.attrs(cell[1]);
+            a.s += track.s0;
+            let (h, hf) = paper.tooth2(x, y);
             let px = Px {
                 gx: x + ox,
                 gy: y + oy,
@@ -86,9 +108,11 @@ fn shade(m: &Medium, track: &Track, ras: &Raster, paper: &Paper, layer: &Layer, 
                 v: cell[2],
                 a,
                 len: track.len,
-                h: paper.tooth(x, y),
+                h,
+                hf,
                 absorb: paper.absorbency(x, y),
                 soft,
+                soft_f,
             };
             *out = m.shade(&px, seed);
         }
@@ -96,42 +120,101 @@ fn shade(m: &Medium, track: &Track, ras: &Raster, paper: &Paper, layer: &Layer, 
     dep
 }
 
+/// Most raster cells held at once while drawing a batch of strokes: strokes are
+/// rasterized and shaded in groups up to this size, then composited in order.
+const BATCH_CELLS: usize = 1 << 23;
+
+/// Builds every stroke's track, in parallel.
+fn tracks(
+    layer: &Layer,
+    m: &Medium,
+    hand: &Hand,
+    strokes: &[StrokeIn],
+    pad: f32,
+) -> doodla_core::Result<Vec<Option<Track>>> {
+    hand.pressure.check(strokes, "pressure")?;
+    doodla_core::par::map(strokes.len(), |i| track_for(layer, m, hand, &strokes[i], i, pad)).into_iter().collect()
+}
+
+/// Pixels of the layer a track's raster can cover.
+fn cells(t: &Track, pad: f32, lw: usize, lh: usize) -> usize {
+    let (x0, y0, x1, y1) = t.bounds(pad + 2.0);
+    let w = (x1.ceil().min(lw as f32) - x0.floor().max(0.0)).max(0.0);
+    let h = (y1.ceil().min(lh as f32) - y0.floor().max(0.0)).max(0.0);
+    (w * h) as usize
+}
+
+/// Splits tracks into consecutive groups of at most [`BATCH_CELLS`] raster cells.
+fn batches(tracks: &[Option<Track>], pad: f32, lw: usize, lh: usize) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let (mut start, mut acc) = (0, 0usize);
+    for (i, t) in tracks.iter().enumerate() {
+        let c = t.as_ref().map(|t| cells(t, pad, lw, lh)).unwrap_or(0);
+        if i > start && acc + c > BATCH_CELLS {
+            out.push(start..i);
+            start = i;
+            acc = 0;
+        }
+        acc += c;
+    }
+    if start < tracks.len() {
+        out.push(start..tracks.len());
+    }
+    out
+}
+
 /// Draws `strokes` with medium `m` onto `layer`. Each stroke is laid down in order;
 /// watercolor strokes given together are wet together and merge.
-pub fn draw(layer: &mut Layer, m: &Medium, strokes: &[StrokeIn], hand: &Hand, paper: &Paper) {
+pub fn draw(
+    layer: &mut Layer,
+    m: &Medium,
+    strokes: &[StrokeIn],
+    hand: &Hand,
+    paper: &Paper,
+) -> doodla_core::Result<()> {
+    if m.size_px <= 0.0 || strokes.is_empty() {
+        return Ok(());
+    }
     if let Kind::Watercolor { .. } = m.kind {
-        watercolor(layer, m, strokes, hand, paper);
-        return;
+        return watercolor(layer, m, strokes, hand, paper);
     }
     let (lw, lh) = (layer.width, layer.height);
     let tip = m.tip();
     let pad = m.pad();
-    let shared: &Layer = layer;
     let max_ab = paper.max_absorbency();
-    let deps: Vec<Option<Deposit>> = doodla_core::par::map(strokes.len(), |i| {
-        let t = track_for(shared, m, hand, &strokes[i], i)?;
-        let ras = raster::rasterize(&t, tip, pad, lw, lh)?;
-        let seed = hash(hand.seed, &[i as i64, 0x5ade]);
-        let mut dep = shade(m, &t, &ras, paper, shared, seed);
-        if let Kind::Brush { gouache: false, water, .. } = m.kind {
-            let bleed = water * water * m.size_px * 0.10 + max_ab * (0.010 * m.ppi + 1.0) * (0.50 + 0.50 * water);
-            if bleed > 0.35 && (max_ab > 0.04 || water > 0.15) {
-                bleed_out(&mut dep, bleed, water, m.ppi, paper, shared, seed);
-            }
-        }
-        Some(dep)
-    });
     let comp = m.comp();
-    for dep in deps.into_iter().flatten() {
-        composite::apply(layer, &dep, comp);
+    let tracks = tracks(layer, m, hand, strokes, pad)?;
+    for range in batches(&tracks, pad, lw, lh) {
+        let shared: &Layer = layer;
+        let deps: Vec<Option<Deposit>> = doodla_core::par::map(range.len(), |j| {
+            let i = range.start + j;
+            let t = tracks[i].as_ref()?;
+            let ras = raster::rasterize(t, tip, pad, lw, lh)?;
+            let seed = hash(hand.seed, &[i as i64, 0x5ade]);
+            let mut dep = shade(m, t, &ras, paper, shared, seed);
+            if let Kind::Brush { gouache: false, water, .. } = m.kind {
+                let bleed = water * water * m.size_px * 0.10 + max_ab * (0.010 * m.ppi + 1.0) * (0.50 + 0.50 * water);
+                if bleed > 0.35 && (max_ab > 0.04 || water > 0.15) {
+                    bleed_out(&mut dep, bleed, water, m, paper, shared, seed);
+                }
+            }
+            Some(dep)
+        });
+        for dep in deps.into_iter().flatten() {
+            composite::apply(layer, &dep, comp);
+        }
     }
+    Ok(())
 }
 
 /// Wet sumi ink bleeding softly into absorbent paper (`nijimi`), driven per pixel by
 /// the sheet's absorbency and modulated by fine paper fibers.
-fn bleed_out(dep: &mut Deposit, sigma: f32, water: f32, ppi: f32, paper: &Paper, layer: &Layer, seed: u64) {
-    let mut halo: Vec<f32> = dep.data.iter().map(|d| d[0]).collect();
-    gaussian_planes::<1>(&mut halo, dep.w, dep.h, sigma, sigma, Edge::Transparent);
+fn bleed_out(dep: &mut Deposit, sigma: f32, water: f32, m: &Medium, paper: &Paper, layer: &Layer, seed: u64) {
+    let ppi = m.ppi;
+    let l = log_t(m.color);
+    // The ink the paper can draw from: density times coverage, spread by the blur.
+    let mut halo: Vec<f32> = dep.data.iter().map(|d| d[0] * d[1]).collect();
+    gaussian_planes::<1>(&mut halo, dep.w, dep.h, sigma, sigma, Edge::Extend);
     let n = Noise::new(seed ^ 0x411b);
     let (ox, oy) = ((layer.origin.0 * layer.density) as f32, (layer.origin.1 * layer.density) as f32);
     let (x0, y0, w) = (dep.x0, dep.y0, dep.w);
@@ -147,7 +230,7 @@ fn bleed_out(dep: &mut Deposit, sigma: f32, water: f32, ppi: f32, paper: &Paper,
             let (ix, iy) = ((x + ox) / ppi, (y + oy) / ppi);
             let fiber = 0.50 + 0.50 * (0.5 + 0.5 * n.gradient2((ix / 0.016) as f64, (iy / 0.016) as f64));
             let strength = (0.28 * ab + 0.28 * water * (0.35 + 0.65 * ab)) * fiber;
-            d[0] = d[0].max(h * strength);
+            *d = add_halo(d[0], d[1], h * strength, l);
         }
     });
 }
@@ -208,16 +291,28 @@ pub fn wet_layer(
     let ppi = m.ppi;
     let mut inside = inside;
     let mut wet_sigma = 0.0f32;
+    // Edges extend past the box: where it is cut by the layer's edge, the water and
+    // pigment beyond the layer are taken to continue rather than stop.
     if w.wet {
         let s = (0.35 + 0.65 * w.water) * w.r_px * 0.85 + 0.01 * ppi;
         wet_sigma = s;
-        gaussian_planes::<1>(&mut water, bw, bh, s, s, Edge::Transparent);
-        gaussian_planes::<1>(&mut pig, bw, bh, s, s, Edge::Transparent);
+        gaussian_planes::<1>(&mut water, bw, bh, s, s, Edge::Extend);
+        gaussian_planes::<1>(&mut pig, bw, bh, s, s, Edge::Extend);
         inside = None;
     } else {
+        // On dry paper `pig` is pigment times water cover; the shading wants the
+        // pigment's density where there is water, with the cover kept apart.
         let s = 0.5 + w.water * w.water * 0.005 * ppi;
-        if s > 0.9 {
-            gaussian_planes::<1>(&mut pig, bw, bh, s, s, Edge::Transparent);
+        let cover = if s > 0.9 {
+            gaussian_planes::<1>(&mut pig, bw, bh, s, s, Edge::Extend);
+            let mut c = water.clone();
+            gaussian_planes::<1>(&mut c, bw, bh, s, s, Edge::Extend);
+            c
+        } else {
+            water.clone()
+        };
+        for (p, c) in pig.iter_mut().zip(&cover) {
+            *p = if *c > 1e-3 { *p / *c } else { 0.0 };
         }
     }
     // The drying edge: pigment carried outward to where the water stops. With the
@@ -227,7 +322,7 @@ pub fn wet_layer(
         Some(_) => Vec::new(),
         None => {
             let mut wide = water.clone();
-            gaussian_planes::<1>(&mut wide, bw, bh, se, se, Edge::Transparent);
+            gaussian_planes::<1>(&mut wide, bw, bh, se, se, Edge::Extend);
             wide
         }
     };
@@ -321,28 +416,37 @@ pub fn wet_layer(
 
             let soak = 0.92 + 0.20 * ab;
             let d = p * rim_factor * gran * backrun * bloom_mod * soak * lighten;
-            *out = [d.max(0.0), 0.0];
+            // Wet paint is resolved and covers its pixels; on dry paper the water's
+            // cover is the coverage.
+            *out = [d.max(0.0), if w.wet { 1.0 } else { wat_v.clamp(0.0, 1.0) }];
         }
     });
     composite::apply(layer, &dep, Comp::Dye(m.color));
 }
 
-fn watercolor(layer: &mut Layer, m: &Medium, strokes: &[StrokeIn], hand: &Hand, paper: &Paper) {
-    let Kind::Watercolor { water, granulation, edge, wet, .. } = m.kind else { return };
+fn watercolor(
+    layer: &mut Layer,
+    m: &Medium,
+    strokes: &[StrokeIn],
+    hand: &Hand,
+    paper: &Paper,
+) -> doodla_core::Result<()> {
+    let Kind::Watercolor { water, granulation, edge, wet, .. } = m.kind else { return Ok(()) };
     let (lw, lh) = (layer.width, layer.height);
     let r_px = m.size_px * 0.5;
     let extra = if wet { ((0.35 + 0.65 * water) * r_px * 0.85 + 0.01 * m.ppi) * 3.0 } else { 0.0 };
     let pad = m.pad() + extra + (0.007 + 0.012 * water) * m.ppi * 2.0;
+    let tracks = tracks(layer, m, hand, strokes, pad)?;
     let shared: &Layer = layer;
     let parts: Vec<Option<Deposit>> = doodla_core::par::map(strokes.len(), |i| {
-        let t = track_for(shared, m, hand, &strokes[i], i)?;
-        let ras = raster::rasterize(&t, Tip::Round, pad, lw, lh)?;
+        let t = tracks[i].as_ref()?;
+        let ras = raster::rasterize(t, Tip::Round, pad, lw, lh)?;
         let seed = hash(hand.seed, &[i as i64, 0x5ade]);
-        Some(shade(m, &t, &ras, paper, shared, seed))
+        Some(shade(m, t, &ras, paper, shared, seed))
     });
     let parts: Vec<Deposit> = parts.into_iter().flatten().collect();
     if parts.is_empty() {
-        return;
+        return Ok(());
     }
     let x0 = parts.iter().map(|d| d.x0).min().unwrap();
     let y0 = parts.iter().map(|d| d.y0).min().unwrap();
@@ -366,4 +470,5 @@ fn watercolor(layer: &mut Layer, m: &Medium, strokes: &[StrokeIn], hand: &Hand, 
     let inside: Vec<f32> = sd.iter().map(|&e| -e).collect();
     let w = Wet { water, granulation, edge, wet, r_px };
     wet_layer(layer, m, &w, x0, y0, bw, bh, wat, pig, Some(inside), paper, hand.seed);
+    Ok(())
 }

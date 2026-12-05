@@ -271,8 +271,9 @@ mod tests {
             speed: 0.5,
             tilt: 0.0,
             seed: 0,
+            clip: None,
         };
-        build(&StrokeIn { pts, ..Default::default() }, None, &o, |_| r).unwrap()
+        build(&StrokeIn { pts, ..Default::default() }, None, &o, |_| r).unwrap().unwrap()
     }
 
     #[test]

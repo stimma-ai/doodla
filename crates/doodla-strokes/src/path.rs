@@ -3,6 +3,7 @@
 
 use crate::input::StrokeIn;
 use doodla_core::noise::Noise;
+use doodla_core::op::check_count_f64;
 
 /// How pressure varies along a stroke when the points carry none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,26 +65,40 @@ pub struct Sample {
 }
 
 /// A stroke ready to rasterize.
+///
+/// When only part of a long stroke can reach the layer, the samples cover just that
+/// part. Sample arc lengths count from the first sample; the stroke's own arc length
+/// there is `s0`, so tapers and ink supply are unchanged by the clipping.
 #[derive(Clone, Debug, Default)]
 pub struct Track {
-    /// Samples `ds` pixels apart.
+    /// Samples `ds` pixels apart (the last one may be closer).
     pub pts: Vec<Sample>,
     /// Spacing in pixels.
     pub ds: f32,
-    /// Length in pixels.
+    /// Length of the whole stroke in pixels.
     pub len: f32,
+    /// The stroke's arc length at the first sample.
+    pub s0: f32,
 }
 
 impl Track {
-    /// Pressure, speed, tilt, radius and fade interpolated at arc length `s`.
+    /// Arc length of the last sample (from the first).
+    pub fn s_end(&self) -> f32 {
+        self.pts.last().map(|q| q.s).unwrap_or(0.0)
+    }
+
+    /// Pressure, speed, tilt, radius and fade interpolated at arc length `s` from the
+    /// first sample.
     #[inline]
     pub fn attrs(&self, s: f32) -> Sample {
         let n = self.pts.len();
         let f = (s / self.ds).clamp(0.0, (n - 1) as f32);
         let i = (f as usize).min(n.saturating_sub(2));
-        let t = f - i as f32;
         let a = &self.pts[i];
         let b = &self.pts[(i + 1).min(n - 1)];
+        // Exact position within the segment: the last one can be shorter than `ds`.
+        let span = b.s - a.s;
+        let t = if span > 1e-6 { ((s - a.s) / span).clamp(0.0, 1.0) } else { 0.0 };
         let tx = a.tx + (b.tx - a.tx) * t;
         let ty = a.ty + (b.ty - a.ty) * t;
         let tl = (tx * tx + ty * ty).sqrt();
@@ -138,6 +153,58 @@ pub struct TrackOpts {
     pub tilt: f32,
     /// Seed for tremor and pressure jitter.
     pub seed: u64,
+    /// The region (layer pixels: x0, y0, x1, y1) a mark can affect, already widened by
+    /// the tip, padding, smoothing and tremor. Parts of the path farther out are not
+    /// sampled.
+    pub clip: Option<[f64; 4]>,
+}
+
+/// Most pixels of path one stroke may run near the layer (sampled about once a pixel).
+pub const MAX_PATH_PX: usize = 20_000_000;
+
+/// The part `t0..t1` of segment `a -> b` inside `r` (Liang-Barsky), if any.
+fn clip_segment(a: [f64; 2], b: [f64; 2], r: &[f64; 4]) -> Option<(f64, f64)> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-dx, a[0] - r[0]), (dx, r[2] - a[0]), (-dy, a[1] - r[1]), (dy, r[3] - a[1])] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
+}
+
+/// Cuts a polyline (with its input-index parameter) to the arc-length window `sa..sb`.
+fn trim(pts: &[[f64; 2]], us: &[f32], cum: &[f64], sa: f64, sb: f64) -> (Vec<[f64; 2]>, Vec<f32>) {
+    let at = |s: f64| -> ([f64; 2], f32) {
+        let i = cum.partition_point(|&c| c <= s).clamp(1, pts.len() - 1);
+        let seg = cum[i] - cum[i - 1];
+        let t = if seg > 0.0 { ((s - cum[i - 1]) / seg).clamp(0.0, 1.0) } else { 0.0 };
+        let (a, b) = (pts[i - 1], pts[i]);
+        ([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], us[i - 1] + (us[i] - us[i - 1]) * t as f32)
+    };
+    let (p0, u0) = at(sa);
+    let (p1, u1) = at(sb);
+    let mut out = vec![p0];
+    let mut out_u = vec![u0];
+    for i in 0..pts.len() {
+        if cum[i] > sa && cum[i] < sb {
+            out.push(pts[i]);
+            out_u.push(us[i]);
+        }
+    }
+    out.push(p1);
+    out_u.push(u1);
+    (out, out_u)
 }
 
 #[inline]
@@ -214,15 +281,16 @@ fn resample(pts: &[[f64; 2]], us: &[f32], step: f64) -> (Vec<[f64; 2]>, Vec<f32>
 }
 
 /// Builds a track. `radius` maps a sample (with pressure, speed and tilt set) to a tip
-/// radius in pixels. Returns `None` for an empty input.
+/// radius in pixels. Returns `Ok(None)` for an empty input or one that cannot reach the
+/// clip region, and an error when the part near the layer is absurdly long.
 pub fn build(
     input: &StrokeIn,
     pressure_in: Option<&[f32]>,
     o: &TrackOpts,
     radius: impl Fn(&Sample) -> f32,
-) -> Option<Track> {
+) -> doodla_core::Result<Option<Track>> {
     if input.pts.is_empty() {
-        return None;
+        return Ok(None);
     }
     let d = o.density;
     let mut pts: Vec<[f64; 2]> = Vec::with_capacity(input.pts.len());
@@ -268,6 +336,45 @@ pub fn build(
         pts = dense;
         us = du;
     }
+    // Keep only the stretch of path that can reach the layer.
+    let mut cum = Vec::with_capacity(pts.len());
+    let mut acc = 0.0f64;
+    for i in 0..pts.len() {
+        if i > 0 {
+            acc += ((pts[i][0] - pts[i - 1][0]).powi(2) + (pts[i][1] - pts[i - 1][1]).powi(2)).sqrt();
+        }
+        cum.push(acc);
+    }
+    let total = acc;
+    let (mut s_off, mut s_tail) = (0.0f64, 0.0f64);
+    if let Some(r) = &o.clip {
+        let (mut sa, mut sb) = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in 1..pts.len() {
+            if let Some((t0, t1)) = clip_segment(pts[i - 1], pts[i], r) {
+                let seg = cum[i] - cum[i - 1];
+                sa = sa.min(cum[i - 1] + t0 * seg);
+                sb = sb.max(cum[i - 1] + t1 * seg);
+            }
+        }
+        if sa > sb {
+            return Ok(None);
+        }
+        check_count_f64(
+            "points",
+            "pixels of one stroke's path near the canvas (check for runaway coordinates)",
+            sb - sa,
+            MAX_PATH_PX,
+        )?;
+        if sa > 1e-9 || sb < total - 1e-9 {
+            let (p, u) = trim(&pts, &us, &cum, sa, sb);
+            pts = p;
+            us = u;
+            s_off = sa;
+            s_tail = total - sb;
+        }
+    } else {
+        check_count_f64("points", "pixels of one stroke's path", total, MAX_PATH_PX)?;
+    }
     // Even 1 px spacing for smoothing and tremor.
     let (mut fine, fine_u) = resample(&pts, &us, 1.0);
     let n = fine.len();
@@ -297,7 +404,7 @@ pub fn build(
             let (a, b) = (src[i.saturating_sub(1)], src[(i + 1).min(n - 1)]);
             let (tx, ty) = (b[0] - a[0], b[1] - a[1]);
             let l = (tx * tx + ty * ty).sqrt().max(1e-9);
-            let s = i as f64;
+            let s = i as f64 + s_off;
             let off = amp
                 * (noise.gradient2(s / lam, 0.5) as f64 * 0.8 + noise.gradient2(s / (lam * 0.3), 7.5) as f64 * 0.25);
             fine[i] = [src[i][0] - ty / l * off, src[i][1] + tx / l * off];
@@ -331,10 +438,10 @@ pub fn build(
     if out.len() == 1 {
         let mut b = out[0];
         b.x += 0.02;
-        b.s = 0.02;
+        b.s += 0.02;
         out.push(b);
     }
-    let len = out.last().unwrap().s.max(1e-3);
+    let len = (out.last().unwrap().s as f64 + s_off + s_tail).max(1e-3) as f32;
     // Turning rate, for slowing down in tight curves.
     let curv: Vec<f32> = {
         let k = ((o.size_px * 1.5 / ds as f32).ceil() as usize).max(1);
@@ -384,15 +491,16 @@ pub fn build(
     let last_u = (input.pts.len() - 1) as f32;
     for (i, q) in out.iter_mut().enumerate() {
         let u = pos_u.get(i).copied().unwrap_or(0.0).min(last_u);
-        let t = q.s / len;
-        let natural_env =
-            (0.3 + 0.7 * ease(q.s / a_in.max(1e-3))) * (0.12 + 0.88 * ease((len - q.s) / a_out.max(1e-3)));
+        // Profiles follow the whole stroke's arc length.
+        let sg = (q.s as f64 + s_off) as f32;
+        let t = sg / len;
+        let natural_env = (0.3 + 0.7 * ease(sg / a_in.max(1e-3))) * (0.12 + 0.88 * ease((len - sg) / a_out.max(1e-3)));
         q.p = if let Some(col) = input.pressure.as_deref() {
             col_at(col, u)
         } else if let Some(col) = pressure_in {
             col_at(col, u)
         } else {
-            let sd = q.s as f64 / inch as f64;
+            let sd = sg as f64 / inch as f64;
             let tremor = 1.0 + 0.07 * noise.gradient2(sd / 0.12, 1.5) + 0.035 * noise.gradient2(sd / 0.035, 9.5);
             let env = match o.profile {
                 Profile::Natural => natural_env * (1.0 + 0.08 * (std::f32::consts::PI * t).sin()) * tremor,
@@ -402,7 +510,7 @@ pub fn build(
                 Profile::TaperOut => ease((1.0 - t) / 0.5),
                 Profile::Script => {
                     let script_ends =
-                        (0.2 + 0.8 * ease(q.s / s_in.max(1e-3))) * (0.1 + 0.9 * ease((len - q.s) / s_out.max(1e-3)));
+                        (0.2 + 0.8 * ease(sg / s_in.max(1e-3))) * (0.1 + 0.9 * ease((len - sg) / s_out.max(1e-3)));
                     let mild_tremor = 1.0 + 0.03 * noise.gradient2(sd / 0.14, 1.5);
                     script_ends * down[i] * mild_tremor
                 }
@@ -414,8 +522,8 @@ pub fn build(
             Some(c) => col_at(c, u),
             None if o.profile == Profile::Even => o.speed,
             None => {
-                let ends = (0.55 + 0.45 * ease(q.s / (a_in * 1.5).max(1e-3)))
-                    * (0.6 + 0.4 * ease((len - q.s) / a_out.max(1e-3)));
+                let ends = (0.55 + 0.45 * ease(sg / (a_in * 1.5).max(1e-3)))
+                    * (0.6 + 0.4 * ease((len - sg) / a_out.max(1e-3)));
                 let turn = 1.0 / (1.0 + curv[i] * o.size_px.max(2.0) * 1.2);
                 (o.speed * ends * (0.4 + 0.6 * turn)).clamp(0.0, 1.0)
             }
@@ -426,7 +534,7 @@ pub fn build(
         q.fade = 1.0;
         q.r = r;
     }
-    Some(Track { pts: out, ds: ds as f32, len })
+    Ok(Some(Track { pts: out, ds: ds as f32, len, s0: s_off as f32 }))
 }
 
 /// Keeps marks thinner than a pixel at half a pixel radius and fades their ink to match,
@@ -457,13 +565,14 @@ mod tests {
             speed: 0.5,
             tilt: 0.0,
             seed: 1,
+            clip: None,
         }
     }
 
     #[test]
     fn straight_track_has_even_spacing_and_tapers() {
         let s = StrokeIn { pts: vec![[0.0, 0.0], [100.0, 0.0]], ..Default::default() };
-        let t = build(&s, None, &opts(), |q| 3.0 * q.p).unwrap();
+        let t = build(&s, None, &opts(), |q| 3.0 * q.p).unwrap().unwrap();
         assert!((t.len - 200.0).abs() < 0.5);
         for w in t.pts.windows(2) {
             assert!((w[1].s - w[0].s - t.ds).abs() < 1e-3 || w[1].s >= t.len - t.ds);
@@ -475,7 +584,7 @@ mod tests {
     #[test]
     fn pressure_column_wins() {
         let s = StrokeIn { pts: vec![[0.0, 0.0], [50.0, 0.0]], pressure: Some(vec![0.2, 0.2]), ..Default::default() };
-        let t = build(&s, None, &opts(), |q| q.p).unwrap();
+        let t = build(&s, None, &opts(), |q| q.p).unwrap().unwrap();
         assert!(t.pts.iter().all(|q| (q.p - 0.2).abs() < 1e-6));
     }
 
@@ -484,9 +593,43 @@ mod tests {
         let s = StrokeIn { pts: vec![[0.0, 0.0], [20.0, 20.0], [40.0, 0.0]], ..Default::default() };
         let mut o = opts();
         o.smooth = 1.0;
-        let t = build(&s, None, &o, |_| 1.0).unwrap();
+        let t = build(&s, None, &o, |_| 1.0).unwrap().unwrap();
         let (a, b) = (t.pts[0], *t.pts.last().unwrap());
         assert!(a.x.abs() < 0.01 && a.y.abs() < 0.01);
         assert!((b.x - 80.0).abs() < 0.01 && b.y.abs() < 0.01);
+    }
+
+    #[test]
+    fn clipping_samples_only_what_can_show_and_keeps_the_profile() {
+        let s = StrokeIn { pts: vec![[0.0, 50.0], [1000.0, 50.0]], ..Default::default() };
+        let mut o = opts();
+        o.density = 1.0;
+        o.profile = Profile::Taper;
+        let full = build(&s, None, &o, |q| 3.0 * q.p).unwrap().unwrap();
+        o.clip = Some([300.0, 0.0, 400.0, 100.0]);
+        let part = build(&s, None, &o, |q| 3.0 * q.p).unwrap().unwrap();
+        assert!((part.len - full.len).abs() < 0.5, "{} {}", part.len, full.len);
+        assert!((part.s0 - 300.0).abs() < 0.5 && part.pts.len() < full.pts.len() / 5);
+        // The same point of the stroke has the same pressure either way.
+        let a = full.attrs(350.0);
+        let b = part.attrs(350.0 - part.s0);
+        assert!((a.x - b.x).abs() < 0.01 && (a.p - b.p).abs() < 1e-3, "{a:?} {b:?}");
+        // Wholly outside: nothing to draw.
+        o.clip = Some([0.0, 200.0, 100.0, 300.0]);
+        assert!(build(&s, None, &o, |q| q.p).unwrap().is_none());
+        // Absurdly long near the canvas: an error, not an allocation.
+        let zig = StrokeIn { pts: vec![[-1e10, 50.0], [1e10, 50.0], [-1e10, 51.0]], ..Default::default() };
+        o.clip = Some([0.0, 0.0, 100.0, 100.0]);
+        assert!(build(&zig, None, &o, |q| q.p).is_err());
+    }
+
+    #[test]
+    fn attrs_on_a_short_last_segment_reach_the_end() {
+        let s = StrokeIn { pts: vec![[0.0, 0.0], [1.0, 0.0]], pressure: Some(vec![0.2, 1.0]), ..Default::default() };
+        let mut o = opts();
+        o.density = 1.0;
+        o.size_px = 18.0;
+        let t = build(&s, None, &o, |q| q.p).unwrap().unwrap();
+        assert!((t.attrs(t.s_end()).p - 1.0).abs() < 1e-4);
     }
 }

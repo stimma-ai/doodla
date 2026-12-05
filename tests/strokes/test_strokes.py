@@ -221,18 +221,26 @@ def test_per_pixel_absorbency_field():
     ab_arr[:, w // 2:] = 1.0
     sheet = {"tooth": flat, "height": flat, "absorbency": dd.Field(ab_arr)}
 
-    # Pen and sumi brush both wick/bleed further on the absorbent right half.
-    for op, kw, band in (
-        ("pen", {"size": 3.0, "profile": "even"}, 3),
-        ("brush", {"size": 10.0, "profile": "even", "water": 0.3}, 6),
-    ):
-        layer = paper(w, h)
-        getattr(layer, op)(np.array([[10.0, 40.0], [150.0, 40.0]]), paper=sheet, **kw)
+    # Pen and sumi brush both wick and bleed further on the absorbent right half. Wicking
+    # is a physical length, so look at about 100 pixels per inch.
+    # Compared with the same stroke on paper that drinks nothing.
+    d = 6
+    dry = {**sheet, "absorbency": dd.Field(np.zeros((h, w), dtype=np.float32))}
+    line = np.array([[10.0, 40.0], [150.0, 40.0]])
+
+    def halves(op, kw, sheet=None, **extra):
+        layer = paper(w, h, density=d)
+        getattr(layer, op)(line, **({"paper": sheet} if sheet else {}), **kw, **extra)
         img = 1.0 - layer.numpy()[..., 0]
-        # Measure ink deposited outside the immediate stroke core band.
-        left_bleed = float(img[:40 - band, 20:65].sum() + img[41 + band:, 20:65].sum())
-        right_bleed = float(img[:40 - band, 95:140].sum() + img[41 + band:, 95:140].sum())
-        assert right_bleed > left_bleed + 1.0, (op, left_bleed, right_bleed)
+        return float(img[:, 20 * d:65 * d].sum()), float(img[:, 95 * d:140 * d].sum())
+
+    for op, kw in (("pen", {"size": 3.0, "profile": "even"}), ("brush", {"size": 10.0, "profile": "even", "water": 0.3})):
+        (l0, r0), (l1, r1) = halves(op, kw, dry), halves(op, kw, sheet)
+        assert r1 > r0 * 1.03 and abs(l1 - l0) < 0.01 * l0, (op, l0, r0, l1, r1)
+    # The same Field passed as absorbency= varies it too.
+    (l0, r0) = halves("pen", {"size": 3.0, "profile": "even"}, absorbency=0.0)
+    (l1, r1) = halves("pen", {"size": 3.0, "profile": "even"}, absorbency=dd.Field(ab_arr))
+    assert r1 > r0 * 1.03 and abs(l1 - l0) < 0.01 * l0, (l0, r0, l1, r1)
 
     # Wash also responds spatially to the absorbency Field.
     w_layer = paper(w, h)
@@ -311,3 +319,144 @@ def test_thread_count_determinism():
         digests.append(out)
     assert digests[0] == digests[1]
 
+
+
+# ---------------------------------------------------------------------------
+# A thin stroke previews as it prints: a low-density render matches the high-density
+# one averaged down, for every medium. Ink that covers part of a pixel must filter
+# light like the average of the covered and clear parts.
+
+THIN = [
+    ("pen", {"nib": "pointed"}, 0.4),
+    ("pen", {"nib": "fine"}, 0.4),
+    ("pen", {"nib": "brush"}, 0.4),
+    ("pen", {"nib": "broad"}, 0.4),
+    ("marker", {}, 0.4),
+    ("marker", {"tip": "chisel"}, 0.6),
+    ("highlighter", {"color": "#3a9fff"}, 0.6),
+    ("pencil", {}, 1.0),
+    ("pencil", {"side": 1.0}, 1.0),
+    ("brush", {}, 1.0),
+    ("brush", {"paint": "gouache", "color": "#d4552b"}, 1.0),
+    ("airbrush", {}, 1.0),
+    ("charcoal", {}, 2.0),
+    ("pastel", {"color": "#c8553d"}, 2.0),
+    ("crayon", {}, 2.0),
+    ("watercolor", {}, 2.0),
+]
+
+
+def thin_render(op, kw, size, d):
+    layer = dd.Layer(96, 40, density=d, background="white")
+    pts = np.stack([np.linspace(8, 88, 30), 20 + 6 * np.sin(np.linspace(0, 3, 30))], 1)
+    getattr(layer, op)(pts, size=size, seed=3, **kw)
+    a = layer.numpy()[..., :3].astype(np.float64)
+    return a.reshape(40, d, 96, d, 3).mean(axis=(1, 3))
+
+
+@pytest.mark.parametrize("op,kw,size", THIN, ids=[f"{op}-{'-'.join(map(str, kw.values())) or 'default'}" for op, kw, _ in THIN])
+def test_thin_strokes_preview_like_the_final(op, kw, size):
+    lo, hi = thin_render(op, kw, size, 1), thin_render(op, kw, size, 8)
+    ink_lo, ink_hi = float((1 - lo).sum()), float((1 - hi).sum())
+    assert 0.85 < ink_lo / ink_hi < 1.15, (ink_lo, ink_hi)
+
+
+def test_ink_hairline_is_as_light_in_preview_as_in_print():
+    def row(d):
+        layer = dd.Layer(32, 32, density=d, background="white")
+        layer.pen([(4, 16), (28, 16)], size=0.5, nib="fine", color="black", absorbency=0, pool=0, load=1,
+                  speed=0, pressure=1, profile="even")
+        a = layer.numpy()[..., 0]
+        return a.reshape(32, d, 32, d).mean(axis=(1, 3))[15:17, 16]
+
+    assert np.allclose(row(1), row(16), atol=0.02), (row(1), row(16))
+
+
+# ---------------------------------------------------------------------------
+# Bad and runaway inputs fail fast with a clear message instead of corrupting the
+# layer, panicking, or exhausting memory.
+
+
+def test_non_finite_and_malformed_points_are_rejected():
+    layer = paper(32, 32)
+    with pytest.raises(ValueError, match="finite"):
+        layer.airbrush([(4.5, 16.5, 1, 0, float("nan")), (27.5, 16.5, 1, 0, float("nan"))], size=8)
+    with pytest.raises(ValueError, match="finite"):
+        layer.pen([(4, 16), (28, 16)], pressure=[0.5, float("inf")])
+    with pytest.raises(ValueError, match="2 to 5 numbers"):
+        layer.pen(np.empty((2, 0), dtype=np.float32))
+    with pytest.raises(ValueError, match="one value per point"):
+        layer.pen([(4, 16), (28, 16)], pressure=np.array([], dtype=np.float32))
+    with pytest.raises(ValueError, match="one value per point"):
+        layer.pen([(4, 16), (28, 16)], pressure=[0.2])
+    assert np.isfinite(layer.numpy()).all()
+
+
+def test_runaway_geometry_is_bounded():
+    layer = paper(64, 64)
+    square = [(2, 2), (62, 2), (62, 62), (2, 62)]
+    with pytest.raises(ValueError, match="spacing"):
+        layer.hatch(square, spacing=0)
+    with pytest.raises(ValueError, match="exceeds the limit"):
+        dd.hatch_lines([(0, 0), (1000, 0), (1000, 1000), (0, 1000)], spacing=1e-3, style="crosshatch")
+    # The generated sweep steps spacing over useful values, never zero.
+    from doodla.sheets import spec, sweep_range
+
+    for op in ("hatch", "hatch_lines"):
+        spacing = next(p for p in spec(op)["params"] if p["name"] == "spacing")
+        assert sweep_range(spacing)[0] > 0
+    # A path far off the canvas costs nothing; one crossing it draws only what shows.
+    off = paper(32, 32)
+    off.pen([(-1e10, -100), (1e10, -100)], size=1)
+    assert off.numpy()[..., 0].min() == 1.0
+    across = paper(32, 32)
+    across.pen([(-1e10, 16.5), (1e10, 16.5)], size=2, profile="even")
+    assert across.numpy()[16, :, 0].max() < 0.5
+    across.smudge([(-1e10, 16), (1e10, 16)], size=4)
+    # A huge smudge tip on a small layer works on the layer only.
+    big = paper(32, 32)
+    big.pencil([(2, 16), (30, 16)], size=8)
+    big.smudge([(2, 16), (30, 16)], size=1_000_000, profile="even", pressure=1)
+    assert np.isfinite(big.numpy()).all()
+    # Many long strokes in one call are drawn in bounded batches.
+    many = paper(256, 256)
+    many.pen([np.array([(0, 0), (255, 255)], float)] * 200, size=2)
+    assert many.numpy()[128, 128, 0] < 0.2
+
+
+def test_empty_tooth_field_and_zero_width():
+    layer = paper(24, 24)
+    layer.pencil([(4, 12), (20, 12)], tooth=dd.Field(np.zeros((0, 0), np.float32)))
+    assert darkness(layer) > 1
+    blank = paper(32, 32)
+    blank.highlighter([(4.5, 16.5), (27.5, 16.5)], size=0, profile="even")
+    blank.pen([(4.5, 16.5), (27.5, 16.5)], size=0)
+    assert darkness(blank) == 0
+
+
+def test_wash_continues_past_the_layer_edge():
+    # A wash larger than the layer has no dried edge where the layer happens to end.
+    def at(h, **kw):
+        layer = dd.Layer(64, h, density=1, background="white")
+        layer.wash([(-20, -20), (84, -20), (84, 84), (-20, 84)], water=1, edge=1, granulation=0, seed=1, **kw)
+        return float(layer.numpy()[31, 32, 0])
+
+    assert abs(at(32) - at(64)) < 0.02
+    assert abs(at(32, wet=True) - at(64, wet=True)) < 0.02
+
+
+def test_end_pressure_is_exact_on_a_short_last_segment():
+    def alpha(pts):
+        layer = dd.Layer(32, 32, density=1)
+        layer.airbrush(pts, size=18, flow=0.7, profile="even", speed=0, spray=0)
+        return float(layer.numpy()[16, 13, 3])
+
+    assert abs(alpha([(12.5, 16.5, 0.2), (13.5, 16.5, 1)]) - alpha([(13.5, 16.5, 1), (12.5, 16.5, 0.2)])) < 0.01
+
+
+def test_scribble_keeps_separate_shapes_apart_and_stipple_fills_to_the_bottom():
+    two = [[(10, 4), (30, 4), (30, 10), (10, 10)], [(40, 10.4), (60, 10.4), (60, 18), (40, 18)]]
+    for line in dd.hatch_lines(two, style="scribble", angle=0, spacing=6, jitter=0, seed=1):
+        assert line[:, 0].max() < 35 or line[:, 0].min() > 35
+    dots = dd.hatch_lines([(0, 0), (100, 0), (100, 100), (0, 100)], style="stipple", spacing=5, jitter=0, seed=1)
+    assert max(float(d[:, 1].max()) for d in dots) > 96

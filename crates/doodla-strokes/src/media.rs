@@ -4,6 +4,12 @@
 //! softness, wetness) and shades a pixel from its stroke coordinates: the distance to
 //! the mark's edge, arc length `s`, across-coordinate `v`, the pressure and speed at
 //! that point, and the paper's tooth and absorbency there.
+//!
+//! Transparent media return `[density, coverage]`: the fraction of the pixel the ink
+//! covers and the ink's density where it does. Keeping them apart is what lets a
+//! hairline drawn in a preview, where it covers part of a pixel, filter the same light
+//! as the full-density final averaged over that pixel. Opaque media return
+//! `[alpha, tint]`.
 
 use crate::composite::Comp;
 use crate::path::Sample;
@@ -161,10 +167,52 @@ pub struct Px {
     pub len: f32,
     /// Paper tooth/height 0..1 at this pixel.
     pub h: f32,
+    /// The paper's fine tooth alone, 0..1 (see `Paper::tooth2`).
+    pub hf: f32,
     /// Paper absorbency 0..1 at this pixel.
     pub absorb: f32,
     /// Extra symmetric threshold half-width from unresolved paper grain.
     pub soft: f32,
+    /// The same for the fine tooth.
+    pub soft_f: f32,
+}
+
+/// Log transmittance per unit density of a dye's darkest channel: the channel whose
+/// light the [`add_halo`] and [`union`] helpers keep exact.
+pub fn log_t(color: Color) -> f32 {
+    (color.r.min(color.g).min(color.b).clamp(0.002, 1.0).ln() * color.a).min(-1e-3)
+}
+
+/// Dye `[density, coverage]` with a resolved faint `halo` density (ink wicked or dust
+/// settled into the paper) over the whole pixel: the halo shows where the mark does not
+/// cover, the denser of the two where it does. `l` is [`log_t`].
+#[inline]
+pub fn add_halo(d: f32, c: f32, halo: f32, l: f32) -> [f32; 2] {
+    if halo <= 1e-6 {
+        return [d, c];
+    }
+    let dm = d.max(halo);
+    let t = (1.0 - c) * (l * halo).exp() + c * (l * dm).exp();
+    let opaque = 1.0 - (l * dm).exp();
+    [dm, ((1.0 - t) / opaque.max(1e-9)).clamp(0.0, 1.0)]
+}
+
+/// Two dye deposits `[density, coverage]` falling independently on one pixel, as one.
+#[inline]
+pub fn union(a: [f32; 2], b: [f32; 2], l: f32) -> [f32; 2] {
+    if b[1] <= 1e-6 || b[0] <= 1e-6 {
+        return a;
+    }
+    if a[1] <= 1e-6 || a[0] <= 1e-6 {
+        return b;
+    }
+    let t = (1.0 - a[1] * (1.0 - (l * a[0]).exp())) * (1.0 - b[1] * (1.0 - (l * b[0]).exp()));
+    let dm = a[0].max(b[0]);
+    let opaque = 1.0 - (l * dm).exp();
+    if 1.0 - t >= opaque {
+        return [t.max(1e-9).ln() / l, 1.0];
+    }
+    [dm, (1.0 - t) / opaque.max(1e-9)]
 }
 
 #[inline]
@@ -195,6 +243,13 @@ fn speck(seed: u64, ix: f32, iy: f32, cell_in: f32, ppi: f32) -> (u64, f32, f32)
     (hsh, dot, smoothstep(0.7, 2.0, cell_px))
 }
 
+/// The coverage left to a round mark drawn at radius `r` but truly `r * fade` wide,
+/// when ink wicks `wick` pixels beyond either edge: its true width over the drawn one.
+#[inline]
+fn wick_fade(r: f32, fade: f32, wick: f32) -> f32 {
+    if fade >= 1.0 { 1.0 } else { (r * fade + wick) / (r + wick).max(1e-6) }
+}
+
 /// Noise in physical units: `x`, `y` in inches, `cell` in inches.
 #[inline]
 fn nz(n: &Noise, x: f32, y: f32, cell: f32) -> f32 {
@@ -216,7 +271,8 @@ impl Medium {
     pub fn pad(&self) -> f32 {
         let r = self.size_px * 0.5;
         match self.kind {
-            Kind::Pen { .. } => 1.5 + self.absorb * (0.012 * self.ppi + 2.0),
+            // The wick, then the feather until it has faded to 2% of its strength.
+            Kind::Pen { .. } => 1.5 + self.absorb * 0.0035 * self.ppi + 4.0 * (0.006 * self.absorb + 0.0006) * self.ppi,
             Kind::Brush { gouache: false, water, .. } => {
                 let bleed = water * water * self.size_px * 0.10 + self.absorb * (0.008 * self.ppi + 1.0);
                 1.5 + r * 0.25 + bleed * 2.5
@@ -228,10 +284,21 @@ impl Medium {
                 Dry::Pencil => 1.5 + r * 0.35,
                 Dry::Crayon => 1.5 + r * 0.20,
             },
-            Kind::Marker { .. } => 1.5 + self.absorb * (0.006 * self.ppi + 2.5),
+            Kind::Marker { .. } => 2.0 + self.absorb * 0.0030 * self.ppi,
             Kind::Airbrush { .. } => r * 1.3 + 1.0,
             Kind::Watercolor { .. } => 1.5 + r * 0.35 + 0.008 * self.ppi,
             Kind::Erase { .. } => 1.0,
+        }
+    }
+
+    /// The narrowest tip radius drawn, in pixels; thinner marks are drawn this wide with
+    /// proportionally less coverage. A spray cone needs a little more to be sampled.
+    pub fn min_r(&self) -> f32 {
+        match self.kind {
+            Kind::Airbrush { .. } => 1.5,
+            // A marker's edge ramp is 1.25 px wide; narrower marks would overlap it.
+            Kind::Marker { .. } => 0.65,
+            _ => 0.5,
         }
     }
 
@@ -248,6 +315,28 @@ impl Medium {
     /// Whether this medium writes a tint channel.
     pub fn is_body(&self) -> bool {
         matches!(self.comp(), Comp::Body(_))
+    }
+
+    /// The true thickness radius of a flat edge, in pixels, before [`Medium::tip`] widens
+    /// it to what can be drawn.
+    pub fn flat_thin(&self) -> f32 {
+        match self.kind {
+            Kind::Marker { .. } => self.size_px * 0.1,
+            _ => self.size_px * 0.05,
+        }
+    }
+
+    /// The coverage left to a flat edge drawn thicker than it is ([`Medium::tip`] widens
+    /// it to what can be drawn): the swept mark's true width across the motion over the
+    /// drawn width, both with `wick` pixels of ink spreading beyond each side.
+    pub fn flat_fade(&self, a: &Sample, wick: f32) -> f32 {
+        let Tip::Flat { angle, thin } = self.tip() else { return a.fade };
+        let true_thin = self.flat_thin();
+        if true_thin >= thin {
+            return a.fade;
+        }
+        let across = (a.tx * angle.sin() - a.ty * angle.cos()).abs() * a.r;
+        a.fade * (across + true_thin + wick) / (across + thin + wick)
     }
 
     /// Tip radius in pixels for a sample (pressure, speed and tilt set).
@@ -323,11 +412,13 @@ impl Medium {
         let ab = x.absorb;
         // Ink wicks along paper fibers per pixel according to local absorbency.
         let fiber = 0.5 + 0.5 * nz(&paper, ix, iy, 1.0 / 180.0);
-        let wick = ab * (0.25 + 0.75 * fiber) * (0.35 + 0.005 * ppi).min(2.0);
+        // Wicking and feathering are physical lengths, so a preview spreads ink as far
+        // (in the document) as the final does.
+        let wick = ab * (0.25 + 0.75 * fiber) * 0.0035 * ppi;
         let sd = x.sd - wick + 0.22 * (fiber - 0.5);
         let c = cov(sd);
         let feather = if ab > 0.0 && sd > 0.0 {
-            let reach = 0.006 * ppi * ab + 0.5;
+            let reach = (0.006 * ab + 0.0006) * ppi;
             ab * 0.38 * (-sd / reach).exp() * fiber * fiber
         } else {
             0.0
@@ -364,14 +455,17 @@ impl Medium {
                 + 0.03 * fine
                 + pool * 0.15 * ((-(x.a.s / re).powi(2)).exp() + (-((x.len - x.a.s) / re).powi(2)).exp());
         }
-        [(c * m * dens + feather * (1.0 - c)) * x.a.fade, 0.0]
+        // A hairline drawn wider than it is (`fade` < 1) keeps the ink of its true width
+        // plus the wick on both sides; the feather around it is the same either way.
+        let fade = if nib == Nib::Broad { self.flat_fade(&x.a, wick) } else { wick_fade(r, x.a.fade, wick) };
+        add_halo(dens, c * m * fade, feather, log_t(self.color))
     }
 
     fn brush(&self, x: &Px, seed: u64, gouache: bool, bristles: f32, load: f32, water: f32) -> [f32; 2] {
         let n = Noise::new(seed);
         let ppi = self.ppi;
         let (ix, iy) = (x.gx / ppi, x.gy / ppi);
-        let r_nom = (self.size_px * 0.5).max(0.5);
+        let r_nom = (self.size_px * 0.5).max(1e-3);
         let vv = x.v.clamp(-1.0, 1.0);
         let av = vv.abs();
         let t_pos = (x.a.s / x.len.max(1.0)).clamp(0.0, 1.0);
@@ -438,7 +532,7 @@ impl Medium {
         let lift = tail * (0.48 + 0.52 * (1.0 - x.a.p));
         let edge_rag = r_nom * (0.20 * smoothstep(0.35, 1.0, av) + 0.28 * lift) * (0.50 - ink);
         let fiber = 0.5 + 0.5 * nz(&n, ix, iy, 1.0 / 150.0);
-        let wick = x.absorb * (0.2 + 0.8 * fiber) * (0.35 + 0.005 * ppi).min(1.8) * (0.45 + 0.55 * water);
+        let wick = x.absorb * (0.2 + 0.8 * fiber) * 0.0030 * ppi * (0.45 + 0.55 * water);
         let sd = x.sd + edge_rag - wick;
         let c = cov(sd);
         if c <= 0.0 {
@@ -467,8 +561,7 @@ impl Medium {
         let dilute = (1.0 - 0.55 * water).max(0.20);
         // Gentle lengthwise tonal breath so long strokes feel hand-inked, not uniform.
         let breath = 0.90 + 0.18 * (0.5 + 0.5 * n.gradient2(along as f64 * 0.45, 2.3));
-        let d = c * m * core_body * across_tone * bristle_tone * pool_boost * dilute * breath;
-        [d * x.a.fade, 0.0]
+        [core_body * across_tone * bristle_tone * pool_boost * dilute * breath, c * m * x.a.fade]
     }
 
     fn dry(&self, x: &Px, seed: u64, kind: Dry, softness: f32, dust: f32) -> [f32; 2] {
@@ -483,17 +576,13 @@ impl Medium {
         let s_in = x.a.s / ppi;
 
         match kind {
-            Dry::Charcoal | Dry::Pastel => {
+            Dry::Pastel => {
                 // Coherent tooth-threshold model: a dense, soft-edged stick body whose
                 // pressure rolls off smoothly toward the edges so the paper's peaks catch
-                // pigment coherently, valleys fill in with pressure, and charcoal leaves
-                // a compact, smoothly-vanishing smoky falloff plus fine loose dust.
-                let is_charcoal = kind == Dry::Charcoal;
-                let wob_amp = if is_charcoal { 0.14 } else { 0.11 };
-                let wob = (nz(&n, ix, iy, 0.045) * 0.60 + nz(&n, ix, iy, 0.014) * 0.40) * (r * wob_amp + 0.002 * ppi);
+                // pigment coherently and valleys fill in with pressure.
+                let wob = (nz(&n, ix, iy, 0.045) * 0.60 + nz(&n, ix, iy, 0.014) * 0.40) * (r * 0.11 + 0.002 * ppi);
                 let sd = x.sd + wob;
-                let edge_w = r * (if is_charcoal { 0.42 + 0.20 * side } else { 0.30 + 0.16 * side })
-                    + (if is_charcoal { 0.005 } else { 0.003 }) * ppi;
+                let edge_w = r * (0.30 + 0.16 * side) + 0.003 * ppi;
                 // Smooth contact falloff across the stick and its rounded ends.
                 let body = smoothstep(edge_w, -r * 0.38, sd);
                 let p_drive = (0.24 + 0.76 * x.a.p) * (1.08 - 0.24 * x.a.speed) / (1.0 + 0.32 * side);
@@ -504,38 +593,28 @@ impl Medium {
                 let micro = nz(&grain_n, ix, iy, 0.0042) * (1.0 - x.soft * 1.4).max(0.0);
                 let streak = nz(&grain_n, across_in, s_in * 0.10, 0.0055);
                 let g = x.h + 0.075 * streak + 0.095 * micro;
-                let reach = if is_charcoal { 0.70 + 0.32 * softness } else { 0.78 + 0.30 * softness };
+                let reach = 0.78 + 0.30 * softness;
                 let mid = (0.92 - contact * reach * 1.15).clamp(-0.25, 0.96);
                 // Symmetric widening by `x.soft` preserves mean tone across preview/final.
-                let half_w =
-                    (if is_charcoal { 0.13 + 0.06 * (1.0 - x.a.p) } else { 0.09 + 0.05 * (1.0 - x.a.p) }) + x.soft;
+                let half_w = 0.09 + 0.05 * (1.0 - x.a.p) + x.soft;
                 let catch = smoothstep(mid - half_w, mid + half_w, g);
 
                 let body_gate = smoothstep(0.0, 0.22, body);
-                let mut amount = if is_charcoal {
-                    let dark = (1.05 + 0.45 * softness) * (0.42 + 0.68 * contact.min(1.0));
-                    catch * dark * body_gate
-                } else {
-                    (catch * (0.86 + 0.24 * contact) * body_gate).min(1.0)
-                };
+                let mut amount = (catch * (0.86 + 0.24 * contact) * body_gate).min(1.0);
 
-                // Compactly-supported smoky falloff that vanishes smoothly well inside `pad`
-                // (zero hard outer cutoff ring, even on smooth papers or close-ups).
+                // Compactly-supported veil that vanishes smoothly well inside `pad`.
                 let out_d = (sd + r * 0.12).max(0.0);
-                let halo_r = r * (if is_charcoal { 0.44 + 0.26 * dust } else { 0.26 + 0.18 * dust }) + 0.007 * ppi;
+                let halo_r = r * (0.26 + 0.18 * dust) + 0.007 * ppi;
                 let near = smoothstep(halo_r, 0.0, out_d).powi(3);
                 let haze_w = 0.22 + x.soft;
                 let tooth_haze = smoothstep(0.52 - haze_w, 0.52 + haze_w, g);
                 let wisp = 0.55 + 0.45 * (0.5 + 0.5 * nz(&n, ix, iy, 0.025));
-                if is_charcoal {
-                    let smoke = (0.04 + 0.09 * dust) * p_drive * near * (0.25 + 0.75 * tooth_haze) * wisp;
-                    amount = amount.max(smoke) + 0.30 * smoke * (1.0 - catch);
-                } else if dust > 0.0 {
+                if dust > 0.0 {
                     let veil = 0.04 * dust * p_drive * near * tooth_haze * wisp;
                     amount += veil * (1.0 - catch);
                 }
 
-                // Subtle, fine loose dust around the edge — strictly secondary, never confetti.
+                // Subtle, fine loose dust around the edge, strictly secondary.
                 let dust_r = r * (0.46 + 0.32 * dust) + 0.011 * ppi;
                 if dust > 0.0 && sd > -r * 0.05 && sd < dust_r {
                     let d_near = smoothstep(dust_r, 0.0, sd.max(0.0)).powi(2);
@@ -544,25 +623,22 @@ impl Medium {
                     let s_val =
                         if unit_f32(hsh) < prob { (0.16 + 0.26 * unit_f32(hsh.rotate_left(17))) * dot } else { 0.0 };
                     let specks = s_val * k + prob * 0.11 * (1.0 - k);
-                    amount += specks * tooth_haze * if is_charcoal { 0.85 } else { 0.75 };
+                    amount += specks * tooth_haze * 0.75;
                 }
-
-                let tint = if is_charcoal {
-                    0.0
-                } else {
-                    amount = amount.min(1.0);
-                    0.045 * nz(&n, ix, iy, 0.032) + 0.04 * (x.h - 0.5)
-                };
-                [amount * x.a.fade, tint]
+                let tint = 0.045 * nz(&n, ix, iy, 0.032) + 0.04 * (x.h - 0.5);
+                [amount.min(1.0) * x.a.fade, tint]
             }
+            Dry::Charcoal => self.charcoal(x, seed, softness, dust),
             Dry::Pencil => {
-                // Sharp point tracks into the paper surface so light lines stay continuous
-                // even at high density; laid on its side, flat graphite bridges across the
-                // smooth cold-press paper hills with silky directional graphite grain.
+                // A sharp point tracks into the paper surface so light lines stay
+                // continuous even at high density. Laid on its side, the flat of the lead
+                // rides over the paper's fine bumps (not its broad hills), leaving an even,
+                // fine graphite grain with a faint burnished sheen along the stroke that
+                // fills in smoothly with pressure and with each pass.
                 let crumb = nz(&n, ix, iy, 0.018) * 0.6 + nz(&n, ix, iy, 0.007) * 0.4;
-                let sd = x.sd + (0.04 + 0.08 * side) * r * crumb;
+                let sd = x.sd + (0.04 + 0.05 * side) * r * crumb;
                 let sharp_cov = cov(sd);
-                let soft_cov = smoothstep(r * 0.32 + 0.6, -r * 0.28 - 0.4, sd);
+                let soft_cov = smoothstep(r * 0.30 + 0.6, -r * 0.30 - 0.4, sd);
                 let c = sharp_cov * (1.0 - side) + soft_cov * side;
                 if c <= 0.0 {
                     return [0.0, 0.0];
@@ -570,24 +646,33 @@ impl Medium {
                 let prof = (1.0 - 0.65 * vv * vv) * (1.0 - side) + (1.0 - vv.abs().powi(4)) * side;
                 let force = x.a.p * prof * (1.08 - 0.24 * x.a.speed) / (1.0 + side * 0.42);
 
-                // Silky fine directional graphite grain plus micro tooth texture.
+                // Fine directional graphite grain plus micro tooth texture.
                 let streak = nz(&grain_n, across_in, s_in * 0.07, 0.0038) * 0.65
                     + nz(&grain_n, across_in + 0.7, s_in * 0.14, 0.008) * 0.35;
-                let micro = nz(&grain_n, ix, iy, 0.0032) * (1.0 - x.soft * 1.4).max(0.0);
-                let g = x.h + (0.10 + 0.06 * side) * streak + 0.095 * side * micro;
                 let reach = 0.74 + 0.34 * softness;
-                let mid = (0.86 - (0.18 + 0.82 * force.min(1.2)) * reach).clamp(-0.20, 0.92);
-                let half_w = 0.17 + 0.05 * (1.0 - side) + x.soft;
-                let catch = smoothstep(mid - half_w, mid + half_w, g);
-
+                let pt_mid = (0.86 - (0.18 + 0.82 * force.min(1.2)) * reach).clamp(-0.20, 0.92);
+                let pt_w = 0.22 + x.soft;
+                let pt_catch = smoothstep(pt_mid - pt_w, pt_mid + pt_w, x.h + 0.10 * streak);
                 // Point contact floor: a sharp point follows paper valleys instead of
-                // breaking into isolated dots at high density; fades away on the side.
-                let point_w = (1.0 - side) * (1.0 - side);
-                let core_floor = point_w * (0.36 + 0.32 * x.a.p) * (1.0 - 0.55 * vv * vv).max(0.0);
-                let m = core_floor + (1.0 - core_floor) * catch;
+                // breaking into isolated dots at high density.
+                let core_floor = (0.36 + 0.32 * x.a.p) * (1.0 - 0.55 * vv * vv).max(0.0);
+                let point = core_floor + (1.0 - core_floor) * pt_catch;
+
+                // The side: fine tooth with only a trace of the broad hills.
+                let g = x.hf + 0.15 * (x.h - 0.5) + 0.16 * streak;
+                let sd_mid = (0.70 - (0.10 + 0.72 * force.min(1.2)) * reach).clamp(-0.30, 0.92);
+                let sd_w = 0.26 + x.soft_f;
+                let side_catch = smoothstep(sd_mid - sd_w, sd_mid + sd_w, g);
+                // Pressure and repeated passes press graphite into the valleys too.
+                let fill = 0.35 * smoothstep(0.45, 1.0, force);
+                let flat = fill + (1.0 - fill) * side_catch;
+
+                let m = point * (1.0 - side) + flat * side;
                 let dark = 0.34 + 0.82 * softness;
                 let tone = 0.46 + 0.54 * force.min(1.0);
-                [c * m * dark * tone * x.a.fade, 0.0]
+                let sheen_n = nz(&grain_n, across_in * 0.8 + 3.3, s_in * 0.02, 0.006);
+                let sheen = 1.0 + side * 0.14 * sheen_n;
+                [dark * tone * sheen, c * m * x.a.fade]
             }
             Dry::Crayon => {
                 // Waxy, nearly opaque body pigment catching the paper peaks with bold
@@ -613,11 +698,75 @@ impl Medium {
         }
     }
 
+    /// Charcoal: a dense, velvety body that thins at its edges into a soft, smoky
+    /// falloff of ever sparser grains on the paper's fine tooth, a faint haze of loose
+    /// powder beside the stroke, and a few specks of dust.
+    fn charcoal(&self, x: &Px, seed: u64, softness: f32, dust: f32) -> [f32; 2] {
+        let n = Noise::new(seed);
+        let grain_n = Noise::new(0x6a11);
+        let ppi = self.ppi;
+        let (ix, iy) = (x.gx / ppi, x.gy / ppi);
+        let r = x.a.r.max(0.5);
+        let vv = x.v.clamp(-1.0, 1.0);
+        let side = x.a.tilt.clamp(0.0, 1.0);
+        let across_in = vv * r / ppi;
+        let s_in = x.a.s / ppi;
+        let l = log_t(self.color);
+
+        // A gently wavering contact edge, not torn lobes.
+        let wob = (nz(&n, ix, iy, 0.06) * 0.7 + nz(&n, ix, iy, 0.02) * 0.3) * (r * 0.07 + 0.0015 * ppi);
+        let sd = x.sd + wob;
+        // Contact rolls off over a wide band at the edge.
+        let edge_w = r * (0.75 + 0.20 * side) + 0.010 * ppi;
+        let body = smoothstep(edge_w, -r * 0.42, sd);
+        let p_drive = (0.24 + 0.76 * x.a.p) * (1.08 - 0.24 * x.a.speed) / (1.0 + 0.32 * side);
+        let contact = body * p_drive;
+
+        // The stick catches the fine tooth; broad hills only nudge it.
+        let streak = nz(&grain_n, across_in, s_in * 0.10, 0.0055);
+        let micro = nz(&grain_n, ix, iy, 0.0042) * (1.0 - x.soft_f * 1.4).max(0.0);
+        let g = x.hf + 0.20 * (x.h - 0.5) + 0.06 * streak + 0.08 * micro;
+        let reach = 0.70 + 0.32 * softness;
+        let mid = (0.93 - reach * 1.5 * contact.powf(0.85)).clamp(-0.40, 0.98);
+        let half_w = 0.12 + 0.06 * (1.0 - x.a.p) + x.soft_f;
+        let catch = smoothstep(mid - half_w, mid + half_w, g);
+        let gate = smoothstep(0.0, 0.10, body);
+        // Grains near the edge carry less charcoal: gray, not black.
+        let dens = (1.05 + 0.45 * softness) * (0.12 + 0.95 * contact.min(1.0).powf(1.3));
+        let mut dep = [dens, catch * gate * x.a.fade];
+
+        // Smoky haze: loose powder dragged just beyond the contact, settling on the
+        // tooth, fading smoothly to nothing.
+        let out_d = (sd + r * 0.25).max(0.0);
+        let halo_r = r * (0.70 + 0.40 * dust) + 0.012 * ppi;
+        let near = smoothstep(halo_r, 0.0, out_d).powf(1.5);
+        let haze_w = 0.25 + x.soft_f;
+        let on_tooth = smoothstep(0.50 - haze_w, 0.50 + haze_w, g);
+        let wisp = 0.60 + 0.40 * (0.5 + 0.5 * nz(&n, ix, iy, 0.03));
+        let smoke = (0.10 + 0.16 * dust) * p_drive * near * (0.35 + 0.65 * on_tooth) * wisp;
+        dep = add_halo(dep[0], dep[1], smoke * x.a.fade, l);
+
+        // A few loose specks of dust beside the stroke.
+        let dust_r = r * (0.50 + 0.40 * dust) + 0.012 * ppi;
+        if dust > 0.0 && sd > -r * 0.05 && sd < dust_r {
+            let d_near = smoothstep(dust_r, 0.0, sd.max(0.0)).powi(2);
+            let prob = dust * 0.07 * d_near * (1.0 - catch);
+            let (hsh, dot, k) = speck(seed ^ 0xd057, ix, iy, 0.0050, ppi);
+            let hit = unit_f32(hsh) < prob;
+            // Resolved specks are dots; below a pixel they average into a faint tone.
+            let speck_c = if hit { dot * k } else { 0.0 } + prob * 0.35 * (1.0 - k);
+            let speck_d = 0.25 + 0.45 * unit_f32(hsh.rotate_left(17));
+            dep = union(dep, [speck_d, speck_c * x.a.fade], l);
+        }
+        dep
+    }
+
     fn marker(&self, x: &Px, seed: u64, load: f32, highlighter: bool) -> [f32; 2] {
         let n = Noise::new(seed);
         let ppi = self.ppi;
         let ab = x.absorb;
-        let sd = x.sd - ab * (0.45 + 0.003 * ppi).min(2.0);
+        let wick = ab * 0.0030 * ppi;
+        let sd = x.sd - wick;
         let c = (0.5 - sd * 0.8).clamp(0.0, 1.0);
         if c <= 0.0 {
             return [0.0, 0.0];
@@ -640,15 +789,16 @@ impl Medium {
         } else {
             (0.8 + 0.18 * edge + 0.3 * ends + 0.03 * nz(&n, x.gx / ppi, x.gy / ppi, 0.02)) * absorb_soak
         };
-        [c * m * d * x.a.fade, 0.0]
+        let fade = if self.tip() == Tip::Round { wick_fade(x.a.r, x.a.fade, wick) } else { self.flat_fade(&x.a, wick) };
+        [d, c * m * fade]
     }
 
     fn airbrush(&self, x: &Px, seed: u64, flow: f32, spray: f32) -> [f32; 2] {
         let r = x.a.r.max(0.5);
         let dist = (x.sd + r).max(0.0);
         let g = (-2.2 * (dist / r).powi(2)).exp();
-        let a = flow * g * (1.25 - 0.7 * x.a.speed) * (0.35 + 0.65 * x.a.p) * x.a.fade;
-        if a <= 1e-5 {
+        let a = flow * g * (1.25 - 0.7 * x.a.speed) * (0.35 + 0.65 * x.a.p);
+        if a * x.a.fade <= 1e-5 {
             return [0.0, 0.0];
         }
         let mut val = a;
@@ -660,7 +810,7 @@ impl Medium {
             let dots = present * dot * k + a * (1.0 - k);
             val = a * (1.0 - spray) + dots * spray;
         }
-        [1.0 - (-2.2 * val).exp(), 0.0]
+        [(1.0 - (-2.2 * val).exp()) * x.a.fade, 0.0]
     }
 
     fn watercolor(&self, x: &Px, seed: u64, pigment: f32) -> [f32; 2] {
@@ -671,7 +821,13 @@ impl Medium {
         // Gentle organic edge where water spreads unevenly along the stroke.
         let wob =
             nz(&n, ix, iy, r_in * 1.5) * 0.62 + nz(&n, ix + 3.1, iy, r_in * 0.45) * 0.28 + nz(&n, ix, iy, 0.018) * 0.10;
-        let sd = x.sd + x.a.r.max(1.0) * 0.15 * wob + 0.28 * nz(&n, ix, iy, 0.006);
+        let mut sd = x.sd + x.a.r.max(1.0) * 0.15 * wob + 0.28 * nz(&n, ix, iy, 0.006);
+        // A mark thinner than drawn covers less of each pixel: the water's cover, which
+        // the wet pipeline reads back from this distance, shrinks with it.
+        let c = cov(sd);
+        if x.a.fade < 1.0 && c > 0.0 {
+            sd = sd.max(0.5 - c * x.a.fade);
+        }
         let wc = cov(sd);
         if wc <= 0.0 {
             return [sd, 0.0];
@@ -680,7 +836,7 @@ impl Medium {
         let wx = ix + 0.18 * nz(&n, ix + 5.2, iy - 2.1, 0.65);
         let wy = iy + 0.18 * nz(&n, ix - 3.7, iy + 8.4, 0.65);
         let flow = 0.5 + 0.5 * (0.68 * nz(&n, wx + 9.0, wy - 4.0, 0.85) + 0.32 * nz(&n, wx - 2.0, wy + 6.0, 0.36));
-        let pg = wc * pigment * (0.85 + 0.30 * flow) * (0.76 + 0.24 * x.a.p) * x.a.fade;
+        let pg = wc * pigment * (0.85 + 0.30 * flow) * (0.76 + 0.24 * x.a.p);
         [sd, pg]
     }
 
@@ -691,6 +847,6 @@ impl Medium {
         }
         // Pigment deep in the paper's valleys survives a light pass.
         let keep = 0.4 * smoothstep(0.5, 0.15, x.h) * (1.0 - x.a.p * 0.6);
-        [c * strength * (0.75 + 0.25 * x.a.p) * (1.0 - keep), 0.0]
+        [c * strength * (0.75 + 0.25 * x.a.p) * (1.0 - keep) * x.a.fade, 0.0]
     }
 }

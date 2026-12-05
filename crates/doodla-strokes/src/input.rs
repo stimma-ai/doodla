@@ -27,6 +27,9 @@ fn from_rows(rows: &[Vec<f64>], who: &str) -> Result<StrokeIn> {
             "{who}: each point needs 2 to 5 numbers (x, y, then optional pressure, tilt, speed)"
         )));
     }
+    if rows.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(Error::value(format!("{who}: points must be finite numbers (found NaN or infinity)")));
+    }
     let mut s = StrokeIn { pts: rows.iter().map(|r| [r[0], r[1]]).collect(), ..Default::default() };
     let col = |c: usize| -> Option<Vec<f32>> {
         (cols > c).then(|| rows.iter().map(|r| (r[c] as f32).clamp(0.0, 1.0)).collect())
@@ -34,18 +37,22 @@ fn from_rows(rows: &[Vec<f64>], who: &str) -> Result<StrokeIn> {
     s.pressure = col(2);
     s.tilt = col(3);
     s.speed = col(4);
-    if s.pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
-        return Err(Error::value(format!("{who}: points must be finite numbers")));
-    }
     Ok(s)
 }
 
-fn array_rows(a: &Array) -> Option<Vec<Vec<f64>>> {
+fn array_rows(a: &Array, who: &str) -> Result<Option<Vec<Vec<f64>>>> {
     if a.shape.len() != 2 {
-        return None;
+        return Ok(None);
     }
     let c = a.shape[1];
-    Some(a.data.chunks_exact(c.max(1)).map(|r| r.iter().map(|&v| v as f64).collect()).collect())
+    if a.shape[0] > 0 && !(2..=5).contains(&c) {
+        return Err(Error::value(format!(
+            "{who}: each point needs 2 to 5 numbers (x, y, then optional pressure, tilt, speed); got an array of \
+             shape ({}, {c})",
+            a.shape[0]
+        )));
+    }
+    Ok(Some(a.data.chunks_exact(c.max(1)).map(|r| r.iter().map(|&v| v as f64).collect()).collect()))
 }
 
 fn is_number(v: &Value) -> bool {
@@ -111,7 +118,7 @@ fn svg_strokes(s: &str, tol: f64, who: &str) -> Result<Vec<StrokeIn>> {
 fn single(v: &Value, who: &str) -> Result<Option<StrokeIn>> {
     match v {
         Value::Points(p) => Ok(Some(StrokeIn { pts: p.clone(), ..Default::default() })),
-        Value::Array(a) => match array_rows(a) {
+        Value::Array(a) => match array_rows(a, who)? {
             Some(rows) => from_rows(&rows, who).map(Some),
             None => Ok(None),
         },
@@ -153,6 +160,12 @@ pub fn strokes_with_tol(v: &Value, tol: f64, who: &str) -> Result<Vec<StrokeIn>>
     match v {
         Value::Array(a) if a.shape.len() == 3 => {
             let (m, n, c) = (a.shape[0], a.shape[1], a.shape[2]);
+            if m * n > 0 && !(2..=5).contains(&c) {
+                return Err(Error::value(format!(
+                    "{who}: each point needs 2 to 5 numbers (x, y, then optional pressure, tilt, speed); got an \
+                     array of shape ({m}, {n}, {c})"
+                )));
+            }
             let mut out = Vec::with_capacity(m);
             for k in 0..m {
                 let chunk = &a.data[k * n * c..(k + 1) * n * c];
@@ -233,6 +246,29 @@ impl PerPoint {
         }
     }
 
+    /// Checks that per-point values match the strokes: one list per stroke and one value
+    /// per point.
+    pub fn check(&self, strokes: &[StrokeIn], who: &str) -> Result<()> {
+        let PerPoint::Lists(l) = self else { return Ok(()) };
+        if l.len() != strokes.len() {
+            return Err(Error::value(format!(
+                "{who}: give one list of values per stroke ({} strokes, got {} lists)",
+                strokes.len(),
+                l.len()
+            )));
+        }
+        for (i, (vals, s)) in l.iter().zip(strokes).enumerate() {
+            if vals.len() != s.pts.len() {
+                return Err(Error::value(format!(
+                    "{who}: give one value per point (stroke {i} has {} points, got {} values)",
+                    s.pts.len(),
+                    vals.len()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// The per-point list for stroke `i`, when given.
     pub fn list(&self, i: usize) -> Option<&[f32]> {
         match self {
@@ -250,12 +286,20 @@ pub fn per_point(v: &Value, who: &str, default: f32) -> Result<PerPoint> {
         }
         return Ok(PerPoint::Const(x as f32));
     }
-    let clamp = |r: Vec<f64>| r.into_iter().map(|x| (x as f32).clamp(0.0, 1.0)).collect::<Vec<f32>>();
+    let clamp = |r: Vec<f64>| -> Result<Vec<f32>> {
+        if r.is_empty() {
+            return Err(Error::value(format!("{who}: give one value per point, got an empty list")));
+        }
+        if r.iter().any(|x| !x.is_finite()) {
+            return Err(Error::value(format!("{who}: values must be finite numbers (found NaN or infinity)")));
+        }
+        Ok(r.into_iter().map(|x| (x as f32).clamp(0.0, 1.0)).collect())
+    };
     match v {
         Value::None => Ok(PerPoint::Const(default)),
         _ => {
             if let Some(row) = number_row(v) {
-                return Ok(PerPoint::Lists(vec![clamp(row)]));
+                return Ok(PerPoint::Lists(vec![clamp(row)?]));
             }
             if let Value::List(items) = v {
                 let mut out = Vec::new();
@@ -263,7 +307,7 @@ pub fn per_point(v: &Value, who: &str, default: f32) -> Result<PerPoint> {
                     out.push(clamp(
                         number_row(it)
                             .ok_or_else(|| Error::type_(format!("{who} expects a number or one value per point")))?,
-                    ));
+                    )?);
                 }
                 return Ok(PerPoint::Lists(out));
             }

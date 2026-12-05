@@ -1,7 +1,14 @@
 //! Filling shapes: antialiased polygon coverage for washes, and hand-drawn hatching,
 //! cross-hatching, scribble and stipple paths for any medium.
 
+use doodla_core::op::check_count_f64;
 use doodla_core::rng::Rng;
+use doodla_core::{Error, Result};
+
+/// Most rows of strokes one fill may produce (stipple: four times as many dots).
+pub const MAX_FILL_ROWS: usize = 500_000;
+
+const TOO_FINE: &str = "rows of strokes this spacing needs for the shape";
 
 /// Antialiased coverage of polygons (even-odd) on a layer's pixel grid.
 #[derive(Clone, Debug, Default)]
@@ -161,21 +168,28 @@ pub fn lines(
     angle: f64,
     jitter: f64,
     seed: u64,
-) -> Vec<Vec<[f64; 3]>> {
-    let spacing = spacing.max(1e-6);
+) -> Result<Vec<Vec<[f64; 3]>>> {
+    if !(spacing > 0.0 && spacing.is_finite()) {
+        return Err(Error::value(format!("spacing must be a positive number, got {spacing}")));
+    }
     let mut rng = Rng::new(seed, 0x4a7c);
-    match style {
+    // How many rows of strokes the shape needs, checked before any are made.
+    let rows = |angle: f64, step: f64| -> Result<()> {
+        let (rot, _, _) = rotate(polys, angle);
+        let (lo, hi) = across_range(&rot);
+        check_count_f64("spacing", TOO_FINE, (hi - lo) / step, MAX_FILL_ROWS).map(|_| ())
+    };
+    Ok(match style {
         Style::Stipple => {
             let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
             for p in polys.iter().flatten() {
                 b = (b.0.min(p[0]), b.1.min(p[1]), b.2.max(p[0]), b.3.max(p[1]));
             }
             let mut out = Vec::new();
-            let cols = ((b.2 - b.0) / spacing).ceil() as i64 + 1;
-            let rows = ((b.3 - b.1) / spacing).ceil() as i64 + 1;
-            if cols * rows > 4_000_000 {
-                return out;
-            }
+            // Hexagonal rows advance by sqrt(3)/2 of the spacing.
+            let (cols, rows) = ((b.2 - b.0) / spacing + 1.0, (b.3 - b.1) / (spacing * 0.866) + 1.0);
+            check_count_f64("spacing", "dots this spacing needs for the shape", cols * rows, MAX_FILL_ROWS * 4)?;
+            let (cols, rows) = (cols.ceil() as i64, rows.ceil() as i64);
             for j in 0..rows {
                 for i in 0..cols {
                     // Offset rows like a hand working across, with jitter.
@@ -191,13 +205,20 @@ pub fn lines(
             out
         }
         Style::Crosshatch => {
+            rows(angle, spacing * 0.5)?;
             let mut out = hatch(polys, spacing, angle, jitter, &mut rng);
             out.extend(hatch(polys, spacing, angle + std::f64::consts::FRAC_PI_2, jitter, &mut rng));
             out
         }
-        Style::Hatch => hatch(polys, spacing, angle, jitter, &mut rng),
-        Style::Scribble => scribble(polys, spacing, angle, jitter, &mut rng),
-    }
+        Style::Hatch => {
+            rows(angle, spacing)?;
+            hatch(polys, spacing, angle, jitter, &mut rng)
+        }
+        Style::Scribble => {
+            rows(angle, spacing)?;
+            scribble(polys, spacing, angle, jitter, &mut rng)
+        }
+    })
 }
 
 /// Rotates polygons into a frame where strokes run along +x.
@@ -252,14 +273,19 @@ fn hatch(polys: &[Vec<[f64; 2]>], spacing: f64, angle: f64, jitter: f64, rng: &m
 fn scribble(polys: &[Vec<[f64; 2]>], spacing: f64, angle: f64, jitter: f64, rng: &mut Rng) -> Vec<Vec<[f64; 3]>> {
     let (rot, d, n) = rotate(polys, angle);
     let (lo, hi) = across_range(&rot);
-    // Lanes: one continuous path per run of rows with the same span count.
+    // Lanes: one continuous path per run of rows whose spans line up with the row
+    // before (same count, each overlapping its predecessor), so a scribble never jumps
+    // across blank space between separate parts of the shape.
     let mut lanes: Vec<Vec<[f64; 2]>> = Vec::new();
     let mut open: Vec<usize> = Vec::new();
+    let mut prev: Vec<(f64, f64)> = Vec::new();
     let mut c = lo + spacing * 0.5;
     let mut row = 0usize;
     while c < hi {
         let sp = spans(&rot, c);
-        if sp.len() != open.len() {
+        let follows = sp.len() == prev.len() && sp.iter().zip(&prev).all(|(a, b)| a.0 <= b.1 && a.1 >= b.0);
+        prev.clone_from(&sp);
+        if !follows {
             let base = lanes.len();
             lanes.extend((0..sp.len()).map(|_| Vec::new()));
             open = (base..lanes.len()).collect();
@@ -323,13 +349,38 @@ mod tests {
     #[test]
     fn hatching_stays_near_the_shape() {
         for style in [Style::Hatch, Style::Crosshatch, Style::Scribble, Style::Stipple] {
-            let l = lines(&square(), style, 4.0, 0.7, 0.5, 3);
+            let l = lines(&square(), style, 4.0, 0.7, 0.5, 3).unwrap();
             assert!(!l.is_empty());
             for p in l.iter().flatten() {
                 assert!(p[0] > 5.0 && p[0] < 55.0 && p[1] > 5.0 && p[1] < 55.0, "{style:?} {p:?}");
             }
         }
-        let h = lines(&square(), Style::Hatch, 4.0, 0.0, 0.0, 3);
+        let h = lines(&square(), Style::Hatch, 4.0, 0.0, 0.0, 3).unwrap();
         assert!((h.len() as i64 - 10).abs() <= 1, "{}", h.len());
+    }
+
+    #[test]
+    fn fills_reject_runaway_spacing_and_keep_shapes_apart() {
+        let sq = vec![vec![[2.0, 2.0], [62.0, 2.0], [62.0, 62.0], [2.0, 62.0]]];
+        for style in [Style::Hatch, Style::Crosshatch, Style::Scribble, Style::Stipple] {
+            assert!(lines(&sq, style, 1e-6, 0.0, 0.0, 1).is_err(), "{style:?}");
+            assert!(lines(&sq, style, 0.0, 0.0, 0.0, 1).is_err(), "{style:?}");
+        }
+        // Two shapes side by side, each one row tall: two scribbles, not one.
+        let two = vec![
+            vec![[10.0, 4.0], [30.0, 4.0], [30.0, 10.0], [10.0, 10.0]],
+            vec![[40.0, 10.4], [60.0, 10.4], [60.0, 18.0], [40.0, 18.0]],
+        ];
+        let l = lines(&two, Style::Scribble, 6.0, 0.0, 0.0, 1).unwrap();
+        for p in &l {
+            let (lo, hi) = p.iter().fold((f64::MAX, f64::MIN), |(lo, hi), q| (lo.min(q[0]), hi.max(q[0])));
+            assert!(hi < 35.0 || lo > 35.0, "a scribble spans both shapes: {lo}..{hi}");
+        }
+        // Stipple reaches the bottom of the shape.
+        let dots =
+            lines(&[vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]], Style::Stipple, 5.0, 0.0, 0.0, 1)
+                .unwrap();
+        let ymax = dots.iter().flatten().map(|q| q[1]).fold(f64::MIN, f64::max);
+        assert!(ymax > 96.0, "{ymax}");
     }
 }

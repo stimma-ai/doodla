@@ -47,7 +47,7 @@ layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0
 | `bristles` | int | `48` | 4 to 400 | Bristles across the brush: fewer gives coarse streaks, more a smoother mark. |
 | `load` | float | `0.75` | 0 to 1 | Paint in the brush: 1 fully loaded, lower runs dry sooner into broken dry-brush texture. |
 | `water` | float | `0.3` | 0 to 1 | Water in the paint: ink grows paler and bleeds softly into the paper; gouache flows smoother. |
-| `absorbency` | float | `0.3` | 0 to 1 | How readily the paper drinks liquid: higher feathers and spreads wet edges. |
+| `absorbency` | number or Field | `0.3` | 0 to 1 | How readily the paper drinks liquid: higher feathers and spreads wet edges. A number, or a Field that varies it across the sheet. |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
 | `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
@@ -148,7 +148,7 @@ layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.785398
 | `shape` | any | required |  | The area to fill: an (N, 2) array of polygon points in document units, a Path object, an SVG path string, a list of polygons (holes by the even-odd rule), or letter outlines from text_paths(). |
 | `medium` | `'pencil'` \| `'pen'` \| `'fineliner'` \| `'charcoal'` \| `'pastel'` \| `'crayon'` \| `'marker'` \| `'brush'` | `'pencil'` |  | The tool: pencil, pen, fineliner, charcoal, pastel, crayon, marker or brush. |
 | `style` | `'hatch'` \| `'crosshatch'` \| `'scribble'` \| `'stipple'` | `'hatch'` |  | hatch, crosshatch, scribble or stipple. |
-| `spacing` | length | `None` | 0 to 1e+07 | Distance between strokes (or dots), in document units. Default a little over twice the stroke width. |
+| `spacing` | length | `None` | 0.001 to 1e+07 | Distance between strokes (or dots), in document units. Default a little over twice the stroke width. |
 | `angle` | angle | `-0.7853981633974483` |  | Stroke direction, radians clockwise from the x axis (y points down); -pi/4 rises to the right. |
 | `jitter` | float | `0.5` | 0 to 1 | How loose the hand is: 0 ruled and even, 1 sketchy. |
 | `color` | color | `None` |  | Color; defaults to the medium's usual color. |
@@ -172,7 +172,7 @@ dd.hatch_lines(shape, style='hatch', spacing=None, angle=-0.7853981633974483, ji
 |---|---|---|---|---|
 | `shape` | any | required |  | The area to fill: an (N, 2) array of polygon points in document units, a Path object, an SVG path string, a list of polygons (holes by the even-odd rule), or letter outlines from text_paths(). |
 | `style` | `'hatch'` \| `'crosshatch'` \| `'scribble'` \| `'stipple'` | `'hatch'` |  | hatch, crosshatch, scribble or stipple. |
-| `spacing` | length | `None` | 0 to 1e+07 | Distance between strokes, in document units. Default about 1.5 mm. |
+| `spacing` | length | `None` | 0.001 to 1e+07 | Distance between strokes, in document units. Default about 1.5 mm. |
 | `angle` | angle | `-0.7853981633974483` |  | Stroke direction, radians clockwise from the x axis. |
 | `jitter` | float | `0.5` | 0 to 1 | How loose the hand is. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -221,7 +221,7 @@ layer.marker(points, color='#2a6fdb', size=None, tip='bullet', angle=-0.7, load=
 | `tip` | `'bullet'` \| `'chisel'` | `'bullet'` |  | bullet (round) or chisel (flat edge). |
 | `angle` | angle | `-0.7` |  | Angle of a chisel's edge, radians clockwise from the x axis. |
 | `load` | float | `0.9` | 0 to 1 | Ink in the marker: 1 fresh, lower streaks and fades like a marker running dry. |
-| `absorbency` | float | `0.3` | 0 to 1 | How readily the paper drinks liquid: higher feathers and spreads wet edges. |
+| `absorbency` | number or Field | `0.3` | 0 to 1 | How readily the paper drinks liquid: higher feathers and spreads wet edges. A number, or a Field that varies it across the sheet. |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
 | `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
@@ -278,7 +278,7 @@ layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.
 | `angle` | angle | `-0.7` |  | Angle of a broad nib's edge, radians clockwise from the x axis (y points down); -0.7 is the usual 40-degree hand. |
 | `load` | float | `0.85` | 0 to 1 | Ink on the nib: 1 full and wet, lower runs dry and skips over the paper's tooth. |
 | `pool` | float | `0.5` | 0 to 1 | How much ink pools where the pen slows, at the ends and along the edges of wide marks. |
-| `absorbency` | float | `0.3` | 0 to 1 | How readily the paper drinks liquid: higher feathers and spreads wet edges. |
+| `absorbency` | number or Field | `0.3` | 0 to 1 | How readily the paper drinks liquid: higher feathers and spreads wet edges. A number, or a Field that varies it across the sheet. |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
 | `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |

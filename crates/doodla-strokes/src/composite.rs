@@ -3,7 +3,9 @@
 //! Transparent media (ink, graphite, charcoal, marker, watercolor) are dyes: a density
 //! `d` filters light by `color^d` per channel (Beer-Lambert in the encoded space, where
 //! multiplication matches linear light because the transfer curve is close to a power
-//! law). On white that gives exactly `color` at density 1, darker where ink pools, and
+//! law). A dye covers a fraction `c` of each pixel, so the pixel passes
+//! `1 - c + c * color^d`: a partly covered pixel averages light, as the eye and a
+//! downsampled final do. On white that gives exactly `color` at density 1, darker where ink pools, and
 //! layers multiply where strokes cross. On transparent pixels the same filter becomes
 //! a straight color with alpha, so a stroke drawn on its own layer composites back to
 //! the identical result. Body media (gouache, pastel, crayon, airbrush) cover what is
@@ -22,8 +24,8 @@ pub struct Deposit {
     pub w: usize,
     /// Box height.
     pub h: usize,
-    /// Per pixel: `[amount, tint]`. Amount is a dye density, a body alpha or an erase
-    /// strength; tint shifts a body color lighter (+) or darker (-).
+    /// Per pixel: `[density, coverage]` for a dye; `[alpha, tint]` for a body color,
+    /// where tint shifts it lighter (+) or darker (-); `[strength, 0]` for erasing.
     pub data: Vec<[f32; 2]>,
 }
 
@@ -59,12 +61,16 @@ pub fn apply(layer: &mut Layer, dep: &Deposit, comp: Comp) {
             doodla_core::par::rows_mut(rows, stride, |ry, row| {
                 let src = &dep.data[ry * dep.w..(ry + 1) * dep.w];
                 for (k, s) in src.iter().enumerate() {
-                    let d = s[0] * c.a;
-                    if d <= 1e-5 {
+                    let (d, cv) = (s[0] * c.a, s[1].clamp(0.0, 1.0));
+                    if d * cv <= 1e-5 {
                         continue;
                     }
                     let px = &mut row[(x0 + k) * 4..(x0 + k) * 4 + 4];
-                    let t = [(lc[0] * d).exp(), (lc[1] * d).exp(), (lc[2] * d).exp()];
+                    let t = [
+                        1.0 - cv * (1.0 - (lc[0] * d).exp()),
+                        1.0 - cv * (1.0 - (lc[1] * d).exp()),
+                        1.0 - cv * (1.0 - (lc[2] * d).exp()),
+                    ];
                     let a_s = 1.0 - t[0].min(t[1]).min(t[2]);
                     let ab = px[3];
                     for ch in 0..3 {
@@ -130,7 +136,7 @@ mod tests {
             None => Layer::new(1, 1, 1.0),
         };
         let mut d = Deposit::new(0, 0, 1, 1);
-        d.data[0] = [amount, 0.0];
+        d.data[0] = [amount, if matches!(comp, Comp::Dye(_)) { 1.0 } else { 0.0 }];
         apply(&mut l, &d, comp);
         l.pixel(0, 0)
     }
@@ -149,7 +155,7 @@ mod tests {
         // Two passes are darker than one.
         let mut l = Layer::filled(1, 1, 1.0, Color::rgba(1.0, 1.0, 1.0, 1.0));
         let mut d = Deposit::new(0, 0, 1, 1);
-        d.data[0] = [0.5, 0.0];
+        d.data[0] = [0.5, 1.0];
         apply(&mut l, &d, Comp::Dye(ink));
         let once = l.pixel(0, 0)[0];
         apply(&mut l, &d, Comp::Dye(ink));

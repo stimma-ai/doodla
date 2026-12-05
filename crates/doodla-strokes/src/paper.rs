@@ -19,6 +19,16 @@ use std::sync::Arc;
 /// meets the same tooth, the way real paper works.
 const PAPER_SEED: u64 = 0x007a_9e2b;
 
+/// Octaves from this index on are the fine tooth.
+const FINE_FROM: usize = 2;
+
+/// Relative weights of the fine octaves in the fine tooth: finer than in the whole
+/// grain, the scale the flat of a lead or stick actually rides on.
+const FINE_MIX: [f32; 4] = [0.0, 0.0, 0.7, 1.5];
+
+/// Gain that gives the fine tooth the spread of the whole grain.
+const FINE_GAIN: f32 = 1.76;
+
 /// The paper under a stroke.
 #[derive(Clone, Debug)]
 pub struct Paper {
@@ -28,12 +38,15 @@ pub struct Paper {
     absorb_const: f32,
     absorb_max: f32,
     noise: Noise,
-    /// Active octave `(cell_px, effective_weight)` pairs.
-    octaves: [(f64, f32); 4],
+    /// Active octaves: `(cell_px, effective_weight, index)`, where the index into the
+    /// full set fixes each octave's offset and basis however many are resolved.
+    octaves: [(f64, f32, usize); 4],
     /// Number of active octaves.
     n: usize,
     /// Extra symmetric threshold half-width from detail below the pixel size.
     soft: f32,
+    /// The same for the fine tooth alone (see [`Paper::tooth2`]).
+    soft_fine: f32,
     /// Layer origin in document-pixel coordinates and density, to map pixels to document.
     origin: (f64, f64),
     density: f64,
@@ -57,6 +70,10 @@ impl Paper {
     ) -> Self {
         let rough = rough.clamp(0.0, 1.0);
         let absorb_const = absorb.clamp(0.0, 1.0);
+        // An empty Field carries no surface; fall back to the built-in grain.
+        let usable = |f: Option<Arc<Field>>| f.filter(|f| f.width > 0 && f.height > 0 && !f.data.is_empty());
+        let (tooth_field, height_field, absorb_field) =
+            (usable(tooth_field), usable(height_field), usable(absorb_field));
         let absorb_max = match &absorb_field {
             Some(f) if !f.data.is_empty() => f.data.iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0),
             _ => absorb_const,
@@ -65,24 +82,27 @@ impl Paper {
         // felt-pressed hills, secondary tooth bumps, and fine fiber micro-grain.
         let scale = 0.72 + 0.76 * rough as f64;
         let base = [(1.0 / 16.0, 0.14f32), (1.0 / 52.0, 0.42f32), (1.0 / 120.0, 0.28f32), (1.0 / 250.0, 0.16f32)];
-        let mut octaves = [(0.0, 0.0); 4];
+        let mut octaves = [(0.0, 0.0, 0); 4];
         let mut n = 0;
         let mut missing2 = 0.0f32;
-        for (cell_in, w) in base {
+        let mut missing_fine2 = 0.0f32;
+        for (k, (cell_in, w)) in base.into_iter().enumerate() {
             let cell_px = cell_in * scale * px_per_inch;
             // Smoothly fade octaves out between 2.2 px and 0.9 px per cell.
             let fade = ((cell_px - 0.9) / 1.3).clamp(0.0, 1.0) as f32;
             if fade > 0.0 {
-                octaves[n] = (cell_px, w * fade);
+                octaves[n] = (cell_px, w * fade, k);
                 n += 1;
             }
             let lost = w * (1.0 - fade);
             missing2 += lost * lost;
+            missing_fine2 += (lost * FINE_MIX[k]).powi(2);
         }
         let amp = (0.32 + 0.68 * rough) * 1.45;
         // gradient2 RMS is ~0.28; sqrt(3) * missing_rms gives a symmetric ramp half-width
         // that preserves the mean of smoothstep across densities.
         let soft = missing2.sqrt() * 0.28 * amp * 1.7;
+        let soft_fine = missing_fine2.sqrt() * 0.28 * amp * 1.7 * FINE_GAIN;
         Self {
             tooth_field,
             height_field,
@@ -93,6 +113,7 @@ impl Paper {
             octaves,
             n,
             soft,
+            soft_fine,
             origin: (origin.0 * density, origin.1 * density),
             density,
             amp,
@@ -108,6 +129,26 @@ impl Paper {
     #[inline]
     pub fn soft(&self) -> f32 {
         if self.tooth_field.is_some() { self.soft * 0.35 } else { self.soft }
+    }
+
+    /// [`Paper::soft`] for the fine tooth of [`Paper::tooth2`].
+    #[inline]
+    pub fn soft_fine(&self) -> f32 {
+        if self.tooth_field.is_some() { self.soft * 0.35 } else { self.soft_fine }
+    }
+
+    /// The tooth and the fine tooth at layer pixel `(x, y)`. The fine tooth is the
+    /// small-scale bumps alone, without the broad hills of the sheet, scaled to the same
+    /// spread: what the flat side of a pencil or stick touches. With a tooth Field both
+    /// are the Field's tooth.
+    #[inline]
+    pub fn tooth2(&self, x: f32, y: f32) -> (f32, f32) {
+        if self.tooth_field.is_some() {
+            let t = self.tooth(x, y);
+            return (t, t);
+        }
+        let (low, fine, fine_t) = self.grain_parts(x, y);
+        ((0.5 + (low + fine) * self.amp).clamp(0.0, 1.0), (0.5 + fine_t * self.amp * FINE_GAIN).clamp(0.0, 1.0))
     }
 
     /// Maximum absorbency across the sheet (for bounding-box padding).
@@ -176,8 +217,10 @@ impl Paper {
         }
         let (gx, gy) = (x as f64 + self.origin.0, y as f64 + self.origin.1);
         let mut acc = 0.0f32;
-        for k in 2..self.n {
-            let (cell, w) = self.octaves[k];
+        for &(cell, w, k) in &self.octaves[..self.n] {
+            if k < FINE_FROM {
+                continue;
+            }
             let (u, t) = (gx / cell + 17.3 * k as f64, gy / cell - 5.1 * k as f64);
             acc += self.noise.gradient2(u, t) * w;
         }
@@ -187,10 +230,17 @@ impl Paper {
     /// Built-in organic cold-press paper relief in 0..1, centered at 0.5.
     #[inline]
     fn grain(&self, x: f32, y: f32) -> f32 {
+        let (low, fine, _) = self.grain_parts(x, y);
+        (0.5 + (low + fine) * self.amp).clamp(0.0, 1.0)
+    }
+
+    /// The built-in grain's broad hills, its fine bumps, and the fine bumps weighted
+    /// for the fine tooth, before scaling.
+    #[inline]
+    fn grain_parts(&self, x: f32, y: f32) -> (f32, f32, f32) {
         let (gx, gy) = (x as f64 + self.origin.0, y as f64 + self.origin.1);
-        let mut acc = 0.0f32;
-        for k in 0..self.n {
-            let (cell, w) = self.octaves[k];
+        let (mut low, mut fine, mut fine_t) = (0.0f32, 0.0f32, 0.0f32);
+        for &(cell, w, k) in &self.octaves[..self.n] {
             let (u, t) = (gx / cell + 17.3 * k as f64, gy / cell - 5.1 * k as f64);
             let v = if k == 1 {
                 // Gentle organic domain warp on the main cold-press hills so they read as
@@ -201,9 +251,14 @@ impl Paper {
             } else {
                 self.noise.gradient2(u, t)
             };
-            acc += v * w;
+            if k < FINE_FROM {
+                low += v * w;
+            } else {
+                fine += v * w;
+                fine_t += v * w * FINE_MIX[k];
+            }
         }
-        (0.5 + acc * self.amp).clamp(0.0, 1.0)
+        (low, fine, fine_t)
     }
 }
 
