@@ -54,6 +54,9 @@ fn age_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let fade = p.f("fade") as f32 * amount;
     let seed = p.seed("seed");
     let layer = ctx.layer()?;
+    if yellowing <= 0.0 && foxing <= 0.0 && stains_k <= 0.0 && fade <= 0.0 {
+        return Ok(Value::None);
+    }
     let g = Grid::of(layer, inch, false);
     let b = sheet_box(layer, &g);
     let w = g.w;
@@ -221,7 +224,7 @@ fn age_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
             let inv = 1.0 / a;
             let mut c = [0f32; 3];
             for ch in 0..3 {
-                c[ch] = srgb_to_linear_fast((pxl[ch] * inv).clamp(0.0, 1.0)) * k[ch];
+                c[ch] = srgb_to_linear_fast((pxl[ch] * inv).max(0.0)) * k[ch];
             }
             if fade > 0.0 {
                 let t = ((u - b[0] - bw * 0.5) * fx + (v - b[1] - bh * 0.5) * fy) / (bw.max(bh) * 0.5);

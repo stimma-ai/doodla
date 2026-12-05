@@ -2,11 +2,97 @@
 
 # paper
 
-[`paper`](#paper)
+[`age`](#age) [`crumple`](#crumple) [`curl`](#curl) [`fold`](#fold) [`paper`](#paper) [`paper_edge`](#paper_edge) [`perforate`](#perforate) [`punch`](#punch) [`ruling`](#ruling) [`watermark`](#watermark) [`wrinkle`](#wrinkle)
+
+### `age`
+
+*filter*. Ages the sheet and everything on it: yellowing that deepens toward the edges, foxing (small rust-brown spots in clusters), water stains with dark tide lines, and sun fade that bleaches color on one side. Restrained by default; each part has its own strength.
+
+```python
+layer.age(strength=0.5, yellowing=1.0, foxing=1.0, stains=1.0, fade=1.0, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `0.5` | 0 to 3 | Overall age, scaling every part. |
+| `yellowing` | float | `1.0` | 0 to 4 | Yellowing, strongest at the edges. |
+| `foxing` | float | `1.0` | 0 to 6 | Rust-brown spots. |
+| `stains` | float | `1.0` | 0 to 6 | Water stains with tide lines. |
+| `fade` | float | `1.0` | 0 to 4 | Sun fade of colors and ink. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `crumple`
+
+*filter*. Shows the sheet crumpled into a ball and smoothed out again: a network of sharp creases between softly shaded facets at several sizes, lit from the side.
+
+```python
+layer.crumple(strength=1.0, scale=None, light=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `1.0` | 0 to 5 | How hard the sheet was crumpled. |
+| `scale` | length | `None` | 0 to 1e+09 | Size of the largest facets; default 1 inch. |
+| `light` | float | `1.0` | 0 to 3 | Strength of the raking light. |
+| `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from. |
+| `linear` | bool | `True` |  | Light the relief in linear light (true) or on the encoded values. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `curl`
+
+*filter*. Lifts an edge or a corner of the sheet off the table: the surface bends away from the light, and a soft shadow falls beside it where the layer is transparent.
+
+```python
+layer.curl(side='bottom_right', size=None, strength=1.0, light_angle=3.9269908169872414, linear=True, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `side` | `'bottom_right'` \| `'bottom_left'` \| `'top_right'` \| `'top_left'` \| `'bottom'` \| `'top'` \| `'left'` \| `'right'` | `'bottom_right'` |  | The corner or side that lifts. |
+| `size` | length | `None` | 0 to 1e+09 | How far into the sheet the lift reaches; default 1.5 inches. |
+| `strength` | float | `1.0` | 0 to 5 | How high it lifts. |
+| `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from. |
+| `linear` | bool | `True` |  | Light the relief in linear light (true) or on the encoded values. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `fold`
+
+*filter*. Shows the sheet folded and opened flat again: flat panels tilted slightly toward and away from the light, meeting at a crisp crease (a fine ridge or groove) or a soft bend at every fold. Folds are placed on the sheet's bounding box.
+
+```python
+layer.fold(pattern='letter', strength=1.0, sharpness=1.0, points=None, light=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `pattern` | `'letter'` \| `'half'` \| `'gate'` \| `'map'` \| `'quarter'` \| `'lines'` | `'letter'` |  | letter (in thirds), half, gate (two side panels folded to the middle), map (accordion folds then in half), quarter (in half both ways), or lines (the folds given in points). |
+| `strength` | float | `1.0` | 0 to 5 | How much the panels still tilt, 1 for a sheet that was folded flat once. |
+| `sharpness` | float | `1.0` | 0 to 1 | 1 for a crisp creased fold, 0 for a soft rounded bend. |
+| `points` | points | `None` |  | For pattern 'lines': pairs of (x, y) points, each pair one fold line, alternating valley and mountain. |
+| `light` | float | `1.0` | 0 to 3 | Strength of the raking light. |
+| `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from. |
+| `linear` | bool | `True` |  | Light the relief in linear light (true) or on the encoded values. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 ### `paper`
 
 *material*. Lays a sheet of real paper over the layer: tone, fibers, flecks and surface relief under a soft raking light, at true physical scale. Returns a dict of Fields on the layer's grid for strokes and print ops: 'height' (surface relief, 0 valleys to 1 peaks), 'tooth' (how readily dry media catch, 0..1, low in valleys of rough stocks, near 1 everywhere on smooth ones) and 'absorbency' (how readily wet media soak in and spread, 0..1).
+
+Which stock for what:
+- Invitations and wedding stationery: cotton_rag with a deckle edge; linen or cardstock for crisp cards.
+- Letterpress: cotton_rag (soft and thick, takes a deep impression); cardstock for a firmer bite.
+- Watercolor: cold_press for most work, rough for bold texture, hot_press for fine detail.
+- Kraft packaging, tags and labels: kraft; chipboard for boxes, backs and covers.
+- Newsprint zines and flyers: newsprint; recycled for a homemade, flecked look.
+- Vellum overlays: vellum over the art beneath; washi for a soft, fibrous overlay.
+- Old letters, certificates and maps: laid or parchment, with age.
 
 ```python
 layer.paper(stock='cold_press', tone=None, scale=1.0, tooth=1.0, fibers=1.0, flecks=1.0, mottle=1.0, light=0.6, light_angle=3.9269908169872414, tile=False, seed=None, *, mask=None, amount=1.0)
@@ -20,10 +106,127 @@ layer.paper(stock='cold_press', tone=None, scale=1.0, tooth=1.0, fibers=1.0, fle
 | `tooth` | float | `1.0` | 0 to 5 | Depth of the surface relief relative to the real stock; 0 is perfectly flat. |
 | `fibers` | float | `1.0` | 0 to 10 | Amount of visible fibers, 1 as in the real stock. |
 | `flecks` | float | `1.0` | 0 to 20 | Amount of flecks and inclusions, 1 as in the real stock. |
-| `mottle` | float | `1.0` | 0 to 5 | Strength of cloudy variation in tone and thickness, 1 as in the real stock. |
+| `mottle` | float | `1.0` | 0 to 5 | Strength of natural variation in tone and formation, 1 as in the real stock. |
 | `light` | float | `0.6` | 0 to 3 | Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light. |
 | `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from (0 = from the right, '-90deg' = from the top); default upper left. |
 | `tile` | bool | `False` |  | Make the sheet repeat seamlessly across the layer. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `paper_edge`
+
+*filter*. Cuts the layer to a sheet with real edges: 'deckle' (the soft, wavy, feathered edge of handmade paper), 'torn' (ragged, with loose fibers and a pale torn core) or 'cut' (clean, with a hint of the sheet's thickness). Corners can be rounded. Everything outside the sheet becomes transparent.
+
+```python
+layer.paper_edge(style='deckle', sides='all', margin=0.0, radius=0.0, roughness=1.0, fringe=1.0, light_angle=3.9269908169872414, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `style` | `'deckle'` \| `'torn'` \| `'cut'` | `'deckle'` |  | Kind of edge. |
+| `sides` | str | `'all'` |  | Which sides get the style: 'all', or any of 'top', 'bottom', 'left', 'right' (e.g. 'right bottom'); the other sides are cut clean. |
+| `margin` | length | `0.0` | 0 to 1e+09 | Distance from the layer's edge to the sheet's edge, in document units. |
+| `radius` | length | `0.0` | 0 to 1e+09 | Corner radius, in document units. |
+| `roughness` | float | `1.0` | 0 to 5 | How far the edge wanders, 1 as is typical for the style. |
+| `fringe` | float | `1.0` | 0 to 5 | Amount of loose fibers and feathering along the edge, 1 as is typical. |
+| `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from, for the edge's thickness. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `paperEdge`.
+
+### `perforate`
+
+*filter*. Punches a line of small perforation holes along a path, as on a tear-off stub or a stamp sheet.
+
+```python
+layer.perforate(points, pitch=None, size=None, shape='round', light_angle=3.9269908169872414, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `points` | points | required |  | The path the holes follow: two or more (x, y) points in document units. |
+| `pitch` | length | `None` | 0 to 1e+09 | Distance between hole centers; default 0.1 inch. |
+| `size` | length | `None` | 0 to 1e+09 | Hole diameter; default 0.04 inch. |
+| `shape` | `'round'` \| `'slot'` | `'round'` |  | Round holes, or short slots along the path. |
+| `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from, for the holes' walls. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `punch`
+
+*filter*. Punches clean round holes through the sheet, as for a binder.
+
+```python
+layer.punch(points, size=None, light_angle=3.9269908169872414, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `points` | points | required |  | Hole centers, (x, y) in document units. |
+| `size` | length | `None` | 0 to 1e+09 | Hole diameter; default 0.25 inch. |
+| `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from, for the holes' walls. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `ruling`
+
+*filter*. Prints stationery rulings on the sheet in a thin ink that sits in the paper: ruled lines with a margin, graph paper, a dot grid, a ledger, or music staves. Placed on the sheet's bounding box; lengths default to common real stationery.
+
+```python
+layer.ruling(style='ruled', spacing=None, color=None, weight=None, margin=None, top=None, major=5, opacity=1.0, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `style` | `'ruled'` \| `'graph'` \| `'dots'` \| `'ledger'` \| `'staves'` | `'ruled'` |  | Kind of ruling. |
+| `spacing` | length | `None` | 0 to 1e+09 | Distance between lines (between staff lines for staves). Default: ruled 0.28 in, graph and dots 0.2 in, ledger 0.25 in, staves 0.08 in. |
+| `color` | color | `None` |  | Ink color; default light blue (ruled), blue-gray (graph), gray (dots), green (ledger), near black (staves). |
+| `weight` | length | `None` | 0 to 1e+09 | Line width (dot diameter for dots). Default about 0.2 mm. |
+| `margin` | length | `None` | 0 to 1e+09 | Left margin line distance from the sheet's left edge (0 for none); default 1.25 in for ruled and ledger. |
+| `top` | length | `None` | 0 to 1e+09 | Blank space above the first line; default 1 in for ruled and ledger, 0.7 in for staves, else none. |
+| `major` | int | `5` | 0 to 100 | Graph and dots: every this many lines is heavier (0 for none). |
+| `opacity` | float | `1.0` | 0 to 1 | Strength of the ink. |
+| `seed` | seed | `None` |  | Random seed for the unevenness of the printing. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `watermark`
+
+*filter*. Forms a watermark in the sheet: a wire-mark thinner area (dark against a dark ground, or light when lit through) or a shaded cylinder-mold mark with soft highlight-and-shadow relief.
+
+```python
+layer.watermark(shape, style='dark', strength=0.5, softness=None, light_angle=3.9269908169872414, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `shape` | any | required |  | Where the mark is: a Field (0..1) or a Layer, whose alpha is used. |
+| `style` | `'dark'` \| `'light'` \| `'shaded'` | `'dark'` |  | dark (classic denser/shadowed mark), light (translucent bright thinning), or shaded (soft relief mold mark). |
+| `strength` | float | `0.5` | 0 to 2 | How visible the mark is. |
+| `softness` | length | `None` | 0 to 1e+09 | Blur of the mark's edges; default 0.01 inch. |
+| `light_angle` | angle | `3.9269908169872414` |  | Light direction for the shaded watermark style. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `wrinkle`
+
+*filter*. Adds soft wrinkles and gentle creases, as in a sheet that was damp or handled, running mostly along one direction.
+
+```python
+layer.wrinkle(strength=1.0, scale=None, angle=1.2, light=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `1.0` | 0 to 5 | How pronounced the wrinkles are. |
+| `scale` | length | `None` | 0 to 1e+09 | Spacing of the wrinkles; default 0.8 inch. |
+| `angle` | angle | `1.2` |  | Direction the wrinkles run. |
+| `light` | float | `1.0` | 0 to 3 | Strength of the raking light. |
+| `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from. |
+| `linear` | bool | `True` |  | Light the relief in linear light (true) or on the encoded values. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |

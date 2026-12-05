@@ -23,7 +23,15 @@ pub const PAPER: OpSpec = OpSpec {
           light, at true physical scale. Returns a dict of Fields on the layer's grid for strokes and print ops: \
           'height' (surface relief, 0 valleys to 1 peaks), 'tooth' (how readily dry media catch, 0..1, low in \
           valleys of rough stocks, near 1 everywhere on smooth ones) and 'absorbency' (how readily wet media soak \
-          in and spread, 0..1).",
+          in and spread, 0..1).\n\n\
+          Which stock for what:\n\
+          - Invitations and wedding stationery: cotton_rag with a deckle edge; linen or cardstock for crisp cards.\n\
+          - Letterpress: cotton_rag (soft and thick, takes a deep impression); cardstock for a firmer bite.\n\
+          - Watercolor: cold_press for most work, rough for bold texture, hot_press for fine detail.\n\
+          - Kraft packaging, tags and labels: kraft; chipboard for boxes, backs and covers.\n\
+          - Newsprint zines and flyers: newsprint; recycled for a homemade, flecked look.\n\
+          - Vellum overlays: vellum over the art beneath; washi for a soft, fibrous overlay.\n\
+          - Old letters, certificates and maps: laid or parchment, with age.",
     params: &[
         ParamSpec::choice("stock", STOCK_NAMES, "cold_press").doc(
             "The paper: cold_press, rough, hot_press (watercolor), laid, cotton_rag, handmade, kraft, newsprint, \
@@ -124,6 +132,9 @@ struct SurfaceEval {
     a: Nz,
     b: Nz,
     c: Nz,
+    /// Linen: thickness of each yarn along its length (slubs), warp and weft.
+    d: Nz,
+    e: Nz,
     /// Pitches adjusted to tile, in inches.
     p1: f64,
     p2: f64,
@@ -133,6 +144,7 @@ struct SurfaceEval {
     /// Fades for detail near the pixel size.
     f1: f32,
     f2: f32,
+    f3: f32,
 }
 
 impl SurfaceEval {
@@ -161,12 +173,15 @@ impl SurfaceEval {
                     a: Nz::new(g, seed, 12, gr, cell * 3.0, cell * 3.0, 2.0, 0.5),
                     b: none,
                     c: Nz::new(g, seed, 13, gr, cell * 0.6, cell * 0.6, 3.0, 0.5),
+                    d: none,
+                    e: none,
                     p1: cell,
                     p2: 0.0,
                     nx: 0,
                     ny: 0,
                     f1: resolve(cell * g.ppi),
                     f2: resolve(cell * 0.42 * g.ppi),
+                    f3: 1.0,
                 }
             }
             Surface::RoughFelt { cell } => {
@@ -180,12 +195,15 @@ impl SurfaceEval {
                     a: Nz::new(g, seed, 12, gr, cell * 1.8, cell * 1.8, 2.0, 0.5),
                     b: Nz::new(g, seed, 16, gr, cell * 3.4, cell * 3.4, 2.0, 0.5),
                     c: Nz::new(g, seed, 13, gr, cell * 0.42, cell * 0.42, 3.0, 0.55),
+                    d: none,
+                    e: none,
                     p1: cell,
                     p2: 0.0,
                     nx: 0,
                     ny: 0,
                     f1: resolve(cell * g.ppi),
                     f2: resolve(cell * 0.46 * g.ppi),
+                    f3: 1.0,
                 }
             }
             Surface::Laid { laid, chain } => {
@@ -200,12 +218,16 @@ impl SurfaceEval {
                     a: Nz::new(g, seed, 10, gr, 0.6 * sc, 0.6 * sc, 3.0, 0.5),
                     b: Nz::new(g, seed, 11, gr, 0.3 * sc, 0.05 * sc, 3.0, 0.5),
                     c: Nz::new(g, seed, 12, gr, 0.08 * sc, 0.08 * sc, 3.0, 0.5),
+                    d: none,
+                    e: none,
                     p1: laid,
                     p2: chain,
                     nx: 0,
                     ny: 0,
                     f1: resolve(laid * g.ppi * 0.8),
                     f2: resolve(0.02 * sc * g.ppi * 2.0),
+                    // Narrow grooves need about a dozen pixels per laid pitch.
+                    f3: resolve(laid * g.ppi * 0.25),
                 }
             }
             Surface::Weave { pitch } => {
@@ -235,12 +257,15 @@ impl SurfaceEval {
                     a: Nz::new(g, seed, 10, gr, px * 2.5, px * 22.0, 2.0, 0.5),
                     b: Nz::new(g, seed, 11, gr, py * 22.0, py * 2.5, 2.0, 0.5),
                     c: Nz::new(g, seed, 12, gr, px * 6.0, px * 6.0, 2.0, 0.5),
+                    d: Nz::new(g, seed, 17, gr, px * 0.9, px * 5.0, 2.0, 0.5),
+                    e: Nz::new(g, seed, 18, gr, py * 5.0, py * 0.9, 2.0, 0.5),
                     p1: px,
                     p2: py,
                     nx,
                     ny,
                     f1: resolve(px.min(py) * g.ppi * 0.85),
                     f2: 1.0,
+                    f3: 1.0,
                 }
             }
             Surface::Lumpy { cell } => Self {
@@ -252,12 +277,15 @@ impl SurfaceEval {
                 a: Nz::new(g, seed, 10, gr, cell * sc, cell * sc, 4.0, 0.55),
                 b: none,
                 c: none,
+                d: none,
+                e: none,
                 p1: 0.0,
                 p2: 0.0,
                 nx: 0,
                 ny: 0,
                 f1: 1.0,
                 f2: 1.0,
+                f3: 1.0,
             },
             Surface::Skin { cell, follicle } => {
                 let fol = follicle * sc;
@@ -270,12 +298,15 @@ impl SurfaceEval {
                     a: Nz::new(g, seed, 10, gr, cell * sc, cell * sc, 2.0, 0.45),
                     b: Nz::new(g, seed, 11, gr, cell * sc * 0.22, cell * sc * 0.22, 2.0, 0.5),
                     c: Nz::new(g, seed, 12, gr, 0.28 * sc, 0.20 * sc, 2.0, 0.5),
+                    d: none,
+                    e: none,
                     p1: fol,
                     p2: 0.0,
                     nx: 0,
                     ny: 0,
                     f1: resolve(fol * g.ppi * 1.2),
                     f2: 1.0,
+                    f3: 1.0,
                 }
             }
             Surface::Smooth => Self {
@@ -287,12 +318,15 @@ impl SurfaceEval {
                 a: none,
                 b: none,
                 c: none,
+                d: none,
+                e: none,
                 p1: 0.0,
                 p2: 0.0,
                 nx: 0,
                 ny: 0,
                 f1: 1.0,
                 f2: 1.0,
+                f3: 1.0,
             },
         }
     }
@@ -323,10 +357,15 @@ impl SurfaceEval {
                 (shaped, 0.0)
             }
             Surface::Laid { .. } => {
-                // Fine ribs from the laid wires, uneven in strength; thin lines along the chain wires.
-                let wob = self.a.at(u, v) as f64 * 0.1;
-                let rib = (TAU * (v / self.p1 + wob)).cos() as f32;
-                let amp = (0.55 + 0.6 * self.b.at(u, v)).clamp(0.1, 1.2);
+                // The laid wires press narrow grooves with broad flat ribs between them,
+                // uneven in strength from wire to wire; thin lines along the chain wires.
+                let wob = self.a.at(u, v) as f64 * 0.04;
+                let x = (0.5 + 0.5 * (TAU * (v / self.p1 + wob)).cos()) as f32;
+                // Narrow grooves once resolved, a plain sinusoid when the wires near the pixel size.
+                let groove = x + (x * x * x - x) * self.f3;
+                let mean = 0.5 + (0.3125 - 0.5) * self.f3;
+                let rib = -(groove - mean) * 2.0;
+                let amp = (0.7 + 0.4 * self.b.at(u, v)).clamp(0.25, 1.2);
                 let cu = u / self.p2;
                 let dc = (cu - cu.round()).abs() * self.p2;
                 let chain = (-(dc / (0.01 * self.p2.max(0.2))).powi(2)).exp() as f32 * self.f2;
@@ -341,8 +380,9 @@ impl SurfaceEval {
                 }
                 let slub_x = self.a.at(u, v);
                 let slub_y = self.b.at(u, v);
-                let a = u / self.p1 + 0.25 + slub_x as f64 * 0.085;
-                let b = v / self.p2 + 0.25 + slub_y as f64 * 0.085;
+                // Yarns meander a little and are spaced unevenly.
+                let a = u / self.p1 + 0.25 + slub_x as f64 * 0.16;
+                let b = v / self.p2 + 0.25 + slub_y as f64 * 0.16;
                 let mut ix = a.round() as i64;
                 let mut iy = b.round() as i64;
                 if self.nx > 0 {
@@ -351,19 +391,21 @@ impl SurfaceEval {
                 if self.ny > 0 {
                     iy = iy.rem_euclid(self.ny);
                 }
-                // Per-yarn prominence and natural slub variation along each yarn's length.
-                let vx = (0.58 + 0.56 * unit_f32(hash2(self.seed, ix, 1)) + 0.30 * slub_x).clamp(0.22, 1.45);
-                let vy = (0.58 + 0.56 * unit_f32(hash2(self.seed, 2, iy)) + 0.30 * slub_y).clamp(0.22, 1.45);
-                // Narrow raised yarn profiles (zero exactly halfway between yarns where round() switches).
-                let px = (0.5 + 0.5 * (TAU * a).cos() as f32).powf(2.1);
-                let py = (0.5 + 0.5 * (TAU * b).cos() as f32).powf(2.1);
+                // Per-yarn prominence, and thick slubs and thin stretches along each yarn.
+                let thick_x = 0.72 + 0.42 * self.d.at(u, v);
+                let thick_y = 0.72 + 0.42 * self.e.at(u, v);
+                let vx = ((0.5 + 0.7 * unit_f32(hash2(self.seed, ix, 1)) + 0.25 * slub_x) * thick_x).clamp(0.12, 1.6);
+                let vy = ((0.5 + 0.7 * unit_f32(hash2(self.seed, 2, iy)) + 0.25 * slub_y) * thick_y).clamp(0.12, 1.6);
+                // Rounded yarn profiles, fuller where the yarn is thick.
+                let px = (0.5 + 0.5 * (TAU * a).cos() as f32).powf(2.6 - 1.2 * thick_x.clamp(0.0, 1.0));
+                let py = (0.5 + 0.5 * (TAU * b).cos() as f32).powf(2.6 - 1.2 * thick_y.clamp(0.0, 1.0));
                 // Gentle plain-weave over/under alternation: +1 when (ix + iy) is even, -1 when odd.
                 let over = (std::f64::consts::PI * (a + b)).cos() as f32;
-                let warp_h = px * (0.82 + 0.18 * over) * vx;
-                let weft_h = py * (0.82 - 0.18 * over) * vy;
-                // Smooth-max combines intersecting embossed ridges without harsh mechanical grooves.
+                let warp_h = px * (0.86 + 0.14 * over) * vx;
+                let weft_h = py * (0.86 - 0.14 * over) * vy;
+                // A soft maximum joins the crossing yarns; the cloth's emboss is soft, not grooved.
                 let diff = warp_h - weft_h;
-                let yarn = 0.5 * (warp_h + weft_h + (diff * diff + 0.05).sqrt());
+                let yarn = 0.5 * (warp_h + weft_h + (diff * diff + 0.08).sqrt());
                 let h = yarn * 1.15 - 0.48;
                 (h * self.f1 + 0.28 * self.c.at(u, v), 0.0)
             }
@@ -387,7 +429,7 @@ impl SurfaceEval {
                     0.0
                 };
                 // Very shallow pinpoint relief (scraped smooth) with delicate warm-ochre pore tint.
-                (cockle - 0.11 * pore, -0.35 * pore)
+                (cockle - 0.11 * pore, -1.8 * pore)
             }
             Surface::Smooth => (0.0, 0.0),
         }
@@ -428,10 +470,12 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
     let mut px = vec![[0f32; 4]; w * h];
     let mut hbuf = vec![0f32; w * h];
     let mut vn_buf = if has_veins { vec![0f32; w * h] } else { Vec::new() };
-    par::rows_zip_mut(&mut px, w, &marks, w, |y, row, mrow| {
+    let no_mark = Mark::default();
+    let mark_at = |i: usize| if marks.is_empty() { &no_mark } else { &marks[i] };
+    par::rows_mut(&mut px, w, |y, row| {
         for x in 0..w {
             let (u, v) = g.at(x, y);
-            let m = &mrow[x];
+            let m = mark_at(y * w + x);
             let (sh, stn) = surf.at(u, v);
             let gn = grain.at(u, v) * grain_fade;
             let rel = sh + st.grain * gn + m.h;
@@ -453,14 +497,18 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
                 let (u, v) = g.at(x, y);
                 let uw = u + vein_warp.at(u, v) as f64 * w_amp;
                 let vw = v + vein_warp.at(v + 4.3, u - 2.9) as f64 * w_amp;
+                // Veins seen through the skin: soft, faint and broad rather than drawn
+                // lines, fading in and out along their length, with finer branches
+                // only near the larger vessels.
                 let n1 = veins1.at(uw, vw).abs();
-                let t1 = (1.0 - n1 * 13.0).max(0.0);
-                let v1 = t1 * t1 * t1;
+                let r1 = (1.0 - n1 * 6.0).max(0.0);
+                let v1 = r1 * r1 * (0.55 + 0.45 * r1);
                 let n2 = veins2.at(uw + 2.1, vw - 1.7).abs();
-                let t2 = (1.0 - n2 * 15.0).max(0.0);
-                let v2 = t2 * t2 * t2 * 0.55;
-                let vm = smoothstep(-0.15, 0.55, vein_mask.at(u, v));
-                *out = (v1 + v2 * (0.35 + 0.65 * vm)) * (0.25 + 0.75 * vm);
+                let r2 = (1.0 - n2 * 8.0).max(0.0);
+                let near = (1.0 - n1 * 2.2).max(0.0);
+                let v2 = r2 * r2 * near * 0.55;
+                let vm = smoothstep(-0.2, 0.65, vein_mask.at(u, v));
+                *out = (v1 + v2) * vm;
             }
         });
     }
@@ -485,7 +533,7 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
         for x in 0..w {
             let i = base_i + x;
             let [rel, f, fv, d] = px[i];
-            let m: Mark = marks[i];
+            let m: Mark = *mark_at(i);
             let (gx, gy) = slopes(&hbuf, &g, x, y);
             let shade = light.shade(gx, gy);
             let h01 = (0.5 + 0.5 * rel).clamp(0.0, 1.0);
@@ -493,14 +541,16 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
             let mut k = 1.0 + f * mottle - cavity * (0.5 - h01) * 2.0;
             k *= (1.0 + m.light) * (1.0 - m.dark);
             let vn = if has_veins { vn_buf[i] * vein_k } else { 0.0 };
-            let vein_tint = [1.0 - 0.35 * vn, 1.0 - 0.65 * vn, 1.0 - 1.05 * vn];
+            let vein_tint = [1.0 - 0.3 * vn, 1.0 - 0.6 * vn, 1.0 - 1.0 * vn];
             let mut c = [0f32; 3];
             for ch in 0..3 {
                 let t = base[ch] + (tone2[ch] - base[ch]) * dt;
                 let t = t * k * vein_tint[ch];
                 c[ch] = (t * (1.0 - m.cover) + m.color[ch] * m.cover) * shade;
             }
-            let a = (st.opacity + fv * st.form_alpha * mottle + m.alpha * (1.0 - st.opacity)).clamp(0.0, 1.0);
+            // Veins are a touch more translucent than the skin around them.
+            let a =
+                (st.opacity + fv * st.form_alpha * mottle + m.alpha * (1.0 - st.opacity) - vn * 0.35).clamp(0.0, 1.0);
             let e = enc([c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)]);
             let p = &mut row[x * 4..x * 4 + 4];
             let keep = 1.0 - a;
@@ -515,9 +565,12 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
     let mut height = Field::new(w, h, ext);
     let mut tooth = Field::new(w, h, ext);
     let mut absorb = Field::new(w, h, ext);
+    // The Fields describe the surface as rendered: a flatter sheet (tooth below 1)
+    // has proportionally less relief, down to a perfectly level 0.5 at tooth 0.
+    let relief_k = o.tooth.min(1.0) as f32;
     par::rows_zip_mut(&mut height.data, w, &px, w, |_, row, prow| {
         for x in 0..w {
-            row[x] = (0.5 + 0.5 * prow[x][0]).clamp(0.0, 1.0);
+            row[x] = (0.5 + 0.5 * prow[x][0] * relief_k).clamp(0.0, 1.0);
         }
     });
     par::rows_zip_mut(&mut tooth.data, w, &height.data, w, |_, row, hrow| {
@@ -529,7 +582,7 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
     par::rows_zip_mut(&mut absorb.data, w, &px, w, |_, row, prow| {
         for x in 0..w {
             let [rel, f, ..] = prow[x];
-            let h01 = (0.5 + 0.5 * rel).clamp(0.0, 1.0);
+            let h01 = (0.5 + 0.5 * rel * relief_k).clamp(0.0, 1.0);
             row[x] = (ab + 0.16 * ab * (0.5 - h01) * 2.0 - 2.0 * f * mottle).clamp(0.0, 1.0);
         }
     });

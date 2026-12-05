@@ -299,3 +299,30 @@ fn crumple_tri_crease_is_continuous() {
     assert!(hi - lo > 0.5, "tri_crease should vary: {lo}..{hi}");
     assert!(max_jump < 0.05, "tri_crease discontinuity detected: {max_jump}");
 }
+
+#[test]
+fn linen_tiles_when_its_threads_do_not_fit_evenly() {
+    // 350 x 300 px at 300 px/inch: the width fits an odd number of thread pitches.
+    let env = Env { inch: 100.0, seed: 5, ..Default::default() };
+    let mut l = Layer::with_doc_size(350.0 / 3.0, 100.0, 3.0);
+    let a = args(&[
+        ("stock", Value::Str("linen".into())),
+        ("tile", Value::Bool(true)),
+        ("fibers", Value::Float(0.0)),
+        ("flecks", Value::Float(0.0)),
+        ("mottle", Value::Float(0.0)),
+    ]);
+    reg().call("paper", Target::Layer(&mut l), a, env).unwrap();
+    assert_eq!((l.width, l.height), (350, 300));
+    let r = seam_ratio(&l);
+    assert!(r < 1.6, "linen seam ratio {r}");
+}
+
+#[test]
+fn nothing_to_scatter_allocates_nothing() {
+    let l = Layer::with_doc_size(64.0, 64.0, 1.0);
+    let g = crate::common::Grid::of(&l, 96.0, false);
+    let st = crate::stock::stock("kraft");
+    let amt = crate::scatter::Amounts { fibers: 0.0, flecks: 0.0, scale: 1.0 };
+    assert!(crate::scatter::scatter(&g, 1, st.fibers, st.flecks, amt).is_empty());
+}

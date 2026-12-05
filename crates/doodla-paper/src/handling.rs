@@ -52,6 +52,7 @@ fn shade_sheet(
     occlusion: f32,
     occlusion_radius: f64,
     specular: f32,
+    linear: bool,
 ) {
     if light_strength <= 0.0 {
         return;
@@ -68,7 +69,7 @@ fn shade_sheet(
         occlusion: occlusion * ls.min(1.5),
         occlusion_radius,
         keep_flat: true,
-        linear: true,
+        linear,
         ..Default::default()
     };
     shade_relief(layer, height, &light, &shading);
@@ -88,8 +89,9 @@ pub const FOLD: OpSpec = OpSpec {
     name: "fold",
     family: "paper",
     kind: OpKind::Filter,
-    doc: "Shows the sheet folded and opened flat again: panels tilted slightly toward and away from the light, \
-          with a crisp crease (or a soft one) at every fold. Folds are placed on the sheet's bounding box.",
+    doc: "Shows the sheet folded and opened flat again: flat panels tilted slightly toward and away from the \
+          light, meeting at a crisp crease (a fine ridge or groove) or a soft bend at every fold. Folds are \
+          placed on the sheet's bounding box.",
     params: &[
         ParamSpec::choice("pattern", &["letter", "half", "gate", "map", "quarter", "lines"], "letter").doc(
             "letter (in thirds), half, gate (two side panels folded to the middle), map (accordion folds then \
@@ -108,6 +110,7 @@ pub const FOLD: OpSpec = OpSpec {
         ),
         ParamSpec::float("light", 1.0).range(0.0, 3.0).sweep(0.0, 2.0).doc("Strength of the raking light."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE).doc("Direction the light comes from."),
+        ParamSpec::bool("linear", true).doc("Light the relief in linear light (true) or on the encoded values."),
         ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
     ],
     run: fold_op,
@@ -119,7 +122,8 @@ struct FoldLine {
     p: (f64, f64),
     d: (f64, f64),
     sign: f64,
-    /// For map folds: the cross fold smoothly reverses direction in each accordion panel.
+    /// For a fold made through a folded stack (the map's and quarter fold's cross
+    /// fold): the crease flips between mountain and valley every this many inches.
     alternate: Option<f64>,
 }
 
@@ -130,7 +134,9 @@ fn fold_lines(pattern: &str, b: [f64; 4], pts: &[[f64; 2]], inch: f64) -> doodla
     Ok(match pattern {
         "half" => vec![hline(0.5, -1.0)],
         "gate" => vec![vline(0.25, -1.0), vline(0.75, -1.0)],
-        "quarter" => vec![hline(0.5, -1.0), vline(0.5, 1.0)],
+        // Folded in half, then in half again through both layers: the second crease
+        // is a mountain on one half and a valley on the other.
+        "quarter" => vec![hline(0.5, -1.0), FoldLine { alternate: Some(h / 2.0), ..vline(0.5, 1.0) }],
         "map" => {
             let mut v: Vec<FoldLine> =
                 (1..4).map(|i| vline(i as f64 / 4.0, if i % 2 == 1 { -1.0 } else { 1.0 })).collect();
@@ -161,6 +167,7 @@ fn fold_lines(pattern: &str, b: [f64; 4], pts: &[[f64; 2]], inch: f64) -> doodla
 
 fn fold_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inch = ctx.inch;
+    let linear = p.b("linear");
     let strength = p.f("strength");
     let sharp = p.f("sharpness");
     let light_strength = p.f("light");
@@ -179,15 +186,23 @@ fn fold_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         return Ok(Value::None);
     }
 
-    // Unfolded paper keeps a gentle panel tilt near each fold and relaxes smoothly over
-    // the panel, producing a soft highlight-and-shadow pair and a subtle tonal step between
-    // adjacent panels without any drawn line or embossed channel. Scale tilt gently when
-    // several creases share the sheet (such as map folds) so slopes do not stack steeply.
-    let stack = (1.0 + 0.55 * (lines.len().saturating_sub(1) as f64)).sqrt();
-    let tilt = 0.068 * strength / stack;
-    let relax = if lines.len() >= 3 { 0.85 } else { 1.45 };
-    let soft = (1.0 - sharp) * 0.26 + 0.014;
-    let wav = Nz::new(&g, seed, 60, NoiseKind::Gradient, 2.2, 2.2, 2.0, 0.5);
+    // A sheet folded and opened flat again: each panel stays a nearly flat plane, the
+    // panels meeting at a small angle at every fold (the slight tonal step between
+    // neighbors), and the crease itself is a narrow ridge (mountain) or groove
+    // (valley) of crushed fibers that reads as a fine highlight-and-shadow pair.
+    let px = 1.0 / g.ppi;
+    let tilt = 0.03 * strength;
+    // Where the panels meet: a sharp kink, or a rounded bend when soft.
+    let bend = ((1.0 - sharp) * 0.22 + 0.003).max(px * 0.6);
+    // The crease profile: its true width, drawn no narrower than about a pixel and
+    // then proportionally fainter, so previews keep the same line.
+    let crease_w = 0.006 + (1.0 - sharp) * 0.12;
+    let crease_px = crease_w.max(px * 0.9);
+    let crease_h = crease_w * (0.15 + 0.3 * sharp) * strength.min(2.0);
+    let gr = NoiseKind::Gradient;
+    let wav = Nz::new(&g, seed, 60, gr, 2.2, 2.2, 2.0, 0.5);
+    // Fibers crush unevenly along a crease.
+    let along_var = Nz::new(&g, seed, 61, gr, 0.35, 0.35, 2.0, 0.55);
     let (w, h) = (g.w, g.h);
     let mut height = Field::new(w, h, layer.extent());
 
@@ -195,33 +210,33 @@ fn fold_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         for (x, out) in row.iter_mut().enumerate() {
             let (u, v) = g.at(x, y);
             let wv = wav.at(u, v) as f64;
-            let var = 1.0 + 0.14 * wv;
-            let mut hgt = 0.0;
-            for l in &lines {
+            let mut hgt = 0.018 * strength * wv;
+            for (li, l) in lines.iter().enumerate() {
                 let (rx, ry) = (u - l.p.0, v - l.p.1);
                 let d = rx * l.d.1 - ry * l.d.0;
+                let along = rx * l.d.0 + ry * l.d.1;
+                // Panels: planes tilted away from (mountain) or toward (valley) the fold.
+                let ad = (d * d + bend * bend).sqrt() - bend;
+                let k = if l.alternate.is_some() { 0.8 } else { 1.0 };
+                hgt -= l.sign * tilt * k * (1.0 + 0.1 * wv) * ad;
+                // The crease, flipping along a fold made through a folded stack.
                 let mut sign = l.sign;
                 if let Some(pw) = l.alternate {
-                    // Smoothly invert sign across each accordion panel, passing through 0 right
-                    // at every vertical fold boundary so the height stays C1 continuous (no cliff).
-                    let along = rx * l.d.0 + ry * l.d.1;
                     let phase = along / pw;
                     let cell = phase.floor();
-                    let frac = phase - cell;
-                    let env = smoothstep_f64(0.0, 0.14, frac) * smoothstep_f64(0.0, 0.14, 1.0 - frac);
+                    let edge = (phase - cell).min(1.0 - (phase - cell)) * pw;
                     let flip = if (cell as i64).rem_euclid(2) == 0 { 1.0 } else { -1.0 };
-                    sign *= flip * env;
+                    sign *= flip * smoothstep_f64(0.0, (crease_px * 4.0).max(0.03), edge);
                 }
-                let ad = (d * d + soft * soft).sqrt() - soft;
-                // Mountain (+1) peaks at d=0 and tilts down on both sides; valley (-1) sits low at d=0.
-                hgt -= sign * tilt * var * relax * (ad / relax).tanh();
+                let t = d / crease_px;
+                let var = 0.75 + 0.3 * along_var.at(along + li as f64 * 7.3, li as f64 * 3.1) as f64;
+                hgt += sign * crease_h * var * (-t * t).exp();
             }
-            hgt += 0.018 * strength * wv;
             *out = (hgt * inch) as f32;
         }
     });
 
-    shade_sheet(layer, &height, light_angle, light_strength, 0.03 * (sharp as f32), 0.04 * inch, 0.02);
+    shade_sheet(layer, &height, light_angle, light_strength, 0.03 * (sharp as f32), 0.04 * inch, 0.02, linear);
     Ok(Value::None)
 }
 
@@ -240,6 +255,7 @@ pub const CRUMPLE: OpSpec = OpSpec {
         ParamSpec::length("scale", 0.0).optional().range(0.0, 1e9).doc("Size of the largest facets; default 1 inch."),
         ParamSpec::float("light", 1.0).range(0.0, 3.0).sweep(0.0, 2.0).doc("Strength of the raking light."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE).doc("Direction the light comes from."),
+        ParamSpec::bool("linear", true).doc("Light the relief in linear light (true) or on the encoded values."),
         ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
     ],
     run: crumple_op,
@@ -447,6 +463,7 @@ impl CreaseMesh {
 
 fn crumple_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inch = ctx.inch;
+    let linear = p.b("linear");
     let strength = p.f("strength") as f32;
     let scale = if p.is_set("scale") && p.f("scale") > 0.0 { p.f("scale") / inch } else { 1.0 };
     let light_strength = p.f("light");
@@ -517,7 +534,7 @@ fn crumple_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         }
     });
 
-    shade_sheet(layer, &height, light_angle, light_strength, 0.24, 0.07 * scale * inch, 0.035);
+    shade_sheet(layer, &height, light_angle, light_strength, 0.24, 0.07 * scale * inch, 0.035, linear);
     Ok(Value::None)
 }
 
@@ -537,6 +554,7 @@ pub const WRINKLE: OpSpec = OpSpec {
         ParamSpec::angle("angle", 1.2).doc("Direction the wrinkles run."),
         ParamSpec::float("light", 1.0).range(0.0, 3.0).sweep(0.0, 2.0).doc("Strength of the raking light."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE).doc("Direction the light comes from."),
+        ParamSpec::bool("linear", true).doc("Light the relief in linear light (true) or on the encoded values."),
         ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
     ],
     run: wrinkle_op,
@@ -544,6 +562,7 @@ pub const WRINKLE: OpSpec = OpSpec {
 
 fn wrinkle_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inch = ctx.inch;
+    let linear = p.b("linear");
     let strength = p.f("strength") as f32;
     let scale = if p.is_set("scale") && p.f("scale") > 0.0 { p.f("scale") / inch } else { 0.8 };
     let ang = p.angle("angle");
@@ -582,7 +601,7 @@ fn wrinkle_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
             *out = hgt * amp;
         }
     });
-    shade_sheet(layer, &height, light_angle, light_strength, 0.14, 0.08 * scale * inch, 0.02);
+    shade_sheet(layer, &height, light_angle, light_strength, 0.14, 0.08 * scale * inch, 0.02, linear);
     Ok(Value::None)
 }
 
@@ -609,12 +628,14 @@ pub const CURL: OpSpec = OpSpec {
             .doc("How far into the sheet the lift reaches; default 1.5 inches."),
         ParamSpec::float("strength", 1.0).range(0.0, 5.0).sweep(0.0, 2.0).doc("How high it lifts."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE).doc("Direction the light comes from."),
+        ParamSpec::bool("linear", true).doc("Light the relief in linear light (true) or on the encoded values."),
     ],
     run: curl_op,
 };
 
 fn curl_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inch = ctx.inch;
+    let linear = p.b("linear");
     let size = if p.is_set("size") && p.f("size") > 0.0 { p.f("size") / inch } else { 1.5 };
     let strength = p.f("strength");
     let light_angle = p.angle("light_angle");
@@ -682,7 +703,7 @@ fn curl_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     };
 
     // Shade the lifted surface through the shared relief pipeline.
-    shade_sheet(layer, &height, light_angle, 0.5, 0.0, 0.0, 0.02);
+    shade_sheet(layer, &height, light_angle, 0.5, 0.0, 0.0, 0.02, linear);
 
     // Subtle falloff as the corner lifts away from the flat table, plus the drop shadow beneath.
     let k_sh = (0.55 * strength.min(1.5)) as f32;

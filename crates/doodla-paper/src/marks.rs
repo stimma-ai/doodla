@@ -7,7 +7,7 @@ use doodla_core::blur::{Edge, gaussian_field};
 use doodla_core::color::{linear_to_srgb_fast, srgb_to_linear_fast};
 use doodla_core::noise::NoiseKind;
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
-use doodla_core::{Error, Field, par};
+use doodla_core::{Error, Field, Layer, par};
 use doodla_relief::{Light as ReliefLight, ReliefShading, shade_relief};
 
 /// The `ruling` op.
@@ -56,14 +56,33 @@ fn band(c: f64, p: f64, lc: f64, lw: f64) -> f32 {
     ((hi - lo) / p).clamp(0.0, 1.0) as f32
 }
 
-/// Coverage of the nearest of a run of lines `start + k * step`, `k` in `0..count`.
+/// Coverage of a pixel spanning `[c - p/2, c + p/2]` by a run of lines
+/// `start + k * step`, `k` in `0..count`, each `lw` wide. Every line that touches
+/// the pixel counts, so rulings denser than the pixel keep their ink in previews.
+/// `weight(k)` scales line `k` (heavier major lines, lighter minor ones).
 #[inline]
-fn lines(c: f64, p: f64, start: f64, step: f64, count: i64, lw: f64) -> (f32, i64) {
+fn lines(c: f64, p: f64, start: f64, step: f64, count: i64, lw: f64, weight: impl Fn(i64) -> f32) -> f32 {
     if count <= 0 || step <= 0.0 {
-        return (0.0, -1);
+        return 0.0;
     }
-    let k = ((c - start) / step).round().clamp(0.0, (count - 1) as f64) as i64;
-    (band(c, p, start + k as f64 * step, lw), k)
+    let reach = (p + lw) * 0.5;
+    let k0 = (((c - reach - start) / step).ceil()).max(0.0);
+    let k1 = (((c + reach - start) / step).floor()).min((count - 1) as f64);
+    if k1 < k0 {
+        return 0.0;
+    }
+    if k1 - k0 > 64.0 {
+        // Far denser than the pixel: the lines' share of the area.
+        return ((lw / step) as f32 * weight(k0 as i64)).min(1.0);
+    }
+    let mut sum = 0.0f32;
+    let mut k = k0;
+    while k <= k1 {
+        let ki = k as i64;
+        sum += band(c, p, start + k * step, lw) * weight(ki);
+        k += 1.0;
+    }
+    sum.min(1.0)
 }
 
 fn ruling_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
@@ -108,9 +127,11 @@ fn ruling_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         0.0
     };
     let major = p.i("major");
-    let opacity = p.f("opacity") as f32;
+    let mut opacity = p.f("opacity") as f32;
     let ink = if p.is_set("color") {
         let c = p.color("color");
+        // A translucent ink color prints that much lighter.
+        opacity *= c.a.clamp(0.0, 1.0);
         [c.r, c.g, c.b]
     } else {
         match style.as_str() {
@@ -126,6 +147,9 @@ fn ruling_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let accent = lin(accent);
     let seed = p.seed("seed");
     let layer = ctx.layer()?;
+    if opacity <= 0.0 {
+        return Ok(Value::None);
+    }
     let g = Grid::of(layer, inch, false);
     let b = sheet_box(layer, &g);
     let px = 1.0 / g.ppi;
@@ -144,7 +168,7 @@ fn ruling_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                 let bottom = 0.5;
                 let n = count(bh - bottom, top, spacing);
                 if lv > top - spacing && lv < bh - bottom + spacing {
-                    main = lines(lv, px, top, spacing, n, lw).0;
+                    main = lines(lv, px, top, spacing, n, lw, |_| 1.0);
                 }
                 if margin > 0.0 {
                     acc = band(lu, px, margin, lw * 1.2);
@@ -168,12 +192,17 @@ fn ruling_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                 let ny = count(bh, 0.0, spacing);
                 let off_x = (bw - (nx - 1) as f64 * spacing) * 0.5;
                 let off_y = (bh - (ny - 1) as f64 * spacing) * 0.5;
+                let weight = |k: i64| if major > 0 && k % major == 0 { 1.0 } else { 0.7 };
                 for (c, off, n) in [(lu, off_x, nx), (lv, off_y, ny)] {
-                    let k = ((c - off) / spacing).round().clamp(0.0, (n - 1) as f64) as i64;
-                    let heavy = major > 0 && k % major == 0;
-                    let w = if heavy { lw * 2.0 } else { lw };
-                    let cov = band(c, px, off + k as f64 * spacing, w) * if heavy { 1.0 } else { 0.7 };
-                    main = main.max(cov);
+                    // Major lines are twice as wide; draw them as a second run on top.
+                    let minor = lines(c, px, off, spacing, n, lw, weight);
+                    let heavy = if major > 0 {
+                        let nm = (n - 1) / major + 1;
+                        lines(c, px, off, spacing * major as f64, nm, lw * 2.0, |_| 1.0)
+                    } else {
+                        0.0
+                    };
+                    main = main.max(minor.max(heavy));
                 }
             }
             "dots" => {
@@ -187,8 +216,11 @@ fn ruling_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                 let d = (dx * dx + dy * dy).sqrt();
                 let heavy = major > 0 && (kx as i64) % major == 0 && (ky as i64) % major == 0;
                 let r = lw * 0.5 * if heavy { 1.4 } else { 1.0 };
-                // Dots smaller than a pixel keep their area.
-                main = if r >= px * 0.5 {
+                // Dots smaller than a pixel keep their area; a grid finer than the pixel
+                // averages to the dots' share of the area.
+                main = if spacing < px {
+                    (std::f64::consts::PI * r * r / (spacing * spacing)).min(1.0) as f32
+                } else if r >= px * 0.5 {
                     ((r - d) / px + 0.5).clamp(0.0, 1.0) as f32
                 } else {
                     let area = (std::f64::consts::PI * r * r / (px * px)) as f32;
@@ -205,7 +237,8 @@ fn ruling_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                     let k = ((lv - top - staff * 0.5) / period).round().clamp(0.0, (n - 1) as f64);
                     let s0 = top + k * period;
                     if lv > s0 - spacing && lv < s0 + staff + spacing {
-                        main = lines(lv, px, s0, spacing, 5, lw).0 * band(lu, px, bw * 0.5, bw - 2.0 * side).min(1.0);
+                        main = lines(lv, px, s0, spacing, 5, lw, |_| 1.0)
+                            * band(lu, px, bw * 0.5, bw - 2.0 * side).min(1.0);
                         if lv >= s0 && lv <= s0 + staff {
                             main = main.max(band(lu, px, side, lw * 1.3)).max(band(lu, px, bw - side, lw * 1.3));
                         }
@@ -226,6 +259,32 @@ fn ruling_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     Ok(Value::None)
 }
 
+/// `f` resampled onto the pixel grid of `layer` as a 0..1 mask: zero outside the
+/// field's own extent (with partial pixels weighted), and zero where it is not finite.
+fn mask_on_grid(f: &Field, layer: &Layer) -> doodla_core::Result<Field> {
+    let e = f.extent;
+    if f.width == 0 || f.height == 0 || !(e.w > 0.0 && e.h > 0.0) {
+        return Err(Error::value("watermark: shape is empty; give a Field or Layer with at least one sample"));
+    }
+    let mut out = Field::new(layer.width, layer.height, layer.extent());
+    let half = 0.5 / layer.density;
+    let w = layer.width;
+    par::rows_mut(&mut out.data, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let (dx, dy) = layer.pixel_center(x, y);
+            let cx = ((dx + half).min(e.x + e.w) - (dx - half).max(e.x)) / (2.0 * half);
+            let cy = ((dy + half).min(e.y + e.h) - (dy - half).max(e.y)) / (2.0 * half);
+            let inside = (cx.clamp(0.0, 1.0) * cy.clamp(0.0, 1.0)) as f32;
+            if inside <= 0.0 {
+                continue;
+            }
+            let v = f.sample(dx, dy);
+            *o = if v.is_finite() { v.clamp(0.0, 1.0) * inside } else { 0.0 };
+        }
+    });
+    Ok(out)
+}
+
 /// The `watermark` op.
 pub const WATERMARK: OpSpec = OpSpec {
     name: "watermark",
@@ -242,6 +301,7 @@ pub const WATERMARK: OpSpec = OpSpec {
         ParamSpec::length("softness", 0.0)
             .optional()
             .range(0.0, 1e9)
+            .sweep(0.2, 8.0)
             .doc("Blur of the mark's edges; default 0.01 inch."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE)
             .doc("Light direction for the shaded watermark style."),
@@ -264,21 +324,24 @@ fn watermark_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let shape = p.get("shape").clone();
     let layer = ctx.layer()?;
     let mut m: Field = match shape {
-        Value::Field(f) => f.on_grid_of(layer),
-        Value::Layer(l) => Field::from_alpha(&l).on_grid_of(layer),
+        Value::Field(f) => mask_on_grid(&f, layer)?,
+        Value::Layer(l) => mask_on_grid(&Field::from_alpha(&l), layer)?,
         v => {
             return Err(Error::type_(format!("watermark: shape expects a Field or a Layer, got {}", v.type_name())));
         }
     };
-    let sigma = (soft * inch * layer.density) as f32;
+    // A blur wider than the sheet only flattens the mark; stop there.
+    let sigma = ((soft * inch * layer.density) as f32).min(layer.width.max(layer.height) as f32);
+    let soft = sigma as f64 / (inch * layer.density);
     gaussian_field(&mut m, sigma, sigma, Edge::Extend);
     let w = layer.width;
     match style.as_str() {
         "dark" => {
             let md = &m.data;
             multiply_linear(layer, |x, y| {
-                let k = 1.0 - 0.09 * strength * md[y * w + x].clamp(0.0, 1.0);
-                [k, k, k * 0.995]
+                let v = 0.09 * strength * md[y * w + x].clamp(0.0, 1.0);
+                // Denser fiber reads a touch warmer as well as darker.
+                [1.0 - v, 1.0 - v, 1.0 - v * 1.055]
             });
         }
         "light" => {
@@ -300,8 +363,8 @@ fn watermark_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                     // Slightly warmer paper-white tint where the sheet is thinner.
                     let tint = [1.0f32, 0.995, 0.985];
                     for c in 0..3 {
-                        let lin_c = srgb_to_linear_fast((pxl[c] * inv).clamp(0.0, 1.0));
-                        let out = (lin_c * (1.0 + lift) + (tint[c] - lin_c).max(0.0) * screen).clamp(0.0, 1.0);
+                        let lin_c = srgb_to_linear_fast((pxl[c] * inv).max(0.0));
+                        let out = (lin_c * (1.0 + lift) + (tint[c] - lin_c).max(0.0) * screen).max(0.0);
                         pxl[c] = linear_to_srgb_fast(out) * a;
                     }
                 }
@@ -349,8 +412,8 @@ fn watermark_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                     let lift = (0.06 * strength * v).clamp(0.0, 0.35);
                     let screen = (0.10 * strength * v).clamp(0.0, 0.45);
                     for c in 0..3 {
-                        let lin_c = srgb_to_linear_fast((pxl[c] * inv).clamp(0.0, 1.0));
-                        let out = (lin_c * (1.0 + lift) + (1.0 - lin_c) * screen).clamp(0.0, 1.0);
+                        let lin_c = srgb_to_linear_fast((pxl[c] * inv).max(0.0));
+                        let out = (lin_c * (1.0 + lift) + (1.0 - lin_c).max(0.0) * screen).max(0.0);
                         pxl[c] = linear_to_srgb_fast(out) * a;
                     }
                 }

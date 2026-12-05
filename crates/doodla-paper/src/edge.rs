@@ -23,8 +23,9 @@ pub const PAPER_EDGE: OpSpec = OpSpec {
         ),
         ParamSpec::length("margin", 0.0)
             .range(0.0, 1e9)
+            .sweep(0.0, 40.0)
             .doc("Distance from the layer's edge to the sheet's edge, in document units."),
-        ParamSpec::length("radius", 0.0).range(0.0, 1e9).doc("Corner radius, in document units."),
+        ParamSpec::length("radius", 0.0).range(0.0, 1e9).sweep(0.0, 60.0).doc("Corner radius, in document units."),
         ParamSpec::float("roughness", 1.0)
             .range(0.0, 5.0)
             .sweep(0.0, 2.5)
@@ -175,7 +176,8 @@ fn apply_edge(
             // Each styled side wanders inward along its own length.
             let mut lifted = 0.0f64;
             for s in 0..4 {
-                if !sides[s] || amp <= 0.0 {
+                // A styled side is soft and fringed even when it does not wander (roughness 0).
+                if !sides[s] || style == Style::Cut {
                     continue;
                 }
                 let (ds, t) = match s {
@@ -193,7 +195,7 @@ fn apply_edge(
                 let fine_j = n3.at(t, k + ds * 2.0) as f64;
                 let wander = amp * (0.15 + 0.85 * wv) + amp * 0.35 * (0.5 + 0.5 * jag) + amp * 0.12 * fine_j;
                 let e = ds - wander;
-                if e < d {
+                if e <= d {
                     d = e;
                     lifted = 1.0;
                 }
@@ -218,7 +220,7 @@ fn apply_edge(
             };
             // Loose fibers reach out past the edge.
             let fib = match &fibers {
-                Some(m) if lifted > 0.0 && d > -reach && d < feather_w * 2.0 => {
+                Some(m) if !m.is_empty() && lifted > 0.0 && d > -reach && d < feather_w * 2.0 => {
                     let k = (1.0 + d / reach).clamp(0.0, 1.0) as f32;
                     (m[y * w + x].light * 0.7 * k).min(1.0)
                 }
@@ -318,55 +320,72 @@ pub const PUNCH: OpSpec = OpSpec {
     run: punch_op,
 };
 
-fn points(p: &Params) -> &[[f64; 2]] {
-    match p.get("points") {
-        Value::Points(v) => v,
-        _ => &[],
+/// Most holes one `perforate` call may cut. A pitch far below the hole size along a
+/// long path would otherwise ask for billions of holes.
+// TODO(consolidate): use the core's shared count guard once it lands.
+const MAX_HOLES: f64 = 200_000.0;
+
+/// The `points` argument, refusing coordinates that are not finite numbers.
+fn points(op: &str, p: &Params) -> doodla_core::Result<Vec<[f64; 2]>> {
+    let pts = match p.get("points") {
+        Value::Points(v) => v.clone(),
+        _ => Vec::new(),
+    };
+    if let Some(bad) = pts.iter().find(|q| !(q[0].is_finite() && q[1].is_finite())) {
+        return Err(Error::value(format!("{op}: points must be finite numbers, got ({}, {})", bad[0], bad[1])));
     }
+    Ok(pts)
 }
 
 fn perforate_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inch = ctx.inch;
-    let pts = points(p).to_vec();
+    let mut pts = points("perforate", p)?;
     if pts.len() < 2 {
         return Err(Error::value("perforate: points needs at least two (x, y) points"));
+    }
+    // Repeated points add nothing to the path and have no direction.
+    pts.dedup_by(|b, a| (b[0] - a[0]).hypot(b[1] - a[1]) <= 1e-9 * inch);
+    if pts.len() < 2 {
+        return Err(Error::value("perforate: the path has no length; give two or more distinct points"));
     }
     let pitch = if p.is_set("pitch") && p.f("pitch") > 0.0 { p.f("pitch") } else { 0.1 * inch };
     let size = if p.is_set("size") && p.f("size") > 0.0 { p.f("size") } else { 0.04 * inch };
     let slot = p.s("shape") == "slot";
     let light = Light::new(p.angle("light_angle"), 1.0);
+    let seg_len = |i: usize| (pts[i + 1][0] - pts[i][0]).hypot(pts[i + 1][1] - pts[i][1]);
+    let total: f64 = (0..pts.len() - 1).map(seg_len).sum();
+    let count = (total / pitch).floor().max(1.0);
+    if count > MAX_HOLES {
+        return Err(Error::value(format!(
+            "perforate: a pitch of {pitch} along a path {total:.4} long gives {count:.0} holes; at most {MAX_HOLES:.0}. \
+             Use a larger pitch."
+        )));
+    }
+    let n = count as usize;
     let layer = ctx.layer()?;
-    // Hole centers at even spacing along the path, starting half a pitch in.
-    let mut holes = Vec::new();
-    let total: f64 = pts.windows(2).map(|s| (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1])).sum();
-    let n = (total / pitch).floor().max(1.0) as usize;
+    // Hole centers at even spacing along the path, centered on it.
     let start = (total - (n as f64 - 1.0) * pitch) * 0.5;
+    let (rx, ry) = if slot { (size * 0.9, size * 0.28) } else { (size * 0.5, size * 0.5) };
     let mut seg = 0;
     let mut seg_start = 0.0;
     for i in 0..n {
         let s = start + i as f64 * pitch;
-        while seg + 2 < pts.len()
-            && s > seg_start + (pts[seg + 1][0] - pts[seg][0]).hypot(pts[seg + 1][1] - pts[seg][1])
-        {
-            seg_start += (pts[seg + 1][0] - pts[seg][0]).hypot(pts[seg + 1][1] - pts[seg][1]);
+        while seg + 2 < pts.len() && s > seg_start + seg_len(seg) {
+            seg_start += seg_len(seg);
             seg += 1;
         }
         let (a, b) = (pts[seg], pts[seg + 1]);
-        let l = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-12);
+        let l = seg_len(seg);
         let t = ((s - seg_start) / l).clamp(0.0, 1.0);
         let dir = ((b[0] - a[0]) / l, (b[1] - a[1]) / l);
-        holes.push(([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], dir));
-    }
-    for (c, dir) in holes {
-        let (rx, ry) = if slot { (size * 0.9, size * 0.28) } else { (size * 0.5, size * 0.5) };
-        hole(layer, c, dir, rx, ry, inch, light);
+        hole(layer, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], dir, rx, ry, inch, light);
     }
     Ok(Value::None)
 }
 
 fn punch_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inch = ctx.inch;
-    let pts = points(p).to_vec();
+    let pts = points("punch", p)?;
     let size = if p.is_set("size") && p.f("size") > 0.0 { p.f("size") } else { 0.25 * inch };
     let light = Light::new(p.angle("light_angle"), 1.0);
     let layer = ctx.layer()?;
@@ -383,10 +402,17 @@ fn hole(layer: &mut Layer, c: [f64; 2], dir: (f64, f64), rx: f64, ry: f64, inch:
     let (ox, oy) = layer.origin;
     let cx = (c[0] - ox) * d;
     let cy = (c[1] - oy) * d;
+    // A hole narrower than a pixel is drawn half a pixel wide and correspondingly
+    // fainter, so it removes its true area instead of a whole pixel.
     let (rxp, ryp) = (rx * d, ry * d);
+    let (ex, ey) = (rxp.max(0.5), ryp.max(0.5));
+    let depth = ((rxp * ryp) / (ex * ey)).min(1.0) as f32;
+    if !(depth > 0.0) {
+        return;
+    }
     let wall = (0.004 * inch * d).max(0.8);
     let rim = 0.012 * inch * d;
-    let reach = rxp.max(ryp) + rim + 2.0;
+    let reach = ex.max(ey) + rim + 2.0;
     let (w, h) = (layer.width as isize, layer.height as isize);
     let x0 = ((cx - reach).floor() as isize).max(0);
     let x1 = ((cx + reach).ceil() as isize).min(w - 1);
@@ -399,27 +425,33 @@ fn hole(layer: &mut Layer, c: [f64; 2], dir: (f64, f64), rx: f64, ry: f64, inch:
             let lx = px * dir.0 + py * dir.1;
             let ly = -px * dir.1 + py * dir.0;
             // Distance outside the ellipse, roughly in pixels.
-            let q = ((lx / rxp).powi(2) + (ly / ryp).powi(2)).sqrt();
-            let dist = (q - 1.0) * rxp.min(ryp);
+            let q = ((lx / ex).powi(2) + (ly / ey).powi(2)).sqrt();
+            let dist = (q - 1.0) * ex.min(ey);
             if dist > rim + 1.0 {
                 continue;
             }
             let i = (y as usize * layer.width + x as usize) * 4;
             let pxl = &mut layer.data[i..i + 4];
-            if pxl[3] <= 0.0 {
+            let a = pxl[3];
+            if a <= 0.0 {
                 continue;
             }
-            let cover = (dist + 0.5).clamp(0.0, 1.0) as f32;
+            let cover = 1.0 - depth * (1.0 - (dist + 0.5).clamp(0.0, 1.0) as f32);
             let len = (px * px + py * py).sqrt().max(1e-9);
             // The wall opposite the light is lit; the near wall is in shadow.
             let facing = -((px / len) as f32 * ldx + (py / len) as f32 * ldy);
-            let wall_k = (1.0 - smoothstep(0.0, wall as f32, dist as f32)) * cover;
-            let rim_k = (1.0 - smoothstep(0.0, rim as f32, dist as f32)) * 0.04;
+            let wall_k = (1.0 - smoothstep(0.0, wall as f32, dist as f32)) * cover * depth;
+            let rim_k = (1.0 - smoothstep(0.0, rim as f32, dist as f32)) * 0.04 * depth;
             let k = (1.0 - rim_k) * (1.0 + 0.3 * wall_k * facing);
-            for ch in 0..3 {
-                pxl[ch] *= k * cover;
-            }
-            pxl[3] *= cover;
+            // Light acts on linear color.
+            let inv = 1.0 / a;
+            let c = lin([pxl[0] * inv, pxl[1] * inv, pxl[2] * inv]);
+            let e = enc([c[0] * k, c[1] * k, c[2] * k]);
+            let na = a * cover;
+            pxl[0] = e[0] * na;
+            pxl[1] = e[1] * na;
+            pxl[2] = e[2] * na;
+            pxl[3] = na;
         }
     }
 }

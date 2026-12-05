@@ -76,13 +76,14 @@ pub(crate) struct Amounts {
 }
 
 /// Draws every fiber and fleck population onto a buffer the size of the grid.
+/// Returns an empty buffer when there is nothing to draw.
 pub(crate) fn scatter(g: &Grid, seed: u64, fibers: &[FiberSet], flecks: &[FleckSet], amt: Amounts) -> Vec<Mark> {
-    let mut buf = vec![Mark::default(); g.w * g.h];
     let any =
         fibers.iter().any(|f| f.per_in2 * amt.fibers > 0.0) || flecks.iter().any(|f| f.per_in2 * amt.flecks > 0.0);
-    if !any || g.w == 0 {
-        return buf;
+    if !any || g.w == 0 || g.h == 0 {
+        return Vec::new();
     }
+    let mut buf = vec![Mark::default(); g.w * g.h];
     let palettes: Vec<Vec<[f32; 3]>> = fibers
         .iter()
         .map(|f| f.palette.iter().map(|&c| lin3(c)).collect())

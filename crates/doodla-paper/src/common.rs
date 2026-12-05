@@ -344,9 +344,13 @@ pub(crate) fn multiply_linear(layer: &mut Layer, f: impl Fn(usize, usize) -> [f3
                 continue;
             }
             let k = f(x, y);
+            if k == [1.0; 3] {
+                continue;
+            }
             let inv = 1.0 / a;
             for c in 0..3 {
-                let v = srgb_to_linear_fast((px[c] * inv).clamp(0.0, 1.0)) * k[c];
+                // No upper clamp: highlights above 1 from earlier passes survive.
+                let v = srgb_to_linear_fast((px[c] * inv).max(0.0)) * k[c];
                 px[c] = linear_to_srgb_fast(v.max(0.0)) * a;
             }
         }
