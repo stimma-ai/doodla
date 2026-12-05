@@ -40,7 +40,35 @@ impl NoiseKind {
             _ => return None,
         })
     }
+
+    /// The mean of one octave over the plane: what an octave too fine to draw
+    /// averages to. Zero except for cellular noise, whose remapped distance to the
+    /// nearest feature leans negative.
+    #[inline]
+    pub fn mean(self) -> f32 {
+        match self {
+            Self::Cellular => CELLULAR_MEAN,
+            _ => 0.0,
+        }
+    }
+
+    /// How fast averaging over pixels takes this kind's variance away: a one-pixel box
+    /// average keeps about `exp(-softening / px^2)` of an octave's variance when one
+    /// of its cells spans `px` pixels. Measured from each kind's own lattice in the
+    /// tests (simplex cells are the finest-grained, value noise the smoothest).
+    #[inline]
+    pub fn softening(self) -> f32 {
+        match self {
+            Self::Value => 0.56,
+            Self::Gradient => 1.34,
+            Self::Simplex => 3.38,
+            Self::Cellular => 1.87,
+        }
+    }
 }
+
+/// Mean of `2 F1 - 1` for one jittered feature per cell, measured in the tests.
+const CELLULAR_MEAN: f32 = -0.141;
 
 /// A seeded noise source, optionally periodic.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -656,92 +684,101 @@ impl Noise {
     ///
     /// Octave `o` has frequency `2^o` and amplitude `gain^o`; each octave gets its own
     /// seed and, when tiled, a period scaled with its frequency so the sum still tiles.
-    /// `octaves` may be fractional: the last octave fades in, which is how callers
-    /// band-limit detail smoothly (see [`octaves_for`]).
+    /// `octaves` may be fractional: the last octave comes in at that fraction of its
+    /// amplitude, and the sum is normalized over the octaves given. To draw it on
+    /// pixels, use [`Noise::fbm2_px`]: passing fewer octaves here at low density would
+    /// renormalize the rest and make the field swing harder as the density drops.
     #[inline]
     pub fn fbm2(&self, kind: NoiseKind, x: f64, y: f64, octaves: f32, gain: f32) -> f32 {
-        let octaves = octaves.clamp(0.0, 32.0);
-        let full = octaves.floor() as u32;
-        let frac = octaves - full as f32;
+        self.fbm2_px(kind, x, y, octaves, f64::INFINITY, gain)
+    }
+
+    /// [`Noise::fbm2`] as seen through pixels on which one cell of the first octave
+    /// spans `cell_px` pixels. Each octave keeps the share of its variance a pixel's
+    /// average would keep (all of it while its cells are large, fading as they near a
+    /// pixel), octaves finer than that are left out, and the sum keeps its
+    /// normalization over all `octaves`. So a field drawn at low density has the same
+    /// mean as the full field averaged down to those pixels and only loses the variance
+    /// that averaging takes away; nothing pops as the density changes.
+    #[inline]
+    pub fn fbm2_px(&self, kind: NoiseKind, x: f64, y: f64, octaves: f32, cell_px: f64, gain: f32) -> f32 {
         macro_rules! run_fbm2 {
-            ($call:ident) => {{
-                let mut sum = 0.0f32;
-                let mut norm = 0.0f32;
-                let mut amp = 1.0f32;
-                let mut fx = x;
-                let mut fy = y;
-                for o in 0..full {
-                    let n = self.octave(o);
-                    sum = n.$call(fx, fy).madd(amp, sum);
-                    norm += amp;
+            ($n:ident, $x:ident, $y:ident => $sample:expr) => {{
+                let octaves = octaves.clamp(0.0, 32.0);
+                let soft = kind.softening();
+                let (mut sum, mut norm, mut rest, mut amp) = (0.0f32, 0.0f32, 0.0f32, 1.0f32);
+                let (mut fx, mut fy, mut px) = (x, y, cell_px);
+                let mut o = 0u32;
+                while (o as f32) < octaves {
+                    let share = octaves - o as f32;
+                    let w = if share >= 1.0 { amp } else { amp * share };
+                    norm += w;
+                    let k = pixel_share(px, soft);
+                    if k > 0.0 {
+                        let k = if k >= 1.0 { w } else { w * k };
+                        let ($n, $x, $y) = (self.octave(o), fx, fy);
+                        sum = ($sample).madd(k, sum);
+                        rest += w - k;
+                    } else {
+                        rest += w;
+                    }
                     amp *= gain;
                     fx *= 2.0;
                     fy *= 2.0;
+                    px *= 0.5;
+                    o += 1;
                 }
-                if frac > 0.0 {
-                    let w = frac * amp;
-                    let n = self.octave(full);
-                    sum = n.$call(fx, fy).madd(w, sum);
-                    norm += w;
+                if rest > 0.0 {
+                    sum = rest.madd(kind.mean(), sum);
                 }
                 if norm > 0.0 { sum / norm } else { 0.0 }
             }};
         }
         match kind {
-            NoiseKind::Value => run_fbm2!(value2),
-            NoiseKind::Gradient => run_fbm2!(gradient2),
-            NoiseKind::Simplex => run_fbm2!(simplex2),
-            NoiseKind::Cellular => {
-                let mut sum = 0.0f32;
-                let mut norm = 0.0f32;
-                let mut amp = 1.0f32;
-                let mut fx = x;
-                let mut fy = y;
-                for o in 0..full {
-                    let n = self.octave(o);
-                    sum = (n.worley2_f1(fx, fy) * 2.0 - 1.0).madd(amp, sum);
-                    norm += amp;
-                    amp *= gain;
-                    fx *= 2.0;
-                    fy *= 2.0;
-                }
-                if frac > 0.0 {
-                    let w = frac * amp;
-                    let n = self.octave(full);
-                    sum = (n.worley2_f1(fx, fy) * 2.0 - 1.0).madd(w, sum);
-                    norm += w;
-                }
-                if norm > 0.0 { sum / norm } else { 0.0 }
-            }
+            NoiseKind::Value => run_fbm2!(n, x, y => n.value2(x, y)),
+            NoiseKind::Gradient => run_fbm2!(n, x, y => n.gradient2(x, y)),
+            NoiseKind::Simplex => run_fbm2!(n, x, y => n.simplex2(x, y)),
+            NoiseKind::Cellular => run_fbm2!(n, x, y => n.worley2_f1(x, y) * 2.0 - 1.0),
         }
     }
 
     /// Fractal sum of octaves in 3D; see [`Noise::fbm2`].
     #[inline]
     pub fn fbm3(&self, kind: NoiseKind, x: f64, y: f64, z: f64, octaves: f32, gain: f32) -> f32 {
+        self.fbm3_px(kind, x, y, z, octaves, f64::INFINITY, gain)
+    }
+
+    /// [`Noise::fbm3`] seen through pixels on which a first-octave cell spans `cell_px`
+    /// pixels (in the drawn plane); see [`Noise::fbm2_px`].
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn fbm3_px(&self, kind: NoiseKind, x: f64, y: f64, z: f64, octaves: f32, cell_px: f64, gain: f32) -> f32 {
         let octaves = octaves.clamp(0.0, 32.0);
-        let full = octaves.floor() as u32;
-        let frac = octaves - full as f32;
-        let mut sum = 0.0f32;
-        let mut norm = 0.0f32;
-        let mut amp = 1.0f32;
-        let mut fx = x;
-        let mut fy = y;
-        let mut fz = z;
-        for o in 0..full {
-            let n = self.octave(o);
-            sum = n.sample3(kind, fx, fy, fz).madd(amp, sum);
-            norm += amp;
+        let soft = kind.softening();
+        let (mut sum, mut norm, mut rest, mut amp) = (0.0f32, 0.0f32, 0.0f32, 1.0f32);
+        let (mut fx, mut fy, mut fz, mut px) = (x, y, z, cell_px);
+        let mut o = 0u32;
+        while (o as f32) < octaves {
+            let share = octaves - o as f32;
+            let w = if share >= 1.0 { amp } else { amp * share };
+            norm += w;
+            let k = pixel_share(px, soft);
+            if k > 0.0 {
+                let k = if k >= 1.0 { w } else { w * k };
+                sum = self.octave(o).sample3(kind, fx, fy, fz).madd(k, sum);
+                rest += w - k;
+            } else {
+                rest += w;
+            }
             amp *= gain;
             fx *= 2.0;
             fy *= 2.0;
             fz *= 2.0;
+            px *= 0.5;
+            o += 1;
         }
-        if frac > 0.0 {
-            let w = frac * amp;
-            let n = self.octave(full);
-            sum = n.sample3(kind, fx, fy, fz).madd(w, sum);
-            norm += w;
+        if rest > 0.0 {
+            sum = rest.madd(kind.mean(), sum);
         }
         if norm > 0.0 { sum / norm } else { 0.0 }
     }
@@ -763,9 +800,30 @@ impl Noise {
 /// How many octaves fit above the pixel frequency for a base feature size of
 /// `cell_px` pixels: octaves stop where a cell would be smaller than two pixels.
 /// Fractional, so detail fades out smoothly as density drops.
+///
+/// Passing this as the `octaves` of [`Noise::fbm2`] renormalizes what is left, so the
+/// field swings harder at low density than the final does; pass the design count and
+/// `cell_px` to [`Noise::fbm2_px`] instead.
 pub fn octaves_for(cell_px: f64, max_octaves: f32) -> f32 {
     let fit = (cell_px / 2.0).max(1.0).log2() as f32 + 1.0;
     fit.min(max_octaves).max(1.0)
+}
+
+/// The share of an octave's amplitude that survives averaging over pixels when one of
+/// its cells spans `px` pixels: the square root of the variance a one-pixel box average
+/// keeps, `exp(-soft / (2 px^2))`, eased to exactly zero where it would be under 2%
+/// (those octaves are not drawn) and exactly one from 256 pixels up.
+#[inline(always)]
+fn pixel_share(px: f64, soft: f32) -> f32 {
+    if px >= 256.0 {
+        return 1.0;
+    }
+    if !(px > 0.0) {
+        return 0.0;
+    }
+    let p = px as f32;
+    let g = (-soft / (2.0 * p * p)).exp();
+    ((g - 0.02) * (1.0 / 0.98)).max(0.0)
 }
 
 #[cfg(test)]
@@ -854,6 +912,74 @@ mod tests {
             let (w, b) = (n.worley2(x, y), brute(x, y));
             assert!((w[0] - b[0]).abs() < 1e-4 && (w[1] - b[1]).abs() < 1e-4, "({x}, {y}): {w:?} vs {b:?}");
             assert!((n.worley2_f1(x, y) - b[0]).abs() < 1e-4);
+        }
+    }
+
+    /// A `size` x `size` document-unit square of fractal noise (base cell `cell` units)
+    /// drawn at `density` pixels per unit, band-limited to what the pixels can show.
+    fn band_field(kind: NoiseKind, density: f64, size: f64, cell: f64, octaves: f32, renormalize: bool) -> Vec<f32> {
+        let n = (size * density).round() as usize;
+        let nz = Noise::new(21);
+        let mut out = vec![0.0f32; n * n];
+        crate::par::rows_mut(&mut out, n, |j, row| {
+            let v = (j as f64 + 0.5) / density / cell;
+            for (i, o) in row.iter_mut().enumerate() {
+                let u = (i as f64 + 0.5) / density / cell;
+                *o = if renormalize {
+                    nz.fbm2(kind, u, v, octaves_for(cell * density, octaves), 0.5)
+                } else {
+                    nz.fbm2_px(kind, u, v, octaves, cell * density, 0.5)
+                };
+            }
+        });
+        out
+    }
+
+    fn box_down(f: &[f32], n: usize, k: usize) -> Vec<f32> {
+        let m = n / k;
+        let mut out = vec![0.0f32; m * m];
+        for (j, row) in out.chunks_exact_mut(m).enumerate() {
+            for (i, o) in row.iter_mut().enumerate() {
+                let mut s = 0.0f64;
+                for b in 0..k {
+                    for a in 0..k {
+                        s += f[(j * k + b) * n + i * k + a] as f64;
+                    }
+                }
+                *o = (s / (k * k) as f64) as f32;
+            }
+        }
+        out
+    }
+
+    fn mean_var(f: &[f32]) -> (f64, f64) {
+        let m = f.iter().map(|&v| v as f64).sum::<f64>() / f.len() as f64;
+        (m, f.iter().map(|&v| (v as f64 - m).powi(2)).sum::<f64>() / f.len() as f64)
+    }
+
+    #[test]
+    fn low_density_noise_matches_the_final_downsampled() {
+        // Six octaves on 32-unit cells over a 256-unit square. At density 4 every octave
+        // is drawn; each lower density must look like that field averaged down: the same
+        // mean, and only the variance of the detail its pixels cannot hold taken away.
+        let (size, cell, octaves, top) = (256.0, 32.0, 6.0f32, 4.0);
+        for kind in [NoiseKind::Gradient, NoiseKind::Simplex, NoiseKind::Value, NoiseKind::Cellular] {
+            let fine = band_field(kind, top, size, cell, octaves, false);
+            let n = (size * top) as usize;
+            for density in [2.0, 1.0, 0.5, 0.25] {
+                let k = (top / density) as usize;
+                let (m_want, v_want) = mean_var(&box_down(&fine, n, k));
+                let (m_got, v_got) = mean_var(&band_field(kind, density, size, cell, octaves, false));
+                let (_, v_old) = mean_var(&band_field(kind, density, size, cell, octaves, true));
+                let sd = v_want.sqrt();
+                assert!((m_got - m_want).abs() < 0.02 * sd, "{kind:?} at {density}: mean {m_got} vs {m_want}");
+                assert!((v_got / v_want - 1.0).abs() < 0.015, "{kind:?} at {density}: variance {v_got} vs {v_want}");
+                // Handing fbm2 only the octaves that fit renormalizes them: the field
+                // swings harder as the density drops.
+                if density <= 0.5 {
+                    assert!(v_old / v_want > 1.05, "{kind:?} at {density}: {v_old} vs {v_want}");
+                }
+            }
         }
     }
 
