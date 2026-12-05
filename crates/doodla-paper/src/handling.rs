@@ -523,7 +523,7 @@ fn crumple_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         for (x, out) in row.iter_mut().enumerate() {
             let (u, v) = g.at(x, y);
             let wu = u + warp.at(u, v) as f64 * warp_amp;
-            let wv = v + warp.at(v + 7.1, u - 3.4) as f64 * warp_amp;
+            let wv = v + warp.at(u + 7.1, v - 3.4) as f64 * warp_amp;
             let mut hgt = swell.at(u, v) * 0.045;
             for (inv_c, ca, sa, amp, mesh) in &pre {
                 let rx = (wu * ca - wv * sa) * inv_c;

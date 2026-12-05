@@ -180,7 +180,7 @@ fn age_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                         if d2 >= fs.max_d2 {
                             continue;
                         }
-                        let wob = *wob_cached.get_or_insert_with(|| 1.0 + 0.3 * wobble.at(u * 3.0, v * 3.0) as f64);
+                        let wob = *wob_cached.get_or_insert_with(|| 1.0 + 0.3 * wobble.at_finer(u, v, 3.0) as f64);
                         let d = (d2.sqrt() * fs.inv_rad * wob) as f32;
                         if d < 3.0 {
                             let core = 1.0 - smoothstep(0.6, 1.0, d);

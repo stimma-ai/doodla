@@ -179,8 +179,8 @@ impl SurfaceEval {
                     p2: 0.0,
                     nx: 0,
                     ny: 0,
-                    f1: resolve(cell * g.ppi),
-                    f2: resolve(cell * 0.42 * g.ppi),
+                    f1: 1.0,
+                    f2: 1.0,
                     f3: 1.0,
                 }
             }
@@ -201,8 +201,8 @@ impl SurfaceEval {
                     p2: 0.0,
                     nx: 0,
                     ny: 0,
-                    f1: resolve(cell * g.ppi),
-                    f2: resolve(cell * 0.46 * g.ppi),
+                    f1: 1.0,
+                    f2: 1.0,
                     f3: 1.0,
                 }
             }
@@ -338,8 +338,8 @@ impl SurfaceEval {
             Surface::Felt { .. } => {
                 // Rounded hills pressed in by the felt, in clusters, with smaller ones between.
                 let cluster = 0.8 + 0.3 * self.a.at(u, v);
-                let big = if self.f1 > 0.0 { self.hills.at(u, v) * self.f1 } else { 0.0 };
-                let small = if self.f2 > 0.0 { self.fine.at(u, v) * self.f2 } else { 0.0 };
+                let big = self.hills.at(u, v);
+                let small = self.fine.at(u, v);
                 (0.7 * big * cluster + 0.3 * small + 0.2 * self.c.at(u, v), 0.0)
             }
             Surface::RoughFelt { .. } => {
@@ -347,10 +347,10 @@ impl SurfaceEval {
                 // with domain-warped organic domes and pinched valleys at two scales (no polygonal cracks).
                 let warp = self.p1 * 0.22;
                 let wu = u + self.a.at(u, v) as f64 * warp;
-                let wv = v + self.a.at(v + 3.7, u - 2.3) as f64 * warp;
+                let wv = v + self.a.at(u + 3.7, v - 2.3) as f64 * warp;
                 let cluster = 0.72 + 0.42 * self.b.at(u, v);
-                let big = if self.f1 > 0.0 { self.hills.at(wu, wv) * self.f1 } else { 0.0 };
-                let small = if self.f2 > 0.0 { self.fine.at(wu, wv) * self.f2 } else { 0.0 };
+                let big = self.hills.at(wu, wv);
+                let small = self.fine.at(wu, wv);
                 let raw = 0.56 * big * cluster + 0.34 * small + 0.28 * self.c.at(u, v);
                 // Slightly fuller pebble crowns and tighter pinched troughs.
                 let shaped = raw + 0.14 * (raw * raw - 0.35);
@@ -366,7 +366,8 @@ impl SurfaceEval {
                 let mean = 0.5 + (0.3125 - 0.5) * self.f3;
                 let rib = -(groove - mean) * 2.0;
                 let amp = (0.7 + 0.4 * self.b.at(u, v)).clamp(0.25, 1.2);
-                let cu = u / self.p2;
+                // Chain lines sit half a pitch in from the sheet's edge (and a tile's seam).
+                let cu = u / self.p2 + 0.5;
                 let dc = (cu - cu.round()).abs() * self.p2;
                 let chain = (-(dc / (0.01 * self.p2.max(0.2))).powi(2)).exp() as f32 * self.f2;
                 let rib = rib * amp * self.f1;
@@ -418,7 +419,7 @@ impl SurfaceEval {
                 }
                 let warp = self.p1 * 2.2;
                 let wu = u + self.b.at(u, v) as f64 * warp;
-                let wv = v + self.b.at(v + 5.1, u - 1.9) as f64 * warp;
+                let wv = v + self.b.at(u + 5.1, v - 1.9) as f64 * warp;
                 let (d1, _, h1) = self.cells1.at(wu, wv);
                 let patch = smoothstep(-0.25, 0.55, self.c.at(u, v));
                 let prob = 0.18 + 0.42 * patch;
@@ -458,7 +459,6 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
     let veins1 = Nz::new(&g, seed, 6, gr, 0.72 * sc, 0.72 * sc, 3.0, 0.52);
     let veins2 = Nz::new(&g, seed, 7, gr, 0.32 * sc, 0.32 * sc, 2.0, 0.5);
     let vein_mask = Nz::new(&g, seed, 9, gr, 1.3 * sc, 1.3 * sc, 2.0, 0.5);
-    let grain_fade = resolve(st.grain_in * sc * g.ppi * 2.0).max(0.25);
 
     // Fibers and flecks.
     let marks = scatter(&g, seed, st.fibers, st.flecks, Amounts { fibers: o.fibers, flecks: o.flecks, scale: sc });
@@ -477,7 +477,7 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
             let (u, v) = g.at(x, y);
             let m = mark_at(y * w + x);
             let (sh, stn) = surf.at(u, v);
-            let gn = grain.at(u, v) * grain_fade;
+            let gn = grain.at(u, v);
             let rel = sh + st.grain * gn + m.h;
             let fv = 0.65 * form_fine.at(u, v) + 0.35 * form_med.at(u, v);
             let f = fv * st.form_tone + gn * st.speckle + stn * st.surface_tone;
@@ -496,7 +496,7 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
             for (x, out) in row.iter_mut().enumerate() {
                 let (u, v) = g.at(x, y);
                 let uw = u + vein_warp.at(u, v) as f64 * w_amp;
-                let vw = v + vein_warp.at(v + 4.3, u - 2.9) as f64 * w_amp;
+                let vw = v + vein_warp.at(u + 4.3, v - 2.9) as f64 * w_amp;
                 // Veins seen through the skin: soft, faint and broad rather than drawn
                 // lines, fading in and out along their length, with finer branches
                 // only near the larger vessels.

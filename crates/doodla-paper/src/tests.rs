@@ -38,17 +38,24 @@ fn field(v: &Value, name: &str) -> std::sync::Arc<doodla_core::Field> {
     }
 }
 
-/// Mean absolute difference across the wrap seams over the mean difference between
-/// neighbors inside: about 1 for a seamless tile.
+/// Mean absolute difference across each wrap seam over the same step between
+/// neighboring columns (rows) inside, taken at the 95th percentile of all of them: a
+/// woven or laid stock steps harder at some phases of its pattern than at others, and
+/// the seam is just one more phase when the tile is seamless. About 1 or below for a
+/// seamless tile.
 pub(crate) fn seam_ratio(l: &Layer) -> f64 {
     let (w, h) = (l.width, l.height);
     let px = |x: usize, y: usize| l.pixel(x, y);
     let d = |a: [f32; 4], b: [f32; 4]| (0..3).map(|c| (a[c] - b[c]).abs() as f64).sum::<f64>();
-    let seam: f64 = (0..h).map(|y| d(px(0, y), px(w - 1, y))).sum::<f64>() / h as f64
-        + (0..w).map(|x| d(px(x, 0), px(x, h - 1))).sum::<f64>() / w as f64;
-    let inner: f64 = (0..h).map(|y| d(px(w / 2, y), px(w / 2 - 1, y))).sum::<f64>() / h as f64
-        + (0..w).map(|x| d(px(x, h / 2), px(x, h / 2 - 1))).sum::<f64>() / w as f64;
-    seam / inner.max(1e-9)
+    let col = |x0: usize, x1: usize| (0..h).map(|y| d(px(x0, y), px(x1, y))).sum::<f64>() / h as f64;
+    let row = |y0: usize, y1: usize| (0..w).map(|x| d(px(x, y0), px(x, y1))).sum::<f64>() / w as f64;
+    let p95 = |mut v: Vec<f64>| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[(v.len() * 95 / 100).min(v.len() - 1)].max(1e-9)
+    };
+    let across = col(0, w - 1) / p95((1..w).map(|x| col(x, x - 1)).collect());
+    let down = row(0, h - 1) / p95((1..h).map(|y| row(y, y - 1)).collect());
+    0.5 * (across + down)
 }
 
 #[test]

@@ -3,7 +3,7 @@
 
 use doodla_core::Layer;
 use doodla_core::color::{linear_to_srgb_fast, srgb_to_linear_fast};
-use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use doodla_core::noise::{Noise, NoiseKind};
 use doodla_core::rng::{hash2, mix64, unit_f32};
 
 /// The light's height above the sheet. Low, so the relief rakes.
@@ -58,8 +58,8 @@ pub(crate) fn sub_seed(seed: u64, stream: u64) -> u64 {
     mix64(seed ^ mix64(stream.wrapping_mul(0x2545_f491_4f6c_dd1d)))
 }
 
-/// Fractal noise with a feature size in inches, band-limited to the grid and
-/// periodic when the grid tiles.
+/// Fractal noise with a feature size in inches, band-limited to the grid as pixels
+/// would average it, and periodic when the grid tiles.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Nz {
     noise: Noise,
@@ -67,6 +67,8 @@ pub(crate) struct Nz {
     fx: f64,
     fy: f64,
     octaves: f32,
+    /// Pixels spanned by one first-octave cell (the quadratic mean of its two sides).
+    cell_px: f64,
     gain: f32,
 }
 
@@ -91,20 +93,30 @@ impl Nz {
             }
             None => (1.0 / cell_x, 1.0 / cell_y, Noise::new(s)),
         };
-        let octaves = octaves_for(cell_x.min(cell_y) * g.ppi, max_octaves);
-        Self { noise, kind, fx, fy, octaves, gain }
+        // A pixel average damps each axis separately, so an elongated cell loses as
+        // much as a round one whose side is the quadratic mean of 1/side.
+        let (ax, ay) = (cell_x.abs() * g.ppi, cell_y.abs() * g.ppi);
+        let cell_px = (2.0 / (1.0 / (ax * ax).max(1e-12) + 1.0 / (ay * ay).max(1e-12))).sqrt();
+        Self { noise, kind, fx, fy, octaves: max_octaves, cell_px, gain }
     }
 
     /// Value at an inch position, roughly `-1..1`.
     #[inline]
     pub fn at(&self, u: f64, v: f64) -> f32 {
-        self.noise.fbm2(self.kind, u * self.fx, v * self.fy, self.octaves, self.gain)
+        self.noise.fbm2_px(self.kind, u * self.fx, v * self.fy, self.octaves, self.cell_px, self.gain)
+    }
+
+    /// Value at an inch position with every feature `k` times smaller, roughly `-1..1`.
+    #[inline]
+    pub fn at_finer(&self, u: f64, v: f64, k: f64) -> f32 {
+        let (x, y) = (u * k * self.fx, v * k * self.fy);
+        self.noise.fbm2_px(self.kind, x, y, self.octaves, self.cell_px / k, self.gain)
     }
 }
 
 /// Sparse convolution noise: smooth rounded hills scattered on a jittered lattice,
 /// two per cell, each with its own size and height. Periodic when the grid tiles.
-/// Returns about `-1..1`.
+/// Returns about `-1..1`, band-limited to the grid as pixels would average it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Blobs {
     seed: u64,
@@ -112,25 +124,46 @@ pub(crate) struct Blobs {
     fy: f64,
     px: i64,
     py: i64,
+    /// Share of the hills' swing a pixel keeps (see [`pixel_share`]).
+    share: f32,
 }
+
+/// Mean of [`Blobs`] over the plane: two hills per cell, heights `0.45..1` and radii
+/// `0.5..0.9` cells, each covering `pi r^2 / 3` of profile, less the offset.
+const BLOBS_MEAN: f32 = 0.231;
+
+/// How fast a one-pixel box average takes the hills' variance away, measured as for
+/// the core noise kinds (`NoiseKind::softening`).
+const BLOBS_SOFTENING: f32 = 1.45;
 
 impl Blobs {
     /// Hills about `cell` inches apart.
     pub fn new(g: &Grid, seed: u64, stream: u64, cell: f64) -> Self {
         let seed = sub_seed(seed, stream);
+        let share = pixel_share(cell * g.ppi, BLOBS_SOFTENING);
         match g.tile {
             Some((pw, ph)) => {
                 let cx = (pw / cell).round().max(1.0);
                 let cy = (ph / cell).round().max(1.0);
-                Self { seed, fx: cx / pw, fy: cy / ph, px: cx as i64, py: cy as i64 }
+                Self { seed, fx: cx / pw, fy: cy / ph, px: cx as i64, py: cy as i64, share }
             }
-            None => Self { seed, fx: 1.0 / cell, fy: 1.0 / cell, px: 0, py: 0 },
+            None => Self { seed, fx: 1.0 / cell, fy: 1.0 / cell, px: 0, py: 0, share },
         }
     }
 
-    /// Height at an inch position.
+    /// Height at an inch position, as a pixel there would show it.
     #[inline]
     pub fn at(&self, u: f64, v: f64) -> f32 {
+        if self.share <= 0.0 {
+            return BLOBS_MEAN;
+        }
+        let raw = self.raw(u, v);
+        if self.share >= 1.0 { raw } else { BLOBS_MEAN + (raw - BLOBS_MEAN) * self.share }
+    }
+
+    /// Height at an inch position with every hill drawn.
+    #[inline]
+    fn raw(&self, u: f64, v: f64) -> f32 {
         let (x, y) = (u * self.fx, v * self.fy);
         let (fi, fj) = (x.floor(), y.floor());
         let (tx, ty) = ((x - fi) as f32, (y - fj) as f32);
@@ -246,6 +279,22 @@ pub(crate) fn resolve(size_px: f64) -> f32 {
     ((size_px - 1.5) / 2.5).clamp(0.0, 1.0) as f32
 }
 
+/// The share of a texture's swing that survives averaging over pixels when one of its
+/// cells spans `px` pixels: `exp(-soft / (2 px^2))`, eased to exactly zero below 2% and
+/// exactly one from 256 pixels up, as the core noise does it.
+// TODO(consolidate): the core's `noise::pixel_share` is private; use it once exported.
+pub(crate) fn pixel_share(px: f64, soft: f32) -> f32 {
+    if px >= 256.0 {
+        return 1.0;
+    }
+    if !(px > 0.0) {
+        return 0.0;
+    }
+    let p = px as f32;
+    let g = (-soft / (2.0 * p * p)).exp();
+    ((g - 0.02) * (1.0 / 0.98)).max(0.0)
+}
+
 /// A low raking light over a relief.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Light {
@@ -355,4 +404,61 @@ pub(crate) fn multiply_linear(layer: &mut Layer, f: impl Fn(usize, usize) -> [f3
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blob_field(ppi: f64, cells: usize) -> Vec<f32> {
+        let n = (cells as f64 * ppi) as usize;
+        let g = Grid { w: n, h: n, ppi, ox: 0.0, oy: 0.0, tile: None };
+        let b = Blobs::new(&g, 7, 14, 1.0);
+        let mut f = vec![0.0f32; n * n];
+        doodla_core::par::rows_mut(&mut f, n, |j, row| {
+            for (i, o) in row.iter_mut().enumerate() {
+                let (u, v) = g.at(i, j);
+                *o = b.at(u, v);
+            }
+        });
+        f
+    }
+
+    fn mean_var(f: &[f32]) -> (f64, f64) {
+        let m = f.iter().map(|&v| v as f64).sum::<f64>() / f.len() as f64;
+        (m, f.iter().map(|&v| (v as f64 - m).powi(2)).sum::<f64>() / f.len() as f64)
+    }
+
+    #[test]
+    fn low_density_hills_match_the_final_downsampled() {
+        // Hills one inch apart over 48 inches, drawn at 32 pixels per cell; each lighter
+        // grid must have the mean and the variance of that field averaged down to it.
+        let (cells, top) = (48usize, 32.0);
+        let fine = blob_field(top, cells);
+        let n = cells * top as usize;
+        for ppi in [8.0, 4.0, 2.0, 1.0] {
+            let k = (top / ppi) as usize;
+            let m = n / k;
+            let mut down = vec![0.0f32; m * m];
+            for (j, row) in down.chunks_exact_mut(m).enumerate() {
+                for (i, o) in row.iter_mut().enumerate() {
+                    let mut s = 0.0f64;
+                    for b in 0..k {
+                        for a in 0..k {
+                            s += fine[(j * k + b) * n + i * k + a] as f64;
+                        }
+                    }
+                    *o = (s / (k * k) as f64) as f32;
+                }
+            }
+            let (m_want, v_want) = mean_var(&down);
+            let (m_got, v_got) = mean_var(&blob_field(ppi, cells));
+            assert!((m_got - m_want).abs() < 0.03 * v_want.sqrt(), "{ppi}: mean {m_got} vs {m_want}");
+            // At one pixel per cell every sample falls at the same spot in its cell,
+            // so only the mean is comparable there.
+            if ppi > 1.0 {
+                assert!((v_got / v_want - 1.0).abs() < 0.03, "{ppi}: variance {v_got} vs {v_want}");
+            }
+        }
+    }
 }
