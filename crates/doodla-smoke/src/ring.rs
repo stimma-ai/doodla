@@ -164,17 +164,17 @@ pub fn add_toroidal_rings(
             let tilt_sin = (base_tilt_sin + tilt_jitter).clamp(0.40, 0.90);
             let tilt_cos = (1.0 - tilt_sin * tilt_sin).max(0.0).sqrt();
 
-            // Sleek toroidal core radius: always small enough compared to `r_maj * tilt_sin`
-            // that the ring shows an unmistakable dark hollow center.
-            let max_tube = (0.21 * r_maj).min(0.36 * r_maj * tilt_sin);
-            let a_tube = (sigma0 * 0.62 + 0.082 * r_maj + motion.spread as f32 * v_mean * age * 0.20)
-                .clamp((sigma0 * 0.45).min(max_tube), max_tube);
+            // Soft toroidal core radius: keeps an unmistakable dark hollow center while
+            // broadening gently as the ring entrains ambient air.
+            let max_tube = (0.24 * r_maj).min(0.40 * r_maj * tilt_sin);
+            let a_tube = (sigma0 * 0.68 + 0.095 * r_maj + motion.spread as f32 * v_mean * age * 0.30)
+                .clamp((sigma0 * 0.48).min(max_tube), max_tube);
 
             let cx = x0 as f32 + dir[0] * s_total + tx * sway_lat;
             let cy = y0 as f32 + dir[1] * s_total + ty * sway_lat;
 
             let wob_amp = ((0.032 + 0.095 * turb) * smoothstep(0.0, 1.8, age) * (1.0 + 0.16 * age)).min(0.15);
-            let wake_len = (1.55 * r_maj + 1.8 * a_tube) * smoothstep(0.0, 0.70, age);
+            let wake_len = (1.65 * r_maj + 2.2 * a_tube) * smoothstep(0.0, 0.70, age);
             let a_px = (a_tube * dens_px as f32).max(1e-3);
             let fine_fade = smoothstep(2.0, 5.5, a_px);
             let aa_var = (0.85 / a_px).powi(2).min(1.5);
@@ -240,12 +240,12 @@ pub fn add_toroidal_rings(
     let inv_dens = 1.0 / dens_px;
     let inv_scale = (1.0 / motion.air.scale.max(1e-6)) as f32;
 
-    // Precompute screen-space bounding boxes for fast row/pixel culling.
+    // Precompute screen-space bounding boxes (wide enough for the diffuse outer halo).
     let bboxes: Vec<[f32; 4]> = instances
         .iter()
         .map(|r| {
-            let r_ext = r.r_maj * (1.0 + r.wob_amp) + 2.5 * r.a_tube;
-            let v_fwd = r_ext * r.tilt_sin + 2.5 * r.a_tube;
+            let r_ext = r.r_maj * (1.0 + r.wob_amp) + 3.9 * r.a_tube;
+            let v_fwd = r_ext * r.tilt_sin + 3.9 * r.a_tube;
             let v_bwd = v_fwd + r.wake_len;
             let corners = [
                 (r.cx - r.tx * r_ext + r.dir[0] * v_fwd, r.cy - r.ty * r_ext + r.dir[1] * v_fwd),
@@ -303,20 +303,20 @@ fn eval_ring(r: &RingInstance, px: f32, py: f32, inv_scale: f32) -> f32 {
     let u = rx * r.tx + ry * r.ty;
     let v = rx * r.dir[0] + ry * r.dir[1];
 
-    let r_outer = r.r_maj * (1.0 + r.wob_amp) + 2.4 * r.a_tube;
+    let r_outer = r.r_maj * (1.0 + r.wob_amp) + 3.8 * r.a_tube;
     if u.abs() > r_outer {
         return 0.0;
     }
-    let v_torus = r_outer * r.tilt_sin + 2.4 * r.a_tube;
+    let v_torus = r_outer * r.tilt_sin + 3.8 * r.a_tube;
     if v > v_torus || v < -(v_torus + r.wake_len) {
         return 0.0;
     }
 
     let mut total = 0.0f32;
 
-    // 1. Volumetric 3D torus ray integration.
+    // 1. Volumetric 3D torus ray integration with soft diffuse entrainment halo.
     if v >= -v_torus {
-        let slab_z = 2.4 * r.a_tube;
+        let slab_z = 3.8 * r.a_tube;
         let z_mid = v * r.tilt_cos / r.tilt_sin;
         let dz_slab = slab_z / r.tilt_sin;
         let mut z0 = z_mid - dz_slab;
@@ -329,12 +329,13 @@ fn eval_ring(r: &RingInstance, px: f32, py: f32, inv_scale: f32) -> f32 {
             z1 = z1.min(zy1);
         }
         if z1 > z0 {
-            const STEPS: usize = 28;
+            const STEPS: usize = 32;
             let dz = (z1 - z0) / STEPS as f32;
             let inv_a = 1.0 / r.a_tube.max(1e-4);
-            let max_rho2 = (2.35 * r.a_tube) * (2.35 * r.a_tube);
-            let roll_rate = 1.8 * r.roll * r.age;
+            let max_rho2 = (3.75 * r.a_tube) * (3.75 * r.a_tube);
+            let roll_rate = 1.6 * r.roll * r.age;
             let age_turb = smoothstep(0.15, 2.2, r.age);
+            let inv_r_maj = 1.0 / r.r_maj.max(1e-4);
             let mut acc = 0.0f32;
             let mut rim_acc = 0.0f32;
 
@@ -383,91 +384,94 @@ fn eval_ring(r: &RingInstance, px: f32, py: f32, inv_scale: f32) -> f32 {
 
                 // Poloidal roll-up angle with differential vortex shear.
                 let alpha = d_ax.atan2(d_rad);
-                let roll_ang = alpha - roll_rate / (0.65 + 0.85 * nr * nr);
+                let roll_ang = alpha - roll_rate / (0.75 + 0.85 * nr * nr);
                 let (sa, ca) = roll_ang.sin_cos();
 
-                // Multi-scale 3D turbulent smoke eddies wrapping organically around the torus.
+                // Broad, soft 3D turbulent smoke eddies wrapping organically around the torus.
                 let n1 = grad2(
                     r.sk1,
-                    (ct * 2.1 + 0.55 * ca) as f64,
-                    (st * 2.1 + 0.55 * sa + nr * 0.60 - r.age * 0.08) as f64,
+                    (ct * 1.65 + 0.48 * ca) as f64,
+                    (st * 1.65 + 0.48 * sa + nr * 0.48 - r.age * 0.08) as f64,
                 );
                 let n2 = if r.fine_fade > 1e-3 {
                     grad2(
                         r.sk2,
-                        (ct * 4.5 + 0.95 * ca - nr * 0.95) as f64,
-                        (st * 4.5 + 0.95 * sa + nr * 1.15 + r.age * 0.14) as f64,
+                        (ct * 3.4 + 0.78 * ca - nr * 0.72) as f64,
+                        (st * 3.4 + 0.78 * sa + nr * 0.85 + r.age * 0.12) as f64,
                     ) * r.fine_fade
                 } else {
                     0.0
                 };
-                let az_n = grad2(r.sk3, (ct * 1.9) as f64, (st * 1.9) as f64 + r.age as f64 * 0.10);
+                let az_n = grad2(r.sk3, (ct * 1.6) as f64, (st * 1.6) as f64 + r.age as f64 * 0.10);
 
-                // Feathery, billowy radial displacement so the ring silhouette looks like real
-                // curling smoke puffs rather than a uniform rubber torus.
-                let puff_displace = (0.28 + 0.24 * age_turb) * r.fine_fade * (0.62 * n1 + 0.38 * n2 + 0.32 * az_n);
-                let nr_eff = (nr - puff_displace * smoothstep(0.12, 0.85, nr)).max(0.0);
+                // Feathery, billowy radial displacement so the ring dissolves softly into air.
+                let puff_displace = (0.34 + 0.30 * age_turb) * r.fine_fade * (0.68 * n1 + 0.32 * n2 + 0.30 * az_n);
+                let nr_eff = (nr - puff_displace * smoothstep(0.15, 1.15, nr)).max(0.0);
 
-                // Rolled vortex-core profile with pure-black center hole and soft AA on small rings.
-                let core_var = 0.46 + r.aa_var;
-                let core = (-0.5 * nr_eff * nr_eff / core_var).exp() * (0.46 / core_var).sqrt();
-                let shell = 0.62 + 0.56 * r.fine_fade * (-0.5 * ((nr_eff - 0.54) / 0.38).powi(2)).exp();
-                let outer_cut = smoothstep(2.35, 1.30, nr);
-                let base_prof = core * shell * outer_cut;
+                // Two-component diffuse vortex profile: soft rolling core + broad outer
+                // entrainment halo that feathers smoothly into dark air while preserving
+                // a dark hollow center.
+                let core_var = 0.86 + 0.30 * age_turb + r.aa_var;
+                let core = (-0.5 * nr_eff * nr_eff / core_var).exp() * (0.72 / core_var).sqrt();
+                let shell = 0.84 + 0.20 * r.fine_fade * (-0.5 * ((nr_eff - 0.55) / 0.54).powi(2)).exp();
+                let halo_var = 3.05 + 1.15 * age_turb + r.aa_var;
+                let hole_guard = smoothstep(0.36, 0.80, r_xy * inv_r_maj);
+                let halo = 0.22 * hole_guard * (-0.5 * nr_eff * nr_eff / halo_var).exp();
+                let outer_cut = smoothstep(3.75, 1.80, nr);
+                let base_prof = (core * shell + halo) * outer_cut;
 
-                // Billowy poloidal vortex roll-up + patchy azimuthal cloudiness.
+                // Soft cloudy poloidal roll-up + gentle azimuthal variation (no fibrous streaks).
                 let roll_puff =
-                    0.82 + 0.28 * r.fine_fade * (roll_ang + 1.8 * n1).sin() * smoothstep(0.15, 0.80, nr_eff);
-                let wisp_mod = (0.76 + 0.52 * n1 + 0.32 * n2).clamp(0.12, 1.85);
-                let az_mod = (0.84 + 0.34 * az_n).clamp(0.38, 1.45);
+                    0.91 + 0.13 * r.fine_fade * (roll_ang + 1.4 * n1).sin() * smoothstep(0.15, 0.85, nr_eff);
+                let wisp_mod = (0.86 + 0.26 * n1 + 0.12 * n2).clamp(0.42, 1.38);
+                let az_mod = (0.88 + 0.20 * az_n).clamp(0.55, 1.30);
                 // Perspective depth richness (`st < 0` is nearer side on y-down rising ring).
-                let depth_cue = 1.0 - 0.16 * st;
+                let depth_cue = 1.0 - 0.15 * st;
 
                 let local = base_prof * roll_puff * wisp_mod * az_mod * depth_cue;
                 acc += local * dz;
-                // Luminous velvety outer rim of the vortex tube.
-                let skin = smoothstep(0.32, 0.88, nr_eff) * smoothstep(1.65, 0.88, nr_eff) * outer_cut;
-                rim_acc += skin * (0.55 + 0.55 * (n1 + 0.4 * n2).max(-0.5)) * az_mod * depth_cue * dz;
+                // Soft velvety outer mist of the vortex tube.
+                let skin = smoothstep(0.35, 1.15, nr_eff) * smoothstep(2.45, 1.15, nr_eff) * outer_cut;
+                rim_acc += skin * (0.62 + 0.38 * (n1 + 0.35 * n2).max(-0.5)) * az_mod * depth_cue * dz;
             }
             // Normalize chord integral by tube diameter so limbs naturally glow brighter.
-            let norm = 1.0 / (2.55 * r.a_tube).max(1e-4);
-            let rim_k = 0.24 * (0.45 + 0.55 * r.fine_fade);
-            total += (acc * 0.94 + rim_acc * rim_k) * norm;
+            let norm = 1.0 / (2.90 * r.a_tube).max(1e-4);
+            let rim_k = 0.11 * (0.45 + 0.55 * r.fine_fade);
+            total += (acc * 0.85 + rim_acc * rim_k) * norm;
         }
     }
 
-    // 2. Delicate gossamer wispy wake peeling off the trailing edges of the ring.
-    let wake_start = -0.10 * r.r_maj * r.tilt_sin;
+    // 2. Soft misty wake peeling continuously off the trailing edges of the ring.
+    let wake_start = 0.06 * r.r_maj * r.tilt_sin;
     let b = wake_start - v;
     if r.wake_len > 1e-3 && b > 0.0 && b < r.wake_len {
         let sb = b / r.wake_len;
-        let along = smoothstep(0.0, 0.14, sb) * (1.0 - sb).powf(1.65);
+        let along = smoothstep(0.0, 0.22, sb) * (1.0 - sb).powf(1.85);
         if along > 1e-4 {
-            // Wake curtains shed from left/right outer rims and curve gently inward behind the ring.
-            let r_wake = r.r_maj * (0.94 - 0.38 * sb);
-            let w_band = (r.a_tube * (0.78 + 1.45 * sb)).max(2.5);
+            // Soft entrainment curtains shed from left/right outer rims and merging inward.
+            let r_wake = r.r_maj * (0.94 - 0.40 * sb);
+            let w_band = (r.a_tube * (1.28 + 2.15 * sb)).max(3.5);
             let du_rim = (u.abs() - r_wake).abs();
             let rim_env = (-0.5 * (du_rim / w_band).powi(2)).exp();
-            // Delicate central downwash tendril.
-            let core_env = 0.52 * (-0.5 * (u / (w_band * 1.15)).powi(2)).exp() * smoothstep(0.08, 0.42, sb);
+            // Soft central downwash veil.
+            let core_env = 0.58 * (-0.5 * (u / (w_band * 1.25)).powi(2)).exp() * smoothstep(0.06, 0.40, sb);
             let env = (rim_env + core_env) * along;
             if env > 1e-4 {
-                // Anchor wake tendrils in the air (`s_total - b`) so they drift smoothly behind the ring.
+                // Anchor wake mist in the air (`s_total - b`) so it drifts smoothly behind the ring.
                 let air_s = r.s_total - b;
-                let fu = (u * inv_scale * 3.4) as f64;
-                let fs = (air_s * inv_scale * 1.2) as f64;
-                let warp = grad2(r.sk_wake, fu * 0.65 + 3.1, fs * 0.65 - 1.4);
-                let f1 = grad2(r.sk_wake, fu * 1.55 + 0.85 * warp as f64, fs * 0.95 + 7.2);
+                let fu = (u * inv_scale * 2.6) as f64;
+                let fs = (air_s * inv_scale * 1.0) as f64;
+                let warp = grad2(r.sk_wake, fu * 0.60 + 3.1, fs * 0.60 - 1.4);
+                let f1 = grad2(r.sk_wake, fu * 1.35 + 0.75 * warp as f64, fs * 0.85 + 7.2);
                 let f2 = if r.fine_fade > 1e-3 {
-                    grad2(r.sk_wake, fu * 3.2 - 0.95 * warp as f64 + 13.0, fs * 1.8 - 4.5) * r.fine_fade
+                    grad2(r.sk_wake, fu * 2.6 - 0.80 * warp as f64 + 13.0, fs * 1.5 - 4.5) * r.fine_fade
                 } else {
                     0.0
                 };
-                // Fine curling silk wisps trailing off the ring (damped on tiny rings for clean motion).
-                let strand = smoothstep(-0.15, 0.65, f1 * 0.72 + f2 * 0.42);
-                let curl_ridge = (1.0 - (f1 + 0.35 * f2).abs().min(1.0)).powi(2);
-                let wake_gain = 0.14 + 0.20 * r.fine_fade;
-                total += wake_gain * env * (0.38 * strand + 0.62 * curl_ridge * smoothstep(-0.35, 0.45, f1));
+                let mist = smoothstep(-0.35, 0.65, f1 * 0.75 + f2 * 0.35);
+                let curl_ridge = (1.0 - (f1 + 0.30 * f2).abs().min(1.0)).powi(2);
+                let wake_gain = 0.14 + 0.16 * r.fine_fade;
+                total += wake_gain * env * (0.64 * mist + 0.36 * curl_ridge * smoothstep(-0.40, 0.45, f1));
             }
         }
     }

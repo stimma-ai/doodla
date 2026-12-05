@@ -53,8 +53,9 @@ def test_wisps_on_black_laminar_stem_to_curling_filaments():
     assert upper_std > stem_std * 2.0, "upper wisps should curl and widen past the laminar zone"
 
     vis = a[a > 0.02]
-    translucent = float(((vis >= 0.04) & (vis <= 0.70)).mean())
-    assert translucent > 0.60, f"wisps should be mostly gossamer translucent, got {translucent:.2f}"
+    assert float((vis <= 0.72).mean()) > 0.85, "wisps should remain gossamer translucent rather than opaque"
+    soft_mist = float(((vis >= 0.02) & (vis <= 0.35)).mean())
+    assert soft_mist > 0.50, f"wisps should dissolve into soft diffuse mist, got {soft_mist:.2f}"
 
 
 def test_smoke_ring_has_dark_hollow_center_expansion_and_wake():
@@ -101,6 +102,11 @@ def test_smoke_ring_has_dark_hollow_center_expansion_and_wake():
     assert float(center_patch.mean()) < 0.15 * rim_peak, (
         f"ring center should be hollow/dark: center={center_patch.mean():.3f}, rim={rim_peak:.3f}"
     )
+
+    # Ring edges dissolve into a broad diffuse halo rather than a hard binary silhouette.
+    vis_ring = late[late > 0.02]
+    mid_ring = float(((vis_ring >= 0.04) & (vis_ring <= 0.55)).mean())
+    assert mid_ring > 0.45, f"smoke ring should have a soft diffuse halo, got mid_ring={mid_ring:.2f}"
 
     # Delicate wispy wake trails below the bottom rim without forming a solid cone.
     wake = late[min(h - 1, y_bot1 + 3) : min(h, y_bot1 + 22), max(0, cx1 - w1 // 2) : min(w, cx1 + w1 // 2)]
@@ -200,3 +206,34 @@ def test_shaped_rising_smoke_heart_and_area_stay_airy():
     vis_a = a_area[a_area > 0.02]
     assert vis_a.size > 600, "smoke_area should produce visible rising smoke"
     assert float(vis_a.mean()) < 0.65, f"smoke_area should stay airy, got mean={vis_a.mean():.2f}"
+
+
+def test_high_turbulence_timed_smoke_has_no_sharp_cracks_or_cutoffs():
+    """Strong curl-noise eddies and timed emission windows stay continuous and diffuse."""
+    th = np.linspace(0.0, 2.0 * np.pi, 160, endpoint=False)
+    hx = 500.0 + 16.5 * (16.0 * np.sin(th) ** 3)
+    hy = 720.0 - 16.5 * (13.0 * np.cos(th) - 5.0 * np.cos(2.0 * th) - 2.0 * np.cos(3.0 * th) - np.cos(4.0 * th))
+    pts = np.stack([hx, hy], 1)
+    top_l = pts[(hx < 500.0) & (hy < 680.0)]
+    top_r = pts[(hx >= 500.0) & (hy < 680.0)]
+    a = _render_smoke(
+        size=320,
+        sources=[
+            dd.smoke_path(top_l, closed=False, amount=0.14, size=18, temperature=1.18, start=0.0, stop=2.2),
+            dd.smoke_path(top_r, closed=False, amount=0.14, size=18, temperature=1.08, start=0.0, stop=2.2),
+            dd.smoke_point(500.0, 620.0, amount=0.38, size=18, temperature=1.32, start=0.0, stop=2.8),
+        ],
+        kind="wisps",
+        t=3.6,
+        rise=160.0,
+        wind=24.0,
+        turbulence=0.72,
+        detail=0.85,
+        laminar=45.0,
+        spread=0.042,
+        opacity=1.35,
+        seed=17,
+    )[..., 3]
+    assert a.max() > 0.12, "drifting plume should remain clearly visible"
+    max_step = float(max(np.abs(np.diff(a, axis=1)).max(), np.abs(np.diff(a, axis=0)).max()))
+    assert max_step < 0.08, f"high-turbulence smoke should stay smooth without sharp cracks (max_step={max_step:.3f})"

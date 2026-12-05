@@ -179,9 +179,9 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
         doodla_core::blur::gaussian_field(&mut fld, s, s, doodla_core::blur::Edge::Extend);
         fld.data
     };
-    let (fine, broad) = (blurred(lit.depth * 0.08), blurred(lit.depth * 0.42));
-    let thick: Vec<f32> = fine.iter().zip(&broad).map(|(a, b)| 0.50 * a + 0.50 * b).collect();
-    let relief = lit.depth * 0.52 / cell_doc;
+    let (fine, broad) = (blurred(lit.depth * 0.16), blurred(lit.depth * 0.50));
+    let thick: Vec<f32> = fine.iter().zip(&broad).map(|(a, b)| 0.36 * a + 0.64 * b).collect();
+    let relief = lit.depth * 0.42 / cell_doc;
     // Pack `[bdx, bdy, vis, broad_h]` per coarse cell so per-pixel shading only does one lookup.
     let mut light_grid = vec![[0f32; 4]; gw * gh];
     par::rows_mut(&mut light_grid, gw, |j, row| {
@@ -191,8 +191,8 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
             let dy = (at(i, (j + 1).min(gh - 1)) - at(i, j.saturating_sub(1))) * 0.5 * relief;
             let vis = if has_shadow {
                 let t = tau[j * gw + i];
-                // Two-lobe transmittance: crisp single scattering plus softer multiple scattering.
-                0.72 * (-t).exp() + 0.28 * (-t * 0.24).exp()
+                // Two-lobe transmittance: soft multiple scattering keeps shadow transitions diffuse.
+                0.54 * (-t).exp() + 0.46 * (-t * 0.22).exp()
             } else {
                 1.0
             };
@@ -208,13 +208,13 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
     let org_y = layer.origin.1 as f32;
     let back_albedo = [lit.albedo[0].max(0.2), lit.albedo[1].max(0.2), lit.albedo[2].max(0.2)];
 
-    // Scale-invariant micro-relief finite-difference radius (roughly 2-3% of smoke depth).
-    let r_px = ((lit.depth * 0.03 * d).round() as usize).clamp(1, 4);
-    let micro_scale = lit.depth * 0.11 * d / (2.0 * r_px as f32);
-    // Dial sculpting with shadow strength so cirrus/flat haze stays silky while billows sculpt sharply.
-    let sculpt = (lit.shadow / 0.6).clamp(0.16, 1.0);
-    let ao_strength = (lit.shadow * 0.16).clamp(0.0, 0.26);
-    let rim_strength = 0.20 + 0.12 * sculpt;
+    // Scale-invariant micro-relief finite-difference radius (broad enough to stay silky).
+    let r_px = ((lit.depth * 0.045 * d).round() as usize).clamp(2, 6);
+    let micro_scale = lit.depth * 0.055 * d / (2.0 * r_px as f32);
+    // Dial sculpting with shadow strength so wisps/haze stay airy while billows have soft volume.
+    let sculpt = (lit.shadow / 0.65).clamp(0.12, 1.0);
+    let ao_strength = (lit.shadow * 0.11).clamp(0.0, 0.20);
+    let rim_strength = 0.18 + 0.10 * sculpt;
 
     let sample_grid4 = |gx: f32, gy: f32| -> [f32; 4] {
         let sx = (gx - 0.5).clamp(0.0, (gw - 1) as f32);
@@ -256,37 +256,36 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
             let [bdx, bdy, vis, broad_h] = sample_grid4(gx, gy);
 
             // Full-resolution micro-relief normal from local log-thickness slope,
-            // smoothly saturated so steep outer rims never turn into dark contour outlines.
+            // softly saturated so gradients never turn into sharp creases.
             let xm = x.saturating_sub(r_px);
             let xp = (x + r_px).min(w - 1);
             let h_xm = (1.0 + lit.opacity * drow[xm]).ln();
             let h_xp = (1.0 + lit.opacity * drow[xp]).ln();
             let h_ym = (1.0 + lit.opacity * row_m[x]).ln();
             let h_yp = (1.0 + lit.opacity * row_p[x]).ln();
-            let od_w = ((od - 0.12) / (od + 0.55)).clamp(0.0, 1.0) * sculpt;
+            let od_w = ((od - 0.16) / (od + 0.65)).clamp(0.0, 1.0) * sculpt;
             let rdx = (h_xp - h_xm) * micro_scale * od_w;
             let rdy = (h_yp - h_ym) * micro_scale * od_w;
-            let mdx = rdx / (1.0 + 0.55 * rdx.abs());
-            let mdy = rdy / (1.0 + 0.55 * rdy.abs());
+            let mdx = rdx / (1.0 + 0.65 * rdx.abs());
+            let mdy = rdy / (1.0 + 0.65 * rdy.abs());
 
-            let dx = bdx * 0.78 + mdx * 0.36;
-            let dy = bdy * 0.78 + mdy * 0.36;
+            let dx = bdx * 0.72 + mdx * 0.18;
+            let dy = bdy * 0.72 + mdy * 0.18;
             let nl = (dx * dx + dy * dy + 1.0).sqrt();
             let ndl = (-dx * l3[0] - dy * l3[1] + l3[2]) / nl;
-            // Wrapped diffuse: smoke scatters internally so the shadow side stays soft.
-            let lam = ((ndl + 0.40) / 1.40).max(0.0);
+            // Wrapped diffuse: strong internal scattering keeps shadow transitions velvety.
+            let lam = ((ndl + 0.52) / 1.52).max(0.0);
 
-            // Interior cavity ambient occlusion: only darken deep valleys inside thick billows,
-            // never outer rims or translucent wisps.
+            // Subtle interior cavity AO: gently shades thick billow cores without carving dark seams.
             let h_here = (1.0 + od).ln();
-            let thick_mask = ((od - 0.75) / 1.45).clamp(0.0, 1.0);
+            let thick_mask = ((od - 0.85) / 1.55).clamp(0.0, 1.0);
             let crevice = (broad_h - h_here).max(0.0) * thick_mask * thick_mask;
-            let cavity_ao = (1.0 - ao_strength * crevice).clamp(0.68, 1.0);
+            let cavity_ao = (1.0 - ao_strength * crevice).clamp(0.76, 1.0);
 
             // Volumetric edge/silver-lining scatter: thin-to-medium wisps and backlit billow rims
             // glow gently where single scattering dominates.
             let thin_rim = (od * (-0.8 * od).exp() * 2.18).clamp(0.0, 1.0);
-            let rim = rim_strength * thin_rim * vis * (0.35 + 0.65 * lam);
+            let rim = rim_strength * thin_rim * vis * (0.40 + 0.60 * lam);
             let vs = vis * lam * cavity_ao + rim;
 
             let mut sr = lit.albedo[0] * (lit.ambient[0] * cavity_ao + lit.key[0] * vs);

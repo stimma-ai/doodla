@@ -391,6 +391,47 @@ impl Prim {
         (s_lo, s_hi)
     }
 
+    /// Smooth temporal fade-in/fade-out factor averaged over the active emission
+    /// interval `[te_a, te_b]` (`te_a <= te_b`, relative to image time `t`). Keeps
+    /// `t < start` and `t > stop` strictly zero while feathering emission
+    /// starts/stops into soft air instead of knife-sharp boxcar cutoffs.
+    #[inline]
+    pub fn emission_envelope(&self, te_a: f32, te_b: f32) -> f32 {
+        let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let eval = |te: f32| -> f32 {
+            if self.period <= 0.0 {
+                let has_start = self.start.is_finite();
+                let has_stop = self.stop.is_finite();
+                if !has_start && !has_stop {
+                    return 1.0;
+                }
+                let ramp = if has_start && has_stop {
+                    let dur = (self.stop - self.start).max(1e-4);
+                    (0.38 * (dur - 0.04).max(0.0)).min(0.48)
+                } else {
+                    0.24
+                };
+                if ramp <= 1e-5 {
+                    return 1.0;
+                }
+                let fade_in = if has_start { smoothstep(self.start, self.start + ramp, te) } else { 1.0 };
+                let fade_out = if has_stop { smoothstep(self.stop, self.stop - ramp, te) } else { 1.0 };
+                return fade_in * fade_out;
+            }
+            let te_p = te + self.phase;
+            let frac = te_p.rem_euclid(self.period) / self.pulse_dur.max(1e-4);
+            if frac <= 0.0 || frac >= 1.0 {
+                return 0.0;
+            }
+            smoothstep(0.0, 0.28, frac) * smoothstep(1.0, 0.72, frac)
+        };
+        let mid = 0.5 * (te_a + te_b);
+        (eval(te_a) + 4.0 * eval(mid) + eval(te_b)) * (1.0 / 6.0)
+    }
+
     /// Emission integrated along the trace step from `p0` to `p1`, per unit of
     /// emission rate and time. The source profile is widened by the covariance
     /// `cov` (`[xx, xy, yy]`, document units squared). The caller multiplies by `q`,
@@ -428,19 +469,19 @@ impl Prim {
                 let mut patch = 1.0;
                 if let Some((amt, inv_len, sk)) = self.patch {
                     // Diffuse along-line unevenness analytically as the smoke spreads
-                    // so broad lines soften naturally while narrow wisps break into tendrils.
+                    // so broad lines soften naturally while narrow wisps break into soft clouds.
                     let q1 = sig_e * inv_len;
-                    let atten1 = (-2.2 * q1 * q1).exp();
+                    let atten1 = (-3.0 * q1 * q1).exp();
                     if atten1 > 1e-3 {
                         let coord = ((arc0 + um) * inv_len) as f64;
                         let row = self.id as f64 * 3.7;
                         let v1 = grad2(sk, coord, row);
-                        let atten2 = (-2.2 * (q1 * 2.27).powi(2)).exp();
+                        let atten2 = (-3.0 * (q1 * 2.27).powi(2)).exp();
                         let v2 = if atten2 > 1e-3 { grad2(sk, coord * 2.27 + 11.7, row + 5.3) * atten2 } else { 0.0 };
-                        let atten3 = (-2.2 * (q1 * 4.7).powi(2)).exp();
+                        let atten3 = (-3.0 * (q1 * 4.7).powi(2)).exp();
                         let v3 = if atten3 > 1e-3 { grad2(sk, coord * 4.7 - 6.1, row + 13.9) * atten3 } else { 0.0 };
-                        let v = 0.58 * v1 * atten1 + 0.28 * v2 + 0.14 * v3;
-                        patch = (1.0 + amt * 1.15 * v).clamp(0.06, 2.2);
+                        let v = 0.62 * v1 * atten1 + 0.26 * v2 + 0.12 * v3;
+                        patch = (1.0 + amt * 0.72 * v).clamp(0.28, 1.65);
                     }
                 }
                 (norm * cap * patch * gauss_line_integral(h0, h1, sig_n), sm)
