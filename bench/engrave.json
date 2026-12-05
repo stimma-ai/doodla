@@ -1,0 +1,92 @@
+{
+  "family": "engrave",
+  "ops": {
+    "carve": {
+      "kind": "material",
+      "ms": {
+        "1024": 28.57,
+        "2048": 66.81
+      },
+      "target_ms": 300.0
+    },
+    "engrave": {
+      "kind": "material",
+      "ms": {
+        "1024": 107.09,
+        "2048": 148.61
+      },
+      "target_ms": 300.0
+    },
+    "guilloche": {
+      "kind": "material",
+      "ms": {
+        "1024": 13.74,
+        "2048": 11.1
+      },
+      "target_ms": 150.0
+    },
+    "ink_lines": {
+      "kind": "material",
+      "ms": {
+        "1024": 4.0,
+        "2048": 7.65
+      },
+      "target_ms": 100.0
+    },
+    "line_screen": {
+      "kind": "material",
+      "ms": {
+        "1024": 22.01,
+        "2048": 64.77
+      },
+      "target_ms": 150.0
+    },
+    "pen_ink": {
+      "kind": "material",
+      "ms": {
+        "1024": 47.71,
+        "2048": 89.75
+      },
+      "target_ms": 300.0
+    },
+    "stipple": {
+      "kind": "material",
+      "ms": {
+        "1024": 239.56,
+        "2048": 266.48
+      },
+      "target_ms": 500.0
+    }
+  },
+  "programs": {
+    "banknote": {
+      "kind": "program",
+      "ms": {
+        "1024": 190.49,
+        "2048": 248.91
+      },
+      "target_ms": 2000.0
+    },
+    "engraved_portrait": {
+      "kind": "program",
+      "ms": {
+        "1024": 177.12,
+        "2048": 257.06
+      },
+      "target_ms": 2000.0
+    },
+    "stippled_earth": {
+      "kind": "program",
+      "ms": {
+        "1024": 307.28,
+        "2048": 405.21
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}

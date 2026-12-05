@@ -118,6 +118,7 @@ name = "doodla-engrave"
 version = "0.1.0"
 dependencies = [
  "doodla-core",
+ "doodla-fields",
 ]
 
 [[package]]
