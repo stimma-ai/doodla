@@ -111,7 +111,7 @@ dd.smoke_area(field, amount=1.0, temperature=1.0, size=None, start=None, stop=No
 |---|---|---|---|---|
 | `field` | any | required |  | A Field (0..1) or a Layer. |
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
-| `temperature` | float | `1.0` | -10 to 10 | Heat: scales how fast this source's smoke rises (0 just drifts with the wind, negative sinks). |
+| `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` |  | Time emission starts, seconds; default always on. |
 | `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
@@ -133,7 +133,7 @@ dd.smoke_line(x1, y1, x2, y2, amount=1.0, temperature=1.0, size=None, start=None
 | `x2` | length | required |  | End x. |
 | `y2` | length | required |  | End y. |
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
-| `temperature` | float | `1.0` | -10 to 10 | Heat: scales how fast this source's smoke rises (0 just drifts with the wind, negative sinks). |
+| `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` |  | Time emission starts, seconds; default always on. |
 | `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
@@ -153,7 +153,7 @@ dd.smoke_path(points, closed=False, amount=1.0, temperature=1.0, size=None, star
 | `points` | any | required |  | A list of (x, y) points, an (n, 2) array, or a Path. |
 | `closed` | bool | `False` |  | Join the last point back to the first. |
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
-| `temperature` | float | `1.0` | -10 to 10 | Heat: scales how fast this source's smoke rises (0 just drifts with the wind, negative sinks). |
+| `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` |  | Time emission starts, seconds; default always on. |
 | `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
@@ -165,7 +165,7 @@ Also available as `smokePath`.
 *constructor*. A smoke source at a point (a cigarette, incense stick, chimney top), for smoke(sources=...).
 
 ```python
-dd.smoke_point(x, y, amount=1.0, temperature=1.0, size=None, start=None, stop=None)
+dd.smoke_point(x, y, amount=1.0, temperature=1.0, size=None, start=None, stop=None, roll=0.0)
 ```
 
 | parameter | type | default | range | |
@@ -173,19 +173,20 @@ dd.smoke_point(x, y, amount=1.0, temperature=1.0, size=None, start=None, stop=No
 | `x` | length | required |  | x in document units. |
 | `y` | length | required |  | y in document units. |
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
-| `temperature` | float | `1.0` | -10 to 10 | Heat: scales how fast this source's smoke rises (0 just drifts with the wind, negative sinks). |
+| `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` |  | Time emission starts, seconds; default always on. |
 | `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
+| `roll` | float | `0.0` | 0 to 4 | Vortex-ring rolling and radial widening (0 steady emitter, 1 rolling puff or traveling smoke ring). |
 
 Also available as `smokePoint`.
 
 ### `smoke_ring`
 
-*constructor*. A smoke source around a circle or ellipse (the rim of a cup, a ring of embers), for smoke(sources=...).
+*constructor*. A smoke source around a circle or ellipse (the rim of a cup, a ring of embers, or a rolling smoke ring), for smoke(sources=...).
 
 ```python
-dd.smoke_ring(x, y, radius=50.0, radius_y=None, amount=1.0, temperature=1.0, size=None, start=None, stop=None)
+dd.smoke_ring(x, y, radius=50.0, radius_y=None, amount=1.0, temperature=1.0, size=None, start=None, stop=None, roll=0.0)
 ```
 
 | parameter | type | default | range | |
@@ -195,9 +196,10 @@ dd.smoke_ring(x, y, radius=50.0, radius_y=None, amount=1.0, temperature=1.0, siz
 | `radius` | length | `50.0` | 0 to 1e+07 | Radius in document units. |
 | `radius_y` | length | `None` | 0 to 1e+07 | Vertical radius for an ellipse (a cup rim seen at an angle). |
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
-| `temperature` | float | `1.0` | -10 to 10 | Heat: scales how fast this source's smoke rises (0 just drifts with the wind, negative sinks). |
+| `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` |  | Time emission starts, seconds; default always on. |
 | `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
+| `roll` | float | `0.0` | 0 to 4 | Vortex-ring rolling and radial widening (0 steady emitter, 1 rolling puff or traveling smoke ring). |
 
 Also available as `smokeRing`.

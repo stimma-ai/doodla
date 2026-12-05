@@ -2,8 +2,9 @@
 //! light), and skies of clouds. Both drift with the wind and evolve slowly, evaluated
 //! in closed form at time `t`.
 
-use crate::shade::{self, Lighting, bilinear, over};
-use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use crate::fast_noise::{Fbm3Plane, grad2, seed_key};
+use crate::shade::{self, Lighting, bilinear};
+use doodla_core::noise::octaves_for;
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
 use doodla_core::rng::{hash3, unit_f32};
 use doodla_core::{Field, Layer, Result, color, par};
@@ -16,6 +17,7 @@ fn or(p: &Params, name: &str, default: f64) -> f64 {
     if p.is_set(name) { p.f(name) } else { default }
 }
 
+#[inline]
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -77,22 +79,19 @@ struct FogShape {
     patch: f32,
     drift: f64,
     t: f64,
-    noise: Noise,
-    warp: Noise,
-    octaves: f32,
+    noise: Fbm3Plane,
+    warp: Fbm3Plane,
 }
 
 impl FogShape {
     /// Fog optical depth at a document point.
+    #[inline]
     fn at(&self, x: f64, y: f64) -> f32 {
         let s = self.scale;
         // Stretched sideways: fog lies in layers.
         let (u, v) = ((x - self.drift) / s, y / (s * 0.32));
-        let z = self.t * 0.03;
-        let wx = self.warp.fbm3(NoiseKind::Gradient, u * 0.7, v * 0.7, z, 3.0, 0.5) as f64;
-        let wy = self.warp.fbm3(NoiseKind::Gradient, u * 0.7 + 5.2, v * 0.7 + 1.3, z, 3.0, 0.5) as f64;
-        let n = self.noise.fbm3(NoiseKind::Gradient, u + 0.9 * wx, v + 0.5 * wy, z, self.octaves, 0.55);
-        let patches = (1.0 - self.patch) + self.patch * (0.5 + 0.9 * n).clamp(0.0, 1.6);
+        let wx = self.warp.eval(u * 0.7, v * 0.7) as f64;
+        let wy = self.warp.eval(u * 0.7 + 5.2, v * 0.7 + 1.3) as f64;
         let profile = match self.kind {
             0 => {
                 // Ground fog: a soft, wavy top over a dense bed.
@@ -102,6 +101,11 @@ impl FogShape {
             1 => 1.0,
             _ => 0.75 + 0.25 * smoothstep(self.top - self.height * 4.0, self.top + self.height * 4.0, y as f32),
         };
+        if profile <= 0.0 {
+            return 0.0;
+        }
+        let n = self.noise.eval(u + 0.9 * wx, v + 0.5 * wy);
+        let patches = (1.0 - self.patch) + self.patch * (0.5 + 0.9 * n).clamp(0.0, 1.6);
         self.density * profile * patches
     }
 }
@@ -144,6 +148,14 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let dust = p.f("dust") as f32;
     let layer = ctx.layer()?;
     let (w, h, d) = (layer.width, layer.height, layer.density);
+    let org = layer.origin;
+    let drift = wind * t;
+    let z = t * 0.03;
+    let u0 = (org.0 - drift) / scale;
+    let u1 = (org.0 + w as f64 / d - drift) / scale;
+    let v0 = org.1 / (scale * 0.32);
+    let v1 = (org.1 + h as f64 / d) / (scale * 0.32);
+    let octs = octaves_for(scale * 0.32 * d, 6.0);
     let shape = FogShape {
         kind,
         density: p.f("density") as f32,
@@ -151,18 +163,16 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         height: or(p, "height", c.h * 0.15).max(1e-6) as f32,
         scale,
         patch: if kind == 2 { p.f("patchiness") as f32 * 0.4 } else { p.f("patchiness") as f32 },
-        drift: wind * t,
+        drift,
         t,
-        noise: Noise::new(seed ^ 0xf06),
-        warp: Noise::new(seed ^ 0xf07),
-        octaves: octaves_for(scale * 0.32 * d, 6.0),
+        noise: Fbm3Plane::new(seed ^ 0xf06, z, octs, 0.55, u0 - 1.2, u1 + 1.2, v0 - 0.8, v1 + 0.8),
+        warp: Fbm3Plane::new(seed ^ 0xf07, z, 3.0, 0.5, u0 * 0.7, u1 * 0.7 + 5.5, v0 * 0.7, v1 * 0.7 + 1.5),
     };
 
     // Fog is soft: evaluate on a grid of a few pixels and interpolate.
     let f = ((d * long / 512.0).round() as usize).clamp(1, 4);
     let (gw, gh) = (w.div_ceil(f), h.div_ceil(f));
     let mut fog = vec![0f32; gw * gh];
-    let org = layer.origin;
     par::rows_mut(&mut fog, gw, |j, row| {
         let y = org.1 + (j as f64 + 0.5) * f as f64 / d;
         for (i, o) in row.iter_mut().enumerate() {
@@ -215,40 +225,70 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let dust_cell = (long / 70.0) as f32;
     let dust_r = ((long / 900.0) as f32).max(0.7 / d as f32);
     let dseed = seed ^ 0xd057;
-    let mut src = vec![0f32; w * h * 4];
-    par::rows_mut(&mut src, w * 4, |y, row| {
-        let gy = (y as f32 + 0.5) / f as f32;
-        let py = org.1 as f32 + (y as f32 + 0.5) / d as f32;
+    let inv_f = 1.0 / f as f32;
+    let inv_d = 1.0 / d as f32;
+    let org_x = org.0 as f32;
+    let org_y = org.1 as f32;
+    let tf = shape.t as f32;
+    let srgb_fog = [
+        color::linear_to_srgb_fast(fog_col[0]),
+        color::linear_to_srgb_fast(fog_col[1]),
+        color::linear_to_srgb_fast(fog_col[2]),
+    ];
+
+    par::rows_mut(&mut layer.data, w * 4, |y, dst| {
+        let gy = (y as f32 + 0.5) * inv_f;
+        let py = org_y + (y as f32 + 0.5) * inv_d;
         for x in 0..w {
-            let gx = (x as f32 + 0.5) / f as f32;
-            let px = org.0 as f32 + (x as f32 + 0.5) / d as f32;
+            let gx = (x as f32 + 0.5) * inv_f;
             let od = bilinear(&fog, gw, gh, gx, gy).max(0.0);
             let alpha = 1.0 - (-od).exp();
-            let mut rgb = [fog_col[0] * alpha, fog_col[1] * alpha, fog_col[2] * alpha];
             if let (Some((lx, ly)), Some(v)) = (light, &vis) {
+                let px = org_x + (x as f32 + 0.5) * inv_d;
                 let vv = bilinear(v, gw, gh, gx, gy);
-                let r = ((px - lx).powi(2) + (py - ly).powi(2)).sqrt();
-                // Falls off from the light, normalized at the canvas center so a distant
-                // sun is even and a lamp in the scene pools its light.
-                let fall = (rc2 + reach * reach) / (r * r + reach * reach);
-                // Light scattered toward the eye by the fog (plus a little by clear air).
+                let r2 = (px - lx).powi(2) + (py - ly).powi(2);
+                let fall = (rc2 + reach * reach) / (r2 + reach * reach);
                 let scatter = shafts * vv * fall * (alpha * 0.9 + 0.08);
-                for c in 0..3 {
-                    rgb[c] += light_col[c] * scatter;
-                }
+                let mut add = scatter;
                 if dust > 0.0 && vv > 0.05 {
-                    let glint = dust_at(px, py, dust_cell, dust_r, dust, dseed, shape.t as f32);
-                    for c in 0..3 {
-                        rgb[c] += light_col[c] * glint * vv * vv * fall * 4.0 * shafts.max(0.3);
-                    }
+                    let glint = dust_at(px, py, dust_cell, dust_r, dust, dseed, tf);
+                    add += glint * vv * vv * fall * 4.0 * shafts.max(0.3);
                 }
+                if alpha <= 0.0 && add <= 0.0 {
+                    continue;
+                }
+                let lr = fog_col[0] * alpha + light_col[0] * add;
+                let lg = fog_col[1] * alpha + light_col[1] * add;
+                let lb = fog_col[2] * alpha + light_col[2] * add;
+                let (pr, pg, pb) = if alpha > 0.0 {
+                    let inv_a = 1.0 / alpha;
+                    (
+                        color::linear_to_srgb_fast(lr * inv_a) * alpha,
+                        color::linear_to_srgb_fast(lg * inv_a) * alpha,
+                        color::linear_to_srgb_fast(lb * inv_a) * alpha,
+                    )
+                } else {
+                    (color::linear_to_srgb_fast(lr), color::linear_to_srgb_fast(lg), color::linear_to_srgb_fast(lb))
+                };
+                let o = x * 4;
+                let k = 1.0 - alpha;
+                dst[o] = pr + dst[o] * k;
+                dst[o + 1] = pg + dst[o + 1] * k;
+                dst[o + 2] = pb + dst[o + 2] * k;
+                dst[o + 3] = alpha + dst[o + 3] * k;
+            } else {
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let o = x * 4;
+                let k = 1.0 - alpha;
+                dst[o] = srgb_fog[0] * alpha + dst[o] * k;
+                dst[o + 1] = srgb_fog[1] * alpha + dst[o + 1] * k;
+                dst[o + 2] = srgb_fog[2] * alpha + dst[o + 2] * k;
+                dst[o + 3] = alpha + dst[o + 3] * k;
             }
-            row[x * 4..x * 4 + 3].copy_from_slice(&rgb);
-            row[x * 4 + 3] = alpha;
         }
     });
-    color::to_srgb_premul(&mut src);
-    over(layer, &src);
     Ok(Value::None)
 }
 
@@ -319,6 +359,221 @@ pub const CLOUDS: OpSpec = OpSpec {
     run: clouds_op,
 };
 
+/// Cirrus density: wind-combed fibrous streaks with hooked mares' tail ends,
+/// nearly transparent.
+fn cirrus_density(
+    w: usize,
+    h: usize,
+    org: (f64, f64),
+    d: f64,
+    scale: f64,
+    top: f32,
+    bottom: f32,
+    drift: f64,
+    z: f64,
+    cover: f32,
+    soft: f32,
+    seed: u64,
+) -> Vec<f32> {
+    let band = (bottom - top).max(1e-3);
+    // Combed wind direction: gentle upward-right sweep (~13 deg), varied slightly by seed.
+    let ang = -0.22 + (unit_f32(hash3(seed, 1, 2, 3)) as f64 - 0.5) * 0.14;
+    let (ca, sa) = (ang.cos(), ang.sin());
+    let inv_s = 1.0 / scale;
+
+    // Bounds in rotated sky coordinates for cached noise lattices.
+    let x0 = org.0 - drift;
+    let x1 = org.0 + w as f64 / d - drift;
+    let y0 = org.1;
+    let y1 = org.1 + h as f64 / d;
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+    let (mut u_lo, mut u_hi, mut v_lo, mut v_hi) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for (cx, cy) in corners {
+        let u = (cx * ca + cy * sa) * inv_s;
+        let v = (-cx * sa + cy * ca) * inv_s;
+        u_lo = u_lo.min(u);
+        u_hi = u_hi.max(u);
+        v_lo = v_lo.min(v);
+        v_hi = v_hi.max(v);
+    }
+
+    // Coarse wind-shear warp field, evaluated on a 4x coarser grid.
+    let warp_plane = Fbm3Plane::new(
+        seed ^ 0xc10e,
+        z,
+        2.5,
+        0.5,
+        u_lo * 0.45 - 1.0,
+        u_hi * 0.45 + 6.0,
+        v_lo * 0.55 - 1.0,
+        v_hi * 0.55 + 8.5,
+    );
+    let patch_plane = Fbm3Plane::new(
+        seed ^ 0xc11f,
+        z * 0.7,
+        2.5,
+        0.5,
+        u_lo * 0.35 - 1.0,
+        u_hi * 0.35 + 1.0,
+        v_lo * 0.55 - 1.0,
+        v_hi * 0.55 + 1.0,
+    );
+    // Silky fine fibers combed strongly along the wind (anisotropy ~12:1).
+    let fiber_octs = octaves_for(scale * d * 0.12, 4.5);
+    let fiber_plane = Fbm3Plane::new(
+        seed ^ 0xc10d,
+        z * 1.3,
+        fiber_octs,
+        0.54,
+        u_lo * 0.65 - 2.5,
+        u_hi * 0.65 + 2.5,
+        v_lo * 6.5 - 3.0,
+        v_hi * 6.5 + 3.0,
+    );
+    let sk_fine = seed_key(seed ^ 0xc12a);
+    let tuft_seed = seed ^ 0xc17a;
+
+    // Precompute coarse warp & patch fields at 1/4 resolution.
+    let wf = 4usize;
+    let (ww, wh) = (w.div_ceil(wf) + 1, h.div_ceil(wf) + 1);
+    let mut warp_buf = vec![[0f32; 3]; ww * wh]; // [wx, wy, patch]
+    par::rows_mut(&mut warp_buf, ww, |j, row| {
+        let py = org.1 + (j * wf) as f64 / d;
+        for (i, o) in row.iter_mut().enumerate() {
+            let px = org.0 + (i * wf) as f64 / d - drift;
+            let u = (px * ca + py * sa) * inv_s;
+            let v = (-px * sa + py * ca) * inv_s;
+            let wx = warp_plane.eval(u * 0.45, v * 0.55);
+            let wy = warp_plane.eval(u * 0.45 + 4.3, v * 0.55 + 6.7);
+            let pt = patch_plane.eval(u * 0.35 + 0.35 * wx as f64, v * 0.55 + 0.25 * wy as f64);
+            *o = [wx, wy, pt];
+        }
+    });
+
+    // Cell sizes for mares' tail hooked fallstreaks in rotated sky units (scale = 1).
+    let cell_u = 1.05f32;
+    let cell_v = 0.44f32;
+    let tuft_prob = (0.18 + 0.72 * cover).clamp(0.0, 0.92);
+    let mut dens = vec![0f32; w * h];
+    let inv_wf = 1.0 / wf as f32;
+
+    par::rows_mut(&mut dens, w, |y, row| {
+        let py = org.1 + (y as f64 + 0.5) / d;
+        let yf = py as f32;
+        let hb = ((bottom - yf) / band).clamp(-0.5, 1.5);
+        let env = smoothstep(-0.08, 0.32, hb) * smoothstep(1.25, 0.85, hb);
+        if env <= 1e-4 {
+            return;
+        }
+        let fj = ((y as f32 + 0.5) * inv_wf).clamp(0.0, (wh - 1) as f32 - 1e-3);
+        let j0 = fj as usize;
+        let ty = fj - j0 as f32;
+        let wr0 = &warp_buf[j0 * ww..];
+        let wr1 = &warp_buf[(j0 + 1) * ww..];
+
+        for (x, o) in row.iter_mut().enumerate() {
+            let px = org.0 + (x as f64 + 0.5) / d - drift;
+            let u = (px * ca + py * sa) * inv_s;
+            let v = (-px * sa + py * ca) * inv_s;
+
+            // Bilinear lookup of coarse warp + patch.
+            let fi = ((x as f32 + 0.5) * inv_wf).clamp(0.0, (ww - 1) as f32 - 1e-3);
+            let i0 = fi as usize;
+            let tx = fi - i0 as f32;
+            let sample3 = |k: usize| {
+                let a = wr0[i0][k] + (wr0[i0 + 1][k] - wr0[i0][k]) * tx;
+                let b = wr1[i0][k] + (wr1[i0 + 1][k] - wr1[i0][k]) * tx;
+                a + (b - a) * ty
+            };
+            let wx = sample3(0);
+            let wy = sample3(1);
+            let patch = sample3(2);
+
+            // Swept, wind-warped coordinates for mares' tails and fine fibers.
+            let uw = u as f32 + 0.24 * wx;
+            let vw = v as f32 + 0.14 * wy + 0.08 * (u as f32 * 0.9).sin();
+
+            // 1. Distinct hooked mares' tails (cirrus uncinus): generating tuft heads
+            // with curved J-hook fallstreaks sweeping backward and slightly down.
+            let cu = (uw / cell_u).floor() as i64;
+            let cv = (vw / cell_v).floor() as i64;
+            let mut tails = 0.0f32;
+            for dj in -2..=1 {
+                for di in -1..=2 {
+                    let (ci, cj) = (cu + di, cv + dj);
+                    if unit_f32(hash3(tuft_seed, ci, cj, 0)) > tuft_prob {
+                        continue;
+                    }
+                    let hx = (ci as f32 + 0.15 + 0.7 * unit_f32(hash3(tuft_seed, ci, cj, 1))) * cell_u;
+                    let hy = (cj as f32 + 0.15 + 0.7 * unit_f32(hash3(tuft_seed, ci, cj, 2))) * cell_v;
+                    let tail_len = (0.75 + 0.85 * unit_f32(hash3(tuft_seed, ci, cj, 3))) * cell_u;
+                    let hook_sag = (0.24 + 0.30 * unit_f32(hash3(tuft_seed, ci, cj, 4))) * cell_v;
+                    let hook_up = (0.13 + 0.18 * unit_f32(hash3(tuft_seed, ci, cj, 5))) * cell_v;
+                    let half_w = (0.040 + 0.048 * unit_f32(hash3(tuft_seed, ci, cj, 6))) * (0.7 + 0.6 * soft);
+
+                    // Parameter s along the mare's tail: 0 at the hooked leading head,
+                    // 1 at the feathered trailing end.
+                    let du_t = hx - uw; // positive behind the head
+                    let s = du_t / tail_len;
+                    if s < -0.22 || s > 1.15 {
+                        continue;
+                    }
+                    let sc = s.clamp(0.0, 1.0);
+                    // Characteristic comma / mare's-tail profile: curls sharply upward
+                    // into a hooked tip near s = 0, then sweeps back and down in wind shear.
+                    let tip_curl = if s < 0.0 {
+                        // Leading hook curls back up ahead of hx.
+                        -hook_up * (1.0 + (-s / 0.18).powi(2) * 1.4)
+                    } else {
+                        -hook_up * (-sc * 6.0).exp() * (1.0 - sc)
+                    };
+                    let hook_curve = tip_curl + hook_sag * sc.powf(1.65);
+                    let dv_t = vw - (hy + hook_curve);
+                    let w_here = half_w * (0.48 + 1.35 * sc);
+                    if dv_t.abs() > 3.5 * w_here {
+                        continue;
+                    }
+                    // Feather along the length: brightest at the hooked tuft head (s ~ 0..0.22),
+                    // tapering smoothly into gossamer combed streaks toward s = 1.
+                    let along = if s < 0.0 {
+                        let k = s / 0.14;
+                        (-k * k * 2.2).exp()
+                    } else {
+                        smoothstep(1.08, 0.06, s) * (0.50 + 0.50 * (-((s - 0.10) / 0.20).powi(2)).exp())
+                    };
+                    let across = (-0.5 * (dv_t / w_here).powi(2)).exp();
+                    tails += along * across * (0.55 + 0.45 * unit_f32(hash3(tuft_seed, ci, cj, 7)));
+                }
+            }
+
+            // 2. Combed fine silky ice fibers along the wind flow.
+            let mask = smoothstep(-0.30, 0.32, patch + (cover - 0.5) * 1.05);
+            let raw = tails + mask * 0.36;
+            if raw <= 0.015 {
+                continue;
+            }
+            // High-aspect combed fiber texture + finer hair-like striations.
+            let f_u = u * 0.65 + 0.75 * wx as f64 - 0.18 * (1.0 - hb.clamp(0.0, 1.0)) as f64;
+            let f_v = v * 6.5 + 1.45 * wy as f64;
+            let fib_main = fiber_plane.eval(f_u, f_v);
+            let fib_hair = grad2(sk_fine, f_u * 2.1 + 3.7, f_v * 3.1 - 1.9);
+            // Soft wispy striations (never hard ridges): 0.15..1.0 modulation.
+            let strands = smoothstep(-0.55, 0.55, fib_main * 0.75 + fib_hair * 0.35);
+            let fine_wisps = smoothstep(-0.15, 0.70, fib_main + 0.4 * fib_hair);
+
+            // Mares' tails are broken into silky parallel filaments; background veil is
+            // even softer and thinner.
+            let tail_part = tails.min(1.3) * (0.28 + 0.72 * strands);
+            let veil_part = mask * fine_wisps * fine_wisps * 0.42;
+            let total = (tail_part + veil_part) * env;
+            // Nearly transparent: keep optical depth low (typically 0.03..0.48).
+            let edge = 0.06 + soft * 0.20;
+            *o = smoothstep(0.01, edge, total) * (0.20 + total * 0.46);
+        }
+    });
+    dens
+}
+
 fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let c = crate::canvas_of(ctx)?;
     let long = c.w.max(c.h);
@@ -338,53 +593,131 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let (w, h, d) = (layer.width, layer.height, layer.density);
     let org = layer.origin;
-    let noise = Noise::new(seed ^ 0xc10d);
-    let warp = Noise::new(seed ^ 0xc10e);
-    let (sx, sy, warp_k, gain): (f64, f64, f64, f32) = match kind.as_str() {
-        "stratus" => (1.0, 0.3, 0.5, 0.5),
-        "cirrus" => (1.2, 0.16, 1.6, 0.6),
-        _ => (1.0, 1.0, 0.35, 0.52),
-    };
-    let octs = octaves_for(scale * d * sy.min(1.0), 7.0);
     let drift = wind * t;
     let z = t * 0.004 * long / scale;
+
+    if kind == "cirrus" {
+        let dens = cirrus_density(w, h, org, d, scale, top, bottom, drift, z, cover, soft, seed);
+        let albedo = shade::linear(p.color("color"));
+        let key = shade::linear(p.color("light_color"));
+        let shade_col = shade::linear(p.color("shade"));
+        // High-altitude ice crystals scatter sunlight brightly with minimal dark underside.
+        let ambient = [
+            0.55 * key[0] + 0.35 * shade_col[0] + 0.10 * albedo[0],
+            0.55 * key[1] + 0.35 * shade_col[1] + 0.10 * albedo[1],
+            0.55 * key[2] + 0.35 * shade_col[2] + 0.10 * albedo[2],
+        ];
+        let lit = Lighting {
+            albedo,
+            opacity,
+            light_dir: [sun.cos(), sun.sin()],
+            light_front: 0.75,
+            key: key.map(|v| v * 0.32),
+            ambient,
+            shadow: 0.04,
+            depth: (scale * 0.04) as f32,
+            shadow_len: (scale * 0.12) as f32,
+            back: None,
+        };
+        shade::shade_over(layer, &dens, &lit);
+        return Ok(Value::None);
+    }
+
+    let is_stratus = kind == "stratus";
+    let (sx, sy, warp_k, gain): (f64, f64, f64, f32) =
+        if is_stratus { (1.0, 0.3, 0.5, 0.5) } else { (1.0, 1.0, 0.35, 0.52) };
+    let octs = octaves_for(scale * d * sy.min(1.0), 7.0);
+
+    let inv_sx = 1.0 / (scale * sx);
+    let inv_sy = 1.0 / (scale * sy);
+    let u0 = (org.0 - drift) * inv_sx;
+    let u1 = (org.0 + w as f64 / d - drift) * inv_sx;
+    let v0 = org.1 * inv_sy;
+    let v1 = (org.1 + h as f64 / d) * inv_sy;
+
+    let warp_plane = Fbm3Plane::new(seed ^ 0xc10e, z, 3.0, 0.5, u0 * 0.5, u1 * 0.5 + 3.5, v0 * 0.5, v1 * 0.5 + 8.0);
+    let noise_plane = Fbm3Plane::new(
+        seed ^ 0xc10d,
+        z,
+        octs,
+        gain,
+        u0 - warp_k * 1.3,
+        u1 + warp_k * 1.3,
+        v0 - warp_k * 0.7,
+        v1 + warp_k * 0.7,
+    );
+
+    // Evaluate the low-frequency warp on a 4x coarser grid and bilinearly interpolate.
+    let wf = 4usize;
+    let (ww, wh) = (w.div_ceil(wf) + 1, h.div_ceil(wf) + 1);
+    let mut warp_buf = vec![[0f32; 2]; ww * wh];
+    par::rows_mut(&mut warp_buf, ww, |j, row| {
+        let py = org.1 + (j * wf) as f64 / d;
+        let yf = py as f32;
+        let hb = (bottom - yf) / band;
+        if (!is_stratus && hb < -0.15) || (is_stratus && hb < -0.25) {
+            return;
+        }
+        let v = py * inv_sy * 0.5;
+        for (i, o) in row.iter_mut().enumerate() {
+            let px = org.0 + (i * wf) as f64 / d;
+            let u = (px - drift) * inv_sx * 0.5;
+            *o = [warp_plane.eval(u, v), warp_plane.eval(u + 3.1, v + 7.7)];
+        }
+    });
+
     let mut dens = vec![0f32; w * h];
+    let inv_wf = 1.0 / wf as f32;
+    let edge = 0.04 + soft * 0.35;
     par::rows_mut(&mut dens, w, |y, row| {
         let py = org.1 + (y as f64 + 0.5) / d;
         let yf = py as f32;
         // Height within the band, 0 at the base and 1 at the top.
         let hb = ((bottom - yf) / band).clamp(-0.5, 1.5);
+        let (env, bias, mul) = if is_stratus {
+            let e = smoothstep(-0.1, 0.25, hb) * smoothstep(1.1, 0.6, hb);
+            (e, (cover - 0.5) * 1.4 + 0.1, 1.3f32)
+        } else {
+            let base = smoothstep(-0.02, 0.06 + soft * 0.08, hb) * smoothstep(1.4, 0.9, hb);
+            (base, (cover - 0.5) * 1.1 + 0.15 - hb.max(0.0) * 0.55, 1.25f32)
+        };
+        if env <= 0.0 {
+            return;
+        }
+        let fj = ((y as f32 + 0.5) * inv_wf).clamp(0.0, (wh - 1) as f32 - 1e-3);
+        let j0 = fj as usize;
+        let ty = fj - j0 as f32;
+        let wr0 = &warp_buf[j0 * ww..];
+        let wr1 = &warp_buf[(j0 + 1) * ww..];
+        let v_base = py * inv_sy;
+
         for (x, o) in row.iter_mut().enumerate() {
             let px = org.0 + (x as f64 + 0.5) / d;
-            let u = (px - drift) / (scale * sx);
-            let v = py / (scale * sy);
-            let wx = warp.fbm3(NoiseKind::Gradient, u * 0.5, v * 0.5, z, 3.0, 0.5) as f64;
-            let wy = warp.fbm3(NoiseKind::Gradient, u * 0.5 + 3.1, v * 0.5 + 7.7, z, 3.0, 0.5) as f64;
-            let n = noise.fbm3(NoiseKind::Gradient, u + warp_k * wx, v + warp_k * wy * 0.5, z, octs, gain);
-            let val = match kind.as_str() {
-                "stratus" => {
-                    // Layers broken into rolls and patches.
-                    let env = smoothstep(-0.1, 0.25, hb) * smoothstep(1.1, 0.6, hb);
-                    (n * 1.3 + (cover - 0.5) * 1.4 + 0.1) * env
-                }
-                "cirrus" => {
-                    // Thin curving strands, gathered into patches.
-                    let env = smoothstep(0.0, 0.4, hb) * smoothstep(1.3, 0.8, hb);
-                    let strand = (1.0 - n.abs() * 3.2).max(0.0);
-                    let patch = warp.fbm3(NoiseKind::Gradient, u * 0.22 + 9.0, v * 0.1, z, 2.0, 0.5);
-                    let mask = smoothstep(-0.35, 0.25, patch + (cover - 0.5) * 1.2);
-                    (strand * strand * 1.4 - 0.05) * mask * env * 0.7
-                }
-                _ => {
-                    // Cumulus: billowing heaps whose tops thin with height and whose
-                    // bases are cut flat at the condensation level.
-                    let heap = n * 1.25 + (cover - 0.5) * 1.1 + 0.15 - hb.max(0.0) * 0.55;
-                    let base = smoothstep(-0.02, 0.06 + soft * 0.08, hb);
-                    heap * base * smoothstep(1.4, 0.9, hb)
-                }
+            let fi = ((x as f32 + 0.5) * inv_wf).clamp(0.0, (ww - 1) as f32 - 1e-3);
+            let i0 = fi as usize;
+            let tx = fi - i0 as f32;
+            let wx = {
+                let a = wr0[i0][0] + (wr0[i0 + 1][0] - wr0[i0][0]) * tx;
+                let b = wr1[i0][0] + (wr1[i0 + 1][0] - wr1[i0][0]) * tx;
+                (a + (b - a) * ty) as f64
             };
-            let edge = 0.04 + soft * 0.35;
-            *o = smoothstep(0.0, edge, val) * (0.6 + val.max(0.0) * 1.2) * 1.4;
+            let wy = {
+                let a = wr0[i0][1] + (wr0[i0 + 1][1] - wr0[i0][1]) * tx;
+                let b = wr1[i0][1] + (wr1[i0 + 1][1] - wr1[i0][1]) * tx;
+                (a + (b - a) * ty) as f64
+            };
+            let nu = (px - drift) * inv_sx + warp_k * wx;
+            let nv = v_base + warp_k * wy * 0.5;
+            // Skip fine octaves in clear sky where even the maximum detail cannot cross 0.
+            let (pre, rest) = noise_plane.eval_prefix(nu, nv, 3);
+            if (pre + rest) * mul + bias <= 0.0 {
+                continue;
+            }
+            let n = noise_plane.eval_suffix(nu, nv, 3, pre);
+            let val = (n * mul + bias) * env;
+            if val > 0.0 {
+                *o = smoothstep(0.0, edge, val) * (0.6 + val * 1.2) * 1.4;
+            }
         }
     });
     let lit = Lighting {
@@ -394,7 +727,7 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         light_front: 0.35,
         key: shade::linear(p.color("light_color")).map(|v| v * 0.9),
         ambient: shade::linear(p.color("shade")).map(|v| v * 0.75),
-        shadow: if kind == "cirrus" { 0.2 } else { 0.9 },
+        shadow: 0.9,
         depth: (scale * 0.22) as f32,
         shadow_len: (scale * 0.45) as f32,
         back: None,

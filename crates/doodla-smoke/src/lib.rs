@@ -9,6 +9,7 @@
 //!   [`CLOUDS`] paints a sky of clouds.
 
 pub mod atmosphere;
+pub(crate) mod fast_noise;
 pub mod flow;
 pub mod plume;
 pub mod shade;
@@ -82,18 +83,18 @@ fn preset(kind: &str) -> Preset {
         },
         "steam" => Preset {
             rise: 0.28,
-            turbulence: 0.7,
-            scale: 0.15,
-            detail: 0.55,
-            laminar: 0.03,
-            spread: 0.2,
-            life: 1.1,
-            size: 0.02,
-            puff: 0.35,
-            texture: 0.45,
+            turbulence: 0.44,
+            scale: 0.34,
+            detail: 0.18,
+            laminar: 0.10,
+            spread: 0.28,
+            life: 0.85,
+            size: 0.040,
+            puff: 0.20,
+            texture: 0.15,
             color: "#ffffff",
             opacity: 1.0,
-            shadow: 0.2,
+            shadow: 0.18,
         },
         _ => Preset {
             rise: 0.2,
@@ -241,7 +242,7 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             rise: or(p, "rise", pre.rise * ch),
             turbulence: or(p, "turbulence", pre.turbulence),
             scale,
-            detail: 0.3 + 0.4 * detail,
+            detail: 0.22 + 0.32 * detail,
             octaves: 2.0 + 3.0 * detail,
             laminar: or(p, "laminar", pre.laminar * ch),
             seed: p.seed("seed"),
@@ -296,10 +297,13 @@ const AMOUNT: ParamSpec = ParamSpec::float("amount", 1.0)
     .doc("How much smoke per second, as the density right at the source (1 is the kind's normal plume).");
 const TEMPERATURE: ParamSpec = ParamSpec::float("temperature", 1.0)
     .range(-10.0, 10.0)
-    .doc("Heat: scales how fast this source's smoke rises (0 just drifts with the wind, negative sinks).");
+    .doc("Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks.");
 const SIZE: ParamSpec = opt_len("size").range(0.0, 1e7).doc("Width of the source; default the smoke op's size.");
 const START: ParamSpec = opt_float("start").doc("Time emission starts, seconds; default always on.");
 const STOP: ParamSpec = opt_float("stop").doc("Time emission stops, seconds (a short window makes one puff).");
+const ROLL: ParamSpec = ParamSpec::float("roll", 0.0)
+    .range(0.0, 4.0)
+    .doc("Vortex-ring rolling and radial widening (0 steady emitter, 1 rolling puff or traveling smoke ring).");
 
 fn source_dict(p: &Params, kind: &str, geo: Vec<(&str, Value)>) -> Value {
     let mut d: Vec<(String, Value)> = vec![("type".into(), Value::Str(kind.into()))];
@@ -326,8 +330,15 @@ pub const SMOKE_POINT: OpSpec = OpSpec {
         SIZE,
         START,
         STOP,
+        ROLL,
     ],
-    run: |_, p| Ok(source_dict(p, "point", vec![("x", Value::Float(p.f("x"))), ("y", Value::Float(p.f("y")))])),
+    run: |_, p| {
+        let mut g = vec![("x", Value::Float(p.f("x"))), ("y", Value::Float(p.f("y")))];
+        if p.is_set("roll") {
+            g.push(("roll", Value::Float(p.f("roll"))));
+        }
+        Ok(source_dict(p, "point", g))
+    },
 };
 
 /// A straight line source.
@@ -358,7 +369,8 @@ pub const SMOKE_RING: OpSpec = OpSpec {
     name: "smoke_ring",
     family: "smoke",
     kind: OpKind::Constructor,
-    doc: "A smoke source around a circle or ellipse (the rim of a cup, a ring of embers), for smoke(sources=...).",
+    doc: "A smoke source around a circle or ellipse (the rim of a cup, a ring of embers, or a rolling smoke ring), \
+          for smoke(sources=...).",
     params: &[
         ParamSpec::length("x", 0.0).required().doc("Center x."),
         ParamSpec::length("y", 0.0).required().doc("Center y."),
@@ -369,12 +381,16 @@ pub const SMOKE_RING: OpSpec = OpSpec {
         SIZE,
         START,
         STOP,
+        ROLL,
     ],
     run: |_, p| {
         let mut g =
             vec![("x", Value::Float(p.f("x"))), ("y", Value::Float(p.f("y"))), ("radius", Value::Float(p.f("radius")))];
         if p.is_set("radius_y") {
             g.push(("radius_y", Value::Float(p.f("radius_y"))));
+        }
+        if p.is_set("roll") {
+            g.push(("roll", Value::Float(p.f("roll"))));
         }
         Ok(source_dict(p, "ring", g))
     },

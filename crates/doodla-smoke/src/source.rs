@@ -1,7 +1,7 @@
 //! Smoke sources: points, segments, rings, polylines and emitting fields, read from op
 //! arguments, and the closed-form emission each one contributes along a traced step.
 
-use doodla_core::noise::Noise;
+use crate::fast_noise::{grad2, seed_key};
 use doodla_core::op::Value;
 use doodla_core::{Error, Field, Result};
 use std::f32::consts::{PI, SQRT_2};
@@ -34,6 +34,10 @@ pub struct Source {
     pub start: Option<f64>,
     /// Time emission stops (seconds); `None` means it never stops.
     pub stop: Option<f64>,
+    /// Vortex-ring rolling and radial widening strength (0 static emitter, 1 rolling ring/puff).
+    pub roll: f64,
+    /// Original `[rx, ry]` radii when this source was created with `smoke_ring`.
+    pub ring_radii: Option<[f64; 2]>,
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -77,12 +81,14 @@ fn from_dict(d: &[(String, Value)]) -> Result<Source> {
         _ => return Err(Error::value("smoke source: a dict source needs a 'type' (use smoke_point, smoke_line, ...)")),
     };
     let need = |k: &str| f(k).ok_or_else(|| Error::value(format!("smoke source '{kind}' needs '{k}'")));
+    let mut ring_radii = None;
     let shape = match kind {
         "point" => Shape::Point { x: need("x")?, y: need("y")? },
         "line" => Shape::Polyline { pts: vec![[need("x1")?, need("y1")?], [need("x2")?, need("y2")?]], closed: false },
         "ring" => {
             let (cx, cy, r) = (need("x")?, need("y")?, need("radius")?.abs().max(1e-6));
             let ry = f("radius_y").map(f64::abs).unwrap_or(r).max(1e-6);
+            ring_radii = Some([r, ry]);
             let n = 72;
             let pts = (0..n)
                 .map(|i| {
@@ -111,11 +117,13 @@ fn from_dict(d: &[(String, Value)]) -> Result<Source> {
         size: f("size").filter(|s| *s > 0.0),
         start: f("start"),
         stop: f("stop"),
+        roll: f("roll").unwrap_or(0.0).max(0.0),
+        ring_radii,
     })
 }
 
 fn plain(shape: Shape) -> Source {
-    Source { shape, amount: 1.0, temperature: 1.0, size: None, start: None, stop: None }
+    Source { shape, amount: 1.0, temperature: 1.0, size: None, start: None, stop: None, roll: 0.0, ring_radii: None }
 }
 
 /// Reads `sources=`: a source made by `smoke_point` and friends, an `(x, y)` pair (a
@@ -173,12 +181,16 @@ pub struct Prim {
     pub start: f32,
     /// Emission window end.
     pub stop: f32,
+    /// Repeat period for periodic rolling puffs (0 when non-periodic).
+    pub period: f32,
+    /// Duration of each periodic pulse, seconds.
+    pub pulse_dur: f32,
     /// Bounding box (x0, y0, x1, y1) of the geometry, without the kernel.
     pub bbox: [f32; 4],
     /// Which source this came from (for puffing phase).
     pub id: u32,
-    /// Uneven emission along lines: amount, 1 / length of the patches, noise.
-    pub patch: Option<(f32, f32, Noise)>,
+    /// Uneven emission along lines: amount, 1 / length of the patches, seed key.
+    pub patch: Option<(f32, f32, u64)>,
 }
 
 /// The shape of one primitive.
@@ -250,6 +262,31 @@ fn gauss_line_integral(h0: f32, h1: f32, sigma: f32) -> f32 {
 }
 
 impl Prim {
+    /// Fraction `[s_lo, s_hi]` of a backward step (emission time from `te1` down to `te0`)
+    /// during which this primitive was emitting.
+    #[inline]
+    pub fn window(&self, te0: f32, te1: f32, dtf: f32) -> (f32, f32) {
+        if self.period <= 0.0 {
+            let s_lo = ((te1 - self.stop) / dtf).clamp(0.0, 1.0);
+            let s_hi = ((te1 - self.start) / dtf).clamp(0.0, 1.0);
+            return (s_lo, s_hi);
+        }
+        // Periodic pulses: each pulse runs from `k * period` to `k * period + pulse_dur`.
+        let k = (te1 / self.period).floor();
+        let mut p_start = k * self.period;
+        let mut p_stop = p_start + self.pulse_dur;
+        if te0 > p_stop {
+            return (0.0, 0.0);
+        }
+        if te1 < p_start {
+            p_start -= self.period;
+            p_stop = p_start + self.pulse_dur;
+        }
+        let s_lo = ((te1 - p_stop) / dtf).clamp(0.0, 1.0);
+        let s_hi = ((te1 - p_start) / dtf).clamp(0.0, 1.0);
+        (s_lo, s_hi)
+    }
+
     /// Emission integrated along the trace step from `p0` to `p1`, per unit of
     /// emission rate and time. The source profile is widened by the covariance
     /// `cov` (`[xx, xy, yy]`, document units squared). The caller multiplies by `q`,
@@ -309,9 +346,20 @@ impl Prim {
                 }
                 let norm = 1.0 / ((2.0 * PI).sqrt() * sig_n);
                 let mut patch = 1.0;
-                if let Some((amt, inv_len, n)) = &self.patch {
-                    let v = n.gradient2(((arc0 + um) * inv_len) as f64, self.id as f64 * 3.7);
-                    patch = (1.0 + amt * 1.8 * v).max(0.0);
+                if let Some((amt, inv_len, sk)) = self.patch {
+                    // Diffuse along-line unevenness analytically as the smoke spreads
+                    // so broad lines soften naturally instead of staying striped/marbled.
+                    let q1 = sig_e * inv_len;
+                    let atten1 = (-2.6 * q1 * q1).exp();
+                    if atten1 > 1e-3 {
+                        let coord = ((arc0 + um) * inv_len) as f64;
+                        let row = self.id as f64 * 3.7;
+                        let v1 = grad2(sk, coord, row);
+                        let atten2 = (-2.6 * (q1 * 2.13).powi(2)).exp();
+                        let v2 = if atten2 > 1e-3 { grad2(sk, coord * 2.13 + 11.7, row + 5.3) * atten2 } else { 0.0 };
+                        let v = 0.76 * v1 * atten1 + 0.24 * v2;
+                        patch = (1.0 + amt * 0.85 * v).max(0.05);
+                    }
                 }
                 (norm * cap * patch * gauss_line_integral(h0, h1, sig_n), sm)
             }
@@ -367,23 +415,37 @@ pub fn prims(
     sources: &[Source],
     default_size: f64,
     patchy: (f64, f64, u64),
+    ring_period: f64,
     speed_at: impl Fn(f64, f64, f64) -> f64,
 ) -> Vec<Prim> {
-    let patch = (patchy.0 > 1e-4).then(|| (patchy.0 as f32, (1.0 / patchy.1.max(1e-6)) as f32, Noise::new(patchy.2)));
+    let patch = (patchy.0 > 1e-4).then(|| (patchy.0 as f32, (1.0 / patchy.1.max(1e-6)) as f32, seed_key(patchy.2)));
     let mut out = Vec::new();
     let sqrt_tau = (2.0 * std::f64::consts::PI).sqrt();
     for (id, s) in sources.iter().enumerate() {
         let sigma0 = s.size.unwrap_or(default_size).max(1e-6) * 0.5;
-        let (start, stop) = (s.start.unwrap_or(f64::NEG_INFINITY) as f32, s.stop.unwrap_or(f64::INFINITY) as f32);
+        let (start, stop, period, pulse_dur) = if s.roll > 0.0 {
+            if let Some(st) = s.start {
+                let sp = s.stop.unwrap_or(st + 0.28);
+                (st as f32, sp as f32, 0.0f32, 0.0f32)
+            } else if let Some(sp) = s.stop {
+                (f32::NEG_INFINITY, sp as f32, 0.0f32, 0.0f32)
+            } else {
+                (f32::NEG_INFINITY, f32::INFINITY, ring_period.max(0.8) as f32, 0.26f32)
+            }
+        } else {
+            (s.start.unwrap_or(f64::NEG_INFINITY) as f32, s.stop.unwrap_or(f64::INFINITY) as f32, 0.0f32, 0.0f32)
+        };
         let mk = |geo: Geo, q: f64, bbox: [f32; 4]| Prim {
             geo,
             sigma0: sigma0 as f32,
             q: q as f32,
             start,
             stop,
+            period,
+            pulse_dur,
             bbox,
             id: id as u32,
-            patch,
+            patch: if s.roll > 0.0 { None } else { patch },
         };
         match &s.shape {
             Shape::Point { x, y } => {
@@ -515,6 +577,8 @@ mod tests {
             q: 1.0,
             start: f32::NEG_INFINITY,
             stop: f32::INFINITY,
+            period: 0.0,
+            pulse_dur: 0.0,
             bbox: [0.0; 4],
             id: 0,
             patch: None,
@@ -542,6 +606,8 @@ mod tests {
             q: 1.0,
             start: f32::NEG_INFINITY,
             stop: f32::INFINITY,
+            period: 0.0,
+            pulse_dur: 0.0,
             bbox: [0.0, 0.0, 10.0, 0.0],
             id: 0,
             patch: None,

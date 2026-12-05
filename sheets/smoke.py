@@ -2,7 +2,8 @@
 light, as transparent layers over small scenes.
 
 Rows: each character; one plume at six times; colored and backlit smoke; smoke
-around obstacles; fog with light shafts; smoke shaped by text, rings and paths.
+around obstacles; fog with light shafts; smoke shaped by text, rings and paths;
+vortex rings, temperature and clean alpha compositing.
 """
 
 from __future__ import annotations
@@ -327,8 +328,54 @@ def shaped():
     return out
 
 
+def behaviors():
+    out = []
+    c = canvas("#11141c", "#232836")
+    c.smoke(sources=[dd.smoke_point(500, 880, size=55, start=0.0, stop=0.30, roll=1.15)], kind="billows", t=1.6,
+            turbulence=0.18, spread=0.025, life=5.0, texture=0.35)
+    out.append(("rolling vortex puff", c))
+
+    c = canvas("#10131a", "#212633")
+    c.smoke(sources=[dd.smoke_ring(500, 880, 46, radius_y=14, size=14, roll=1.0)], kind="wisps", t=4.2,
+            turbulence=0.14, spread=0.015, rise=140, life=5.5, opacity=2.2)
+    out.append(("traveling smoke rings", c))
+
+    c = canvas("#161922", "#282e3d")
+    c.smoke(
+        sources=[
+            dd.smoke_point(300, 820, size=36, temperature=2.2, amount=1.0),
+            dd.smoke_point(700, 340, size=36, temperature=-0.65, amount=1.0),
+        ],
+        kind="billows",
+        t=3.2,
+        turbulence=0.35,
+        spread=0.045,
+        rise=150,
+        life=5.0,
+        texture=0.45,
+    )
+    out.append(("hot vs cool smoke", c))
+
+    c = dd.Canvas(DOC, DOC, density=_d())
+    c.no_stroke()
+    c.fill("#f4f2ee")
+    c.rect(0, 0, 334, DOC)
+    c.fill("#7a8088")
+    c.rect(334, 0, 333, DOC)
+    c.fill("#0e1015")
+    c.rect(667, 0, 333, DOC)
+    lyr = dd.Layer(DOC, DOC, density=_d())
+    lyr.smoke(sources=[dd.smoke_line(120, 880, 880, 880, size=45)], kind="steam", t=2.0, opacity=1.2,
+              color="#dde1e8", ambient="#8a909a")
+    lyr.smoke(sources=[(180, 930), (500, 930), (820, 930)], kind="wisps", t=3.0, color="#6d7480",
+              ambient="#484e58", opacity=2.0)
+    c.image(lyr, 0, 0)
+    out.append(("alpha: light & dark", c))
+    return out
+
+
 def sheet():
-    cells = characters() + times() + colored_and_lit() + obstacles() + fog_cells() + shaped()
+    cells = characters() + times() + colored_and_lit() + obstacles() + fog_cells() + shaped() + behaviors()
     return grid([c for _, c in cells], [lab for lab, _ in cells], cols=6, cell=CELL, title=TITLE)
 
 

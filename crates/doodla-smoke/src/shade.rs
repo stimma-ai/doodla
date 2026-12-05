@@ -89,7 +89,25 @@ pub fn bilinear(g: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
 pub fn march(g: &[f32], w: usize, h: usize, dir: [f32; 2], steps: usize, out_scale: f32) -> Vec<f32> {
     let mut out = vec![0f32; w * h];
     par::rows_mut(&mut out, w, |j, row| {
+        let j0 = j.saturating_sub(1);
+        let j1 = (j + 1).min(h - 1);
         for (i, o) in row.iter_mut().enumerate() {
+            let i0 = i.saturating_sub(1);
+            let i1 = (i + 1).min(w - 1);
+            // Only pixels near nonzero density ever read this cell via bilinear lookup.
+            let mut has = false;
+            'chk: for jj in j0..=j1 {
+                let r = &g[jj * w..];
+                for ii in i0..=i1 {
+                    if r[ii] > 1e-7 {
+                        has = true;
+                        break 'chk;
+                    }
+                }
+            }
+            if !has {
+                continue;
+            }
             let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
             let mut acc = 0.0;
             for s in 0..steps {
@@ -110,7 +128,7 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
     let d = layer.density as f32;
     // Lighting grid: about 2.5 document units per cell at the usual scale, but at least
     // one pixel and at most a few.
-    let f = ((lit.depth * d / 24.0).round() as usize).clamp(1, 4);
+    let f = ((lit.depth * d / 24.0).round() as usize).clamp(1, 8);
     let (g, gw, gh) = downsample(dens, w, h, f);
     let cell_doc = f as f32 / d;
     // Self-shadowing: optical depth from each point toward the key light. The light
@@ -118,7 +136,8 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
     // after crossing about `depth / tan(elevation)` of the image plane.
     let fz = lit.light_front.clamp(0.0, 0.95);
     let (sin_e, cos_e) = (fz, (1.0 - fz * fz).sqrt());
-    let tau = if lit.shadow > 0.0 {
+    let has_shadow = lit.shadow > 0.0;
+    let tau = if has_shadow {
         let steps = 24usize;
         let reach = lit.shadow_len.min(lit.depth * cos_e / sin_e.max(0.12));
         let step_doc = reach / steps as f32;
@@ -127,7 +146,7 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
         // D / depth of optical depth per unit of path.
         march(&g, gw, gh, dir, steps, lit.shadow * lit.opacity * step_doc / (cos_e * lit.depth.max(1e-6)))
     } else {
-        vec![0.0; gw * gh]
+        Vec::new()
     };
     // Rounded body: treat the smoke's apparent thickness as a height (whole lobes and
     // the puffs on them) and light it.
@@ -142,9 +161,9 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
     let (fine, broad) = (blurred(lit.depth * 0.1), blurred(lit.depth * 0.45));
     let thick: Vec<f32> = fine.iter().zip(&broad).map(|(a, b)| 0.45 * a + 0.55 * b).collect();
     let relief = lit.depth * 0.5 / cell_doc;
-    let mut lam = vec![0f32; gw * gh];
+    let mut vs_grid = vec![0f32; gw * gh];
     let l3 = [lit.light_dir[0] * cos_e, lit.light_dir[1] * cos_e, sin_e.max(0.05)];
-    par::rows_mut(&mut lam, gw, |j, row| {
+    par::rows_mut(&mut vs_grid, gw, |j, row| {
         for (i, o) in row.iter_mut().enumerate() {
             let at = |ii: usize, jj: usize| thick[jj * gw + ii];
             let dx = (at((i + 1).min(gw - 1), j) - at(i.saturating_sub(1), j)) * 0.5 * relief;
@@ -153,35 +172,44 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
             let nl = (n[0] * n[0] + n[1] * n[1] + 1.0).sqrt();
             let ndl = (n[0] * l3[0] + n[1] * l3[1] + n[2] * l3[2]) / nl;
             // Wrapped diffuse: smoke scatters, so the dark side is not black.
-            *o = ((ndl + 0.4) / 1.4).max(0.0);
+            let lam = ((ndl + 0.4) / 1.4).max(0.0);
+            let vis = if has_shadow {
+                let t = tau[j * gw + i];
+                // Two-lobe transmittance: single scattering plus a softer multiple-scattering tail.
+                0.7 * (-t).exp() + 0.3 * (-t * 0.25).exp()
+            } else {
+                1.0
+            };
+            *o = vis * lam;
         }
     });
 
     let back = lit.back;
-    let mut src = vec![0f32; w * h * 4];
     let inv_f = 1.0 / f as f32;
-    par::rows_mut(&mut src, w * 4, |y, row| {
+    let inv_d = 1.0 / d;
+    let org_x = layer.origin.0 as f32;
+    let org_y = layer.origin.1 as f32;
+    let back_albedo = [lit.albedo[0].max(0.2), lit.albedo[1].max(0.2), lit.albedo[2].max(0.2)];
+    par::rows_mut(&mut layer.data, w * 4, |y, dst| {
+        let drow = &dens[y * w..(y + 1) * w];
         let gy = (y as f32 + 0.5) * inv_f;
-        let docy = layer.origin.1 as f32 + (y as f32 + 0.5) / d;
-        for x in 0..w {
-            let dv = dens[y * w + x];
+        let docy = org_y + (y as f32 + 0.5) * inv_d;
+        for (x, &dv) in drow.iter().enumerate() {
             if dv <= 1e-6 {
                 continue;
             }
             let gx = (x as f32 + 0.5) * inv_f;
             let od = lit.opacity * dv;
             let alpha = 1.0 - (-od).exp();
-            let t = bilinear(&tau, gw, gh, gx, gy);
-            // Two-lobe transmittance: single scattering plus a softer multiple-scattering tail.
-            let vis = 0.7 * (-t).exp() + 0.3 * (-t * 0.25).exp();
-            let shape = bilinear(&lam, gw, gh, gx, gy);
-            let mut rgb = [0f32; 3];
-            for c in 0..3 {
-                let light = lit.ambient[c] + lit.key[c] * vis * shape;
-                rgb[c] = lit.albedo[c] * light * alpha;
+            if alpha <= 0.0 {
+                continue;
             }
+            let vs = bilinear(&vs_grid, gw, gh, gx, gy);
+            let mut sr = lit.albedo[0] * (lit.ambient[0] + lit.key[0] * vs);
+            let mut sg = lit.albedo[1] * (lit.ambient[1] + lit.key[1] * vs);
+            let mut sb = lit.albedo[2] * (lit.ambient[2] + lit.key[2] * vs);
             if let Some(b) = back {
-                let docx = layer.origin.0 as f32 + (x as f32 + 0.5) / d;
+                let docx = org_x + (x as f32 + 0.5) * inv_d;
                 let (rx, ry) = (docx - b.x, docy - b.y);
                 let r2 = rx * rx + ry * ry;
                 // Forward scattering (Henyey-Greenstein, g = 0.7) at the angle off the light.
@@ -192,16 +220,27 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
                     (1.0 - g * g) / (1.0 + g * g - 2.0 * g * cos_t).powf(1.5) * ((1.0 - g) * (1.0 - g) / (1.0 + g));
                 // Light through the column: scattered once, dimmed by what is left.
                 let through = od * (-od).exp() * std::f32::consts::E;
-                for c in 0..3 {
-                    rgb[c] += b.color[c] * phase * through * lit.albedo[c].max(0.2);
-                }
+                let k_back = phase * through / alpha;
+                sr += b.color[0] * k_back * back_albedo[0];
+                sg += b.color[1] * k_back * back_albedo[1];
+                sb += b.color[2] * k_back * back_albedo[2];
             }
-            row[x * 4..x * 4 + 3].copy_from_slice(&rgb);
-            row[x * 4 + 3] = alpha;
+            let (sr, sg, sb) = if back.is_none() {
+                (sr.clamp(0.0, 1.0), sg.clamp(0.0, 1.0), sb.clamp(0.0, 1.0))
+            } else {
+                (sr.max(0.0), sg.max(0.0), sb.max(0.0))
+            };
+            let pr = color::linear_to_srgb_fast(sr) * alpha;
+            let pg = color::linear_to_srgb_fast(sg) * alpha;
+            let pb = color::linear_to_srgb_fast(sb) * alpha;
+            let o = x * 4;
+            let k = 1.0 - alpha;
+            dst[o] = pr + dst[o] * k;
+            dst[o + 1] = pg + dst[o + 1] * k;
+            dst[o + 2] = pb + dst[o + 2] * k;
+            dst[o + 3] = alpha + dst[o + 3] * k;
         }
     });
-    color::to_srgb_premul(&mut src);
-    over(layer, &src);
 }
 
 /// Premultiplied "over" of `src` (same grid) onto the layer.
