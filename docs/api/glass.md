@@ -6,10 +6,10 @@
 
 ### `glass`
 
-*filter*. Shows the layer as seen through a sheet of glass: frosted, reeded, dimpled, hammered, pebbled, seeded (bubbles), glass blocks or prisms, or any height Field. The glass bends the view by its slopes, splits color at steep places, frosts, tints, and reflects highlights.
+*filter*. Shows the layer as seen through a sheet of glass: frosted, reeded, dimpled, hammered, pebbled, seeded (bubbles), glass blocks or prisms, or any height Field. The glass bends the view by its slopes, splits color at steep places, frosts, tints, and reflects highlights. Examples: `layer.glass(surface="frosted")` puts the picture behind frosted glass; `layer.glass()` is reeded glass over it; `layer.glass(surface="clear", frost=dd.text_field("Cafe", x=500, y=500, size=200, align="center", like=layer) * 12)` etches letters into a clear pane.
 
 ```python
-layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, irregularity=0.15, thickness=None, ior=1.5, dispersion=0.3, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.35, caustics=0.0, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, grout='#cfcac0', seed=None, *, mask=None, amount=1.0)
+layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, irregularity=0.15, thickness=None, ior=1.5, dispersion=0.3, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.35, caustics=0.0, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, grout='#cfcac0', seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -20,7 +20,7 @@ layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, ir
 | `angle` | angle | `0.0` |  | Rotation of the pattern; reeds run vertically at 0. |
 | `depth` | float | `None` | -4 to 4 | How pronounced the relief is (negative inverts it: reeds become flutes). Default suits the surface or the op. |
 | `irregularity` | float | `0.15` | 0 to 2 | How far the pattern wanders from perfectly regular, as in hand-rolled glass. |
-| `thickness` | length | `None` | 0 to 1e+06 | How far what lies beneath is from the glass surface: more bends the view further. Default suits each op. |
+| `thickness` | length | `None` | 0 to 1e+06 | How far behind the glass the picture lies, in document units (or '12mm'). Each rib or dimple bends the view by its slope times this distance, so the look depends on it compared with the pattern size: about one reed pitch keeps type readable with soft ribbing; three or more pitches and each reed shows its own squeezed, mirrored sliver. Default: about one pattern size. |
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.3` | 0 to 2 | Color fringes where the surface is steep (red and blue bend differently), 0 none. |
 | `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
@@ -31,6 +31,7 @@ layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, ir
 | `caustics` | float | `0.0` | 0 to 1 | Light focused by the glass onto what is beneath it, 0 none. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
+| `linear` | bool | `True` |  | Work in linear light, as real light does. |
 | `grout` | color | `'#cfcac0'` |  | Color of the mortar between glass blocks. |
 | `seed` | seed | `None` |  | Seed for the random parts. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -38,10 +39,10 @@ layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, ir
 
 ### `glass_panel`
 
-*filter*. Lays a rounded rectangle of thick clear glass over the layer, the interface-style glass panel: the rounded rim bends and magnifies what is beneath, the face can be frosted and tinted, the rim catches soft highlights, and the panel casts a faint shadow.
+*filter*. Lays a rounded rectangle of thick clear glass over the layer, the interface-style glass panel: the rounded rim bends and magnifies what is beneath, the face can be frosted and tinted, the rim catches soft highlights, and the panel casts a faint shadow. Examples: `layer.glass_panel(x=100, y=300, w=800, h=400, frost="2mm", text="Hello")` is a frosted card with text on it; `layer.glass_panel(x=100, y=100, w=800, h=800, surface="reeded")` a reeded glass panel.
 
 ```python
-layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, thickness=None, ior=1.5, dispersion=0.4, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.25, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, *, mask=None, amount=1.0)
+layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, surface='clear', scale=None, thickness=None, ior=1.5, dispersion=0.4, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.25, caustics=0.0, text=None, text_color='white', font='Inter', weight=700.0, text_size=None, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -52,6 +53,8 @@ layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, thickne
 | `h` | length | `None` | 0 to 1e+06 | Height; default the canvas height less the margins. |
 | `radius` | length | `None` | 0 to 1e+06 | Corner radius; default a quarter of the shorter side. |
 | `bezel` | length | `None` | 0 to 1e+06 | Width of the curved rim, where the view bends; default about a sixth of the shorter side. |
+| `surface` | `'clear'` \| `'frosted'` \| `'reeded'` \| `'dimpled'` \| `'hammered'` \| `'pebbled'` \| `'seeded'` \| `'blocks'` \| `'prism'` | `'clear'` |  | Pattern of the face: 'clear', or the patterned glasses of glass(): 'reeded', 'dimpled', 'hammered' and so on. |
+| `scale` | length | `None` | 0 to 1e+06 | Size of the face's pattern (reed pitch, dimple spacing); default suits the surface. |
 | `thickness` | length | `None` | 0 to 1e+06 | How far what lies beneath is from the glass surface: more bends the view further. Default suits each op. |
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.4` | 0 to 2 | Color fringes in the rim. |
@@ -61,9 +64,15 @@ layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, thickne
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
 | `edges` | float | `0.25` | 0 to 1 | How dark the steepest rim gets. |
 | `caustics` | float | `0.0` | 0 to 1 | Light focused by the rim onto what is beneath. |
+| `text` | str | `None` |  | Text printed on the panel, centered and sized to fit inside the rim. |
+| `text_color` | color | `'white'` |  | Color of the text (its alpha makes it translucent). |
+| `font` | any | `'Inter'` |  | Font of the text. |
+| `weight` | float | `700.0` | 1 to 1000 | Weight of the text. |
+| `text_size` | length | `None` | 0 to 1e+06 | Size of the text; default as large as fits inside the rim. |
 | `shadow` | float | `0.3` | 0 to 1 | Soft shadow the glass casts on what is beneath, 0 none. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
+| `linear` | bool | `True` |  | Work in linear light, as real light does. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -71,15 +80,17 @@ Also available as `glassPanel`.
 
 ### `glass_shape`
 
-*filter*. Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape.
+*filter*. Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape. Examples: `layer.glass_shape("Glass")` makes the word glass letters in the middle of the page; `layer.glass_shape(dd.text_field("A", x=500, y=700, size=600, align="center", like=layer))` places the letter yourself.
 
 ```python
-layer.glass_shape(shape, profile='pillow', bevel=None, thickness=None, ior=1.5, dispersion=0.5, frost=None, tint='white', reflection=1.0, environment='studio', edges=0.35, caustics=0.5, shadow=0.45, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, *, mask=None, amount=1.0)
+layer.glass_shape(shape, font='Inter', weight=900.0, profile='pillow', bevel=None, thickness=None, ior=1.5, dispersion=0.5, frost=None, tint='white', reflection=1.0, environment='studio', edges=0.35, caustics=0.5, shadow=0.45, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `shape` | any | required |  | The shape: a Layer (its alpha) or a Field of coverage 0..1 or signed distance (text_field gives either). |
+| `shape` | any | required |  | The shape: text (its letters fill the middle of the document), a Layer (its alpha), or a Field of coverage 0..1 or signed distance (text_field gives either). |
+| `font` | any | `'Inter'` |  | Font of text shapes: a family name or a generic one ('sans', 'serif', 'display'). |
+| `weight` | float | `900.0` | 1 to 1000 | Weight of text shapes; heavy letters hold the most glass. |
 | `profile` | `'pillow'` \| `'round'` \| `'flat'` \| `'chisel'` | `'pillow'` |  | Cross-section of the edge: 'pillow' a full dome, 'round' a rounded edge with a flat top, 'flat' soft shoulders, 'chisel' a straight bevel. |
 | `bevel` | length | `None` | 0 to 1e+06 | How far in from the edge the glass reaches full height; default the half-width of the thickest stroke, so the glass is domed right across. |
 | `thickness` | length | `None` | 0 to 1e+06 | How far what lies beneath is from the glass surface: more bends the view further. Default suits each op. |
@@ -94,6 +105,7 @@ layer.glass_shape(shape, profile='pillow', bevel=None, thickness=None, ior=1.5, 
 | `shadow` | float | `0.45` | 0 to 1 | Soft shadow the glass casts on what is beneath, 0 none. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
+| `linear` | bool | `True` |  | Work in linear light, as real light does. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -120,10 +132,10 @@ Also available as `glassSurface`.
 
 ### `heat_haze`
 
-*filter*. Makes the layer shimmer as if seen through rising hot air (over a road, a fire, an engine): wavering distortion that is strongest near the heat and climbs with t.
+*filter*. Makes the layer shimmer as if seen through rising hot air (over a road, a fire, an engine): wavering distortion that is strongest near the heat and climbs with t. Example: `layer.heat_haze(strength="3mm", t=frame / 30)`.
 
 ```python
-layer.heat_haze(strength=None, scale=None, rise=-1.5707963267948966, falloff=0.6, dispersion=0.0, blur=0.0, t=0.0, seed=None, *, mask=None, amount=1.0)
+layer.heat_haze(strength=None, scale=None, rise=-1.5707963267948966, falloff=0.6, dispersion=0.0, blur=0.0, linear=True, t=0.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -134,6 +146,7 @@ layer.heat_haze(strength=None, scale=None, rise=-1.5707963267948966, falloff=0.6
 | `falloff` | float | `0.6` | 0 to 1 | How much the shimmer fades away from the heat, 0 even everywhere. |
 | `dispersion` | float | `0.0` | 0 to 2 | Color fringes. |
 | `blur` | float | `0.0` | 0 to 1 | Softening from the turbulent air, 0..1. |
+| `linear` | bool | `True` |  | Work in linear light, as real light does. |
 | `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |
 | `seed` | seed | `None` |  | Seed for the random parts. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -143,10 +156,10 @@ Also available as `heatHaze`.
 
 ### `magnifier`
 
-*filter*. Holds a round lens over the layer: what is beneath is magnified in the middle and bends away toward the rim, with color fringes and highlights. power below 1 makes a reducing lens.
+*filter*. Holds a round lens over the layer: what is beneath is magnified in the middle and bends away toward the rim, with color fringes and highlights. power below 1 makes a reducing lens. Example: `layer.magnifier(x=600, y=400, radius=150, rim=8)`.
 
 ```python
-layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a2a2c', thickness=None, ior=1.5, dispersion=0.4, tint='white', reflection=1.0, environment='softbox', edges=0.3, frost=None, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, *, mask=None, amount=1.0)
+layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a2a2c', thickness=None, ior=1.5, dispersion=0.4, tint='white', reflection=1.0, environment='softbox', edges=0.3, frost=None, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -169,15 +182,16 @@ layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a
 | `shadow` | float | `0.3` | 0 to 1 | Soft shadow the glass casts on what is beneath, 0 none. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
+| `linear` | bool | `True` |  | Work in linear light, as real light does. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 ### `water`
 
-*filter*. Puts the layer under a sheet of moving water seen from above: wind waves and rings spreading from points bend the view, focus sunlight into bright caustic networks on the bottom, tint it with depth, and glint. t moves the water.
+*filter*. Puts the layer under a sheet of moving water seen from above: wind waves and rings spreading from points bend the view, focus sunlight into bright caustic networks on the bottom, tint it with depth, and glint. t moves the water. Examples: `layer.water()` is a sunlit pool over the picture; `layer.water(waves=0.1, points=[(500, 500)], t=0.6)` a ring spreading from a drop.
 
 ```python
-layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=None, ripple_height=1.0, caustics=0.85, tint='#cbe9e4', murk=0.08, ior=1.33, dispersion=0.1, reflection=1.0, environment='sky', glints=0.5, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, t=0.0, seed=None, *, mask=None, amount=1.0)
+layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=None, ripple_height=1.0, caustics=0.85, tint='#cbe9e4', murk=0.08, ior=1.33, dispersion=0.1, reflection=1.0, environment='sky', glints=0.5, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=0.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -199,6 +213,7 @@ layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=N
 | `glints` | float | `0.5` | 0 to 4 | Sparkle of the sun on the wave crests. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
+| `linear` | bool | `True` |  | Work in linear light, as real light does. |
 | `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |
 | `seed` | seed | `None` |  | Seed for the random parts. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -206,10 +221,10 @@ layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=N
 
 ### `wet_glass`
 
-*filter*. Shows the layer through a wet window: drops of many sizes, each a tiny upside-down view of the scene, misted condensation between them, and drops that have run down leaving clear trails. The scene beyond is softly out of focus. t makes the running drops move.
+*filter*. Shows the layer through a wet window: drops of many sizes, each a tiny upside-down view of the scene, misted condensation between them, and drops that have run down leaving clear trails. The scene beyond is softly out of focus. t makes the running drops move. Examples: `photo.wet_glass()` is rain on a window over the photo; `photo.wet_glass(fog=1, drops=0.3, trails=0.8)` a misted pane with drips; render frames with `t=frame / 30` to animate.
 
 ```python
-layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=None, ior=1.33, dispersion=0.2, tint='white', reflection=1.4, environment='window', edges=0.25, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, t=0.0, seed=None, *, mask=None, amount=1.0)
+layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=None, ior=1.33, dispersion=0.2, tint='white', reflection=1.4, environment='window', edges=0.25, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=0.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -228,6 +243,7 @@ layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=
 | `edges` | float | `0.25` | 0 to 1 | How dark the rims of the drops are. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
+| `linear` | bool | `True` |  | Work in linear light, as real light does. |
 | `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |
 | `seed` | seed | `None` |  | Seed for the random parts. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |

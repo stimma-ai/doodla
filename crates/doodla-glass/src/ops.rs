@@ -529,7 +529,12 @@ pub const GLASS: OpSpec = OpSpec {
             .range(0.0, 2.0)
             .sweep(0.0, 1.0)
             .doc("How far the pattern wanders from perfectly regular, as in hand-rolled glass."),
-        P_THICKNESS,
+        ParamSpec::length("thickness", 0.0).optional().range(0.0, 1.0e6).sweep(5.0, 120.0).doc(
+            "How far behind the glass the picture lies, in document units (or '12mm'). Each rib or dimple \
+             bends the view by its slope times this distance, so the look depends on it compared with the \
+             pattern size: about one reed pitch keeps type readable with soft ribbing; three or more pitches \
+             and each reed shows its own squeezed, mirrored sliver. Default: about one pattern size.",
+        ),
         P_IOR,
         P_DISPERSION,
         P_FROST,
@@ -550,11 +555,13 @@ pub const GLASS: OpSpec = OpSpec {
     run: glass,
 };
 
-/// How far beneath patterned glass the picture lies, in pattern sizes. Reeds sit well
-/// past their focal length, so each rib shows its own squeezed, mirrored sliver.
+/// How far beneath patterned glass the picture lies by default, in pattern sizes.
+/// Reeds sit about one pitch above it, so type behind them stays readable with soft
+/// ribbing; a larger `thickness` takes them past their focal length, where each rib
+/// shows its own squeezed, mirrored sliver.
 fn thick_factor(kind: Kind) -> f64 {
     match kind {
-        Kind::Reeded => 4.4,
+        Kind::Reeded => 1.1,
         Kind::Dimpled => 1.5,
         Kind::Hammered => 1.3,
         Kind::Pebbled => 1.1,
@@ -646,8 +653,8 @@ fn glass(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
     let thick = len_or(p, "thickness", geom.default_thick) * density;
     o.thickness = thick as f32;
-    // Reeds lie far above the picture (so each rib shows a mirrored sliver), but the
-    // light they focus is drawn where its lines are sharpest: about one and a half pitches down.
+    // The light reeds focus is drawn where its lines are sharpest, about one and a half
+    // pitches down, unless the distance to the picture is given.
     o.caustic_distance = if kind == Kind::Reeded && custom.is_none() && !p.is_set("thickness") {
         (1.6 * scale * density) as f32
     } else {
@@ -829,6 +836,7 @@ fn slab(
     lift: f32,
     frost_default: f64,
     rim_glow: f32,
+    env_gain: f32,
 ) -> Result<()> {
     let (w, h) = (layer.width, layer.height);
     soften(&mut hpx, w, h, 0.6);
@@ -840,7 +848,7 @@ fn slab(
     o.caustic_distance = lift.max(1.0) + thick as f32 * 0.5;
     o.roughness = 0.07;
     o.edge_max = 0.36;
-    o.env_light_gain = 1.9;
+    o.env_light_gain = env_gain;
     let refl = p.f("reflection") as f32;
     // A crisp sheen where the rounded glass faces the light, plus a grazing Fresnel rim
     // highlight so thick clear glass always reads cleanly even over dark pictures.
@@ -1007,7 +1015,7 @@ fn glass_panel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         frost_default = face.default_frost_mm() * mm * d;
     }
     let thick = len_or(p, "thickness", (bezel as f64 / d * 1.2).max(face_thick)) * d;
-    slab(layer, p, o, hpx, &cover, thick, bezel * 0.6, frost_default, 0.42)?;
+    slab(layer, p, o, hpx, &cover, thick, bezel * 0.6, frost_default, 0.42, 1.9)?;
     if let Value::Str(text) = p.get("text") {
         if !text.trim().is_empty() {
             // Inside the rim, in document units.
@@ -1130,7 +1138,7 @@ fn glass_shape(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
     let thick = len_or(p, "thickness", bevel * 3.0) * d;
     let lift = (bevel * d) as f32;
-    slab(layer, p, o, hpx, &cov.data, thick, lift, 0.0, 0.68)?;
+    slab(layer, p, o, hpx, &cov.data, thick, lift, 0.0, 0.68, 1.9)?;
     Ok(Value::None)
 }
 
@@ -1215,7 +1223,10 @@ fn magnifier(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             *o = amp * (1.0 - rho2);
         }
     });
-    slab(layer, p, o, hpx, &cover, thick as f64, a * 0.25, 0.0, 0.28)?;
+    // A clear lens shows the picture unveiled: no broad glow over its steep dome and only
+    // a faint reflection of the room; its rim highlight is a thin line drawn below.
+    slab(layer, p, o, hpx, &cover, thick as f64, a * 0.25, 0.0, 0.0, 0.5)?;
+    rim_highlight(layer, cx, cy, a, ang(p, "light_angle"), p.f("reflection") as f32, linear);
     let rim = len_or(p, "rim", 0.0) * d;
     if rim > 0.0 {
         let rim = rim as f32;
@@ -1252,6 +1263,48 @@ fn magnifier(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
     }
     Ok(Value::None)
+}
+
+/// The thin bright line where a lens's edge catches the light: brightest facing the
+/// light, fainter opposite (light that crossed the glass), about a fiftieth of the
+/// radius wide and never under a pixel and a half.
+fn rim_highlight(layer: &mut Layer, cx: f32, cy: f32, a: f32, light: f32, strength: f32, linear: bool) {
+    if strength <= 0.0 {
+        return;
+    }
+    let bw = (a * 0.02).max(1.5);
+    let (ly, lx) = light.sin_cos();
+    let w = layer.width;
+    if linear {
+        color::to_linear_premul(&mut layer.data);
+    }
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        let dy = y as f32 + 0.5 - cy;
+        if dy.abs() > a + 1.0 {
+            return;
+        }
+        for x in 0..w {
+            let dx = x as f32 + 0.5 - cx;
+            let r = (dx * dx + dy * dy).sqrt();
+            let inside = a - r;
+            if !(-0.5..=bw * 2.0).contains(&inside) {
+                continue;
+            }
+            // A soft line peaking half a width inside the edge, antialiased at the edge.
+            let u = (inside - bw * 0.5) / bw;
+            let band = (-u * u * 2.5).exp() * (inside + 0.5).clamp(0.0, 1.0);
+            let face = (dx * lx + dy * ly) / r.max(1e-3);
+            let lit = 0.12 + 0.55 * face.max(0.0).powf(1.5) + 0.18 * (-face).max(0.0).powi(2);
+            let k = (strength * band * lit).min(1.0);
+            let px = &mut row[x * 4..x * 4 + 4];
+            for c in 0..3 {
+                px[c] += (px[3] - px[c]) * k;
+            }
+        }
+    });
+    if linear {
+        color::to_srgb_premul(&mut layer.data);
+    }
 }
 
 // ---------------------------------------------------------------------------

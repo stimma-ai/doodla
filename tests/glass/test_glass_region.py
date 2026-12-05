@@ -32,6 +32,7 @@ def _program(op, **kw):
 CASES = [
     ("glass", {}),
     ("glass", {"surface": "frosted"}),
+    ("glass", {"surface": "reeded", "scale": 24, "thickness": 110}),
     ("glass", {"surface": "dimpled", "dispersion": 1.0}),
     ("glass", {"surface": "blocks", "scale": 32}),
     ("glass", {"surface": "hammered", "irregularity": 1.0, "frost": 3}),

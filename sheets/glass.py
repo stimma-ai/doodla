@@ -231,6 +231,19 @@ def type_behind(px):
     return grid(cells, labels, cols=6, cell=px, title="Type behind reeded and frosted glass")
 
 
+def reeded_gap(px):
+    """How far the picture lies behind 9 mm reeds: close it reads through soft ribbing,
+    far each reed shows its own squeezed, mirrored sliver."""
+    cells, labels = [], []
+    for subject in ("type", "photo"):
+        for gap in ("6mm", "10mm", "20mm", "40mm"):
+            lay = type_card(px) if subject == "type" else photo("pearl-earring", px)
+            glass(lay, surface="reeded", thickness=gap)
+            cells.append(lay)
+            labels.append(f"{subject}, {gap} behind")
+    return grid(cells, labels, cols=4, cell=px, title="Reeded glass: how far the picture lies behind it")
+
+
 def wet(px):
     cells, labels = [], []
     lay = glass(inputs.scene(px), "wet_glass")
@@ -415,6 +428,7 @@ SECTIONS = {
     "jobs": jobs,
     "surfaces": surfaces,
     "type": type_behind,
+    "gap": reeded_gap,
     "wet": wet,
     "water": water,
     "panels": panels,
