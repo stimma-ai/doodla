@@ -2,9 +2,9 @@
 //! pulling on the nearest branch tip until a branch reaches it. Trees, roots, leaf
 //! veins and river networks are this one process with different shapes to fill.
 
-use crate::region::{Grid, Region, point, points};
+use crate::region::{Grid, MAX_SCATTER, Region, point, points};
 use crate::tree::{ROOT, Tree, Widths, lines_value};
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
+use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value, check_count_f64};
 use doodla_core::rng::{hash2, unit_f64};
 use doodla_core::{Error, Rect, Result};
 use std::f64::consts::PI;
@@ -119,7 +119,7 @@ pub fn grow(c: &Colonize) -> Tree {
                 let dir = norm([h.1[0] * 0.85 + to[0] * 0.15, h.1[1] * 0.85 + to[1] * 0.15]).unwrap_or(h.1);
                 let dir = rotate(dir, jitter * 0.5);
                 let q = [p[0] + dir[0] * c.step, p[1] + dir[1] * c.step];
-                if c.avoid.as_ref().is_some_and(|r| r.contains(q[0], q[1])) {
+                if c.avoid.as_ref().is_some_and(|r| r.touches_segment(p, q)) {
                     continue;
                 }
                 let id = tree.push(q, h.0, iter as f32);
@@ -151,7 +151,7 @@ pub fn grow(c: &Colonize) -> Tree {
             let jitter = (unit_f64(hash2(c.seed, iter as i64, id as i64)) - 0.5) * c.wander;
             dir = rotate(dir, jitter);
             let q = [node.p[0] + dir[0] * c.step, node.p[1] + dir[1] * c.step];
-            if c.avoid.as_ref().is_some_and(|r| r.contains(q[0], q[1])) {
+            if c.avoid.as_ref().is_some_and(|r| r.touches_segment(node.p, q)) {
                 continue;
             }
             // Skip a step that lands on an existing node (two pulls cancelling out).
@@ -195,9 +195,11 @@ pub(crate) const WANDER: ParamSpec = ParamSpec::float("wander", 0.2)
 pub(crate) const AVOID: ParamSpec = ParamSpec::new("avoid", ParamKind::Any, DefaultValue::None)
     .doc("Where branches may not grow: a Layer (its alpha), a Field (above 0.5) or a polygon.");
 
-/// The canvas, or an error naming the op when there is none.
+/// The whole document the generator fills, or an error naming the op when there is
+/// none. During a region render this is still the full document (`ctx.canvas`), so
+/// the region shows exactly the branches of the full render.
 pub(crate) fn canvas(ctx: &OpCtx, op: &str) -> Result<Rect> {
-    let e = ctx.extent;
+    let e = ctx.canvas;
     if e.w <= 0.0 || e.h <= 0.0 {
         return Err(Error::type_(format!("{op}() needs a canvas: call it inside a program, or pass like=<layer>")));
     }
@@ -226,7 +228,8 @@ pub const TREE: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "A tree grown by space colonization: a trunk rises from base and branches out to fill a crown. \
           Returns tapered branch lines, a list of (n, 3) arrays of x, y and width, for draw_branches() \
-          (leaves and blossoms at the tips) or the pen and brush strokes (use the width as pressure).",
+          (leaves and blossoms at the tips) or the pen and brush strokes (use the width as pressure). Example: \
+          `p.draw_branches(dd.tree(base=(250, 480), height=300), leaves=0.8)` plants a leafy tree there.",
     params: &[
         ParamSpec::new("base", ParamKind::Any, DefaultValue::None)
             .doc("(x, y) where the trunk meets the ground. Default: bottom center of the canvas."),
@@ -286,7 +289,7 @@ fn tree_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let noise = doodla_core::noise::Noise::new(seed ^ 0xc1u64);
     let clump = cb.w.max(cb.h) / 4.0;
     let attractors = crown
-        .scatter(spacing, seed)
+        .scatter(spacing, seed, "tree")?
         .into_iter()
         .filter(|a| a[0] >= e.x && a[0] <= e.x + e.w && a[1] >= e.y && a[1] <= e.y + e.h)
         .filter(|a| {
@@ -313,7 +316,7 @@ fn tree_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         tree.add_twigs(spacing * 1.6 / twigs, spacing * 2.2, 0.75, 6.0, 2, [0.0, -up], seed ^ 0x7419);
     }
     let w = widths(p, height / 22.0, 2.3);
-    Ok(lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)))
+    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "tree")
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +379,11 @@ fn roots_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let on_canvas = Region::Rect(e);
     let c = Colonize {
         roots: vec![(base, [0.0, 1.0])],
-        attractors: region.scatter(spacing, seed).into_iter().filter(|a| on_canvas.contains(a[0], a[1])).collect(),
+        attractors: region
+            .scatter(spacing, seed, "roots")?
+            .into_iter()
+            .filter(|a| on_canvas.contains(a[0], a[1]))
+            .collect(),
         step: spacing * 0.5,
         reach: spacing * 3.5,
         kill: spacing * 1.0,
@@ -388,7 +395,7 @@ fn roots_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let tree = grow(&c);
     let w = widths(p, depth / 18.0, 2.2);
-    Ok(lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)))
+    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "roots")
 }
 
 // ---------------------------------------------------------------------------
@@ -457,7 +464,7 @@ fn veins_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let dir = [(tip[0] - base[0]) / len, (tip[1] - base[1]) / len];
     let c = Colonize {
         roots: vec![(base, dir)],
-        attractors: region.scatter(spacing, seed),
+        attractors: region.scatter(spacing, seed, "veins")?,
         step: spacing * 0.45,
         reach: spacing * 2.5,
         kill: spacing * 0.8,
@@ -470,7 +477,7 @@ fn veins_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let tree = grow(&c);
     let root = if p.is_set("vein_width") { p.f("vein_width") } else { len / 60.0 };
     let w = Widths { root, tip: root * 0.12, exponent: 1.6 };
-    Ok(lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)))
+    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "veins")
 }
 
 // ---------------------------------------------------------------------------
@@ -517,7 +524,7 @@ fn rivers_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         mouths.iter().map(|m| (*m, norm([center[0] - m[0], center[1] - m[1]]).unwrap_or([0.0, -1.0]))).collect();
     let c = Colonize {
         roots,
-        attractors: region.scatter(spacing, seed),
+        attractors: region.scatter(spacing, seed, "rivers")?,
         step: spacing * 0.4,
         reach: spacing * 3.0,
         kill: spacing * 0.9,
@@ -530,7 +537,7 @@ fn rivers_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let tree = grow(&c);
     let w = widths(p, size / 60.0, 2.0);
     let w = Widths { tip: if p.is_set("tip_width") { w.tip } else { w.root * 0.06 }, ..w };
-    Ok(lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)))
+    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "rivers")
 }
 
 // ---------------------------------------------------------------------------
@@ -575,20 +582,22 @@ fn colonize_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let seed = p.seed("seed");
     let spacing = p.f("spacing");
     let starts = points(p.get("start"), "colonize: start")?;
+    ctx.check_count("start points", starts.len(), MAX_NODES)?;
     let mut attractors = Vec::new();
     if p.is_set("toward") {
         attractors.extend(points(p.get("toward"), "colonize: toward")?);
     }
     if let Some(r) = Region::from_value(p.get("inside"), "colonize: inside")? {
-        attractors.extend(r.scatter(spacing, seed));
+        attractors.extend(r.scatter(spacing, seed, "colonize")?);
     }
     if p.is_set("along") {
         let path = doodla_fields::util::parse_line(p.get("along"), "colonize: along")?;
-        attractors.extend(band_points(&path, p.f("band"), spacing, seed));
+        attractors.extend(band_points(&path, p.f("band"), spacing, seed)?);
     }
+    ctx.check_count("attraction points", attractors.len(), MAX_SCATTER)?;
     if attractors.is_empty() {
-        if ctx.extent.w > 0.0 {
-            attractors = Region::Rect(ctx.extent).scatter(spacing, seed);
+        if ctx.canvas.w > 0.0 && ctx.canvas.h > 0.0 {
+            attractors = Region::Rect(ctx.canvas).scatter(spacing, seed, "colonize")?;
         } else {
             return Err(Error::type_("colonize() needs toward=, inside= or along= (or a canvas to fill)"));
         }
@@ -610,14 +619,18 @@ fn colonize_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let tree = grow(&c);
     let w = Widths { root: p.f("width"), tip: p.f("tip_width"), exponent: 2.2 };
-    Ok(lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)))
+    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "colonize")
 }
 
 /// Points scattered in a band `band` wide around a path.
-pub fn band_points(path: &[[f64; 2]], band: f64, spacing: f64, seed: u64) -> Vec<[f64; 2]> {
+pub fn band_points(path: &[[f64; 2]], band: f64, spacing: f64, seed: u64) -> Result<Vec<[f64; 2]>> {
     let mut out = Vec::new();
     let half = band * 0.5;
     let mut k = 0i64;
+    let across = (band / spacing).ceil().max(1.0);
+    let length: f64 = path.windows(2).map(|s| ((s[1][0] - s[0][0]).powi(2) + (s[1][1] - s[0][1]).powi(2)).sqrt()).sum();
+    let along = (length / spacing).ceil() + path.len() as f64;
+    check_count_f64("colonize", "points in the band along the path", along * across, MAX_SCATTER)?;
     for s in path.windows(2) {
         let (a, b) = (s[0], s[1]);
         let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
@@ -640,5 +653,5 @@ pub fn band_points(path: &[[f64; 2]], band: f64, spacing: f64, seed: u64) -> Vec
             }
         }
     }
-    out
+    Ok(out)
 }

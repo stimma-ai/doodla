@@ -5,7 +5,9 @@
 use crate::colonize::{SMOOTH, T, canvas};
 use crate::region::{Grid, Region, points};
 use crate::tree::{ROOT, Tree, Widths, lines_value};
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
+use doodla_core::op::{
+    DefaultValue, MAX_BYTES, MAX_PIXELS, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value,
+};
 use doodla_core::rng::{Rng, hash2, unit_f64};
 use doodla_core::{Error, Result};
 use std::f64::consts::{PI, TAU};
@@ -60,9 +62,30 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
     let seed = p.seed("seed");
     let edge = p.s("edge").to_string();
+    // The distance grid has a cell of 2 x radius over the region plus a margin.
+    let margin = 32.0 * r + 8.0 * r;
+    let gx = ctx.check_count_f64(
+        "distance grid width (region / radius)",
+        (b.w + 2.0 * margin) / (2.0 * r) + 2.0,
+        MAX_PIXELS,
+    )?;
+    let gy = ctx.check_count_f64(
+        "distance grid height (region / radius)",
+        (b.h + 2.0 * margin) / (2.0 * r) + 2.0,
+        MAX_PIXELS,
+    )?;
+    let cells = ctx.check_grid("distance grid (region / radius, squared)", gx, gy, MAX_AGGREGATE_CELLS)?;
+    ctx.check_alloc("distance grid", cells, std::mem::size_of::<f32>(), MAX_BYTES)?;
     let mut tree = Tree::default();
     // Seeds.
     let spacing = 2.0 * r;
+    let edge_len = match edge.as_str() {
+        "bottom" | "top" => b.w,
+        "left" | "right" => b.h,
+        "all" => 2.0 * (b.w + b.h),
+        _ => 0.0,
+    };
+    ctx.check_count_f64("seeds along the edge (edge length / radius)", edge_len / spacing + 4.0, MAX_AGGREGATE_SEEDS)?;
     let mut seeds: Vec<[f64; 2]> = Vec::new();
     let mut along = |a: [f64; 2], z: [f64; 2]| {
         let len = ((z[0] - a[0]).powi(2) + (z[1] - a[1]).powi(2)).sqrt();
@@ -89,6 +112,7 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if p.is_set("start") {
         seeds.extend(points(p.get("start"), "aggregate: start")?);
     }
+    ctx.check_count("seed points", seeds.len(), MAX_AGGREGATE_SEEDS)?;
     if seeds.is_empty() {
         seeds.push([b.x + b.w * 0.5, b.y + b.h * 0.5]);
     }
@@ -114,11 +138,14 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         seeds.iter().map(|s| ((s[0] - center[0]).powi(2) + (s[1] - center[1]).powi(2)).sqrt()).fold(0.0f64, f64::max);
     let mut launched = 0u64;
     let mut stuck = 0usize;
+    // Walkers that gave up since the last one stuck: many in a row means nothing more
+    // can grow (a region with no room, or one the cluster cannot reach).
+    let mut misses = 0usize;
     let walk = Walk { region: &region, b, r, stick, drift, from_edge, center };
     // Walkers run in fixed-size batches against the cluster as it was, in parallel,
     // then stick in launch order; one that lands on a particle stuck earlier in the
     // same batch is dropped. Batches grow with the cluster.
-    while stuck < target && launched < (target as u64) * 4 + 1000 {
+    while stuck < target && launched < (target as u64) * 4 + 1000 && misses < MAX_MISSES {
         let batch = (stuck / 16).clamp(1, 256);
         let first = launched;
         launched += batch as u64;
@@ -129,8 +156,11 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             walk.run(&mut rng, extent, nodes, cl_ref)
         });
         let before = tree.nodes.len();
-        for res in results.into_iter().flatten() {
-            let (q, parent) = res;
+        for res in results {
+            let Some((q, parent)) = res else {
+                misses += 1;
+                continue;
+            };
             let mut clash = false;
             cl.fine.near(q, 2.0 * r, |id| {
                 if id as usize >= roots.max(before) {
@@ -143,8 +173,10 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if clash {
                 continue;
             }
-            cl.add(&mut tree, q, parent, stuck as f32);
+            // The first particle grows after the seeds, so t = 0 shows nothing.
+            cl.add(&mut tree, q, parent, (stuck + 1) as f32);
             stuck += 1;
+            misses = 0;
             extent = extent.max(((q[0] - center[0]).powi(2) + (q[1] - center[1]).powi(2)).sqrt());
             if stuck >= target {
                 break;
@@ -154,8 +186,15 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     tree.normalize_births();
     let width = if p.is_set("width") { p.f("width") } else { r * 6.0 };
     let w = Widths { root: width, tip: r * 0.9, exponent: 3.0 };
-    Ok(lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 0)))
+    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "aggregate")
 }
+
+/// Most cells in the distance grid.
+const MAX_AGGREGATE_CELLS: usize = 16 * 1024 * 1024;
+/// Most seed points.
+const MAX_AGGREGATE_SEEDS: usize = 200_000;
+/// Walkers in a row that may give up before aggregation stops.
+const MAX_MISSES: usize = 2048;
 
 /// The aggregate so far, indexed for walkers: particles in a fine grid, a distance
 /// grid (to the nearest particle, up to a cap) kept up to date as particles stick,
@@ -289,16 +328,17 @@ impl Walk<'_> {
                 for _ in 0..64 {
                     let q = [b.x + rng.f64() * b.w, b.y + rng.f64() * b.h];
                     if self.region.contains(q[0], q[1]) && cl.clearance(q).0 > 4.0 * r {
-                        return q;
+                        return Some(q);
                     }
                 }
-                [b.x + rng.f64() * b.w, b.y + rng.f64() * b.h]
+                // No room found: give up rather than walk outside the region.
+                None
             } else {
                 let a = rng.f64() * TAU;
-                [center[0] + a.cos() * launch_r, center[1] + a.sin() * launch_r]
+                Some([center[0] + a.cos() * launch_r, center[1] + a.sin() * launch_r])
             }
         };
-        let mut q = launch(rng);
+        let mut q = launch(rng)?;
         let far = (launch_r * 2.5).max(b.w.max(b.h) * 0.25);
         let dm = (self.drift[0] * self.drift[0] + self.drift[1] * self.drift[1]).sqrt();
         for _ in 0..20_000 {
@@ -343,7 +383,7 @@ impl Walk<'_> {
             }
             q = nq;
             if fits && !self.from_edge && ((q[0] - center[0]).powi(2) + (q[1] - center[1]).powi(2)).sqrt() > far {
-                q = launch(rng);
+                q = launch(rng)?;
             }
         }
         None
@@ -352,6 +392,9 @@ impl Walk<'_> {
 
 // ---------------------------------------------------------------------------
 // lsystem
+
+/// Longest rewritten string.
+const MAX_SYMBOLS: usize = 2_000_000;
 
 /// Built-in plants: (name, axiom, rules, angle in degrees, iterations).
 const PLANTS: [(&str, &str, &str, f64, u32); 6] = [
@@ -477,11 +520,17 @@ fn lsystem_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         (ax.to_string(), parse_rules(&Value::Str(rs.to_string()))?, a, n)
     };
     let iters = if p.is_set("iterations") { p.i("iterations") as u32 } else { iters };
+    // Turns wrap to half a revolution either way, so a huge angle cannot overflow the heading.
     let angle = if p.is_set("angle") { p.angle("angle") } else { deg.to_radians() };
+    let angle = if angle.abs() > PI { (angle + PI).rem_euclid(TAU) - PI } else { angle };
     // Rewrite.
     let mut s: Vec<char> = axiom.chars().collect();
+    let too_long = || Error::value("lsystem: the string grew past two million symbols; use fewer iterations");
+    if s.len() > MAX_SYMBOLS {
+        return Err(too_long());
+    }
     for it in 0..iters {
-        let mut next = Vec::with_capacity(s.len() * 3);
+        let mut next = Vec::with_capacity(s.len().saturating_mul(3).min(MAX_SYMBOLS));
         for (k, &c) in s.iter().enumerate() {
             match rules.iter().find(|r| r.0 == c) {
                 Some((_, alts)) => {
@@ -490,12 +539,15 @@ fn lsystem_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     } else {
                         (unit_f64(hash2(seed, it as i64, k as i64)) * alts.len() as f64) as usize % alts.len()
                     };
+                    if next.len() + alts[pick].len() > MAX_SYMBOLS {
+                        return Err(too_long());
+                    }
                     next.extend(alts[pick].chars());
                 }
                 None => next.push(c),
             }
-            if next.len() > 2_000_000 {
-                return Err(Error::value("lsystem: the string grew past two million symbols; use fewer iterations"));
+            if next.len() > MAX_SYMBOLS {
+                return Err(too_long());
             }
         }
         s = next;
@@ -514,6 +566,9 @@ fn lsystem_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut width_scale = 1.0f64;
     let mut steps_from_root: Vec<u32> = vec![0];
     for (k, &c) in s.iter().enumerate() {
+        if heading.abs() > 1e6 {
+            heading = heading.rem_euclid(TAU);
+        }
         let h = hash2(seed ^ 0x15, k as i64, 3);
         let jit = |m: f64| (unit_f64(h.rotate_left(m as u32)) - 0.5) * 2.0 * jitter;
         match c {
@@ -565,7 +620,7 @@ fn lsystem_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         return Err(Error::value("lsystem: the rules draw nothing (use F to draw)"));
     }
     // Fit: scale to height and stand the root on base.
-    let e = ctx.extent;
+    let e = ctx.canvas;
     let have_canvas = e.w > 0.0 && e.h > 0.0;
     let base = if p.is_set("base") {
         crate::region::point(p.get("base"), "lsystem: base")?
@@ -595,5 +650,5 @@ fn lsystem_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     tree.normalize_births();
     let width = if p.is_set("width") { p.f("width") } else { height / 40.0 };
     let w = Widths { root: width, tip: width * 0.08, exponent: 2.3 };
-    Ok(lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 0)))
+    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "lsystem")
 }

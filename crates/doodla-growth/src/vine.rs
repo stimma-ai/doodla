@@ -4,20 +4,31 @@
 use crate::colonize::{SMOOTH, T, canvas};
 use crate::region::point;
 use crate::tree::{ROOT, Tree, Widths, lines_value};
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
+use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value, check_count_f64};
 use doodla_core::rng::{Rng, hash2, unit_f64};
 use doodla_core::{Error, Rect, Result};
 
+/// Most points [`resample`] makes.
+pub const MAX_SAMPLES: usize = 1_000_000;
+
 /// Resamples a polyline at even spacing `step`; returns points and their arc lengths.
-pub fn resample(path: &[[f64; 2]], step: f64, closed: bool) -> Vec<([f64; 2], f64)> {
+/// `op` names the caller in the error for a step that is not positive or that would
+/// make more than [`MAX_SAMPLES`] points.
+pub fn resample(path: &[[f64; 2]], step: f64, closed: bool, op: &str) -> Result<Vec<([f64; 2], f64)>> {
     let mut pts: Vec<[f64; 2]> = path.to_vec();
     if closed && pts.len() > 2 {
         pts.push(pts[0]);
     }
     let mut out = Vec::new();
     if pts.len() < 2 {
-        return out;
+        return Ok(out);
     }
+    if !(step.is_finite() && step > 0.0) {
+        return Err(Error::value(format!("{op}: the spacing along the path must be positive, got {step}")));
+    }
+    let length: f64 = pts.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum();
+    let n = check_count_f64(op, "points along the path (length / spacing)", length / step + 1.0, MAX_SAMPLES)?;
+    out.reserve(n + 1);
     let mut s = 0.0;
     let mut next = 0.0;
     for w in pts.windows(2) {
@@ -30,7 +41,7 @@ pub fn resample(path: &[[f64; 2]], step: f64, closed: bool) -> Vec<([f64; 2], f6
         }
         s += len;
     }
-    out
+    Ok(out)
 }
 
 fn unit(v: [f64; 2]) -> [f64; 2] {
@@ -77,8 +88,13 @@ fn shoot(
     at
 }
 
+/// Most nodes in one vine, wreath or garland.
+const MAX_VINE_NODES: usize = 2_000_000;
+
 /// Configuration for growing one organic vine strand along a path.
 struct StrandOpts {
+    /// The op, for errors.
+    op: &'static str,
     closed: bool,
     spacing: f64,
     wave: f64,
@@ -96,11 +112,15 @@ struct StrandOpts {
 /// curling tendrils into `t`.
 fn grow_vine_strand(t: &mut Tree, path: &[[f64; 2]], opts: &StrandOpts) -> Result<()> {
     let step = (opts.spacing / 6.0).max(0.5);
-    let samples = resample(path, step, opts.closed);
+    let samples = resample(path, step, opts.closed, opts.op)?;
     let n = samples.len();
     if n < 2 {
-        return Err(Error::value("vine: path is too short"));
+        return Err(Error::value(format!("{}: path is too short", opts.op)));
     }
+    // Side shoots add up to about 30 nodes each, one every `every` samples.
+    let every = (opts.spacing / step).round().max(2.0) as usize;
+    let budget = MAX_VINE_NODES.saturating_sub(t.nodes.len());
+    check_count_f64(opts.op, "vine nodes", n as f64 * (1.0 + 30.0 / every as f64), budget)?;
     let length = samples[n - 1].1.max(1e-9);
     // Lock harmonic wave counts to integers when closed so loops join with zero seam kink.
     let tau = std::f64::consts::TAU;
@@ -136,7 +156,6 @@ fn grow_vine_strand(t: &mut Tree, path: &[[f64; 2]], opts: &StrandOpts) -> Resul
     }
 
     // Side shoots, alternating sides, with subtle node swell and organic stalk curvature.
-    let every = (opts.spacing / step).round().max(2.0) as usize;
     let mut side = if opts.seed & 1 == 0 { 1.0 } else { -1.0 };
     let mut k = every / 2;
     while k + 1 < n {
@@ -224,14 +243,15 @@ pub const VINE: OpSpec = OpSpec {
     doc: "A climbing vine along a path: a wavy, organically tapering stem with alternating leaf stalks, side \
           shoots and curling tendrils, for botanical borders and frames. Draw with draw_branches(leaves=...): \
           tendrils end in a point and carry no leaves. Returns tapered lines, a list of (n, 3) arrays of x, y \
-          and width.",
+          and width. Example: `p.draw_branches(dd.vine(), leaves=0.9, blossoms=0.15)` is a vine border around \
+          the page.",
     params: &[
         ParamSpec::new("path", ParamKind::Any, DefaultValue::None)
             .doc("(n, 2) points or a Path to grow along. Default: a frame just inside the canvas edge."),
         ParamSpec::bool("closed", false).doc("Treat the path as a closed loop (frames)."),
         ParamSpec::length("spacing", 0.0)
             .optional()
-            .range(0.0, 1e6)
+            .range(1e-3, 1e6)
             .doc("Distance between leaf stalks along the stem. Default: 1/40 of the path length, at least 12."),
         ParamSpec::length("wave", 0.0)
             .optional()
@@ -254,41 +274,50 @@ pub const VINE: OpSpec = OpSpec {
 };
 
 fn vine_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let (path, closed) = if p.is_set("path") {
-        (doodla_fields::util::parse_line(p.get("path"), "vine: path")?, p.b("closed"))
+    let (paths, closed): (Vec<Vec<[f64; 2]>>, bool) = if p.is_set("path") {
+        let lines = crate::draw::parse_wlines(p.get("path"), 0.0, "vine: path")
+            .map_err(|_| Error::type_("vine: path expects (n, 2) points, a Path, or a list of them"))?;
+        (lines.into_iter().map(|l| l.iter().map(|q| [q[0], q[1]]).collect()).collect(), p.b("closed"))
     } else {
         let e = canvas(ctx, "vine")?;
         let m = e.w.min(e.h) * 0.08;
         let r = Rect::new(e.x + m, e.y + m, e.w - 2.0 * m, e.h - 2.0 * m);
-        (vec![[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]], true)
+        (vec![vec![[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]]], true)
     };
-    if path.len() < 2 {
+    let paths: Vec<Vec<[f64; 2]>> = paths.into_iter().filter(|l| l.len() >= 2).collect();
+    if paths.is_empty() {
         return Err(Error::value("vine: path needs at least 2 points"));
     }
-    let total: f64 = path.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum();
+    let length = |path: &[[f64; 2]]| -> f64 {
+        path.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum()
+    };
+    let total: f64 = paths.iter().map(|l| length(l)).sum();
     let spacing = if p.is_set("spacing") { p.f("spacing") } else { (total / 40.0).max(12.0) };
     let wave = if p.is_set("wave") { p.f("wave") } else { spacing * 0.4 };
     let seed = p.seed("seed");
     let mut t = Tree::default();
-    grow_vine_strand(
-        &mut t,
-        &path,
-        &StrandOpts {
-            closed,
-            spacing,
-            wave,
-            phase: 0.0,
-            tendrils: p.f("tendrils"),
-            shoots: p.f("shoots"),
-            droop: 0.0,
-            taper_mode: if closed { 0 } else { 1 },
-            weight_scale: 1.0,
-            seed,
-        },
-    )?;
+    for (k, path) in paths.iter().enumerate() {
+        grow_vine_strand(
+            &mut t,
+            path,
+            &StrandOpts {
+                op: "vine",
+                closed,
+                spacing,
+                wave,
+                phase: 0.0,
+                tendrils: p.f("tendrils"),
+                shoots: p.f("shoots"),
+                droop: 0.0,
+                taper_mode: if closed { 0 } else { 1 },
+                weight_scale: 1.0,
+                seed: if k == 0 { seed } else { seed ^ 0x2545_f491_4f6c_dd1d_u64.wrapping_mul(k as u64) },
+            },
+        )?;
+    }
     let root = if p.is_set("width") { p.f("width") } else { spacing / 6.0 };
     let w = Widths { root, tip: root * 0.35, exponent: 6.0 };
-    Ok(lines_value(&t.lines(p.f("t"), w, p.i("smooth") as u32, 0)))
+    lines_value(&t.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "vine")
 }
 
 // ---------------------------------------------------------------------------
@@ -302,25 +331,31 @@ pub const WREATH: OpSpec = OpSpec {
     doc: "A botanical wreath of interwoven climbing vines around a circle or oval, built on the same vine \
           growth with alternating leaf stalks, shoots and tendrils. Draw with draw_branches(leaves=..., \
           leaf_shape='olive'|'eucalyptus'|'ivy'|'fern', blossoms=..., blossom_shape='rose'|'daisy'|'berry'). \
-          Returns tapered lines, a list of (n, 3) arrays of x, y and width.",
+          Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: \
+          `p.draw_branches(dd.wreath(around=title), leaves=0.9, leaf_shape='olive')` frames a text_field() title.",
     params: &[
         ParamSpec::new("center", ParamKind::Any, DefaultValue::None)
             .doc("(x, y) of the wreath's center. Default: the middle of the canvas."),
+        ParamSpec::new("around", ParamKind::Any, DefaultValue::None).doc(
+            "Something to frame: a Layer (its ink), a Field such as text_field() (above 0.5), a polygon, or an \
+             (x, y, w, h) rectangle. Sets the center, radius and aspect so the wreath encircles it.",
+        ),
         ParamSpec::length("radius", 0.0)
             .optional()
             .range(0.0, 1e6)
             .doc("Wreath radius. Default: 36% of the canvas's shorter side."),
         ParamSpec::float("aspect", 1.0)
+            .optional()
             .range(0.4, 2.5)
             .sweep(0.7, 1.4)
-            .doc("Horizontal to vertical ratio (1 a circle, >1 a wider oval)."),
+            .doc("Horizontal to vertical ratio (1 a circle, >1 a wider oval). Default: 1, or to fit around."),
         ParamSpec::int("strands", 2)
             .range(1.0, 5.0)
             .sweep(1.0, 4.0)
             .doc("Number of interwoven vine strands braided around the ring."),
         ParamSpec::length("spacing", 0.0)
             .optional()
-            .range(0.0, 1e6)
+            .range(1e-3, 1e6)
             .doc("Distance between leaf stalks along each strand. Default: circumference / 38."),
         ParamSpec::length("wave", 0.0)
             .optional()
@@ -342,15 +377,58 @@ pub const WREATH: OpSpec = OpSpec {
     run: wreath_op,
 };
 
+/// The center, radius and aspect of a wreath that encircles `r` with room for leaves.
+fn encircle(r: Rect) -> ([f64; 2], f64, f64) {
+    let pad = 0.1 * r.w.max(r.h);
+    // The ellipse through the rectangle's corners has half-axes sqrt(2) times its halves.
+    let (rx, ry) = (r.w * 0.5 * std::f64::consts::SQRT_2 + pad, r.h * 0.5 * std::f64::consts::SQRT_2 + pad);
+    let aspect = (rx / ry.max(1e-9)).clamp(0.4, 2.5);
+    let radius = (rx / aspect.sqrt()).max(ry * aspect.sqrt());
+    ([r.x + r.w * 0.5, r.y + r.h * 0.5], radius, aspect)
+}
+
 fn wreath_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let e = canvas(ctx, "wreath")?;
-    let center =
-        if p.is_set("center") { point(p.get("center"), "wreath: center")? } else { [e.x + e.w * 0.5, e.y + e.h * 0.5] };
-    let radius = if p.is_set("radius") { p.f("radius") } else { e.w.min(e.h) * 0.36 };
-    if radius <= 0.0 {
+    let around = if p.is_set("around") {
+        let v = p.get("around");
+        let rect = match doodla_fields::util::parse_numbers(v, "wreath: around") {
+            Ok(n) if n.len() == 4 && !matches!(v, Value::Field(_) | Value::Layer(_)) => {
+                Some(Rect::new(n[0].min(n[0] + n[2]), n[1].min(n[1] + n[3]), n[2].abs(), n[3].abs()))
+            }
+            _ => None,
+        };
+        let rect = match rect {
+            Some(r) => r,
+            None => crate::region::Region::from_value(v, "wreath: around")?
+                .and_then(|r| r.ink_bounds())
+                .ok_or_else(|| Error::value("wreath: around has nothing in it to frame"))?,
+        };
+        Some(encircle(rect))
+    } else {
+        None
+    };
+    let center = if p.is_set("center") {
+        point(p.get("center"), "wreath: center")?
+    } else if let Some((c, _, _)) = around {
+        c
+    } else {
+        [e.x + e.w * 0.5, e.y + e.h * 0.5]
+    };
+    let radius = if p.is_set("radius") {
+        p.f("radius")
+    } else if let Some((_, r, _)) = around {
+        r
+    } else {
+        e.w.min(e.h) * 0.36
+    };
+    if !(radius > 0.0) {
         return Err(Error::value("wreath: radius must be positive"));
     }
-    let aspect = p.f("aspect");
+    let aspect = match around {
+        _ if p.is_set("aspect") => p.f("aspect"),
+        Some((_, _, a)) => a,
+        None => 1.0,
+    };
     let (rx, ry) = (radius * aspect.sqrt(), radius / aspect.sqrt());
     let strands = p.i("strands").clamp(1, 5) as usize;
     let circ = std::f64::consts::TAU * (0.5 * (rx * rx + ry * ry)).sqrt();
@@ -377,6 +455,7 @@ fn wreath_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             &mut t,
             &path,
             &StrandOpts {
+                op: "wreath",
                 closed: true,
                 spacing: spacing * (1.0 + 0.12 * si as f64),
                 wave,
@@ -392,7 +471,7 @@ fn wreath_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
     let root = if p.is_set("width") { p.f("width") } else { spacing / 5.5 };
     let w = Widths { root, tip: root * 0.36, exponent: 5.5 };
-    Ok(lines_value(&t.lines(p.f("t"), w, p.i("smooth") as u32, 0)))
+    lines_value(&t.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "wreath")
 }
 
 // ---------------------------------------------------------------------------
@@ -405,7 +484,8 @@ pub const GARLAND: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "A draped botanical garland of interwoven vines hung in one or more catenary swags with graceful \
           trailing ends, built on the same vine growth. Draw with draw_branches(leaves=..., blossoms=...). \
-          Returns tapered lines, a list of (n, 3) arrays of x, y and width.",
+          Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: \
+          `p.draw_branches(dd.garland(swags=2), leaves=0.9, leaf_shape='ivy', blossoms=0.2)` hangs across the top.",
     params: &[
         ParamSpec::new("start", ParamKind::Any, DefaultValue::None)
             .doc("(x, y) where the garland hangs on the left. Default: near top-left."),
@@ -426,7 +506,7 @@ pub const GARLAND: OpSpec = OpSpec {
             .doc("Length of the hanging trailing ends at each anchor, 0..1."),
         ParamSpec::length("spacing", 0.0)
             .optional()
-            .range(0.0, 1e6)
+            .range(1e-3, 1e6)
             .doc("Distance between leaf stalks along each strand. Default: swag length / 30."),
         ParamSpec::length("wave", 0.0)
             .optional()
@@ -492,6 +572,7 @@ fn garland_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 &mut t,
                 &path,
                 &StrandOpts {
+                    op: "garland",
                     closed: false,
                     spacing: spacing * (1.0 + 0.14 * si as f64),
                     wave,
@@ -543,6 +624,7 @@ fn garland_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 &mut t,
                 &path,
                 &StrandOpts {
+                    op: "garland",
                     closed: false,
                     spacing: spacing * 0.92,
                     wave: wave * 0.75,
@@ -560,7 +642,7 @@ fn garland_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
     let root = if p.is_set("width") { p.f("width") } else { spacing / 5.5 };
     let w = Widths { root, tip: root * 0.34, exponent: 5.5 };
-    Ok(lines_value(&t.lines(p.f("t"), w, p.i("smooth") as u32, 0)))
+    lines_value(&t.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "garland")
 }
 
 // ---------------------------------------------------------------------------
@@ -574,7 +656,8 @@ pub const LIGHTNING: OpSpec = OpSpec {
     doc: "A forked lightning bolt from start to end: a bright, thick jagged main channel with forks that grow \
           progressively thinner and dimmer with each branch generation. Draw bright on dark with \
           draw_branches(fade=0.8) and add glow() or bloom(). Returns tapered lines, a list of (n, 3) arrays of \
-          x, y and width.",
+          x, y and width. Example: `p.draw_branches(dd.lightning(start=(120, 0), end=(300, 480)), color='white', \
+          fade=0.8)` strikes from one point to another.",
     params: &[
         ParamSpec::new("start", ParamKind::Any, DefaultValue::None)
             .doc("(x, y) where the bolt starts. Default: near the top."),
@@ -684,5 +767,5 @@ fn lightning_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let width = if p.is_set("width") { p.f("width") } else { len / 140.0 };
     // Widths come from the weights alone so generation falloff controls both thickness and fade.
     let w = Widths { root: width, tip: width, exponent: 1e9 };
-    Ok(lines_value(&t.lines(p.f("t"), w, 0, 0)))
+    lines_value(&t.lines(p.f("t"), w, 0, 0)?, "lightning")
 }

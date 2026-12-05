@@ -28,22 +28,24 @@ pub const FROST: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "Frost on glass: feathery ice crystals growing in from the edges and from scattered specks, branching \
           at sixty degrees until they meet. Draw white on a dark or blue ground. Returns tapered lines, a list of \
-          (n, 3) arrays of x, y and width.",
+          (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.frost(corners=True), color='white', \
+          fade=0.5)` is frost creeping in from the corners.",
     params: &[
         ParamSpec::new("inside", ParamKind::Any, DefaultValue::None)
             .doc("The pane (a Layer, a Field or a polygon). Default: the canvas."),
         ParamSpec::length("scale", 0.0)
             .optional()
-            .range(0.0, 1e6)
+            .range(1e-3, 1e6)
             .doc("Length of a typical crystal. Default: a quarter of the pane's shorter side."),
         ParamSpec::float("from_edges", 0.7)
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
             .doc("How much grows in from the edges, 0..1."),
-        ParamSpec::float("specks", 0.4)
-            .range(0.0, 3.0)
-            .sweep(0.0, 1.5)
-            .doc("How many crystals start from specks in the middle (six-armed stars)."),
+        ParamSpec::bool("corners", false)
+            .doc("Grow only from the corners, creeping inward and leaving the middle clear."),
+        ParamSpec::float("specks", 0.4).optional().range(0.0, 3.0).sweep(0.0, 1.5).doc(
+            "How many crystals start from specks in the middle (six-armed stars). Default: 0.4, or 0 with corners.",
+        ),
         ParamSpec::float("feathery", 0.6)
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
@@ -58,6 +60,9 @@ pub const FROST: OpSpec = OpSpec {
     ],
     run: frost_op,
 };
+
+/// Most nodes in one frost.
+const MAX_FROST_NODES: usize = 130_000;
 
 struct Tip {
     node: u32,
@@ -79,11 +84,27 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let region = Region::from_value(p.get("inside"), "frost: inside")?.unwrap_or(Region::Rect(e));
     let b = region.bounds();
     let scale = if p.is_set("scale") { p.f("scale") } else { b.w.min(b.h) * 0.25 };
+    if !(scale > 0.0) {
+        return Err(doodla_core::Error::value("frost: the pane is empty; give a pane with some area or a scale"));
+    }
+    // Every seed is at least one node, and growth stops at MAX_FROST_NODES.
+    let perim = 2.0 * (b.w + b.h);
+    let edge_seeds =
+        if p.f("from_edges") > 0.0 && !p.b("corners") { perim / (scale * 0.14 / p.f("from_edges")) * 2.0 } else { 0.0 };
+    let corners_only = p.b("corners");
+    let specks_param = if p.is_set("specks") {
+        p.f("specks")
+    } else if corners_only {
+        0.0
+    } else {
+        0.4
+    };
+    let speck_seeds = b.w * b.h / (scale * scale) * 0.95 * specks_param;
+    ctx.check_count_f64("crystal seeds (pane size / scale)", edge_seeds + speck_seeds, MAX_FROST_NODES)?;
     let seed = p.seed("seed");
     let step = (scale / 52.0).max(1e-3);
     let feathery = p.f("feathery");
     let from_edges = p.f("from_edges");
-    let specks_param = p.f("specks");
     let angle = p.angle("branch_angle");
     let mut rng = Rng::new(seed, 3);
     let mut t = Tree::default();
@@ -126,7 +147,7 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     //    (a) Macro sweeping corner & edge fern-plumes,
     //    (b) Medium inward edge feathers,
     //    (c) Fine dense rime fringing the glass border.
-    if from_edges > 0.0 {
+    if from_edges > 0.0 || corners_only {
         // (a) Corner anchor plumes sweeping gracefully inward from all four cold corners.
         let corners = [
             ([b.x + step, b.y + step], [0.707, 0.707]),
@@ -138,17 +159,33 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if !region.contains(corner[0], corner[1]) {
                 continue;
             }
-            let arms = if from_edges > 0.6 {
+            let arms = if corners_only {
+                4
+            } else if from_edges > 0.6 {
                 3
             } else if from_edges > 0.3 {
                 2
             } else {
                 1
             };
+            let fan = if corners_only { 1.3 } else { 0.95 };
+            let reach = if corners_only { 1.4 } else { 0.65 + 0.35 * from_edges };
             for a_idx in 0..arms {
-                let spread = if arms > 1 { (a_idx as f64 / (arms - 1) as f64 - 0.5) * 0.95 } else { 0.0 };
+                let spread = if arms > 1 { (a_idx as f64 / (arms - 1) as f64 - 0.5) * fan } else { 0.0 };
+                if corners_only {
+                    // Each arm starts a few steps out along its own heading, so the fan's
+                    // arms do not crowd each other out at the corner.
+                    let d = rot(diag, spread + rng.range(-0.08, 0.08));
+                    let at = [corner[0] + d[0] * step * 3.0, corner[1] + d[1] * step * 3.0];
+                    let l = scale * rng.range(1.25, 1.95) * reach;
+                    let curl = rng.range(-0.024, 0.024);
+                    if region.contains(at[0], at[1]) {
+                        spawn(at, d, l, curl, 3, base_period, 1.0, true);
+                    }
+                    continue;
+                }
                 let d = rot(diag, spread + rng.range(-0.18, 0.18));
-                let l = scale * rng.range(1.25, 1.95) * (0.65 + 0.35 * from_edges);
+                let l = scale * rng.range(1.25, 1.95) * reach;
                 let curl = rng.range(-0.024, 0.024);
                 spawn(corner, d, l, curl, macro_levels, base_period, 1.0, true);
             }
@@ -160,6 +197,11 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             ([b.x, b.y], [b.x, b.y + b.h], [1.0, 0.0]),
             ([b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [-1.0, 0.0]),
         ];
+        // With `corners`, edge crystals grow only near the corners, shorter farther out.
+        let zone = scale * 1.4;
+        let near_corner = |s: f64, len: f64| {
+            if corners_only { (1.0 - s.min(len - s) / zone).max(0.0).powf(0.7) } else { 1.0 }
+        };
         // (a2) Macro & medium sweeping edge plumes.
         let med_spacing = scale * 0.36 / from_edges.max(1e-3);
         for (a, z, inward) in perim {
@@ -171,14 +213,15 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     a[0] + (z[0] - a[0]) * u + inward[0] * step * 0.5,
                     a[1] + (z[1] - a[1]) * u + inward[1] * step * 0.5,
                 ];
-                if region.contains(q[0], q[1]) {
+                let k = near_corner(s, len);
+                if k > 0.0 && region.contains(q[0], q[1]) {
                     let is_macro = rng.f64() < 0.42;
                     let d = rot(inward, (rng.f64() - 0.5) * 1.05);
                     if is_macro {
-                        let l = scale * rng.range(1.05, 1.65);
+                        let l = scale * rng.range(1.05, 1.65) * k;
                         spawn(q, d, l, rng.range(-0.026, 0.026), macro_levels, base_period, 0.96, true);
                     } else {
-                        let l = scale * rng.range(0.45, 0.95);
+                        let l = scale * rng.range(0.45, 0.95) * k;
                         spawn(q, d, l, rng.range(-0.032, 0.032), med_levels, base_period, 0.80, feathery > 0.35);
                     }
                 }
@@ -193,9 +236,10 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     a[0] + (z[0] - a[0]) * u + inward[0] * step * 0.4,
                     a[1] + (z[1] - a[1]) * u + inward[1] * step * 0.4,
                 ];
-                if region.contains(q[0], q[1]) {
+                let k = near_corner(sf, len);
+                if k > 0.0 && region.contains(q[0], q[1]) {
                     let d = rot(inward, (rng.f64() - 0.5) * 1.25);
-                    let l = scale * rng.range(0.16, 0.38);
+                    let l = scale * rng.range(0.16, 0.38) * k.sqrt();
                     spawn(q, d, l, rng.range(-0.022, 0.022), 1, (base_period - 1).max(1), 0.62, true);
                 }
                 sf += fine_spacing * rng.range(0.6, 1.4);
@@ -289,7 +333,7 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
     // Grow every tip one step per round, so multi-scale crystals compete for glass fairly.
     let mut round = 0u32;
-    while !tips.is_empty() && t.nodes.len() < 130_000 {
+    while !tips.is_empty() && t.nodes.len() < MAX_FROST_NODES {
         round += 1;
         let mut next: Vec<Tip> = Vec::with_capacity(tips.len());
         for mut tip in tips.drain(..) {
@@ -365,7 +409,7 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     t.normalize_births();
     let width = if p.is_set("width") { p.f("width") } else { scale / 52.0 };
     let w = Widths { root: width, tip: width * 0.34, exponent: 2.5 };
-    Ok(lines_value(&t.lines(p.f("t"), w, 1, 0)))
+    lines_value(&t.lines(p.f("t"), w, 1, 0)?, "frost")
 }
 
 // ---------------------------------------------------------------------------
@@ -379,14 +423,15 @@ pub const CRACKS: OpSpec = OpSpec {
     doc: "A fracture network: cracks run until they meet another crack, splitting the surface into cells. mud: \
           wide, curving cracks around big plates; paint: craquelure of old paintings, small cells squared to the \
           canvas weave; glaze: fine crackle on pottery; shatter: cracks radiating from an impact with rings \
-          between. Returns lines, a list of (n, 3) arrays of x, y and width.",
+          between. Returns lines, a list of (n, 3) arrays of x, y and width. Example: \
+          `p.draw_branches(dd.cracks(style='glaze', inside=photo), color='#3b2a1a')` crackles over a photo.",
     params: &[
         ParamSpec::choice("style", &["mud", "paint", "glaze", "shatter"], "mud").doc("Kind of fracture."),
         ParamSpec::new("inside", ParamKind::Any, DefaultValue::None)
             .doc("The cracked surface (a Layer, a Field or a polygon). Default: the canvas."),
         ParamSpec::length("cell", 0.0)
             .optional()
-            .range(0.0, 1e6)
+            .range(1e-3, 1e6)
             .doc("Typical size of the pieces. Default: mud 1/6, paint 1/25, glaze 1/14 of the surface."),
         ParamSpec::length("width", 0.0).optional().range(0.0, 1e6).doc("Width of the main cracks. Default: by style."),
         ParamSpec::float("wander", 0.5).range(0.0, 2.0).sweep(0.0, 1.5).doc("How much the cracks curve and kink."),
@@ -407,6 +452,11 @@ struct Crack {
     /// Whether each end stops at another crack (no taper) or is free (tapers).
     joined: [bool; 2],
 }
+
+/// Most pieces in one crack network.
+const MAX_CRACK_PIECES: usize = 200_000;
+/// Most points in all cracks together.
+const MAX_CRACK_POINTS: usize = 2_000_000;
 
 struct Net {
     cracks: Vec<Crack>,
@@ -442,6 +492,9 @@ impl Net {
     ) {
         let mut turn = 0.0;
         for _ in 0..max {
+            if self.owner.len() >= MAX_CRACK_POINTS {
+                return;
+            }
             let at = *self.cracks[c as usize].pts.last().unwrap();
             turn = turn * 0.8 + (rng.f64() - 0.5) * 0.35 * wander;
             dir = rot(dir, turn * 0.5);
@@ -508,6 +561,12 @@ fn cracks_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             _ => 0.03,
         }
     };
+    if !(cell > 0.0) {
+        return Err(doodla_core::Error::value("cracks: the surface is empty; give a surface with some area or a cell"));
+    }
+    // Pieces about `cell` across: about 1.6 cracks each, ten points or so per crack.
+    let pieces = b.w * b.h / (cell * cell);
+    ctx.check_count_f64("pieces (surface size / cell, squared)", pieces, MAX_CRACK_PIECES)?;
     let seed = p.seed("seed");
     let mut rng = Rng::new(seed, 11);
     let wander = p.f("wander");
@@ -533,7 +592,7 @@ fn cracks_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         [d[0] * 0.9 + best[0] * 0.1, d[1] * 0.9 + best[1] * 0.1]
     };
     let steer: &dyn Fn([f64; 2]) -> [f64; 2] = if style == "paint" { &squared } else { &free };
-    let max_steps = ((b.w + b.h) / step) as usize * 2;
+    let max_steps = (((b.w + b.h) / step) * 2.0).min(MAX_CRACK_POINTS as f64) as usize;
 
     if style == "shatter" {
         let c0 = if p.is_set("impact") {
@@ -592,7 +651,7 @@ fn cracks_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
         let target = ((b.w * b.h) / (cell * cell) * 1.6) as usize;
         let mut tries = 0;
-        while net.cracks.len() < target && tries < target * 6 {
+        while net.cracks.len() < target && tries < target * 6 && net.owner.len() < MAX_CRACK_POINTS {
             tries += 1;
             // A point on a random existing crack, away from its ends.
             let total = net.owner.len();
@@ -658,5 +717,5 @@ fn cracks_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             .collect();
         out.push(line);
     }
-    Ok(lines_value(&out))
+    lines_value(&out, "cracks")
 }

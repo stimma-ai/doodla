@@ -3,7 +3,8 @@
 - The branching generators (``tree``, ``roots``, ``veins``, ``rivers``, ``vine``,
   ``wreath``, ``garland``, ``lightning``, ``frost``, ``cracks``, ``aggregate``,
   ``lsystem``, ``colonize``, ``differential_growth``) size themselves from the
-  canvas. Inside a program that is the program's canvas; elsewhere pass
+  canvas. Inside a program that is the whole document, also while rendering just a
+  region of it, so a region shows the same branches; elsewhere pass
   ``like=<layer>`` or ``size=(w, h)``.
 - Path arguments (``along=``, ``path=``, ``shape=``...) also accept ``Path`` objects.
 - ``as_pressure(lines)`` turns grown lines (x, y, width) into pen and brush input:
@@ -47,8 +48,12 @@ def _with_canvas(fn):
         env = dict(ENV.get())
         if like is not None:
             env["_like"] = like
+            if "_state" not in getattr(like, "__dict__", ()):
+                # A layer of its own, not the program's canvas: grow over that layer.
+                env.pop("_canvas", None)
         else:
             env.pop("_like", None)
+            env.pop("_canvas", None)
             env["_size"] = tuple(size)
         token = ENV.set(env)
         try:

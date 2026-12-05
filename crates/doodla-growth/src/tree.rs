@@ -7,7 +7,8 @@
 //! splits the tree into polylines that follow the main axis through each fork, so
 //! each line can be drawn as one tapered stroke.
 
-use doodla_core::op::{Array, Value};
+use doodla_core::op::{Array, Value, check_count};
+use doodla_core::{Error, Result};
 
 /// No parent.
 pub const ROOT: u32 = u32::MAX;
@@ -199,17 +200,35 @@ impl Tree {
     /// The structure grown by progress `t` as tapered polylines `[x, y, width]`.
     /// `smooth` rounds the corners (Chaikin passes) without moving forks or tips.
     /// Side twigs shorter than `min_twig` segments are left out.
-    pub fn lines(&self, t: f64, w: Widths, smooth: u32, min_twig: u32) -> Vec<Line> {
+    ///
+    /// The fully grown lines are built first (widths, main axes and pruning all come
+    /// from the whole structure), then each line is cut where its growth reaches `t`,
+    /// with the growing tip interpolated along its segment. So a part-grown result is
+    /// always a prefix of the fully grown one, lines keep their order as `t` rises
+    /// (new lines are appended), and a sequence of `t` values grows smoothly.
+    pub fn lines(&self, t: f64, w: Widths, smooth: u32, min_twig: u32) -> Result<Vec<Line>> {
+        let (full, last) = self.grown_lines(w, smooth, min_twig)?;
+        Ok(reveal(&full, t, last))
+    }
+
+    /// Every line of the fully grown structure with a birth time per point, sorted by
+    /// when each line starts growing, and the latest birth.
+    pub fn grown_lines(&self, w: Widths, smooth: u32, min_twig: u32) -> Result<(Vec<TimedLine>, f32)> {
         let n = self.nodes.len();
         if n == 0 {
-            return Vec::new();
+            return Ok((Vec::new(), 0.0));
         }
-        let t = t.clamp(0.0, 1.0) as f32;
-        let mut alive: Vec<bool> = self.nodes.iter().map(|nd| nd.birth <= t + 1e-6).collect();
+        let mut alive = vec![true; n];
         if min_twig > 0 {
             self.prune(&mut alive, min_twig);
         }
-        // Tips fed by each node, children lists.
+        // A node never shows before its parent: births rise along every branch.
+        let mut birth = vec![0.0f32; n];
+        for (i, nd) in self.nodes.iter().enumerate() {
+            let own = if nd.birth.is_finite() { nd.birth.max(0.0) } else { 0.0 };
+            birth[i] =
+                if nd.parent != ROOT && (nd.parent as usize) < i { own.max(birth[nd.parent as usize]) } else { own };
+        }
         let mut tips = vec![0.0f64; n];
         let mut kids: Vec<Vec<u32>> = vec![Vec::new(); n];
         for (i, nd) in self.nodes.iter().enumerate() {
@@ -239,27 +258,28 @@ impl Tree {
         for k in kids.iter_mut() {
             k.sort_by(|a, b| tips[*b as usize].total_cmp(&tips[*a as usize]).then(a.cmp(b)));
         }
-        let mut out: Vec<Line> = Vec::new();
-        let mut stack: Vec<(u32, Option<u32>)> = Vec::new();
-        for (i, nd) in self.nodes.iter().enumerate() {
+        let mut out: Vec<TimedLine> = Vec::new();
+        // Each entry starts a line at `from` (the fork it leaves) then `node`.
+        let mut starts: Vec<(Option<u32>, u32)> = Vec::new();
+        for (i, nd) in self.nodes.iter().enumerate().rev() {
             let root = nd.parent == ROOT || !alive[nd.parent as usize];
             if alive[i] && root && !kids[i].is_empty() {
-                stack.push((i as u32, None));
+                starts.push((None, i as u32));
             }
         }
-        // Each entry starts a line at `from` (the fork it leaves) then `node`.
-        let mut starts: Vec<(Option<u32>, u32)> = stack.drain(..).rev().map(|(i, _)| (None, i)).collect();
         while let Some((from, start)) = starts.pop() {
-            let mut line: Line = Vec::new();
+            let mut line = TimedLine::default();
             if let Some(f) = from {
                 let p = self.nodes[f as usize].p;
                 // A side branch starts as wide as itself, not as the fork.
-                line.push([p[0], p[1], width(start as usize)]);
+                line.pts.push([p[0], p[1], width(start as usize)]);
+                line.births.push(birth[f as usize]);
             }
             let mut cur = start;
             loop {
                 let p = self.nodes[cur as usize].p;
-                line.push([p[0], p[1], width(cur as usize)]);
+                line.pts.push([p[0], p[1], width(cur as usize)]);
+                line.births.push(birth[cur as usize]);
                 let ks = &kids[cur as usize];
                 if ks.is_empty() {
                     break;
@@ -269,11 +289,107 @@ impl Tree {
                 }
                 cur = ks[0];
             }
-            if line.len() >= 2 {
-                out.push(chaikin(line, smooth));
+            if line.pts.len() >= 2 {
+                out.push(line);
             }
         }
-        out
+        // Smoothing doubles the points per pass: drop passes that would not fit.
+        let total: usize = out.iter().map(|l| l.pts.len()).sum();
+        check_count("growth", "line points", total, MAX_LINE_POINTS)?;
+        let mut passes = smooth;
+        while passes > 0 && total.saturating_mul(1usize << passes.min(30)) > MAX_LINE_POINTS {
+            passes -= 1;
+        }
+        for l in out.iter_mut() {
+            chaikin_timed(l, passes);
+        }
+        // Lines in the order they appear, so growing more only appends lines. A line shows
+        // once `t` passes its first birth (or reaches it, when its first segment is born
+        // all at once); see `reveal`.
+        let key = |l: &TimedLine| (l.births[0], l.births[1] > l.births[0]);
+        out.sort_by(|a, b| {
+            let (ka, kb) = (key(a), key(b));
+            ka.0.total_cmp(&kb.0).then(ka.1.cmp(&kb.1))
+        });
+        let last = birth.iter().copied().fold(0.0f32, f32::max);
+        Ok((out, last))
+    }
+}
+
+/// Most points the growth generators return in all their lines together.
+pub const MAX_LINE_POINTS: usize = 8_000_000;
+
+/// A polyline `[x, y, width]` with the moment each point grew.
+#[derive(Clone, Debug, Default)]
+pub struct TimedLine {
+    /// Points.
+    pub pts: Line,
+    /// Birth of each point; never decreasing along the line.
+    pub births: Vec<f32>,
+}
+
+/// The lines grown by progress `t` (0..1 of `last`, the latest birth): each line cut
+/// where its growth reaches `t`, the growing tip interpolated along its segment. A
+/// line that ends in a point (width 0) also comes to a point while it grows.
+pub fn reveal(lines: &[TimedLine], t: f64, last: f32) -> Vec<Line> {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return Vec::new();
+    }
+    let now = if t >= 1.0 { f32::INFINITY } else { (t * last as f64) as f32 };
+    let mut out = Vec::with_capacity(lines.len());
+    for l in lines {
+        let n = l.births.partition_point(|&b| b <= now);
+        if n == 0 {
+            continue;
+        }
+        let mut line: Line = l.pts[..n].to_vec();
+        if n < l.pts.len() {
+            let (b0, b1) = (l.births[n - 1], l.births[n]);
+            if now > b0 && b1 > b0 {
+                let f = ((now - b0) / (b1 - b0)) as f64;
+                let (a, z) = (l.pts[n - 1], l.pts[n]);
+                let tip_w = if l.pts[l.pts.len() - 1][2] <= 0.0 { 0.0 } else { a[2] + (z[2] - a[2]) * f };
+                line.push([a[0] + (z[0] - a[0]) * f, a[1] + (z[1] - a[1]) * f, tip_w]);
+            }
+        }
+        if line.len() >= 2 {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// [`chaikin`] that carries each point's birth along.
+fn chaikin_timed(l: &mut TimedLine, passes: u32) {
+    for _ in 0..passes {
+        let n = l.pts.len();
+        if n < 3 {
+            break;
+        }
+        let mut o = Vec::with_capacity(n * 2);
+        let mut ob = Vec::with_capacity(n * 2);
+        o.push(l.pts[0]);
+        ob.push(l.births[0]);
+        let mix = |a: [f64; 3], b: [f64; 3], u: f64| {
+            [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]
+        };
+        for k in 0..n - 1 {
+            let (a, b) = (l.pts[k], l.pts[k + 1]);
+            let (ba, bb) = (l.births[k], l.births[k + 1]);
+            if k > 0 {
+                o.push(mix(a, b, 0.25));
+                ob.push(ba + (bb - ba) * 0.25);
+            }
+            if k + 1 < n - 1 {
+                o.push(mix(a, b, 0.75));
+                ob.push(ba + (bb - ba) * 0.75);
+            }
+        }
+        o.push(l.pts[n - 1]);
+        ob.push(l.births[n - 1]);
+        l.pts = o;
+        l.births = ob;
     }
 }
 
@@ -302,9 +418,16 @@ pub fn chaikin(mut line: Line, passes: u32) -> Line {
     line
 }
 
-/// Polylines as a list of `(n, 3)` arrays of `x, y, width`.
-pub fn lines_value(lines: &[Line]) -> Value {
-    Value::List(
+/// Polylines as a list of `(n, 3)` arrays of `x, y, width`, or an error naming `op`
+/// when a value is too large to store (coordinates are returned as 32-bit floats).
+pub fn lines_value(lines: &[Line], op: &str) -> Result<Value> {
+    let ok = |v: f64| v.is_finite() && v.abs() <= f32::MAX as f64;
+    if lines.iter().flatten().any(|q| !(ok(q[0]) && ok(q[1]) && ok(q[2]))) {
+        return Err(Error::value(format!(
+            "{op}: the grown lines reach coordinates too large to store; keep points and sizes within about 1e30"
+        )));
+    }
+    Ok(Value::List(
         lines
             .iter()
             .map(|l| {
@@ -314,7 +437,7 @@ pub fn lines_value(lines: &[Line]) -> Value {
                 })
             })
             .collect(),
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -336,7 +459,7 @@ mod tests {
     fn lines_follow_the_main_axis_and_taper() {
         let t = y_tree();
         let w = Widths { root: 4.0, tip: 1.0, exponent: 2.0 };
-        let lines = t.lines(1.0, w, 0, 0);
+        let lines = t.lines(1.0, w, 0, 0).unwrap();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].len(), 4);
         assert_eq!(lines[0][0][2], 4.0);
@@ -350,10 +473,10 @@ mod tests {
     fn progress_keeps_what_has_grown() {
         let t = y_tree();
         let w = Widths { root: 4.0, tip: 1.0, exponent: 2.0 };
-        let n: usize = t.lines(0.6, w, 0, 0).iter().map(|l| l.len()).sum();
-        let all: usize = t.lines(1.0, w, 0, 0).iter().map(|l| l.len()).sum();
+        let n: usize = t.lines(0.6, w, 0, 0).unwrap().iter().map(|l| l.len()).sum();
+        let all: usize = t.lines(1.0, w, 0, 0).unwrap().iter().map(|l| l.len()).sum();
         assert!(n < all);
-        assert!(t.lines(0.0, w, 0, 0).is_empty());
+        assert!(t.lines(0.0, w, 0, 0).unwrap().is_empty());
     }
 
     #[test]

@@ -60,13 +60,8 @@ impl Scratch {
 
     fn build_grid(&mut self, pts: &[[f64; 2]], cell: f64) {
         let b = poly_bounds(pts);
-        let mut cell = cell.max(1e-9);
-        while ((b.w / cell) as usize + 1) * ((b.h / cell) as usize + 1) > 4_000_000 {
-            cell *= 2.0;
-        }
+        let (cell, nx, ny) = crate::region::grid_dims(b.w, b.h, cell, 4_000_000);
         let inv_cell = 1.0 / cell;
-        let nx = (b.w * inv_cell) as usize + 1;
-        let ny = (b.h * inv_cell) as usize + 1;
         let cells = nx * ny;
         self.x0 = b.x;
         self.y0 = b.y;
@@ -81,8 +76,8 @@ impl Scratch {
         let (x0, y0) = (b.x, b.y);
         let (nx_m1, ny_m1) = (nx - 1, ny - 1);
         for q in pts {
-            let i = (((q[0] - x0) * inv_cell) as usize).min(nx_m1);
-            let j = (((q[1] - y0) * inv_cell) as usize).min(ny_m1);
+            let i = (((q[0] - x0) * inv_cell).max(0.0) as usize).min(nx_m1);
+            let j = (((q[1] - y0) * inv_cell).max(0.0) as usize).min(ny_m1);
             let c = j * nx + i;
             self.cell_of.push(c as u32);
             self.start[c + 1] += 1;
@@ -171,13 +166,20 @@ fn dg_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             closed: true,
         }]
     };
+    let max_points = p.i("max_points").max(10) as usize;
     for c in curves.iter_mut() {
-        resample_curve(c, spacing);
+        resample_curve(c, spacing)?;
+    }
+    let start_points: usize = curves.iter().map(|c| c.pts.len()).sum();
+    if start_points > max_points {
+        return Err(Error::value(format!(
+            "differential_growth: the starting line needs {start_points} points at this spacing, more than \
+             max_points ({max_points}); use a larger spacing or raise max_points"
+        )));
     }
     let steps = ((p.i("steps") as f64) * p.f("t").clamp(0.0, 1.0)).round() as usize;
     let seed = p.seed("seed");
     let irregular = p.f("irregular");
-    let max_points = p.i("max_points").max(10) as usize;
     let repel = spacing * 2.2;
     let split2 = (spacing * 1.4).powi(2);
     let inv_noise_scale = 1.0 / (spacing * 25.0);
@@ -186,8 +188,8 @@ fn dg_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let noise = doodla_core::noise::Noise::new(seed ^ 0xd1ff);
     let mut scratch = Scratch::new();
 
+    let mut total: usize = start_points;
     for it in 0..steps {
-        let total: usize = curves.iter().map(|c| c.pts.len()).sum();
         step(&curves, &region, spacing, repel, &mut scratch);
         let can_grow = total < max_points;
         let mut base = 0;
@@ -220,8 +222,9 @@ fn dg_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                             roll < 0.011 * rate.max(0.0)
                         }
                     });
-                if split {
+                if split && total < max_points {
                     c.pts.push([(a[0] + z[0]) * 0.5, (a[1] + z[1]) * 0.5]);
+                    total += 1;
                 }
             }
         }
@@ -237,7 +240,7 @@ fn dg_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             l
         })
         .collect();
-    Ok(lines_value(&lines))
+    lines_value(&lines, "differential_growth")
 }
 
 /// Evaluates one point's smoothed + spring + branchless 4-wide SIMD repulsion step.
@@ -470,8 +473,8 @@ fn step(curves: &[Curve], region: &Region, spacing: f64, repel: f64, scratch: &m
 }
 
 /// Resamples a curve so points are about `spacing` apart.
-fn resample_curve(c: &mut Curve, spacing: f64) {
-    let pts = crate::vine::resample(&c.pts, spacing, c.closed);
+fn resample_curve(c: &mut Curve, spacing: f64) -> Result<()> {
+    let pts = crate::vine::resample(&c.pts, spacing, c.closed, "differential_growth")?;
     let mut out: Vec<[f64; 2]> = pts.into_iter().map(|(q, _)| q).collect();
     if c.closed && out.len() > 2 {
         let (a, z) = (out[0], out[out.len() - 1]);
@@ -482,4 +485,5 @@ fn resample_curve(c: &mut Curve, spacing: f64) {
     if out.len() >= 2 {
         c.pts = out;
     }
+    Ok(())
 }

@@ -207,6 +207,22 @@ def wreath_olive():
     return layer
 
 
+def wreath_title():
+    """A wreath around a title, in one call: around= takes the text's own field."""
+    layer = page("#f4efe4", stock="cotton_rag")
+    title = dd.text_field("Juniper", x=250, y=270, size=92, align="center", font="Great Vibes", like=layer)
+    layer.draw_branches(dd.wreath(around=title, like=layer, seed=4), color="#4a3b23", leaves=0.9,
+                        leaf_shape="eucalyptus", leaf_color="#6f8f7a", blossoms=0.12, blossom_shape="berry",
+                        blossom_color="#8a2f45", seed=4)
+    layer.fill("#3d3324")
+    layer.no_stroke()
+    layer.text_font("Great Vibes")
+    layer.text_size(92)
+    layer.text_align("center", "baseline")
+    layer.text("Juniper", 250, 270)
+    return layer
+
+
 def wreath_eucalyptus():
     layer = page("#f5f1e8", stock="cold_press", tooth=0.4)
     lines = dd.wreath(like=layer, seed=9, spacing=18, tendrils=0.18, shoots=0.22)
@@ -268,6 +284,13 @@ def lightning_cell():
 def frost_cell():
     layer = dd.Layer(DOC, DOC, density=PX / DOC, background="#1c3550")
     layer.draw_branches(dd.frost(like=layer, seed=5, feathery=0.9, specks=1.1), color="#eef6fcdd", fade=0.45)
+    layer.glow(strength=0.25, radius=5)
+    return layer
+
+
+def frost_corners_cell():
+    layer = dd.Layer(DOC, DOC, density=PX / DOC, background="#22384f")
+    layer.draw_branches(dd.frost(corners=True, like=layer, seed=2, feathery=0.9), color="#eef6fcdd", fade=0.45)
     layer.glow(strength=0.25, radius=5)
     return layer
 
@@ -379,6 +402,7 @@ def sheet():
     cells.append(("vine around a heart, heart leaves", heart_vine()))
     cells.append(("wreath: olive leaves & berries", wreath_olive()))
     cells.append(("wreath: eucalyptus & roses", wreath_eucalyptus()))
+    cells.append(("wreath around a title", wreath_title()))
     cells.append(("garland: ivy & daisies", garland_ivy()))
     cells.append(("garland: fern & wild blossoms", garland_fern()))
     cells.append(("tree with leaves and blossoms", tree_cell()))
@@ -388,6 +412,7 @@ def sheet():
     cells.append(("rivers draining to the sea", rivers_cell()))
     cells.append(("lightning, with glow", lightning_cell()))
     cells.append(("frost on glass", frost_cell()))
+    cells.append(("frost from the corners", frost_corners_cell()))
     cells.append(("craquelure on a painting", craquelure_cell()))
     cells.append(("mud cracks", cracks_cell("mud", "#b58c5c", "#3b2716")))
     cells.append(("glaze crackle", cracks_cell("glaze", "#d7e3dc", "#4b5a55")))

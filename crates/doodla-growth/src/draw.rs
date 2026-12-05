@@ -993,7 +993,7 @@ fn draw_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let base_size = if p.is_set("leaf_size") {
         p.f("leaf_size")
     } else if !tip_widths.is_empty() {
-        (median_tip * 13.5).max(6.0 / layer.density)
+        median_tip * 13.5
     } else {
         10.0
     };
@@ -1006,7 +1006,6 @@ fn draw_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // Each tip decides by its own hash, so adding lines does not reshuffle the rest.
     let mut leaf_items: Vec<LeafItem> = Vec::new();
     let mut blossom_items: Vec<BlossomItem> = Vec::new();
-    let n_lines = lines.len().max(1) as f64;
     for (i, l) in lines.iter().enumerate() {
         if l.len() < 2 {
             continue;
@@ -1051,16 +1050,18 @@ fn draw_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 let bend = (roll(14 + k as u32) - 0.5) * 0.26 * (0.45 + 0.55 * variety);
                 let col = vary(cluster_col, roll(18 + k as u32), roll(22 + k as u32), variety * 0.45);
                 // Grown overlap order: larger/older background leaves behind, younger/smaller leaves interleaved in front.
-                let depth = (i as f64 / n_lines) * 0.25 - len / base_size.max(1e-6) * 0.35
-                    + roll(26 + k as u32) * 0.75
-                    + k as f64 * 0.12;
+                // Later lines (grown later) lean to the front; the order does not depend on
+                // how many lines there are, so growing more does not restack the leaves.
+                let later = i as f64 / (i as f64 + 64.0);
+                let depth =
+                    later * 0.25 - len / base_size.max(1e-6) * 0.35 + roll(26 + k as u32) * 0.75 + k as f64 * 0.12;
                 leaf_items.push(LeafItem { depth, base: [e[0], e[1]], dir: d, len, bend, col });
             }
         }
         if roll(10) < blossoms {
             let r = bsize * 0.5 * stem_size * (1.0 + (roll(11) - 0.5) * 0.5 * variety);
             let col = vary(bc, roll(13), roll(29), variety * 0.6);
-            let depth = (i as f64 / n_lines) * 0.3 + roll(30) * 0.7;
+            let depth = i as f64 / (i as f64 + 64.0) * 0.3 + roll(30) * 0.7;
             blossom_items.push(BlossomItem { depth, anchor: [e[0], e[1]], dir, r, col, h });
         }
     }

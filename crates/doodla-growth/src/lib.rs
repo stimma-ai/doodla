@@ -12,7 +12,7 @@
 //! (see [`tree::Tree`]). Every op takes `t`, growth progress from 0 to 1, so anything
 //! can be shown part-grown.
 
-use doodla_core::op::Registry;
+use doodla_core::op::{Params, Reach, Registry, Value};
 
 pub mod aggregate;
 pub mod colonize;
@@ -46,5 +46,30 @@ pub fn register(reg: &mut Registry) {
         draw::LEAF_OUTLINE,
     ] {
         reg.add(op);
+        reg.set_reach(op.name, reach(op.name));
+    }
+}
+
+/// How far each op reads around a pixel. The generators lay out their lines and
+/// patterns over the whole document (`ctx.canvas`), whatever part of it is being
+/// rendered, and draw_branches paints geometry given in document units, so with plain
+/// numbers and points a region render can draw just the region (local). A Field,
+/// Layer or Flow argument may itself have been made for just the region, while the
+/// growth depends on all of it, so those calls are global.
+fn reach(op: &str) -> Reach {
+    fn rasters(p: &Params, names: &[&str]) -> f64 {
+        let raster = |v: &Value| matches!(v, Value::Field(_) | Value::Layer(_) | Value::Object(_));
+        if names.iter().any(|n| raster(p.get(n))) { f64::INFINITY } else { 0.0 }
+    }
+    match op {
+        "reaction_diffusion" => {
+            Reach::Fn(|p| rasters(p, &["grow_from", "inside", "scale", "mix", "feed", "kill", "flow"]))
+        }
+        "tree" => Reach::Fn(|p| rasters(p, &["crown", "avoid"])),
+        "roots" | "rivers" | "colonize" => Reach::Fn(|p| rasters(p, &["inside", "avoid"])),
+        "veins" => Reach::Fn(|p| rasters(p, &["shape"])),
+        "wreath" => Reach::Fn(|p| rasters(p, &["around"])),
+        "frost" | "cracks" | "aggregate" | "differential_growth" => Reach::Fn(|p| rasters(p, &["inside"])),
+        _ => Reach::Local,
     }
 }

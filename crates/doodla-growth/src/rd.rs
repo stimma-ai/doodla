@@ -13,7 +13,7 @@
 //! default, thresholded with an edge exactly one output pixel wide, so previews and
 //! finals match and print-resolution output stays sharp.
 
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value};
+use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value, check_field};
 use doodla_core::rng::{hash2, unit_f32};
 use doodla_core::{Error, Field, Rect, Result};
 use doodla_fields::Flow;
@@ -35,6 +35,11 @@ const DT: f32 = 3.2;
 const CELLS_PER_WAVE: f64 = 7.6;
 /// Fewest solve cells per wavelength anywhere (where `scale` is smallest).
 const MIN_CELLS_PER_WAVE: f64 = 6.2;
+/// Smallest wavelength (the `scale` parameter's lower limit), document units.
+const MIN_SCALE: f64 = 0.01;
+/// Largest feed and kill rates (the parameters' upper limits).
+const MAX_FEED: f64 = 0.12;
+const MAX_KILL: f64 = 0.08;
 /// Largest solve grid side.
 const MAX_SIDE: usize = 3072;
 /// Diffusion-and-time product above which a cell slows its local clock instead.
@@ -80,7 +85,8 @@ pub const REACTION_DIFFUSION: OpSpec = OpSpec {
           divide), fingerprint, worms or holes. Returns a Field, 1 on the pattern and 0 between, with a crisp \
           antialiased edge at any resolution. The pattern can change across the canvas (mix toward pattern2 by a \
           Field, or vary scale, feed and kill by Fields), follow a flow, grow out from a shape or text, stay inside \
-          a mask, and be shown part-grown with t.",
+          a mask, and be shown part-grown with t. Example: `p.image(dd.colorize(dd.reaction_diffusion( \
+          pattern='coral', inside=letters), ['#0d3540', '#ff8a6e']), 0, 0)` grows coral inside text_field() letters.",
     params: &[
         ParamSpec::choice("pattern", &NAMES, "spots").doc("Which pattern to grow."),
         ParamSpec::length("scale", 20.0)
@@ -219,6 +225,8 @@ enum VDiff {
 /// Per-cell coefficients of the solve.
 struct Cells {
     wrap: bool,
+    /// Keep both chemicals within 0..1 (for feed and kill rates given by the caller).
+    clamp: bool,
     feed: Coef,
     kill: Coef,
     /// Local clock: multiplies the reaction where diffusion is fast.
@@ -302,7 +310,11 @@ impl State {
                             let ls = if l + 1 == n { n - 1 } else { l + 1 };
                             let row = |j: usize| &bufa[j * 2 * w..(j + 1) * 2 * w];
                             let o = &mut bufb[l * 2 * w..(l + 1) * 2 * w];
-                            step_row(row(ln), row(l), row(ls), o, w, rows[l], c, outside);
+                            if c.clamp {
+                                step_row::<true>(row(ln), row(l), row(ls), o, w, rows[l], c, outside);
+                            } else {
+                                step_row::<false>(row(ln), row(l), row(ls), o, w, rows[l], c, outside);
+                            }
                         }
                         std::mem::swap(bufa, bufb);
                     }
@@ -337,8 +349,21 @@ impl State {
 
 /// Updates one row from the rows above (`n`), at (`c`) and below (`s`) it, each
 /// `[u; w][v; w]`. `gy` is the global row, for the coefficients. Interior columns run
-/// as straight slices so they vectorize cleanly.
-fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usize, c: &Cells, outside: f32) {
+/// as straight slices so they vectorize cleanly. With `CLAMP`, both chemicals stay
+/// within 0..1, as they do in the continuous system: the explicit step can overshoot
+/// for feed and kill rates far from the patterns (a kill rate near 0), and the clamp
+/// keeps it bounded. The patterns' own rates are stable and skip it.
+fn step_row<const CLAMP: bool>(
+    n: &[f32],
+    cr: &[f32],
+    s: &[f32],
+    out: &mut [f32],
+    w: usize,
+    gy: usize,
+    c: &Cells,
+    outside: f32,
+) {
+    let bound = |x: f32| if CLAMP { x.clamp(0.0, 1.0) } else { x };
     let (un, vn) = n.split_at(w);
     let (uc, vc) = cr.split_at(w);
     let (us, vs) = s.split_at(w);
@@ -367,8 +392,8 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                 let lv = dv6 * lap9(vn, vc, vs, x, xm, xp);
                 let (u, v) = (uc[x], vc[x]);
                 let ruvv = r0 * u * v * v;
-                ou[x] = u + lu + rf * (1.0 - u) - ruvv;
-                ov[x] = v + lv + ruvv - rfk * v;
+                ou[x] = bound(u + lu + rf * (1.0 - u) - ruvv);
+                ov[x] = bound(v + lv + ruvv - rfk * v);
             };
             edge(0);
             if w > 1 {
@@ -391,8 +416,8 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                     let u = ucc[i];
                     let v = vcc[i];
                     let ruvv = r0 * u * v * v;
-                    ou[i] = u + du6 * lu + rf * (1.0 - u) - ruvv;
-                    ov[i] = v + dv6 * lv + ruvv - rfk * v;
+                    ou[i] = bound(u + du6 * lu + rf * (1.0 - u) - ruvv);
+                    ov[i] = bound(v + dv6 * lv + ruvv - rfk * v);
                 }
             }
         }
@@ -406,8 +431,8 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                 let lu = diff[x] * (DU / 6.0) * lap9(un, uc, us, x, xm, xp);
                 let lv = diff[x] * (DV / 6.0) * lap9(vn, vc, vs, x, xm, xp);
                 let (a, b) = react(uc[x], vc[x], lu, lv, feed[x], kill[x], rate[x]);
-                ou[x] = a;
-                ov[x] = b;
+                ou[x] = bound(a);
+                ov[x] = bound(b);
             };
             edge(0);
             if w > 1 {
@@ -431,8 +456,8 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                     let u = ucc[i];
                     let v = vcc[i];
                     let uvv = u * v * v;
-                    ou[i] = u + d[i] * (DU / 6.0) * lu + r[i] * (f[i] * (1.0 - u) - uvv);
-                    ov[i] = v + d[i] * (DV / 6.0) * lv + r[i] * (uvv - (f[i] + k[i]) * v);
+                    ou[i] = bound(u + d[i] * (DU / 6.0) * lu + r[i] * (f[i] * (1.0 - u) - uvv));
+                    ov[i] = bound(v + d[i] * (DV / 6.0) * lv + r[i] * (uvv - (f[i] + k[i]) * v));
                 }
             }
         }
@@ -450,8 +475,8 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                     - vcenter * vc[x];
                 let (u, v) = (uc[x], vc[x]);
                 let ruvv = r * u * v * v;
-                ou[x] = u + lu + rf * (1.0 - u) - ruvv;
-                ov[x] = v + lv + ruvv - rfk * v;
+                ou[x] = bound(u + lu + rf * (1.0 - u) - ruvv);
+                ov[x] = bound(v + lv + ruvv - rfk * v);
             };
             edge(0);
             if w > 1 {
@@ -477,8 +502,8 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                         - vcenter * v;
                     let u = ucc[i];
                     let ruvv = r * u * v * v;
-                    ou[i] = u + du6 * lu + rf * (1.0 - u) - ruvv;
-                    ov[i] = v + lv + ruvv - rfk * v;
+                    ou[i] = bound(u + du6 * lu + rf * (1.0 - u) - ruvv);
+                    ov[i] = bound(v + lv + ruvv - rfk * v);
                 }
             }
         }
@@ -499,8 +524,8 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                     a0 * (vc[xm] + vc[xp]) + a90 * (vn[x] + vs[x]) + w45 * (vs[xp] + vn[xm]) + w135 * (vs[xm] + vn[xp])
                         - vc2;
                 let (a, b) = react(uc[x], vc[x], lu, lv, feed[x], kill[x], rate[x]);
-                ou[x] = a;
-                ov[x] = b;
+                ou[x] = bound(a);
+                ov[x] = bound(b);
             };
             edge(0);
             if w > 1 {
@@ -529,8 +554,8 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                         + w135 * (vsm[i] + vnp[i])
                         - 2.0 * (a0[i] + a90[i] + w45 + w135) * v;
                     let uvv = u * v * v;
-                    ou[i] = u + d[i] * (DU / 6.0) * lu + r[i] * (f[i] * (1.0 - u) - uvv);
-                    ov[i] = v + lv + r[i] * (uvv - (f[i] + k[i]) * v);
+                    ou[i] = bound(u + d[i] * (DU / 6.0) * lu + r[i] * (f[i] * (1.0 - u) - uvv));
+                    ov[i] = bound(v + lv + r[i] * (uvv - (f[i] + k[i]) * v));
                 }
             }
         }
@@ -552,11 +577,26 @@ enum Origin {
     Points(Vec<[f64; 2]>),
 }
 
+/// A Field argument checked for sampling: at least one sample, a usable extent, and
+/// with `finite`, only finite values.
+fn checked_field(f: &Arc<Field>, what: &str, finite: bool) -> Result<Arc<Field>> {
+    check_field(f, finite).map_err(|m| Error::value(format!("reaction_diffusion: {what}: {m}")))?;
+    Ok(f.clone())
+}
+
+/// A number-or-Field argument with its Field checked.
+fn checked_scalar(s: Scalar, what: &str) -> Result<Scalar> {
+    if let Scalar::Field { field, .. } = &s {
+        checked_field(field, what, true)?;
+    }
+    Ok(s)
+}
+
 fn origin_of(v: &Value) -> Result<Origin> {
     Ok(match v {
         Value::None => Origin::Scatter,
         Value::Layer(l) => Origin::Field(Arc::new(Field::from_alpha(l))),
-        Value::Field(f) => Origin::Field(f.clone()),
+        Value::Field(f) => Origin::Field(checked_field(f, "grow_from", false)?),
         other => Origin::Points(
             doodla_fields::util::parse_line(other, "reaction_diffusion: grow_from")
                 .map_err(|_| Error::type_("reaction_diffusion: grow_from expects a Layer, a Field or (n, 2) points"))?,
@@ -568,7 +608,7 @@ fn inside_of(v: &Value) -> Result<Option<Arc<Field>>> {
     Ok(match v {
         Value::None => None,
         Value::Layer(l) => Some(Arc::new(Field::from_alpha(l))),
-        Value::Field(f) => Some(f.clone()),
+        Value::Field(f) => Some(checked_field(f, "inside", true)?),
         v => {
             return Err(Error::type_(format!(
                 "reaction_diffusion: inside expects a Layer or a Field, got {}",
@@ -578,9 +618,22 @@ fn inside_of(v: &Value) -> Result<Option<Arc<Field>>> {
     })
 }
 
+/// A mask's value at a document point: its sample clamped to 0..1 inside its extent,
+/// 0 outside (a smaller mask does not extend its edge across the canvas).
+#[inline]
+fn mask_at(f: &Field, x: f64, y: f64) -> f32 {
+    let e = f.extent;
+    if x < e.x || y < e.y || x > e.x + e.w || y > e.y + e.h {
+        return 0.0;
+    }
+    let v = f.sample(x, y);
+    if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
+}
+
 /// Everything the solver needs, in document units, independent of the output grid.
 pub struct Setup {
-    /// Canvas rectangle.
+    /// The rectangle the pattern grows over: the whole document, so a region render
+    /// shows the same pattern as the full render.
     pub extent: Rect,
     /// Pattern A and B.
     pub a: &'static str,
@@ -614,11 +667,18 @@ fn static_name(s: &str) -> &'static str {
     NAMES.iter().copied().find(|n| *n == s).unwrap_or("spots")
 }
 
+/// Most cell updates (cells times steps) in one solve.
+const MAX_UPDATES: usize = 50_000_000_000;
+/// Most `grow_from` points.
+const MAX_SEED_POINTS: usize = 1_000_000;
+
 /// The solved chemical `v` on the solve grid.
-fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
+fn solve(ctx: &OpCtx, s: &Setup, origin: &Origin, inside: Option<&Field>) -> Result<Field> {
     let ext = s.extent;
-    let (smin, _smax) = s.scale.bounds();
-    let smin = smin.max(1e-6);
+    // Wavelengths below the parameter's lower limit or past a few canvases are clamped
+    // (a Field can hold anything), which also keeps the diffusion ratios finite.
+    let s_hi = 4.0 * ext.w.max(ext.h).max(1e-6);
+    let smin = s.scale.bounds().0.clamp(MIN_SCALE, s_hi.max(MIN_SCALE));
     // Solve cell: the smallest wavelength gets MIN_CELLS_PER_WAVE cells (or the base
     // count when the scale is constant), capped so the grid stays bounded.
     let per_wave = if s.scale.constant().is_some() { CELLS_PER_WAVE } else { MIN_CELLS_PER_WAVE };
@@ -629,6 +689,8 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
     }
     let w = ((ext.w / cell).round() as usize).max(4);
     let h = ((ext.h / cell).round() as usize).max(4);
+    let n = ctx.check_grid("solve grid", w, h, doodla_core::op::MAX_PIXELS)?;
+    ctx.check_alloc("solve state", 2 * n, std::mem::size_of::<f32>(), doodla_core::op::MAX_BYTES)?;
     let (cx, cy) = (ext.w / w as f64, ext.h / h as f64);
 
     let pa = preset(s.a);
@@ -647,7 +709,6 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
     // `u` is `0.5 * (1 + 0.75 * extra_v)`.
     let stiff = (0.5 * (1.0 + 0.75 * extra_v)).max(1.0);
 
-    let n = w * h;
     let mut feed = vec![0.0f32; n];
     let mut kill = vec![0.0f32; n];
     let mut rate = vec![1.0f32; n];
@@ -660,16 +721,18 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
             let x = ext.x + (i as f64 + 0.5) * cx;
             let m = s.mix.at(x, y).clamp(0.0, 1.0) as f32;
             let k = j * w + i;
+            // Field overrides stay inside the parameters' ranges, where the explicit
+            // step is stable.
             feed[k] = match &s.feed {
-                Some(f) => f.at(x, y) as f32,
+                Some(f) => f.at(x, y).clamp(0.0, MAX_FEED) as f32,
                 None => pa.feed + (pb.feed - pa.feed) * m,
             };
             kill[k] = match &s.kill {
-                Some(f) => f.at(x, y) as f32,
+                Some(f) => f.at(x, y).clamp(0.0, MAX_KILL) as f32,
                 None => pa.kill + (pb.kill - pa.kill) * m,
             };
             // Wavelength scales with the square root of diffusion over reaction.
-            let want = s.scale.at(x, y).max(smin) / cell; // cells per wavelength wanted
+            let want = s.scale.at(x, y).clamp(smin, s_hi) / cell; // cells per wavelength wanted
             let d = ((want / CELLS_PER_WAVE).powi(2)) as f32;
             // Keep the explicit step stable: slow the local clock where diffusion is fast.
             let de = d * stiff;
@@ -690,17 +753,50 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
             let y = ext.y + (j as f64 + 0.5) * cy;
             for i in 0..w {
                 let x = ext.x + (i as f64 + 0.5) * cx;
-                k[j * w + i] = f.sample(x, y).clamp(0.0, 1.0);
+                k[j * w + i] = mask_at(f, x, y);
             }
         }
         k
     });
+
+    let base = if s.steps > 0 { s.steps } else { pa.steps.max(if mixes { pb.steps } else { 0 }) };
+    let base = if s.steps > 0 { base as f32 } else { base as f32 / DT / slowest.max(0.2) };
+    let steps = (base * s.t.clamp(0.0, 1.0) as f32).round() as u32;
+    ctx.check_count_f64("solver cell updates (grid cells x steps)", n as f64 * steps as f64, MAX_UPDATES)?;
 
     // Initial state: u = 1, v = 0, with v seeded where growth starts.
     let mut st = State { w, h, a: vec![0.0; 2 * n], b: vec![0.0; 2 * n] };
     let site = (CELLS_PER_WAVE * 0.5).round().max(2.0) as usize; // seed sites half a wave apart
     let seed_ix = s.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5eed;
     let r_pts = 0.35 * smin;
+    // Seed points stamped onto the solve grid (each touches only the cells near it).
+    let stamped = match origin {
+        Origin::Points(p) => {
+            ctx.check_count("grow_from points", p.len(), MAX_SEED_POINTS)?;
+            let mut on = vec![false; n];
+            let r2 = r_pts * r_pts;
+            for q in p {
+                let i0 = ((q[0] - r_pts - ext.x) / cx - 0.5).ceil().max(0.0);
+                let i1 = ((q[0] + r_pts - ext.x) / cx - 0.5).floor().min(w as f64 - 1.0);
+                let j0 = ((q[1] - r_pts - ext.y) / cy - 0.5).ceil().max(0.0);
+                let j1 = ((q[1] + r_pts - ext.y) / cy - 0.5).floor().min(h as f64 - 1.0);
+                if !(i0 <= i1 && j0 <= j1) {
+                    continue;
+                }
+                for j in j0 as usize..=j1 as usize {
+                    let y = ext.y + (j as f64 + 0.5) * cy;
+                    for i in i0 as usize..=i1 as usize {
+                        let x = ext.x + (i as f64 + 0.5) * cx;
+                        if (q[0] - x).powi(2) + (q[1] - y).powi(2) <= r2 {
+                            on[j * w + i] = true;
+                        }
+                    }
+                }
+            }
+            Some(on)
+        }
+        _ => None,
+    };
     for j in 0..h {
         let y = ext.y + (j as f64 + 0.5) * cy;
         for i in 0..w {
@@ -738,14 +834,17 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
                         }
                     }
                 }
-                Origin::Field(f) => f.sample(x, y) > 0.5,
-                Origin::Points(p) => p.iter().any(|q| (q[0] - x).powi(2) + (q[1] - y).powi(2) <= r_pts * r_pts),
+                Origin::Field(f) => mask_at(f, x, y) > 0.5,
+                Origin::Points(_) => stamped.as_ref().is_some_and(|on| on[j * w + i]),
             };
+            // Nothing starts outside the mask.
+            let on = on && keep.as_ref().is_none_or(|k| k[j * w + i] > 0.0);
             let jitter = unit_f32(hash2(seed_ix ^ 0xa11ce, i as i64, j as i64)) - 0.5;
             let row = j * 2 * w;
             if on {
-                st.a[row + i] = 0.5 + 0.1 * jitter;
-                st.a[row + w + i] = 0.25 + 0.05 * jitter;
+                let m = keep.as_ref().map_or(1.0, |k| k[j * w + i]);
+                st.a[row + i] = 1.0 - (0.5 - 0.1 * jitter) * m;
+                st.a[row + w + i] = (0.25 + 0.05 * jitter) * m;
             } else {
                 st.a[row + i] = 1.0;
                 st.a[row + w + i] = 0.0;
@@ -775,16 +874,22 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
             _ => VDiff::AnisoVarying(t),
         },
     };
-    let cells = Cells { wrap: s.tile, feed, kill, rate, diff, vdiff, keep: keep.map(|k| Coef::from(k, w)) };
-    let base = if s.steps > 0 { s.steps } else { pa.steps.max(if mixes { pb.steps } else { 0 }) };
-    let base = if s.steps > 0 { base as f32 } else { base as f32 / DT / slowest.max(0.2) };
-    let steps = (base * s.t.clamp(0.0, 1.0) as f32).round() as u32;
+    let cells = Cells {
+        wrap: s.tile,
+        clamp: s.feed.is_some() || s.kill.is_some(),
+        feed,
+        kill,
+        rate,
+        diff,
+        vdiff,
+        keep: keep.map(|k| Coef::from(k, w)),
+    };
     st.run(&cells, steps);
     let mut out = Field::new(w, h, ext);
     for j in 0..h {
         out.data[j * w..(j + 1) * w].copy_from_slice(&st.a[j * 2 * w + w..(j + 1) * 2 * w]);
     }
-    out
+    Ok(out)
 }
 
 /// Per-cell weights `[x, y, down-right diagonal, down-left diagonal]` on the second
@@ -847,9 +952,58 @@ fn bspline_weights(t: f32) -> [f32; 4] {
     ]
 }
 
-/// Resamples the chemical onto `grid` with a separable cubic B-spline and shapes it
-/// for output.
-fn finish(v: &Field, grid: &mut Field, threshold: f32, smooth: bool) {
+/// How the solved chemical lands on the output grid.
+struct Output<'a> {
+    /// Pixels per document unit.
+    density: f64,
+    /// Where the edge falls, 0..1.
+    threshold: f32,
+    /// The chemical itself instead of a crisp mask.
+    smooth: bool,
+    /// Wrap the reconstruction around the solve rectangle.
+    tile: bool,
+    /// The mask the pattern stays inside, applied at full output resolution.
+    inside: Option<&'a Field>,
+}
+
+/// Cubic B-spline taps and weights for `n` samples at document positions
+/// `origin + (k + 0.5 - 1) * step` (one sample of padding before the first), on a
+/// source of `src_n` samples spread over `[src_x, src_x + src_len]`.
+fn taps(
+    n: usize,
+    origin: f64,
+    step: f64,
+    src_x: f64,
+    src_len: f64,
+    src_n: usize,
+    wrap: bool,
+) -> Vec<([usize; 4], [f32; 4])> {
+    let max = src_n as isize - 1;
+    let per = src_n as f64 / src_len;
+    (0..n)
+        .map(|k| {
+            let x = origin + (k as f64 - 0.5) * step;
+            let g = (x - src_x) * per - 0.5;
+            let g0 = g.floor();
+            let base = g0 as isize - 1;
+            let ix = |o: isize| -> usize {
+                let i = base + o;
+                if wrap { i.rem_euclid(src_n as isize) as usize } else { i.clamp(0, max) as usize }
+            };
+            ([ix(0), ix(1), ix(2), ix(3)], bspline_weights((g - g0) as f32))
+        })
+        .collect()
+}
+
+/// Resamples the chemical onto `grid` (any rectangle of the document, at any density)
+/// with a separable cubic B-spline and shapes it for output.
+///
+/// Every output value depends only on its document position and the solve, never on
+/// the grid's rectangle, so a region of the document gets exactly the pixels of the
+/// same area of a full render. When an output pixel spans more than a solve cell (a
+/// wavelength near the pixel size), each pixel averages a few sub-pixel samples, so
+/// fine patterns turn gray instead of aliasing.
+fn finish(v: &Field, grid: &mut Field, o: &Output) {
     // Normalize by the low and high ends of the chemical's range, ignoring the few
     // brightest samples.
     let (lo, _) = v.min_max();
@@ -857,97 +1011,103 @@ fn finish(v: &Field, grid: &mut Field, threshold: f32, smooth: bool) {
     sorted.sort_by(f32::total_cmp);
     let hi = sorted.get(((sorted.len() as f64) * 0.995) as usize).copied().unwrap_or(1.0);
     let inv_span = 1.0 / (hi - lo).max(1e-6);
-    let gw = grid.width;
-    let gh = grid.height;
+    let (gw, gh) = (grid.width, grid.height);
     let (vw, vh) = (v.width, v.height);
-
-    // Separable 1D horizontal + 1D vertical cubic B-spline resample (8 taps instead of 16).
-    let mut ix = Vec::with_capacity(gw);
-    let mut wx = Vec::with_capacity(gw);
-    let max_x = (vw as isize - 1).max(0);
-    let sx = vw as f64 / gw as f64;
-    for i in 0..gw {
-        let gx = (i as f64 + 0.5) * sx - 0.5;
-        let x0 = gx.floor();
-        let base = x0 as isize - 1;
-        ix.push([
-            base.clamp(0, max_x) as usize,
-            (base + 1).clamp(0, max_x) as usize,
-            (base + 2).clamp(0, max_x) as usize,
-            (base + 3).clamp(0, max_x) as usize,
-        ]);
-        wx.push(bspline_weights((gx - x0) as f32));
-    }
-    let mut tmp = vec![0.0f32; vh * gw];
-    doodla_core::par::rows_mut(&mut tmp, gw, |j, row| {
-        let src = &v.data[j * vw..(j + 1) * vw];
-        for i in 0..gw {
-            let idx = ix[i];
-            let w = wx[i];
-            row[i] = w[0] * src[idx[0]] + w[1] * src[idx[1]] + w[2] * src[idx[2]] + w[3] * src[idx[3]];
+    let ve = v.extent;
+    let ge = grid.extent;
+    // Sub-samples per output pixel along each axis.
+    let cell = (ve.w / vw as f64).min(ve.h / vh as f64);
+    let ss = ((1.0 / o.density) / cell).ceil().clamp(1.0, 8.0) as usize;
+    let (sw, sh) = (gw * ss + 2, gh * ss + 2);
+    let step = 1.0 / (o.density * ss as f64);
+    let tx = taps(sw, ge.x, step, ve.x, ve.w, vw, o.tile);
+    let ty = taps(sh, ge.y, step, ve.y, ve.h, vh, o.tile);
+    // Horizontal pass over the solve rows the vertical taps read.
+    let r0 = ty.iter().flat_map(|t| t.0).min().unwrap_or(0);
+    let r1 = ty.iter().flat_map(|t| t.0).max().unwrap_or(0);
+    let mut tmp = vec![0.0f32; (r1 - r0 + 1) * sw];
+    doodla_core::par::rows_mut(&mut tmp, sw, |j, row| {
+        let src = &v.data[(r0 + j) * vw..(r0 + j + 1) * vw];
+        for (out, (idx, w)) in row.iter_mut().zip(&tx) {
+            *out = w[0] * src[idx[0]] + w[1] * src[idx[1]] + w[2] * src[idx[2]] + w[3] * src[idx[3]];
         }
     });
-    let max_y = (vh as isize - 1).max(0);
-    let sy = vh as f64 / gh as f64;
-    doodla_core::par::rows_mut(&mut grid.data, gw, |j, row| {
-        let gy = (j as f64 + 0.5) * sy - 0.5;
-        let y0 = gy.floor();
-        let base = y0 as isize - 1;
-        let r0 = &tmp[base.clamp(0, max_y) as usize * gw..][..gw];
-        let r1 = &tmp[(base + 1).clamp(0, max_y) as usize * gw..][..gw];
-        let r2 = &tmp[(base + 2).clamp(0, max_y) as usize * gw..][..gw];
-        let r3 = &tmp[(base + 3).clamp(0, max_y) as usize * gw..][..gw];
-        let [w0, w1, w2, w3] = bspline_weights((gy - y0) as f32);
-        for i in 0..gw {
-            let val = w0 * r0[i] + w1 * r1[i] + w2 * r2[i] + w3 * r3[i];
+    if ss == 1 && o.smooth && o.inside.is_none() {
+        // The chemical itself, one sample per pixel: straight into the output.
+        doodla_core::par::rows_mut(&mut grid.data, gw, |j, row| {
+            let (idx, [w0, w1, w2, w3]) = ty[j + 1];
+            let r = |k: usize| &tmp[(idx[k] - r0) * sw + 1..][..gw];
+            let (a, b, c, d) = (r(0), r(1), r(2), r(3));
+            for i in 0..gw {
+                let val = w0 * a[i] + w1 * b[i] + w2 * c[i] + w3 * d[i];
+                row[i] = ((val - lo) * inv_span).clamp(0.0, 1.0);
+            }
+        });
+        return;
+    }
+    let mut smooth = vec![0.0f32; sw * sh];
+    doodla_core::par::rows_mut(&mut smooth, sw, |j, row| {
+        let (idx, [w0, w1, w2, w3]) = ty[j];
+        let r = |k: usize| &tmp[(idx[k] - r0) * sw..][..sw];
+        let (a, b, c, d) = (r(0), r(1), r(2), r(3));
+        for i in 0..sw {
+            let val = w0 * a[i] + w1 * b[i] + w2 * c[i] + w3 * d[i];
             row[i] = ((val - lo) * inv_span).clamp(0.0, 1.0);
         }
     });
-    if smooth {
+    let threshold = o.threshold;
+    if ss == 1 {
+        // One sample per pixel: straight slices that vectorize.
+        doodla_core::par::rows_mut(&mut grid.data, gw, |j, row| {
+            let (rm, rc, rp) = (&smooth[j * sw..][..sw], &smooth[(j + 1) * sw..][..sw], &smooth[(j + 2) * sw..][..sw]);
+            if o.smooth {
+                row.copy_from_slice(&rc[1..gw + 1]);
+            } else {
+                let (l, c, r, n, s) = (&rc[..gw], &rc[1..gw + 1], &rc[2..gw + 2], &rm[1..gw + 1], &rp[1..gw + 1]);
+                for i in 0..gw {
+                    let gx = (r[i] - l[i]) * 0.5;
+                    let gy = (s[i] - n[i]) * 0.5;
+                    let g = (gx * gx + gy * gy).sqrt().max(1e-4);
+                    row[i] = (0.5 + (c[i] - threshold) / g).clamp(0.0, 1.0);
+                }
+            }
+            if let Some(m) = o.inside {
+                let y = ge.y + (j as f64 + 0.5) * step;
+                for (i, v) in row.iter_mut().enumerate() {
+                    *v *= mask_at(m, ge.x + (i as f64 + 0.5) * step, y);
+                }
+            }
+        });
         return;
     }
-    // A threshold whose edge is one output pixel wide: divide by the local slope.
-    let src = grid.data.clone();
+    let inv = 1.0 / (ss * ss) as f32;
     doodla_core::par::rows_mut(&mut grid.data, gw, |j, row| {
-        let jm = j.saturating_sub(1);
-        let jp = (j + 1).min(gh - 1);
-        let inv_dy = 1.0 / (jp - jm).max(1) as f32;
-        let rm = &src[jm * gw..(jm + 1) * gw];
-        let rc = &src[j * gw..(j + 1) * gw];
-        let rp = &src[jp * gw..(jp + 1) * gw];
-        if gw > 2 {
-            {
-                let gx = rc[1] - rc[0];
-                let gy = (rp[0] - rm[0]) * inv_dy;
-                let g = (gx * gx + gy * gy).sqrt().max(1e-4);
-                row[0] = (0.5 + (rc[0] - threshold) / g).clamp(0.0, 1.0);
+        for (i, px) in row.iter_mut().enumerate() {
+            let mut acc = 0.0f32;
+            for b in 0..ss {
+                let r = 1 + j * ss + b;
+                let (rm, rc, rp) =
+                    (&smooth[(r - 1) * sw..][..sw], &smooth[r * sw..][..sw], &smooth[(r + 1) * sw..][..sw]);
+                for a in 0..ss {
+                    let c = 1 + i * ss + a;
+                    let mut val = if o.smooth {
+                        rc[c]
+                    } else {
+                        // A threshold whose edge is one sample wide: divide by the local slope.
+                        let gx = (rc[c + 1] - rc[c - 1]) * 0.5;
+                        let gy = (rp[c] - rm[c]) * 0.5;
+                        let g = (gx * gx + gy * gy).sqrt().max(1e-4);
+                        (0.5 + (rc[c] - threshold) / g).clamp(0.0, 1.0)
+                    };
+                    if let Some(m) = o.inside {
+                        let x = ge.x + (c as f64 - 0.5) * step;
+                        let y = ge.y + (r as f64 - 0.5) * step;
+                        val *= mask_at(m, x, y);
+                    }
+                    acc += val;
+                }
             }
-            let m = gw - 2;
-            let (rcm, rcc, rcp) = (&rc[..m], &rc[1..m + 1], &rc[2..m + 2]);
-            let (rmc, rpc) = (&rm[1..m + 1], &rp[1..m + 1]);
-            let out = &mut row[1..m + 1];
-            for i in 0..m {
-                let gx = (rcp[i] - rcm[i]) * 0.5;
-                let gy = (rpc[i] - rmc[i]) * inv_dy;
-                let g = (gx * gx + gy * gy).sqrt().max(1e-4);
-                out[i] = (0.5 + (rcc[i] - threshold) / g).clamp(0.0, 1.0);
-            }
-            {
-                let i = gw - 1;
-                let gx = rc[i] - rc[i - 1];
-                let gy = (rp[i] - rm[i]) * inv_dy;
-                let g = (gx * gx + gy * gy).sqrt().max(1e-4);
-                row[i] = (0.5 + (rc[i] - threshold) / g).clamp(0.0, 1.0);
-            }
-        } else {
-            for i in 0..gw {
-                let im = i.saturating_sub(1);
-                let ip = (i + 1).min(gw - 1);
-                let gx = (rc[ip] - rc[im]) / (ip - im).max(1) as f32;
-                let gy = (rp[i] - rm[i]) * inv_dy;
-                let g = (gx * gx + gy * gy).sqrt().max(1e-4);
-                row[i] = (0.5 + (rc[i] - threshold) / g).clamp(0.0, 1.0);
-            }
+            *px = acc * inv;
         }
     });
 }
@@ -958,14 +1118,27 @@ fn rd_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         Value::None => None,
         v => return Err(Error::type_(format!("reaction_diffusion: flow expects a Flow, got {}", v.type_name()))),
     };
+    let mut a = static_name(p.s("pattern"));
+    let b = if p.is_set("pattern2") { static_name(p.s("pattern2")) } else { a };
+    let mut mix = checked_scalar(p.scalar("mix"), "mix")?;
+    if mix.bounds().0 >= 1.0 {
+        // All the way to pattern2 everywhere: grow it alone.
+        a = b;
+        mix = Scalar::Const(0.0);
+    }
+    // The pattern grows over the whole document; the output samples the part asked for.
+    // A grid that does not lie within the document (like= a separate layer) grows its own.
+    let (e, c) = (ctx.extent, ctx.canvas);
+    let within =
+        e.x >= c.x - 1e-9 && e.y >= c.y - 1e-9 && e.x + e.w <= c.x + c.w + 1e-9 && e.y + e.h <= c.y + c.h + 1e-9;
     let setup = Setup {
-        extent: ctx.extent,
-        a: static_name(p.s("pattern")),
-        b: if p.is_set("pattern2") { static_name(p.s("pattern2")) } else { static_name(p.s("pattern")) },
-        mix: p.scalar("mix"),
-        scale: p.scalar("scale"),
-        feed: p.is_set("feed").then(|| p.scalar("feed")),
-        kill: p.is_set("kill").then(|| p.scalar("kill")),
+        extent: if within && c.w > 0.0 && c.h > 0.0 { c } else { e },
+        a,
+        b,
+        mix,
+        scale: checked_scalar(p.scalar("scale"), "scale")?,
+        feed: p.is_set("feed").then(|| checked_scalar(p.scalar("feed"), "feed")).transpose()?,
+        kill: p.is_set("kill").then(|| checked_scalar(p.scalar("kill"), "kill")).transpose()?,
         flow,
         angle: p.is_set("angle").then(|| p.angle("angle")),
         anisotropy: p.f("anisotropy"),
@@ -976,9 +1149,16 @@ fn rd_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let origin = origin_of(p.get("grow_from"))?;
     let inside = inside_of(p.get("inside"))?;
-    let v = solve(&setup, &origin, inside.as_deref());
+    let v = solve(ctx, &setup, &origin, inside.as_deref())?;
     let mut out = ctx.new_field();
-    finish(&v, &mut out, p.f("threshold") as f32, p.s("output") == "smooth");
+    let o = Output {
+        density: ctx.density,
+        threshold: p.f("threshold") as f32,
+        smooth: p.s("output") == "smooth",
+        tile: setup.tile,
+        inside: inside.as_deref(),
+    };
+    finish(&v, &mut out, &o);
     Ok(Value::Field(Arc::new(out)))
 }
 
@@ -1022,6 +1202,7 @@ mod tests {
             }
             let cells = Cells {
                 wrap,
+                clamp: false,
                 feed: Coef::from((0..n).map(|i| 0.03 + 0.01 * r(i, 1)).collect(), w),
                 kill: Coef::from(vec![0.06; n], w),
                 rate: Coef::from(vec![1.0; n], w),
