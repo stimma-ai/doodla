@@ -23,6 +23,7 @@ use doodla_core::color::{linear_to_srgb, srgb_to_linear, to_linear_premul, to_sr
 use doodla_core::op::Scalar;
 use doodla_core::rng::{hash1, unit_f64};
 use doodla_core::{Color, Field, Layer, par};
+use doodla_relief::{HeightSpec, Light, Profile, ReliefShading, height_from_coverage, shade_relief};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 /// The printing process, which decides how ink meets paper.
@@ -447,31 +448,46 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     let (_, max_abs) = p.absorbency.bounds();
     let feather_sigma = 0.09 * mm * max_abs.clamp(0.0, 1.0);
     let feather = (feather_sigma > 0.25).then(|| blurred(&cov, w, h, feather_sigma));
-    let relief_height = match p.process {
-        Process::Letterpress => -p.x.deboss_px,
-        Process::Screenprint => 0.06 * mm * p.x.ridge as f64,
-        _ => 0.0,
-    };
-    let relief = (relief_height.abs() > 0.05).then(|| {
-        let mut src = cov.clone();
-        if let (Process::Screenprint, Some(nb)) = (p.process, &near) {
-            for (s, b) in src.iter_mut().zip(nb) {
-                *s += p.x.ridge * 1.5 * (*s - b).max(0.0);
-            }
+
+    // The relief the plate leaves, as heights in document units: the impression a
+    // letterpress plate presses into soft paper, or the film a screen print leaves
+    // standing on the sheet.
+    let doc_mm = mm / density;
+    let relief_spec = match p.process {
+        Process::Letterpress if p.x.deboss_px > 0.05 => {
+            let depth = p.x.deboss_px / density;
+            Some(HeightSpec {
+                profile: Profile::Round,
+                width: 0.7 * depth + 0.03 * doc_mm,
+                depth: -depth,
+                soften: 0.12 * depth,
+                offset: 0.0,
+            })
         }
-        let sigma = if p.process == Process::Letterpress { p.x.deboss_px * 0.7 + 0.6 } else { 0.035 * mm + 0.5 };
-        blurred(&src, w, h, sigma)
+        Process::Screenprint if p.x.ridge > 0.0 => Some(HeightSpec {
+            profile: Profile::Round,
+            width: 0.12 * doc_mm,
+            depth: 0.05 * doc_mm * p.x.ridge as f64,
+            soften: 0.02 * doc_mm,
+            offset: 0.0,
+        }),
+        _ => None,
+    };
+    let relief = relief_spec.map(|spec| {
+        let coverage = Field::from_data(w, h, layer.extent(), cov.clone());
+        (height_from_coverage(&coverage, &spec), spec.depth)
     });
 
     // The impression crushes the paper flat, so the stock's own texture fades where
     // the plate pressed it.
-    if let (Process::Letterpress, Some(r)) = (p.process, &relief) {
+    if let (Process::Letterpress, Some((hf, depth))) = (p.process, &relief) {
         let mut smooth = layer.data.clone();
         let sigma = (0.1 * mm) as f32;
         blur::gaussian_planes::<4>(&mut smooth, w, h, sigma, sigma, Edge::Extend);
+        let inv = (1.0 / depth) as f32;
         par::rows_mut(&mut layer.data, w * 4, |y, row| {
             for x in 0..w {
-                let k = 0.85 * r[y * w + x].clamp(0.0, 1.0);
+                let k = 0.85 * (hf.data[y * w + x] * inv).clamp(0.0, 1.0);
                 if k > 0.0 {
                     for c in 0..4 {
                         let i = x * 4 + c;
@@ -485,10 +501,6 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     // 4. Contact, film and overprint.
     let ink = [p.ink.r, p.ink.g, p.ink.b].map(srgb_to_linear);
     let t_ln = ink.map(|v| v.clamp(0.004, 1.0).ln());
-    let light = {
-        let el: f64 = 0.42;
-        [(p.x.light.cos() * el.cos()) as f32, (p.x.light.sin() * el.cos()) as f32, el.sin() as f32]
-    };
     let valleys = match &p.tooth {
         Scalar::Field { field, .. } => Some(fine_valleys(field, w, h, density, (ox, oy), 0.15 * mm)),
         Scalar::Const(_) => None,
@@ -622,28 +634,28 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
         }
     });
 
-    // 5. Raking light on debossed paper or raised ink.
-    // TODO(consolidate): shade with the relief crate's height-field shading once it lands.
-    if let Some(r) = relief {
-        let k = relief_height as f32 * 0.5;
-        par::rows_mut(&mut layer.data, w * 4, |y, row| {
-            let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
-            for x in 0..w {
-                let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
-                let gx = (r[y * w + x1] - r[y * w + x0]) * k;
-                let gy = (r[y1 * w + x] - r[y0 * w + x]) * k;
-                let inv = 1.0 / (gx * gx + gy * gy + 1.0).sqrt();
-                let lit = (-gx * light[0] - gy * light[1] + light[2]) * inv / light[2];
-                let shade = if lit > 1.0 { 1.0 + (lit - 1.0) * 0.45 } else { lit.max(0.25) };
-                if (shade - 1.0).abs() > 1e-4 {
-                    for c in &mut row[x * 4..x * 4 + 3] {
-                        *c *= shade;
-                    }
-                }
-            }
-        });
+    // 5. Raking light across the impression or the raised ink. The layer is in
+    // linear light here, so the shading works on its values directly.
+    if let Some((hf, depth)) = relief {
+        let ink_film = p.process == Process::Screenprint;
+        let shading = ReliefShading {
+            ambient: 0.4,
+            specular: if ink_film { 0.3 } else { 0.04 },
+            gloss: if ink_film { 0.55 } else { 0.2 },
+            shadow: 0.6,
+            shadow_softness: 0.04 * doc_mm,
+            occlusion: if ink_film { 0.0 } else { 0.3 },
+            occlusion_radius: 2.0 * depth.abs(),
+            keep_flat: true,
+            linear: false,
+            ..ReliefShading::default()
+        };
+        shade_relief(layer, &hf, &Light::directional(p.x.light, RAKING), &shading);
     }
 }
+
+/// Elevation of the raking light that reveals impressions and ink films.
+const RAKING: f64 = 0.42;
 
 /// How far each pixel of a surface height field sits below its surroundings, in
 /// roughly the units of the tooth noise (0 at or above the local mean). A plate
