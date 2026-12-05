@@ -9,6 +9,9 @@
 - Path arguments (``along=``, ``path=``, ``shape=``...) also accept ``Path`` objects.
 - ``as_pressure(lines)`` turns grown lines (x, y, width) into pen and brush input:
   ``p.pen(points=pts, size=size)``.
+- The branching generators return :class:`GrownLines`, a list that also knows the
+  fully grown structure's typical tip width; ``draw_branches`` sizes leaves from it,
+  so they keep one size at every growth progress ``t``.
 """
 
 from __future__ import annotations
@@ -37,6 +40,89 @@ def _path_points(value):
         subs = [s for s in subs if len(s) >= 2]
         return subs[0] if len(subs) == 1 else subs
     return value
+
+
+#: Generators whose part-grown result is a prefix of the fully grown one.
+_PREFIX_OPS = tuple(n for n in _CANVAS_OPS if n != "differential_growth")
+
+
+class GrownLines(list):
+    """Grown lines (``(n, 3)`` arrays of x, y and width) that also carry
+    ``tip_width``, the median tip width of the fully grown structure.
+    ``draw_branches`` sizes leaves from it, so a part-grown frame (``t`` below 1)
+    has the same leaves as the finished one."""
+
+    tip_width: float | None = None
+
+
+def _median_tip(lines) -> float | None:
+    tips = sorted(float(a[-1, 2]) for a in (np.asarray(l) for l in lines)
+                  if a.ndim == 2 and a.shape[1] >= 3 and len(a) >= 2 and a[-1, 2] > 0)
+    return tips[len(tips) // 2] if tips else None
+
+
+def _key(v):
+    """A hashable key for generator arguments; ``None`` when one is not plain data."""
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, (list, tuple)):
+        parts = tuple(_key(x) for x in v)
+        return None if any(p is None and x is not None for p, x in zip(parts, v)) else (type(v).__name__, parts)
+    if isinstance(v, np.ndarray):
+        return ("array", v.shape, v.dtype.str, v.tobytes())
+    return None
+
+
+_FULL_TIPS: dict = {}
+
+
+def _with_tip_width(name, fn):
+    """Returns the generator's lines as GrownLines with the fully grown tip width."""
+    sig = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        lines = GrownLines(fn(*args, **kwargs))
+        bound = sig.bind_partial(*args, **kwargs)
+        t = bound.arguments.get("t", 1.0)
+        if not isinstance(t, (int, float)) or t >= 1.0:
+            lines.tip_width = _median_tip(lines)
+            return lines
+        env = {k: v for k, v in ENV.get().items() if k != "_track"}
+        key = _key((name, args, sorted(kwargs.items()), sorted((k, v) for k, v in env.items() if k != "_like")))
+        like = env.get("_like")
+        if key is not None and like is not None:
+            key = (key, id(like), getattr(like, "extent", None))
+        if key is not None and key in _FULL_TIPS:
+            lines.tip_width = _FULL_TIPS[key]
+            return lines
+        bound.arguments["t"] = 1.0
+        full = fn(*bound.args, **bound.kwargs)
+        lines.tip_width = _median_tip(full)
+        if key is not None:
+            if len(_FULL_TIPS) >= 64:
+                _FULL_TIPS.pop(next(iter(_FULL_TIPS)))
+            _FULL_TIPS[key] = lines.tip_width
+        return lines
+
+    return wrapper
+
+
+def _wrap_draw_branches() -> None:
+    raw = _native.Layer.draw_branches
+
+    @functools.wraps(raw)
+    def draw_branches(self, lines=None, *args, **kwargs):
+        if lines is None:
+            lines = kwargs.pop("lines")
+        tip = getattr(lines, "tip_width", None)
+        if tip is not None and "tip_width" not in kwargs and "tipWidth" not in kwargs:
+            kwargs["tip_width"] = tip
+        return raw(self, lines, *args, **kwargs)
+
+    draw_branches.__wrapped_op__ = "draw_branches"
+    _native.Layer.draw_branches = draw_branches
+    _native.Layer.drawBranches = draw_branches
 
 
 def _with_canvas(fn):
@@ -91,7 +177,9 @@ def _install(ns: dict) -> list[str]:
     for name in _CANVAS_OPS:
         for n in {name, camel(name)}:
             if n in ns:
-                ns[n] = _with_canvas(ns[n])
+                fn = _with_tip_width(name, ns[n]) if name in _PREFIX_OPS else ns[n]
+                ns[n] = _with_canvas(fn)
+    _wrap_draw_branches()
     ns["as_pressure"] = as_pressure
     ns["asPressure"] = as_pressure
     return ["as_pressure"]

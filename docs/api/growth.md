@@ -2,7 +2,7 @@
 
 # growth
 
-[`aggregate`](#aggregate) [`colonize`](#colonize) [`cracks`](#cracks) [`differential_growth`](#differential_growth) [`draw_branches`](#draw_branches) [`frost`](#frost) [`leaf_outline`](#leaf_outline) [`lightning`](#lightning) [`lsystem`](#lsystem) [`reaction_diffusion`](#reaction_diffusion) [`rivers`](#rivers) [`roots`](#roots) [`tree`](#tree) [`veins`](#veins) [`vine`](#vine)
+[`aggregate`](#aggregate) [`colonize`](#colonize) [`cracks`](#cracks) [`differential_growth`](#differential_growth) [`draw_branches`](#draw_branches) [`frost`](#frost) [`garland`](#garland) [`leaf_outline`](#leaf_outline) [`lightning`](#lightning) [`lsystem`](#lsystem) [`reaction_diffusion`](#reaction_diffusion) [`rivers`](#rivers) [`roots`](#roots) [`tree`](#tree) [`veins`](#veins) [`vine`](#vine) [`wreath`](#wreath)
 
 ### `aggregate`
 
@@ -57,7 +57,7 @@ dd.colonize(start, toward=None, inside=None, along=None, band=30.0, spacing=20.0
 
 ### `cracks`
 
-*constructor*. A fracture network: cracks run until they meet another crack, splitting the surface into cells. mud: wide, curving cracks around big plates; paint: craquelure of old paintings, small cells squared to the canvas weave; glaze: fine crackle on pottery; shatter: cracks radiating from an impact with rings between. Returns lines, a list of (n, 3) arrays of x, y and width.
+*constructor*. A fracture network: cracks run until they meet another crack, splitting the surface into cells. mud: wide, curving cracks around big plates; paint: craquelure of old paintings, small cells squared to the canvas weave; glaze: fine crackle on pottery; shatter: cracks radiating from an impact with rings between. Returns lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.cracks(style='glaze', inside=photo), color='#3b2a1a')` crackles over a photo.
 
 ```python
 dd.cracks(style='mud', inside=None, cell=None, width=None, wander=0.5, angle=0.0, impact=None, t=1.0, seed=None)
@@ -67,7 +67,7 @@ dd.cracks(style='mud', inside=None, cell=None, width=None, wander=0.5, angle=0.0
 |---|---|---|---|---|
 | `style` | `'mud'` \| `'paint'` \| `'glaze'` \| `'shatter'` | `'mud'` |  | Kind of fracture. |
 | `inside` | any | `None` |  | The cracked surface (a Layer, a Field or a polygon). Default: the canvas. |
-| `cell` | length | `None` | 0 to 1e+06 | Typical size of the pieces. Default: mud 1/6, paint 1/25, glaze 1/14 of the surface. |
+| `cell` | length | `None` | 0.001 to 1e+06 | Typical size of the pieces. Default: mud 1/6, paint 1/25, glaze 1/14 of the surface. |
 | `width` | length | `None` | 0 to 1e+06 | Width of the main cracks. Default: by style. |
 | `wander` | float | `0.5` | 0 to 2 | How much the cracks curve and kink. |
 | `angle` | angle | `0.0` |  | paint: direction of the weave the cracks follow. |
@@ -100,10 +100,10 @@ Also available as `differentialGrowth`.
 
 ### `draw_branches`
 
-*material*. Draws grown lines (from tree, roots, vine, veins, rivers, lightning, frost, cracks, aggregate, lsystem or colonize) as tapered strokes with round joins, optionally with leaves and blossoms at the tips.
+*material*. Draws grown lines (from tree, roots, vine, wreath, garland, veins, rivers, lightning, frost, cracks, aggregate, lsystem or colonize) as tapered strokes with round joins, optionally with shaded veined leaves and varied blossoms at the tips.
 
 ```python
-layer.draw_branches(lines, color='#2b2118', thickness=1.0, width=2.0, leaves=0.0, leaf_size=None, leaf_color='#4f7a3a', leaf_shape='pointed', blossoms=0.0, blossom_size=None, blossom_color='#f2b8c6', blossom_center='#e9b949', variety=0.35, seed=None, *, mask=None, amount=1.0)
+layer.draw_branches(lines, color='#2b2118', thickness=1.0, width=2.0, fade=0.0, leaves=0.0, leaf_size=None, leaf_color='#4f7a3a', leaf_shape='pointed', blossoms=0.0, blossom_size=None, blossom_color='#f2b8c6', blossom_center='#e9b949', blossom_shape='wild', variety=0.35, seed=None, tip_width=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -112,16 +112,19 @@ layer.draw_branches(lines, color='#2b2118', thickness=1.0, width=2.0, leaves=0.0
 | `color` | color | `'#2b2118'` |  | Branch color. |
 | `thickness` | float | `1.0` | 0 to 100 | Multiplies every width. |
 | `width` | length | `2.0` | 0 to 1e+06 | Width for lines without a width column. |
+| `fade` | float | `0.0` | 0 to 1 | How much thinner branches fade toward transparent (0 even opacity, 1 strong falloff for lightning and frost). |
 | `leaves` | float | `0.0` | 0 to 1 | Share of the tips that carry a leaf (or a small cluster of leaves), 0..1. Tips that end in a point (width 0, such as tendrils) carry none. |
 | `leaf_size` | length | `None` | 0 to 1e+06 | Leaf length. Default: about 12 times a typical tip width. |
 | `leaf_color` | color | `'#4f7a3a'` |  | Leaf color; each leaf varies a little around it. |
-| `leaf_shape` | `'pointed'` \| `'round'` \| `'narrow'` \| `'heart'` | `'pointed'` |  | Leaf outline. |
-| `blossoms` | float | `0.0` | 0 to 1 | Share of the tips that carry a five-petal blossom, 0..1. |
+| `leaf_shape` | `'pointed'` \| `'round'` \| `'narrow'` \| `'heart'` \| `'ivy'` \| `'olive'` \| `'eucalyptus'` \| `'fern'` | `'pointed'` |  | Leaf outline: pointed, round, narrow, heart, ivy, olive, eucalyptus or fern. |
+| `blossoms` | float | `0.0` | 0 to 1 | Share of the tips that carry a blossom or berry cluster, 0..1. |
 | `blossom_size` | length | `None` | 0 to 1e+06 | Blossom diameter. Default: 0.8 times the leaf size. |
-| `blossom_color` | color | `'#f2b8c6'` |  | Petal color. |
-| `blossom_center` | color | `'#e9b949'` |  | Center color. |
+| `blossom_color` | color | `'#f2b8c6'` |  | Petal or berry color. |
+| `blossom_center` | color | `'#e9b949'` |  | Blossom center or stamen color. |
+| `blossom_shape` | `'wild'` \| `'rose'` \| `'daisy'` \| `'berry'` | `'wild'` |  | Blossom style: wild (five petals), rose (layered whorls), daisy (slender rays) or berry (cluster). |
 | `variety` | float | `0.35` | 0 to 1 | How much leaf and blossom size, angle and color vary. |
 | `seed` | seed | `None` |  |  |
+| `tip_width` | length | `None` | 0 to 1e+06 | Typical tip width of the whole structure, which sets the default leaf size. Lines from the growth generators carry the fully grown structure's, so leaves keep one size as t grows. Default: the median width where the lines end. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -129,22 +132,48 @@ Also available as `drawBranches`.
 
 ### `frost`
 
-*constructor*. Frost on glass: feathery ice crystals growing in from the edges and from scattered specks, branching at sixty degrees until they meet. Draw white on a dark or blue ground. Returns tapered lines, a list of (n, 3) arrays of x, y and width.
+*constructor*. Frost on glass: feathery ice crystals growing in from the edges and from scattered specks, branching at sixty degrees until they meet. Draw white on a dark or blue ground. Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.frost(corners=True), color='white', fade=0.5)` is frost creeping in from the corners.
 
 ```python
-dd.frost(inside=None, scale=None, from_edges=0.7, specks=0.4, feathery=0.6, branch_angle=1.0471975511965976, width=None, t=1.0, seed=None)
+dd.frost(inside=None, scale=None, from_edges=0.7, corners=False, specks=None, feathery=0.6, branch_angle=1.0471975511965976, width=None, t=1.0, seed=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `inside` | any | `None` |  | The pane (a Layer, a Field or a polygon). Default: the canvas. |
-| `scale` | length | `None` | 0 to 1e+06 | Length of a typical crystal. Default: a quarter of the pane's shorter side. |
+| `scale` | length | `None` | 0.001 to 1e+06 | Length of a typical crystal. Default: a quarter of the pane's shorter side. |
 | `from_edges` | float | `0.7` | 0 to 1 | How much grows in from the edges, 0..1. |
-| `specks` | float | `0.4` | 0 to 3 | How many crystals start from specks in the middle (six-armed stars). |
+| `corners` | bool | `False` |  | Grow only from the corners, creeping inward and leaving the middle clear. |
+| `specks` | float | `None` | 0 to 3 | How many crystals start from specks in the middle (six-armed stars). Default: 0.4, or 0 with corners. |
 | `feathery` | float | `0.6` | 0 to 1 | How densely the crystals branch: 0 bare needles, 1 dense feathers. |
 | `branch_angle` | angle | `1.0471975511965976` |  | Angle of side branches (ice branches at sixty degrees). |
 | `width` | length | `None` | 0 to 1e+06 | Width at the crystal roots. Default: scale / 60. |
 | `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `seed` | seed | `None` |  |  |
+
+### `garland`
+
+*constructor*. A draped botanical garland of interwoven vines hung in one or more catenary swags with graceful trailing ends, built on the same vine growth. Draw with draw_branches(leaves=..., blossoms=...). Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.garland(swags=2), leaves=0.9, leaf_shape='ivy', blossoms=0.2)` hangs across the top.
+
+```python
+dd.garland(start=None, end=None, sag=None, swags=1, strands=2, tails=0.35, spacing=None, wave=None, tendrils=0.25, shoots=0.25, width=None, t=1.0, smooth=2, seed=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `start` | any | `None` |  | (x, y) where the garland hangs on the left. Default: near top-left. |
+| `end` | any | `None` |  | (x, y) where the garland hangs on the right. Default: near top-right. |
+| `sag` | length | `None` | 0 to 1e+06 | How far each swag drapes downward. Default: 24% of the span. |
+| `swags` | int | `1` | 1 to 6 | Number of draped arches across the span. |
+| `strands` | int | `2` | 1 to 4 | Number of interwoven vine strands along the garland. |
+| `tails` | float | `0.35` | 0 to 1 | Length of the hanging trailing ends at each anchor, 0..1. |
+| `spacing` | length | `None` | 0.001 to 1e+06 | Distance between leaf stalks along each strand. Default: swag length / 30. |
+| `wave` | length | `None` | 0 to 1e+06 | How far each strand waves off the swag. Default: 0.38 x spacing. |
+| `tendrils` | float | `0.25` | 0 to 1 | Share of side shoots that are curling tendrils. |
+| `shoots` | float | `0.25` | 0 to 1 | Share of side shoots that are leafy hanging branches. |
+| `width` | length | `None` | 0 to 1e+06 | Stem width. Default: spacing / 5.5. |
+| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
 ### `leaf_outline`
@@ -160,13 +189,13 @@ dd.leaf_outline(base, tip, width=None, shape='pointed')
 | `base` | any | required |  | (x, y) where the stem meets the leaf. |
 | `tip` | any | required |  | (x, y) of the leaf's tip. |
 | `width` | length | `None` | 0 to 1e+06 | Blade width. Default: by shape. |
-| `shape` | `'pointed'` \| `'round'` \| `'narrow'` \| `'heart'` | `'pointed'` |  | Leaf outline. |
+| `shape` | `'pointed'` \| `'round'` \| `'narrow'` \| `'heart'` \| `'ivy'` \| `'olive'` \| `'eucalyptus'` \| `'fern'` | `'pointed'` |  | Leaf outline: pointed, round, narrow, heart, ivy, olive, eucalyptus or fern. |
 
 Also available as `leafOutline`.
 
 ### `lightning`
 
-*constructor*. A forked lightning bolt from start to end: a jagged main channel with branches that wander off and fade. Draw bright on dark with draw_branches and add glow() or bloom(). Returns tapered lines, a list of (n, 3) arrays of x, y and width.
+*constructor*. A forked lightning bolt from start to end: a bright, thick jagged main channel with forks that grow progressively thinner and dimmer with each branch generation. Draw bright on dark with draw_branches(fade=0.8) and add glow() or bloom(). Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.lightning(start=(120, 0), end=(300, 480)), color='white', fade=0.8)` strikes from one point to another.
 
 ```python
 dd.lightning(start=None, end=None, branches=0.5, jagged=0.5, width=None, t=1.0, seed=None)
@@ -184,7 +213,7 @@ dd.lightning(start=None, end=None, branches=0.5, jagged=0.5, width=None, t=1.0, 
 
 ### `lsystem`
 
-*constructor*. Branches drawn by rewriting rules (an L-system): F draws forward, f moves, + and - turn, [ and ] start and end a branch, | turns around; other letters only rewrite. Pick a built-in plant or write your own axiom and rules. The result is scaled to height and stands on base. Returns tapered lines, a list of (n, 3) arrays of x, y and width.
+*constructor*. Branches drawn by rewriting rules (an L-system): F draws forward, f moves, + and - turn, ( and ) bend gently, > and < shorten or lengthen steps, ! thins branches, [ and ] start and end a branch, | turns around; other letters only rewrite. Pick a built-in plant or write your own axiom and rules. The result is scaled to height and stands on base. Returns tapered lines, a list of (n, 3) arrays of x, y and width.
 
 ```python
 dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base=None, height=None, heading=-1.5707963267948966, jitter=0.25, droop=0.0, width=None, t=1.0, smooth=2, seed=None)
@@ -209,7 +238,7 @@ dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base
 
 ### `reaction_diffusion`
 
-*field*. A pattern grown by two reacting, diffusing chemicals: spots, stripes, maze, coral, cells (spots that divide), fingerprint, worms or holes. Returns a Field, 1 on the pattern and 0 between, with a crisp antialiased edge at any resolution. The pattern can change across the canvas (mix toward pattern2 by a Field, or vary scale, feed and kill by Fields), follow a flow, grow out from a shape or text, stay inside a mask, and be shown part-grown with t.
+*field*. A pattern grown by two reacting, diffusing chemicals: spots, stripes, maze, coral, cells (spots that divide), fingerprint, worms or holes. Returns a Field, 1 on the pattern and 0 between, with a crisp antialiased edge at any resolution. The pattern can change across the canvas (mix toward pattern2 by a Field, or vary scale, feed and kill by Fields), follow a flow, grow out from a shape or text, stay inside a mask, and be shown part-grown with t. Example: `p.image(dd.colorize(dd.reaction_diffusion( pattern='coral', inside=letters), ['#0d3540', '#ff8a6e']), 0, 0)` grows coral inside text_field() letters.
 
 ```python
 dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=None, kill=None, flow=None, angle=None, anisotropy=0.9, grow_from=None, inside=None, t=1.0, threshold=0.5, output='mask', tile=False, steps=0, seed=None, *, like=None, size=None, density=None)
@@ -225,7 +254,7 @@ dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=
 | `kill` | number or Field | `None` | 0 to 0.08 | Kill rate (advanced): overrides the pattern's; about 0.045 to 0.07. |
 | `flow` | object | `None` |  | A Flow the stripes follow (from curl_flow, direction_flow or field_gradient). |
 | `angle` | angle | `None` |  | A single direction the stripes follow, when there is no flow. |
-| `anisotropy` | float | `0.9` | 0 to 1 | How strongly stripes line up with the flow or angle; strong alignment also narrows them. |
+| `anisotropy` | float | `0.9` | 0 to 1 | How strongly stripes line up with the flow or angle. |
 | `grow_from` | any | `None` |  | Where growth starts: a Layer (its alpha), a Field (above 0.5), or (n, 2) points. Default: scattered everywhere. Text from text_field() grows into coral letters. |
 | `inside` | any | `None` |  | Keeps the pattern inside a shape: a Layer (its alpha) or a Field (0..1). |
 | `t` | float | `1.0` | 0 to 1 | Growth progress: 0 is the seeds, 1 fully grown. |
@@ -284,7 +313,7 @@ dd.roots(base=None, depth=None, spread=None, inside=None, branches=1.0, downward
 
 ### `tree`
 
-*constructor*. A tree grown by space colonization: a trunk rises from base and branches out to fill a crown. Returns tapered branch lines, a list of (n, 3) arrays of x, y and width, for draw_branches() (leaves and blossoms at the tips) or the pen and brush strokes (use the width as pressure).
+*constructor*. A tree grown by space colonization: a trunk rises from base and branches out to fill a crown. Returns tapered branch lines, a list of (n, 3) arrays of x, y and width, for draw_branches() (leaves and blossoms at the tips) or the pen and brush strokes (use the width as pressure). Example: `p.draw_branches(dd.tree(base=(250, 480), height=300), leaves=0.8)` plants a leafy tree there.
 
 ```python
 dd.tree(base=None, height=None, spread=None, crown=None, branches=1.0, twigs=0.6, trunk=0.35, upward=0.25, wander=0.2, width=None, tip_width=None, avoid=None, t=1.0, smooth=2, seed=None)
@@ -331,7 +360,7 @@ dd.veins(base=None, tip=None, width=None, shape=None, density=1.0, wander=0.2, v
 
 ### `vine`
 
-*constructor*. A climbing vine along a path: a wavy stem with alternating leaf stalks, side shoots and curling tendrils, for botanical borders and frames. Draw with draw_branches(leaves=...): tendrils end in a point and carry no leaves. Returns tapered lines, a list of (n, 3) arrays of x, y and width.
+*constructor*. A climbing vine along a path: a wavy, organically tapering stem with alternating leaf stalks, side shoots and curling tendrils, for botanical borders and frames. Draw with draw_branches(leaves=...): tendrils end in a point and carry no leaves. Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.vine(), leaves=0.9, blossoms=0.15)` is a vine border around the page.
 
 ```python
 dd.vine(path=None, closed=False, spacing=None, wave=None, tendrils=0.25, shoots=0.15, width=None, t=1.0, smooth=2, seed=None)
@@ -341,11 +370,35 @@ dd.vine(path=None, closed=False, spacing=None, wave=None, tendrils=0.25, shoots=
 |---|---|---|---|---|
 | `path` | any | `None` |  | (n, 2) points or a Path to grow along. Default: a frame just inside the canvas edge. |
 | `closed` | bool | `False` |  | Treat the path as a closed loop (frames). |
-| `spacing` | length | `None` | 0 to 1e+06 | Distance between leaf stalks along the stem. Default: 1/40 of the path length, at least 12. |
+| `spacing` | length | `None` | 0.001 to 1e+06 | Distance between leaf stalks along the stem. Default: 1/40 of the path length, at least 12. |
 | `wave` | length | `None` | 0 to 1e+06 | How far the stem waves off the path. Default: 0.4 x spacing. |
 | `tendrils` | float | `0.25` | 0 to 1 | Share of side shoots that are curling tendrils. |
 | `shoots` | float | `0.15` | 0 to 1 | Share of side shoots that are leafy branches. |
 | `width` | length | `None` | 0 to 1e+06 | Stem width. Default: spacing / 6. |
+| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
+| `seed` | seed | `None` |  |  |
+
+### `wreath`
+
+*constructor*. A botanical wreath of interwoven climbing vines around a circle or oval, built on the same vine growth with alternating leaf stalks, shoots and tendrils. Draw with draw_branches(leaves=..., leaf_shape='olive'|'eucalyptus'|'ivy'|'fern', blossoms=..., blossom_shape='rose'|'daisy'|'berry'). Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.wreath(around=title), leaves=0.9, leaf_shape='olive')` frames a text_field() title.
+
+```python
+dd.wreath(center=None, around=None, radius=None, aspect=None, strands=2, spacing=None, wave=None, tendrils=0.22, shoots=0.25, width=None, t=1.0, smooth=2, seed=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `center` | any | `None` |  | (x, y) of the wreath's center. Default: the middle of the canvas. |
+| `around` | any | `None` |  | Something to frame: a Layer (its ink), a Field such as text_field() (above 0.5), a polygon, or an (x, y, w, h) rectangle. Sets the center, radius and aspect so the wreath encircles it. |
+| `radius` | length | `None` | 0 to 1e+06 | Wreath radius. Default: 36% of the canvas's shorter side. |
+| `aspect` | float | `None` | 0.4 to 2.5 | Horizontal to vertical ratio (1 a circle, >1 a wider oval). Default: 1, or to fit around. |
+| `strands` | int | `2` | 1 to 5 | Number of interwoven vine strands braided around the ring. |
+| `spacing` | length | `None` | 0.001 to 1e+06 | Distance between leaf stalks along each strand. Default: circumference / 38. |
+| `wave` | length | `None` | 0 to 1e+06 | How far each strand braids off the ring. Default: 0.45 x spacing. |
+| `tendrils` | float | `0.22` | 0 to 1 | Share of side shoots that are curling tendrils. |
+| `shoots` | float | `0.25` | 0 to 1 | Share of side shoots that are leafy branches. |
+| `width` | length | `None` | 0 to 1e+06 | Stem width. Default: spacing / 5.5. |
 | `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |

@@ -699,6 +699,7 @@ fn lightning_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut rng = Rng::new(seed, 7);
     let root = t.push(start, ROOT, 0.0);
     t.nodes[root as usize].weight = 1.05;
+    t.nodes[root as usize].main = true;
     // Main channel: a thick, bright biased walk zigzagging from start to strike point.
     let mut at = root;
     let mut dir = unit([end[0] - start[0], end[1] - start[1]]);
@@ -712,6 +713,7 @@ fn lightning_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         if dist < step * 1.5 || k > 400 {
             let id = t.push(end, at, 1.0);
             t.nodes[id as usize].weight = 0.88;
+            t.nodes[id as usize].main = true;
             break;
         }
         let toward = unit(to);
@@ -721,6 +723,8 @@ fn lightning_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let s = step * (0.5 + rng.f64());
         let birth = (1.0 - dist / len).clamp(0.0, 1.0) as f32;
         at = t.push([q[0] + dir[0] * s, q[1] + dir[1] * s], at, birth);
+        // The channel to the strike point is the first line, drawn brightest and thickest.
+        t.nodes[at as usize].main = true;
         // Main channel stays thick and bright with a slight discharge surge along its length.
         t.nodes[at as usize].weight = (1.04 - 0.14 * birth + 0.08 * (rng.f64() - 0.5) as f32).clamp(0.85, 1.1);
         if rng.f64() < 0.17 * fork {

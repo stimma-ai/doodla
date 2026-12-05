@@ -100,6 +100,11 @@ pub const DRAW_BRANCHES: OpSpec = OpSpec {
             .sweep(0.0, 1.0)
             .doc("How much leaf and blossom size, angle and color vary."),
         ParamSpec::seed("seed"),
+        ParamSpec::length("tip_width", 0.0).optional().range(0.0, 1e6).doc(
+            "Typical tip width of the whole structure, which sets the default leaf size. Lines from the growth \
+             generators carry the fully grown structure's, so leaves keep one size as t grows. Default: the \
+             median width where the lines end.",
+        ),
     ],
     run: draw_op,
 };
@@ -984,7 +989,10 @@ fn draw_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if leaves <= 0.0 && blossoms <= 0.0 {
         return Ok(Value::None);
     }
-    let median_tip = if !tip_widths.is_empty() {
+    let known_tip = p.is_set("tip_width") && p.f("tip_width") > 0.0;
+    let median_tip = if known_tip {
+        (p.f("tip_width") * scale).max(1e-6)
+    } else if !tip_widths.is_empty() {
         tip_widths.sort_by(f64::total_cmp);
         tip_widths[tip_widths.len() / 2].max(1e-6)
     } else {
@@ -992,7 +1000,7 @@ fn draw_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let base_size = if p.is_set("leaf_size") {
         p.f("leaf_size")
-    } else if !tip_widths.is_empty() {
+    } else if known_tip || !tip_widths.is_empty() {
         median_tip * 13.5
     } else {
         10.0

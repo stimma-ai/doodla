@@ -349,8 +349,8 @@ def sequence(fn, ts):
 
 def tree_at(t):
     layer = page("#f1ead8")
-    layer.draw_branches(dd.tree(like=layer, seed=3, t=t), color="#2f2218", leaves=0.85 if t >= 0.99 else 0.0,
-                        leaf_color="#5b8a3c", seed=3)
+    # Leaves keep their fully grown size at every t.
+    layer.draw_branches(dd.tree(like=layer, seed=3, t=t), color="#2f2218", leaves=0.85, leaf_color="#5b8a3c", seed=3)
     return layer
 
 

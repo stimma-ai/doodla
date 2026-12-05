@@ -24,6 +24,9 @@ pub struct Node {
     pub birth: f32,
     /// Extra width factor (1 for ordinary nodes; lightning's main channel is wider).
     pub weight: f32,
+    /// On the main line: a fork continues along this child before any other, whatever
+    /// the tip counts (lightning's channel to the strike point).
+    pub main: bool,
 }
 
 /// A branching structure.
@@ -50,7 +53,7 @@ pub type Line = Vec<[f64; 3]>;
 impl Tree {
     /// Adds a node and returns its index.
     pub fn push(&mut self, p: [f64; 2], parent: u32, birth: f32) -> u32 {
-        self.nodes.push(Node { p, parent, birth, weight: 1.0 });
+        self.nodes.push(Node { p, parent, birth, weight: 1.0, main: false });
         (self.nodes.len() - 1) as u32
     }
 
@@ -254,9 +257,12 @@ impl Tree {
             let f = (tips[i] / most).powf(1.0 / e);
             (w.tip + (w.root - w.tip) * f).max(0.0) * self.nodes[i].weight as f64
         };
-        // Main axis through each fork: the child feeding the most tips.
+        // Main axis through each fork: a child marked main, else the one feeding the most tips.
+        let main = |i: u32| self.nodes[i as usize].main;
         for k in kids.iter_mut() {
-            k.sort_by(|a, b| tips[*b as usize].total_cmp(&tips[*a as usize]).then(a.cmp(b)));
+            k.sort_by(|a, b| {
+                main(*b).cmp(&main(*a)).then(tips[*b as usize].total_cmp(&tips[*a as usize])).then(a.cmp(b))
+            });
         }
         let mut out: Vec<TimedLine> = Vec::new();
         // Each entry starts a line at `from` (the fork it leaves) then `node`.
