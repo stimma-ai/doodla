@@ -1,0 +1,729 @@
+//! Flows: a direction at every point, stored as two fields (x and y components).
+//!
+//! A Flow is an engine object with methods (`flow.streamlines(...)`, `flow.rotate(...)`).
+//! Streamlines are the basis of flow-field drawings: evenly spaced polylines that
+//! follow the flow without crossing or crowding each other.
+
+use crate::generate::Fractal;
+use crate::util::{Line, field_value, lines_value, on_grid, parse_lines};
+use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use doodla_core::op::{DefaultValue, Object, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value};
+use doodla_core::rng::rng;
+use doodla_core::{Error, Field, Result};
+use std::sync::Arc;
+
+/// A vector field: `x` and `y` components on one grid, in arbitrary units (curl and
+/// direction flows have typical length 1).
+#[derive(Clone, Debug)]
+pub struct Flow {
+    /// X component.
+    pub x: Arc<Field>,
+    /// Y component.
+    pub y: Arc<Field>,
+}
+
+impl Flow {
+    /// The object type name; its methods are `"flow.<method>"`.
+    pub const TYPE: &'static str = "flow";
+
+    /// Wraps the flow as an engine object.
+    pub fn into_value(self) -> Value {
+        Value::Object(Object::new(Self::TYPE, self))
+    }
+
+    /// Reads a flow back from an engine object.
+    pub fn from_object(o: &Object) -> Result<Flow> {
+        if o.type_name != Self::TYPE {
+            return Err(Error::type_(format!("expected a Flow, got a {}", o.type_name)));
+        }
+        o.with(|f: &mut Flow| f.clone())
+    }
+
+    /// The vector at a document position (bilinear).
+    #[inline]
+    pub fn at(&self, x: f64, y: f64) -> (f64, f64) {
+        let (gx, gy) = self.x.to_grid(x, y);
+        (self.x.sample_grid(gx, gy) as f64, self.y.sample_grid(gx, gy) as f64)
+    }
+
+    /// Applies `f(vx, vy) -> (vx, vy)` to every vector.
+    fn map(&self, f: impl Fn(f32, f32, usize) -> (f32, f32) + Sync + Send) -> Flow {
+        let mut x = (*self.x).clone();
+        let mut y = (*self.y).clone();
+        let w = x.width;
+        doodla_core::par::rows_zip_mut(&mut x.data, w, &self.y.data, w, |row, xs, ys| {
+            for (i, (vx, &vy)) in xs.iter_mut().zip(ys).enumerate() {
+                *vx = f(*vx, vy, row * w + i).0;
+            }
+        });
+        doodla_core::par::rows_zip_mut(&mut y.data, w, &self.x.data, w, |row, ys, xs| {
+            for (i, (vy, &vx)) in ys.iter_mut().zip(xs).enumerate() {
+                *vy = f(vx, *vy, row * w + i).1;
+            }
+        });
+        Flow { x: Arc::new(x), y: Arc::new(y) }
+    }
+}
+
+/// Central-difference gradient of a field, in value per document unit.
+pub fn gradient(f: &Field) -> (Field, Field) {
+    let (w, h) = (f.width, f.height);
+    let (kx, ky) = (f.density_x() as f32, f.density_y() as f32);
+    let mut gx = Field::new(w, h, f.extent);
+    let mut gy = Field::new(w, h, f.extent);
+    doodla_core::par::rows_mut(&mut gx.data, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let (a, b) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            let span = (b - a).max(1) as f32;
+            *o = (f.data[y * w + b] - f.data[y * w + a]) / span * kx;
+        }
+    });
+    doodla_core::par::rows_mut(&mut gy.data, w, |y, row| {
+        let (a, b) = (y.saturating_sub(1), (y + 1).min(h - 1));
+        let span = (b - a).max(1) as f32;
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = (f.data[b * w + x] - f.data[a * w + x]) / span * ky;
+        }
+    });
+    (gx, gy)
+}
+
+/// Curl noise.
+pub const CURL_FLOW: OpSpec = OpSpec {
+    name: "curl_flow",
+    family: "fields",
+    kind: OpKind::Field,
+    doc: "A swirling Flow made from noise (curl noise): smooth eddies that never converge, the classic flow-field look. Vectors have typical length 1.",
+    params: &[
+        ParamSpec::length("scale", 200.0)
+            .range(1e-6, 1e9)
+            .sweep(40.0, 600.0)
+            .doc("Size of the eddies, in document units."),
+        ParamSpec::int("octaves", 2).range(1.0, 8.0).sweep(1.0, 5.0).doc("Detail: more octaves add smaller eddies."),
+        ParamSpec::float("z", 0.0).optional().doc("Third coordinate in units of scale; move it to animate."),
+        ParamSpec::bool("tile", false).doc("Repeat seamlessly across the canvas."),
+        ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
+    ],
+    run: curl_op,
+};
+
+fn curl_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let mut psi = ctx.new_field();
+    let ext = psi.extent;
+    let scale = p.f("scale");
+    let (mut cx, mut cy) = (ext.w / scale, ext.h / scale);
+    let tile = p.b("tile");
+    let seed = p.seed("seed");
+    let base = if tile {
+        cx = cx.round().max(1.0);
+        cy = cy.round().max(1.0);
+        Noise::tiled(seed, cx as i64, cy as i64, 0)
+    } else {
+        Noise::new(seed)
+    };
+    let fr = Fractal::fbm(base, NoiseKind::Gradient, octaves_for(p.len("scale"), p.i("octaves") as f32), 0.5);
+    let z = p.is_set("z").then(|| p.f("z"));
+    let (w, h) = (psi.width, psi.height);
+    doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
+        let v = (y as f64 + 0.5) / h as f64 * cy;
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = fr.at((x as f64 + 0.5) / w as f64 * cx, v, z);
+        }
+    });
+    let (gx, gy) = gradient(&psi);
+    // Curl of the potential: (d/dy, -d/dx); scaled so typical length is 1.
+    let mut fx = gy;
+    let mut fy = gx;
+    fy.data.iter_mut().for_each(|v| *v = -*v);
+    let n = fx.data.len().max(1) as f64;
+    let ms =
+        doodla_core::par::sum_f64(fx.data.len(), |i| (fx.data[i] as f64).powi(2) + (fy.data[i] as f64).powi(2)) / n;
+    let k = if ms > 0.0 { (1.0 / ms.sqrt()) as f32 } else { 1.0 };
+    fx.data.iter_mut().for_each(|v| *v *= k);
+    fy.data.iter_mut().for_each(|v| *v *= k);
+    Ok(Flow { x: Arc::new(fx), y: Arc::new(fy) }.into_value())
+}
+
+/// Constant direction.
+pub const DIRECTION_FLOW: OpSpec = OpSpec {
+    name: "direction_flow",
+    family: "fields",
+    kind: OpKind::Field,
+    doc: "A Flow pointing the same way everywhere. Add it to another flow to give that flow a drift.",
+    params: &[
+        ParamSpec::angle("angle", 0.0).doc("Direction; 0 points right, pi/2 down."),
+        ParamSpec::float("speed", 1.0).doc("Length of every vector."),
+    ],
+    run: |ctx, p| {
+        let (s, c) = p.angle("angle").sin_cos();
+        let v = p.f("speed");
+        let mut x = ctx.new_field();
+        let mut y = ctx.new_field();
+        x.data.iter_mut().for_each(|o| *o = (c * v) as f32);
+        y.data.iter_mut().for_each(|o| *o = (s * v) as f32);
+        Ok(Flow { x: Arc::new(x), y: Arc::new(y) }.into_value())
+    },
+};
+
+/// Flow from two fields.
+pub const FLOW_FROM_FIELDS: OpSpec = OpSpec {
+    name: "flow_from_fields",
+    family: "fields",
+    kind: OpKind::Constructor,
+    doc: "A Flow from two fields giving the x and y components of each vector.",
+    params: &[
+        ParamSpec::field("x").required().doc("X component."),
+        ParamSpec::field("y").required().doc("Y component (resampled onto x's grid)."),
+    ],
+    run: |_, p| {
+        let x = p.field("x").cloned().ok_or_else(|| Error::type_("flow_from_fields needs x="))?;
+        let y = p.field("y").ok_or_else(|| Error::type_("flow_from_fields needs y="))?;
+        let y = Arc::new(on_grid(y, &x).into_owned());
+        Ok(Flow { x, y }.into_value())
+    },
+};
+
+/// Gradient of a field as a flow.
+pub const FIELD_GRADIENT: OpSpec = OpSpec {
+    name: "field_gradient",
+    family: "fields",
+    kind: OpKind::Constructor,
+    doc: "The gradient of a field as a Flow: arrows point uphill, as long as the slope (value per document unit). Rotate it 90 degrees to follow the contours instead.",
+    params: &[ParamSpec::field("field").required().doc("The input field.")],
+    run: |_, p| {
+        let f = p.field("field").ok_or_else(|| Error::type_("pass field=<Field>"))?;
+        let (gx, gy) = gradient(f);
+        Ok(Flow { x: Arc::new(gx), y: Arc::new(gy) }.into_value())
+    },
+};
+
+fn this(ctx: &OpCtx) -> Result<Flow> {
+    Flow::from_object(ctx.object()?)
+}
+
+/// `flow.add`.
+pub const FLOW_ADD: OpSpec = OpSpec {
+    name: "flow.add",
+    family: "fields",
+    kind: OpKind::Method,
+    doc: "A new Flow: this one plus weight times another (e.g. curl plus a drift).",
+    params: &[
+        ParamSpec::new("other", ParamKind::Object, DefaultValue::Required).doc("The Flow to add."),
+        ParamSpec::scalar("weight", 1.0).doc("Multiplier for the other flow; a number or a Field."),
+    ],
+    run: |ctx, p| {
+        let a = this(ctx)?;
+        let Value::Object(o) = p.get("other") else { return Err(Error::type_("flow.add: other must be a Flow")) };
+        let b = Flow::from_object(o)?;
+        let (bx, by) = (on_grid(&b.x, &a.x).into_owned(), on_grid(&b.y, &a.x).into_owned());
+        let wt = p.scalar("weight");
+        let wg = scalar_grid(&wt, &a.x);
+        Ok(a.map(|x, y, i| (x + bx.data[i] * wg(i), y + by.data[i] * wg(i))).into_value())
+    },
+};
+
+fn scalar_grid<'a>(s: &'a Scalar, like: &Field) -> impl Fn(usize) -> f32 + Sync + Send + 'a {
+    let g: Option<Field> = match s {
+        Scalar::Const(_) => None,
+        Scalar::Field { field, .. } => Some(on_grid(field, like).into_owned()),
+    };
+    let (c, k) = match s {
+        Scalar::Const(v) => (*v as f32, 1.0),
+        Scalar::Field { scale, .. } => (0.0, *scale as f32),
+    };
+    move |i| match &g {
+        Some(f) => f.data[i] * k,
+        None => c,
+    }
+}
+
+/// `flow.rotate`.
+pub const FLOW_ROTATE: OpSpec = OpSpec {
+    name: "flow.rotate",
+    family: "fields",
+    kind: OpKind::Method,
+    doc: "A new Flow with every vector turned by angle. Turning a gradient by 90 degrees makes it run along contour lines.",
+    params: &[ParamSpec::angle("angle", std::f64::consts::FRAC_PI_2)
+        .varying()
+        .doc("Turn in radians (or '90deg'); a number or a Field.")],
+    run: |ctx, p| {
+        let a = this(ctx)?;
+        let s = p.scalar("angle");
+        let ag = scalar_grid(&s, &a.x);
+        Ok(a.map(|x, y, i| {
+            let (s, c) = ag(i).sin_cos();
+            (x * c - y * s, x * s + y * c)
+        })
+        .into_value())
+    },
+};
+
+/// `flow.scale`.
+pub const FLOW_SCALE: OpSpec = OpSpec {
+    name: "flow.scale",
+    family: "fields",
+    kind: OpKind::Method,
+    doc: "A new Flow with every vector multiplied by a number or a Field (to slow it in places).",
+    params: &[ParamSpec::scalar("by", 1.0).doc("Multiplier; a number or a Field.")],
+    run: |ctx, p| {
+        let a = this(ctx)?;
+        let s = p.scalar("by");
+        let g = scalar_grid(&s, &a.x);
+        Ok(a.map(|x, y, i| (x * g(i), y * g(i))).into_value())
+    },
+};
+
+/// `flow.normalize`.
+pub const FLOW_NORMALIZE: OpSpec = OpSpec {
+    name: "flow.normalize",
+    family: "fields",
+    kind: OpKind::Method,
+    doc: "A new Flow with every vector set to length 1 (still where the flow is zero).",
+    params: &[],
+    run: |ctx, _| {
+        let a = this(ctx)?;
+        Ok(a.map(|x, y, _| {
+            let l = (x * x + y * y).sqrt();
+            if l > 1e-12 { (x / l, y / l) } else { (0.0, 0.0) }
+        })
+        .into_value())
+    },
+};
+
+/// `flow.magnitude`.
+pub const FLOW_MAGNITUDE: OpSpec = OpSpec {
+    name: "flow.magnitude",
+    family: "fields",
+    kind: OpKind::Method,
+    doc: "The length of each vector, as a Field.",
+    params: &[],
+    run: |ctx, _| {
+        let a = this(ctx)?;
+        let mut m = (*a.x).clone();
+        m.data.iter_mut().zip(&a.y.data).for_each(|(x, y)| *x = (*x * *x + *y * *y).sqrt());
+        Ok(field_value(m))
+    },
+};
+
+/// `flow.angle`.
+pub const FLOW_ANGLE: OpSpec = OpSpec {
+    name: "flow.angle",
+    family: "fields",
+    kind: OpKind::Method,
+    doc: "The direction of each vector in radians (-pi..pi), as a Field.",
+    params: &[],
+    run: |ctx, _| {
+        let a = this(ctx)?;
+        let mut m = (*a.x).clone();
+        m.data.iter_mut().zip(&a.y.data).for_each(|(x, y)| *x = y.atan2(*x));
+        Ok(field_value(m))
+    },
+};
+
+/// `flow.fields`.
+pub const FLOW_FIELDS: OpSpec = OpSpec {
+    name: "flow.fields",
+    family: "fields",
+    kind: OpKind::Method,
+    doc: "The x and y components as two Fields, [x, y].",
+    params: &[],
+    run: |ctx, _| {
+        let a = this(ctx)?;
+        Ok(Value::List(vec![Value::Field(a.x.clone()), Value::Field(a.y.clone())]))
+    },
+};
+
+/// `flow.streamlines`.
+pub const FLOW_STREAMLINES: OpSpec = OpSpec {
+    name: "flow.streamlines",
+    family: "fields",
+    kind: OpKind::Method,
+    doc: "Evenly spaced lines that follow the flow without crossing or crowding, as a list of (n, 2) point arrays in document units: the basis of flow-field drawings.",
+    params: &[
+        ParamSpec::length("spacing", 12.0)
+            .varying()
+            .range(1e-3, 1e9)
+            .sweep(4.0, 40.0)
+            .doc("Distance between neighboring lines, in document units; a Field of lengths varies it (dense here, sparse there)."),
+        ParamSpec::float("separation", 0.5)
+            .range(0.05, 1.0)
+            .sweep(0.2, 0.9)
+            .doc("How close a line may run to another before it stops, as a fraction of spacing."),
+        ParamSpec::length("step", 0.0).optional().range(1e-6, 1e9).doc("Distance between points along a line; default spacing / 4."),
+        ParamSpec::length("min_length", 0.0).optional().range(0.0, 1e9).doc("Shorter lines are dropped; default 2 times spacing."),
+        ParamSpec::length("max_length", 0.0).optional().range(0.0, 1e9).doc("Lines stop at this length; default unlimited."),
+        ParamSpec::field("mask").doc("Lines only where this Field is above 0.5."),
+        ParamSpec::new("region", ParamKind::Any, DefaultValue::None).doc("(x, y, w, h) to fill; default the flow's extent."),
+        ParamSpec::seed("seed").doc("Random seed for where the first lines start."),
+    ],
+    run: streamlines_op,
+};
+
+/// `flow.trace`.
+pub const FLOW_TRACE: OpSpec = OpSpec {
+    name: "flow.trace",
+    family: "fields",
+    kind: OpKind::Method,
+    doc: "Follows the flow from each given start point, like dropping particles; returns one polyline per point. Lines may cross.",
+    params: &[
+        ParamSpec::new("points", ParamKind::Any, DefaultValue::Required)
+            .doc("Start points, an (n, 2) array or list of (x, y)."),
+        ParamSpec::length("length", 100.0)
+            .range(0.0, 1e9)
+            .sweep(10.0, 400.0)
+            .doc("Length of each line, in document units."),
+        ParamSpec::length("step", 2.0).range(1e-6, 1e9).doc("Distance between points along a line."),
+        ParamSpec::bool("both_ways", false).doc("Also trace backward from each point, so it sits mid-line."),
+    ],
+    run: trace_op,
+};
+
+/// One RK2 step of length `h` along the normalized flow; `None` where the flow stalls.
+#[inline]
+fn advance(flow: &Flow, p: [f64; 2], h: f64) -> Option<[f64; 2]> {
+    let unit = |v: (f64, f64)| {
+        let l = (v.0 * v.0 + v.1 * v.1).sqrt();
+        (l > 1e-9).then(|| (v.0 / l, v.1 / l))
+    };
+    let a = unit(flow.at(p[0], p[1]))?;
+    let b = unit(flow.at(p[0] + a.0 * h * 0.5, p[1] + a.1 * h * 0.5))?;
+    Some([p[0] + b.0 * h, p[1] + b.1 * h])
+}
+
+fn trace_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let flow = this(ctx)?;
+    let starts: Vec<[f64; 2]> = parse_lines(p.get("points"), "flow.trace: points")?.concat();
+    let (len, step, both) = (p.f("length"), p.f("step"), p.b("both_ways"));
+    let n = (len / step).ceil().max(1.0) as usize;
+    let ext = flow.x.extent;
+    let inside = |q: [f64; 2]| q[0] >= ext.x && q[1] >= ext.y && q[0] <= ext.x + ext.w && q[1] <= ext.y + ext.h;
+    let lines: Vec<Line> = doodla_core::par::map(starts.len(), |i| {
+        let walk = |dir: f64, count: usize| {
+            let mut pts = Vec::with_capacity(count + 1);
+            let mut q = starts[i];
+            for _ in 0..count {
+                match advance(&flow, q, step * dir) {
+                    Some(nq) if inside(nq) => {
+                        pts.push(nq);
+                        q = nq;
+                    }
+                    _ => break,
+                }
+            }
+            pts
+        };
+        if both {
+            let mut back = walk(-1.0, n / 2);
+            back.reverse();
+            back.push(starts[i]);
+            back.extend(walk(1.0, n - n / 2));
+            back
+        } else {
+            let mut l = vec![starts[i]];
+            l.extend(walk(1.0, n));
+            l
+        }
+    });
+    Ok(lines_value(&lines))
+}
+
+/// A uniform grid of points for neighbor queries.
+struct Hash {
+    cell: f64,
+    x0: f64,
+    y0: f64,
+    nx: usize,
+    ny: usize,
+    cells: Vec<Vec<[f64; 2]>>,
+}
+
+impl Hash {
+    fn new(x0: f64, y0: f64, w: f64, h: f64, cell: f64) -> Hash {
+        let nx = ((w / cell).ceil() as usize).clamp(1, 4096);
+        let ny = ((h / cell).ceil() as usize).clamp(1, 4096);
+        let cell = (w / nx as f64).max(h / ny as f64);
+        Hash { cell, x0, y0, nx, ny, cells: vec![Vec::new(); nx * ny] }
+    }
+    fn idx(&self, p: [f64; 2]) -> (isize, isize) {
+        (((p[0] - self.x0) / self.cell).floor() as isize, ((p[1] - self.y0) / self.cell).floor() as isize)
+    }
+    fn insert(&mut self, p: [f64; 2]) {
+        let (i, j) = self.idx(p);
+        let i = i.clamp(0, self.nx as isize - 1) as usize;
+        let j = j.clamp(0, self.ny as isize - 1) as usize;
+        self.cells[j * self.nx + i].push(p);
+    }
+    /// Whether any point lies within `r` of `p`.
+    fn near(&self, p: [f64; 2], r: f64) -> bool {
+        let (ci, cj) = self.idx(p);
+        let k = (r / self.cell).ceil() as isize;
+        let r2 = r * r;
+        for j in (cj - k).max(0)..=(cj + k).min(self.ny as isize - 1) {
+            for i in (ci - k).max(0)..=(ci + k).min(self.nx as isize - 1) {
+                for q in &self.cells[j as usize * self.nx + i as usize] {
+                    if (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) < r2 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// A hash of points keyed by cell, for one line's own points.
+struct SparseHash {
+    cell: f64,
+    cells: std::collections::HashMap<(i64, i64), Vec<[f64; 2]>>,
+}
+
+impl SparseHash {
+    fn key(&self, p: [f64; 2]) -> (i64, i64) {
+        ((p[0] / self.cell).floor() as i64, (p[1] / self.cell).floor() as i64)
+    }
+    fn insert(&mut self, p: [f64; 2]) {
+        let k = self.key(p);
+        self.cells.entry(k).or_default().push(p);
+    }
+    fn near(&self, p: [f64; 2], r: f64) -> bool {
+        let (ci, cj) = self.key(p);
+        let k = (r / self.cell).ceil() as i64;
+        for j in cj - k..=cj + k {
+            for i in ci - k..=ci + k {
+                if let Some(v) = self.cells.get(&(i, j)) {
+                    if v.iter().any(|q| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) < r * r) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+fn streamlines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let flow = this(ctx)?;
+    let spacing = p.scalar("spacing");
+    let (smin, smax) = spacing.bounds();
+    let smin = smin.max(1e-3);
+    let smax = smax.max(smin);
+    let sep = p.f("separation");
+    let base_step = if p.is_set("step") { p.f("step") } else { smin / 4.0 };
+    let min_len = if p.is_set("min_length") { p.f("min_length") } else { 2.0 * smin };
+    let max_len = if p.is_set("max_length") { p.f("max_length") } else { f64::INFINITY };
+    let mask = p.field("mask").cloned();
+    let region = crate::util::parse_rect(p.get("region"), "flow.streamlines: region")?.unwrap_or(flow.x.extent);
+    let budget_pts = 4_000_000usize;
+    let sp_at = |q: [f64; 2]| spacing.at(q[0], q[1]).clamp(smin, smax);
+    let allowed = |q: [f64; 2]| {
+        q[0] >= region.x
+            && q[1] >= region.y
+            && q[0] <= region.x + region.w
+            && q[1] <= region.y + region.h
+            && mask.as_ref().is_none_or(|m| m.sample(q[0], q[1]) > 0.5)
+    };
+    let mut grid = Hash::new(region.x, region.y, region.w, region.h, smin.max(region.w.max(region.h) / 4096.0));
+    let mut lines: Vec<Line> = Vec::new();
+    let mut total = 0usize;
+
+    // Traces one line from a seed in both directions.
+    let trace = |seed: [f64; 2], grid: &Hash| -> Line {
+        let mut halves: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
+        let mut length = 0.0;
+        for (side, dir) in [1.0f64, -1.0].into_iter().enumerate() {
+            let mut own = SparseHash { cell: smin, cells: std::collections::HashMap::new() };
+            let mut recent: std::collections::VecDeque<[f64; 2]> = std::collections::VecDeque::new();
+            let mut q = seed;
+            loop {
+                if length >= max_len {
+                    break;
+                }
+                let local = sp_at(q);
+                let h = (base_step * local / smin).min(local / 2.0);
+                let Some(nq) = advance(&flow, q, h * dir) else { break };
+                if !allowed(nq) {
+                    break;
+                }
+                let dtest = sep * sp_at(nq);
+                if grid.near(nq, dtest) {
+                    break;
+                }
+                // Closing on itself: compare with this half's points older than a few steps.
+                if own.near(nq, dtest) {
+                    break;
+                }
+                halves[side].push(nq);
+                length += h;
+                recent.push_back(nq);
+                // Points become collision obstacles once they are well behind the head.
+                let lag = ((2.0 * dtest / h).ceil() as usize).max(2);
+                while recent.len() > lag {
+                    if let Some(old) = recent.pop_front() {
+                        own.insert(old);
+                    }
+                }
+                q = nq;
+                if halves[side].len() > 200_000 {
+                    break;
+                }
+            }
+        }
+        let [fwd, back] = halves;
+        let mut line: Line = back.into_iter().rev().collect();
+        line.push(seed);
+        line.extend(fwd);
+        line
+    };
+
+    let mut queue: std::collections::VecDeque<[f64; 2]> = std::collections::VecDeque::new();
+    // Fallback seeds: a jittered grid at the largest spacing, in a seeded random order.
+    let mut r = rng(p.seed("seed"), 0x57);
+    let mut fallback: Vec<[f64; 2]> = Vec::new();
+    {
+        let s = smax;
+        let nx = ((region.w / s).ceil() as usize).clamp(1, 2048);
+        let ny = ((region.h / s).ceil() as usize).clamp(1, 2048);
+        for j in 0..ny {
+            for i in 0..nx {
+                fallback.push([
+                    region.x + (i as f64 + r.f64()) * region.w / nx as f64,
+                    region.y + (j as f64 + r.f64()) * region.h / ny as f64,
+                ]);
+            }
+        }
+        for i in (1..fallback.len()).rev() {
+            let k = r.below(i as u64 + 1) as usize;
+            fallback.swap(i, k);
+        }
+    }
+    let mut fb = 0usize;
+    loop {
+        let seed = if let Some(s) = queue.pop_front() {
+            s
+        } else if fb < fallback.len() {
+            fb += 1;
+            fallback[fb - 1]
+        } else {
+            break;
+        };
+        if !allowed(seed) || grid.near(seed, sp_at(seed) * 0.999) {
+            continue;
+        }
+        let line = trace(seed, &grid);
+        let len: f64 =
+            line.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum();
+        if len < min_len || line.len() < 2 {
+            continue;
+        }
+        for &q in &line {
+            grid.insert(q);
+        }
+        // New seeds one spacing to each side of the line.
+        for k in 0..line.len() {
+            let a = line[k.saturating_sub(1)];
+            let b = line[(k + 1).min(line.len() - 1)];
+            let (tx, ty) = (b[0] - a[0], b[1] - a[1]);
+            let tl = (tx * tx + ty * ty).sqrt();
+            if tl < 1e-12 {
+                continue;
+            }
+            let d = sp_at(line[k]);
+            let (nx, ny) = (-ty / tl * d, tx / tl * d);
+            queue.push_back([line[k][0] + nx, line[k][1] + ny]);
+            queue.push_back([line[k][0] - nx, line[k][1] - ny]);
+        }
+        total += line.len();
+        lines.push(line);
+        if total > budget_pts {
+            break;
+        }
+    }
+    Ok(lines_value(&lines))
+}
+
+/// Registers this module's ops.
+pub fn register(reg: &mut doodla_core::op::Registry) {
+    for op in [
+        CURL_FLOW,
+        DIRECTION_FLOW,
+        FLOW_FROM_FIELDS,
+        FIELD_GRADIENT,
+        FLOW_ADD,
+        FLOW_ROTATE,
+        FLOW_SCALE,
+        FLOW_NORMALIZE,
+        FLOW_MAGNITUDE,
+        FLOW_ANGLE,
+        FLOW_FIELDS,
+        FLOW_STREAMLINES,
+        FLOW_TRACE,
+    ] {
+        reg.add(op);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doodla_core::Rect;
+    use doodla_core::op::{Env, Registry, Target};
+
+    fn env() -> Env {
+        Env { density: 1.0, extent: Rect::new(0.0, 0.0, 200.0, 150.0), seed: 3, ..Default::default() }
+    }
+
+    fn lines(v: Value) -> Vec<Vec<[f32; 2]>> {
+        match v {
+            Value::List(items) => items
+                .into_iter()
+                .map(|a| match a {
+                    Value::Array(a) => a.data.chunks_exact(2).map(|c| [c[0], c[1]]).collect(),
+                    _ => panic!(),
+                })
+                .collect(),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn streamlines_are_evenly_spaced() {
+        let mut reg = Registry::new();
+        crate::register(&mut reg);
+        let Value::Object(flow) =
+            reg.call("curl_flow", Target::None, vec![("scale".into(), Value::Float(80.0))], env()).unwrap()
+        else {
+            panic!()
+        };
+        let out = reg
+            .call("flow.streamlines", Target::Object(&flow), vec![("spacing".into(), Value::Float(10.0))], env())
+            .unwrap();
+        let ls = lines(out);
+        assert!(ls.len() > 20, "{}", ls.len());
+        // No two points of different lines closer than separation * spacing (minus a step).
+        let mut pts = Vec::new();
+        for (k, l) in ls.iter().enumerate() {
+            for p in l {
+                pts.push((k, *p));
+            }
+        }
+        let mut closest = f32::MAX;
+        for (i, (ka, a)) in pts.iter().enumerate().step_by(7) {
+            for (kb, b) in &pts[i + 1..] {
+                if ka != kb {
+                    closest = closest.min(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt());
+                }
+            }
+        }
+        assert!(closest > 4.0, "{closest}");
+        // Coverage: most of the canvas lies within one spacing of a line.
+        let mut covered = 0;
+        for y in (0..150).step_by(5) {
+            for x in (0..200).step_by(5) {
+                if pts.iter().any(|(_, p)| (p[0] - x as f32).powi(2) + (p[1] - y as f32).powi(2) < 100.0) {
+                    covered += 1;
+                }
+            }
+        }
+        assert!(covered as f32 / (40.0 * 30.0) > 0.9, "{covered}");
+    }
+}

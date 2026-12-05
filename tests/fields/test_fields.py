@@ -1,0 +1,200 @@
+import math
+
+import numpy as np
+import pytest
+
+import doodla as dd
+
+
+def grid():
+    return dd.Layer(128, 96, density=2)
+
+
+def test_noise_styles_and_options_stay_in_range():
+    g = grid()
+    for style in ["fbm", "ridged", "billow", "turbulence"]:
+        a = dd.noise(scale=30, style=style, like=g, seed=2).numpy()
+        assert a.shape == (192, 256)
+        assert -0.05 <= a.min() and a.max() <= 1.05 and a.std() > 0.05, style
+    w = dd.noise(scale=30, warp=20, stretch=4, angle="30deg", like=g).numpy()
+    assert w.std() > 0.05
+    z0 = dd.noise(scale=30, z=0.0, like=g).numpy()
+    z1 = dd.noise(scale=30, z=0.01, like=g).numpy()
+    assert np.abs(z0 - z1).mean() < 0.02  # small z steps change little: animatable
+
+
+@pytest.mark.parametrize("kind", ["gradient", "value", "simplex", "cellular"])
+def test_tiled_noise_is_seamless(kind):
+    f = dd.noise(scale=20, kind=kind, tile=True, size=(100, 80), density=2)
+    assert dd.seam_error(f) < 1.6
+    assert dd.seam_error(dd.noise(scale=20, kind=kind, size=(100, 80), density=2)) > 2
+
+
+def test_cells_measures():
+    g = grid()
+    for m in ["edge", "center", "id", "crackle"]:
+        a = dd.cells(scale=20, measure=m, like=g).numpy()
+        assert 0 <= a.min() and a.max() <= 1 and a.std() > 0.05, m
+    assert dd.seam_error(dd.cells(scale=16, tile=True, like=g)) < 1.6
+
+
+def test_ramps_and_patterns():
+    g = grid()
+    lin = dd.ramp(like=g).numpy()
+    assert lin[0, 0] < 0.01 and lin[0, -1] > 0.99
+    rad = dd.ramp("radial", like=g).numpy()
+    assert rad[96, 128] < 0.02 and rad[0, 0] > 0.98
+    for kind in ["stripes", "dots", "grid", "checkers", "waves", "rings", "spiral"]:
+        a = dd.pattern(kind, spacing=12, like=g).numpy()
+        assert a.min() < 0.05 and a.max() > 0.95, kind
+    # Stripes cover about half the area with thickness 0.5.
+    assert abs(dd.pattern("stripes", spacing=10, like=g).numpy().mean() - 0.5) < 0.03
+
+
+def test_field_math_and_operators():
+    g = grid()
+    a = dd.ramp(like=g)
+    b = dd.ramp(angle=math.pi / 2, like=g)
+    s = a + b
+    assert np.allclose(s.numpy(), a.numpy() + b.numpy(), atol=1e-6)
+    assert np.allclose((1 - a).numpy(), a.invert().numpy(), atol=1e-6)
+    assert np.allclose((a * 0.5).numpy(), a.numpy() * 0.5)
+    assert np.allclose((a ** 2).numpy(), a.numpy() ** 2, atol=1e-6)
+    assert np.allclose(abs(-a).numpy(), a.numpy())
+    t = a.threshold(0.5).numpy()
+    assert set(np.unique(t)) <= {0.0, 1.0}
+    r = a.remap(10, 20).numpy()
+    assert abs(r.min() - 10) < 1e-3 and abs(r.max() - 20) < 1e-3
+    c = a.curve([(0, 0), (0.5, 0.9), (1, 1)])
+    assert c.numpy().mean() > a.numpy().mean()
+    lv = a.levels(black=0.2, white=0.8).numpy()
+    assert lv.min() == 0 and lv.max() == 1
+    bl = dd.pattern("checkers", spacing=8, like=g).blur(3).numpy()
+    assert 0.3 < bl[40:50, 40:50].mean() < 0.7 and bl.std() < 0.2
+    sh = dd.noise(scale=20, like=g).sharpen(2, 1).numpy()
+    assert sh.std() > dd.noise(scale=20, like=g).numpy().std()
+    m = a.mix(b, 0.25)
+    assert np.allclose(m.numpy(), a.numpy() * 0.75 + b.numpy() * 0.25, atol=1e-5)
+    assert a.normalize().min_max() == (0.0, 1.0)
+    assert a.smoothstep(0.4, 0.6).numpy()[0, 0] == 0.0
+    assert np.isclose(a.slope().numpy()[50, 50], 1 / 128, rtol=0.05)
+    assert a.apply(np.sqrt).numpy()[0, -1] == pytest.approx(np.sqrt(a.numpy()[0, -1]))
+
+
+def test_fields_of_different_grids_combine():
+    a = dd.ramp(size=(100, 100), density=1)
+    b = dd.ramp(size=(100, 100), density=3)
+    assert (a + b).size == (100, 100)
+    assert (b + a).size == (300, 300)
+
+
+def test_colorize_and_layer_channel():
+    g = grid()
+    layer = dd.ramp(like=g).colorize(["black", "#ff0000"])
+    px = layer.numpy()
+    assert px.shape == (192, 256, 4)
+    assert px[0, 0, 0] < 0.02 and px[0, -1, 0] > 0.98 and px[0, -1, 1] < 0.02
+    lum = layer.field("luminance").numpy()
+    assert lum[0, -1] == pytest.approx(0.2126, abs=0.01)
+    assert layer.field("alpha").numpy().min() == 1.0
+
+
+def test_field_from_function():
+    f = dd.field_from_function(lambda x, y: x / 100, size=(100, 50), density=2)
+    assert f.size == (200, 100)
+    assert f.numpy()[0, 0] == pytest.approx(0.0025)
+    g = dd.field_from_function(lambda x, y: 0.5, size=(10, 10), resolution=(4, 4))
+    assert g.size == (4, 4)
+
+
+def test_distance_from_layer_shape_and_polyline():
+    a = np.zeros((100, 100, 4), np.float32)
+    a[40:60, 40:60] = 1
+    layer = dd.Layer.from_numpy(a)
+    d = dd.distance(layer).numpy()
+    assert d[50, 50] == 0 and d[50, 70] == pytest.approx(10.5, abs=0.3)
+    s = dd.distance(layer, signed=True).numpy()
+    assert s[50, 50] == pytest.approx(-9.5, abs=0.5)
+    sq = np.array([(40, 40), (60, 40), (60, 60), (40, 60)], np.float32)
+    p = dd.distance(sq, signed=True, closed=True, size=(100, 100)).numpy()
+    assert p[50, 50] == pytest.approx(-9.5, abs=1e-3)
+    assert p[50, 70] == pytest.approx(10.5, abs=1e-3)
+    line = dd.distance([(0, 10), (100, 10)], size=(100, 100)).numpy()
+    assert line[60, 30] == pytest.approx(50.5, abs=1e-3)
+
+
+def test_flows_streamlines_and_warp():
+    g = grid()
+    flow = dd.curl_flow(scale=60, like=g)
+    assert type(flow).__name__ == "Flow"
+    lines = flow.streamlines(spacing=6)
+    assert len(lines) > 20 and all(l.shape[1] == 2 for l in lines)
+    turned = dd.ramp(like=g).gradient().rotate("90deg")
+    x, y = turned.fields()
+    assert abs(x.numpy()[40, 40]) < 1e-6 and y.numpy()[40, 40] > 0
+    drift = flow.add(dd.direction_flow(angle=0, like=g), weight=0.5).normalize()
+    assert np.allclose(drift.magnitude().numpy(), 1, atol=1e-4)
+    warped = dd.pattern("stripes", spacing=10, like=g).warp(flow, distance=8)
+    assert warped.size == (256, 192)
+    tr = flow.trace([(20, 20), (60, 40)], length=30, step=1)
+    assert len(tr) == 2 and len(tr[0]) > 10
+
+
+def test_contours_are_closed_rings():
+    g = dd.Layer(100, 100)
+    f = dd.ramp("radial", like=g, radius=50)
+    levels = f.contours([0.2, 0.4, 0.6])
+    assert [c["level"] for c in levels] == [0.2, 0.4, 0.6]
+    for c in levels:
+        assert len(c["lines"]) == 1
+        line = c["lines"][0]
+        r = np.hypot(line[:, 0] - 50, line[:, 1] - 50)
+        assert np.allclose(r, c["level"] * 50, atol=0.3)
+        assert np.allclose(line[0], line[-1])
+
+
+def test_structure_helpers():
+    rect = [(10, 10), (190, 10), (190, 90), (10, 90)]
+    b = dd.along_path(rect, spacing=20)
+    assert b["corners"].shape == (4, 6)
+    assert len(b["edges"]) == 9 + 4 + 9 + 4
+    leaf = np.array([(0, 0), (5, -3), (10, 0), (5, 3), (0, 0)], np.float32)
+    copies = dd.place(leaf, b["edges"])
+    assert len(copies) == len(b["edges"])
+    k = dd.symmetry("kaleidoscope", n=6, x=50, y=50)
+    assert k.shape == (12, 6)
+    for g in ["p1", "p2", "pm", "pg", "cm", "pmm", "pmg", "pgg", "cmm", "p4", "p4m", "p4g", "p3", "p3m1",
+              "p31m", "p6", "p6m", "p1_frieze", "p11g", "p1m1", "p2_frieze", "p2mg", "p11m", "p2mm"]:
+        t = dd.symmetry(g, cell=40, region=(0, 0, 200, 200), y=100 if "frieze" in g or g.startswith("p1") else 0)
+        assert t.shape[1] == 6 and len(t) > 1, g
+    with pytest.raises(TypeError, match="region"):
+        dd.symmetry("p4m")
+
+
+def test_scatter_packing_and_cells():
+    g = grid()
+    for kind in ["poisson", "jitter", "grid", "hex", "sunflower", "random"]:
+        pts = dd.scatter(kind, spacing=8, like=g)
+        assert pts.shape[1] == 3 and len(pts) > 20, kind
+    dens = dd.ramp(like=g)
+    pts = dd.scatter(spacing=4, density=dens)  # grid comes from the density field
+    left = (pts[:, 0] < 32).sum()
+    right = (pts[:, 0] > 96).sum()
+    assert right > 3 * left
+    circles = dd.pack_circles(min_radius=2, max_radius=15, like=g)
+    assert len(circles) > 30
+    cells = dd.voronoi(pts[:50], like=g, relax=2)
+    assert len(cells) == 50
+    tris = dd.delaunay(pts[:50])
+    assert all(t.shape == (3, 2) for t in tris)
+
+
+def test_field_seamless():
+    f = dd.noise(scale=15, size=(100, 100))
+    assert dd.seam_error(f) > 2
+    assert dd.seam_error(f.seamless()) < 1.6
+
+
+def test_help_lists_family():
+    dd.help("field_remap")
+    assert callable(dd.Field.remap) and callable(dd.Field.colorize)

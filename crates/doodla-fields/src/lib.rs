@@ -1,85 +1,75 @@
 //! The `fields` family: field generators and field math, structure helpers, facts.
 //!
-//! Field ops return a [`Field`] on the canvas grid (`ctx.new_field()`), in document
+//! Field ops return a [`doodla_core::Field`] on the canvas grid (`ctx.new_field()`), in document
 //! units, band-limited to the pixel size so previews and finals agree.
 
-use doodla_core::noise::{Noise, NoiseKind, octaves_for};
-use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
-use std::sync::Arc;
+use doodla_core::op::Registry;
 
+pub mod contour;
+pub mod distance;
 pub mod facts;
+pub mod flow;
+pub mod generate;
+pub mod math;
+pub mod points;
+pub mod structure;
 pub mod util;
 
 pub use facts::measure;
+pub use flow::Flow;
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
-    reg.add(NOISE);
-    reg.add(facts::FACTS);
-    reg.add(facts::CONTRAST);
-    reg.add(facts::SEAM_ERROR);
-}
-
-/// Fractal noise field.
-pub const NOISE: OpSpec = OpSpec {
-    name: "noise",
-    family: "fields",
-    kind: OpKind::Field,
-    doc: "Fractal noise field with values in 0..1. Scale sets the size of the largest features; finer octaves are added down to the pixel size.",
-    params: &[
-        ParamSpec::length("scale", 100.0)
-            .range(1e-6, 1e9)
-            .sweep(10.0, 400.0)
-            .doc("Size of the largest features, in document units."),
-        ParamSpec::int("octaves", 5)
-            .range(1.0, 16.0)
-            .sweep(1.0, 8.0)
-            .doc("Most octaves of detail; fewer are used when finer ones would be smaller than a pixel."),
-        ParamSpec::float("roughness", 0.5)
-            .range(0.0, 1.0)
-            .sweep(0.2, 0.8)
-            .doc("How much of each octave's strength the next finer octave keeps."),
-        ParamSpec::choice("kind", &NoiseKind::NAMES, "gradient")
-            .doc("gradient (smooth hills), value (softer, boxier), simplex (smooth, even), or cellular (cells)."),
-        ParamSpec::bool("tile", false).doc("Repeat seamlessly across the canvas (scale is adjusted to fit)."),
-        ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
-    ],
-    run: noise_op,
-};
-
-fn noise_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
-    let mut field = ctx.new_field();
-    let ext = field.extent;
-    let scale = p.f("scale");
-    let kind = NoiseKind::from_name(p.s("kind")).unwrap_or(NoiseKind::Gradient);
-    let gain = p.f("roughness") as f32;
-    let octaves = octaves_for(p.len("scale"), p.i("octaves") as f32);
-    let seed = p.seed("seed");
-    // Cells across the canvas; when tiling, a whole number so the edges meet.
-    let (mut cx, mut cy) = (ext.w / scale, ext.h / scale);
-    let noise = if p.b("tile") {
-        cx = cx.round().max(1.0);
-        cy = cy.round().max(1.0);
-        Noise::tiled(seed, cx as i64, cy as i64, 0)
-    } else {
-        Noise::new(seed)
-    };
-    let (w, h) = (field.width, field.height);
-    doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
-        let v = (y as f64 + 0.5) / h as f64 * cy;
-        for (x, out) in row.iter_mut().enumerate() {
-            let u = (x as f64 + 0.5) / w as f64 * cx;
-            *out = noise.fbm2(kind, u, v, octaves, gain) * 0.5 + 0.5;
-        }
-    });
-    Ok(Value::Field(Arc::new(field)))
+    for op in [
+        // Generators.
+        generate::NOISE,
+        generate::CELLS,
+        generate::RAMP,
+        generate::PATTERN,
+        generate::FIELD_FROM_LAYER,
+        distance::DISTANCE,
+        // Field math.
+        math::COMBINE,
+        math::MIX,
+        math::CLAMP,
+        math::REMAP,
+        math::NORMALIZE,
+        math::LEVELS,
+        math::CURVE,
+        math::SMOOTHSTEP,
+        math::THRESHOLD,
+        math::INVERT,
+        math::BLUR,
+        math::SHARPEN,
+        math::WARP,
+        math::SLOPE,
+        math::SEAMLESS,
+        math::COLORIZE,
+        contour::CONTOURS,
+        // Structure.
+        structure::ALONG_PATH,
+        structure::PLACE,
+        structure::SYMMETRY,
+        points::SCATTER,
+        points::PACK_CIRCLES,
+        points::VORONOI,
+        points::DELAUNAY,
+        // Measurement.
+        facts::FACTS,
+        facts::CONTRAST,
+        facts::SEAM_ERROR,
+    ] {
+        reg.add(op);
+    }
+    flow::register(reg);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use doodla_core::op::{Env, Target};
+    use doodla_core::op::{Env, Target, Value};
     use doodla_core::{Field, Rect};
+    use std::sync::Arc;
 
     fn run(args: Vec<(&str, Value)>, density: f64) -> Arc<Field> {
         let mut reg = Registry::new();

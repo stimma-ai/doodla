@@ -23,7 +23,7 @@ __all__ += _install(globals())
 
 from .families import fields as _fields  # noqa: E402
 
-_fields._install(globals())
+__all__ += _fields._install(globals())
 from .families import text as _text  # noqa: E402
 
 _text._install(globals())
