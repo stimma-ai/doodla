@@ -1,0 +1,481 @@
+//! Smoke sources: points, segments, rings, polylines and emitting fields, read from op
+//! arguments, and the closed-form emission each one contributes along a traced step.
+
+use doodla_core::noise::Noise;
+use doodla_core::op::Value;
+use doodla_core::{Error, Field, Result};
+use std::f32::consts::{PI, SQRT_2};
+use std::sync::Arc;
+
+/// What a source is shaped like, in document units.
+#[derive(Clone, Debug)]
+pub enum Shape {
+    /// A point.
+    Point { x: f64, y: f64 },
+    /// A polyline (two points for a line; a closed polyline for a ring).
+    Polyline { pts: Vec<[f64; 2]>, closed: bool },
+    /// Emission spread over a field's values (0..1).
+    Area { field: Arc<Field> },
+}
+
+/// One source as given by the caller.
+#[derive(Clone, Debug)]
+pub struct Source {
+    /// Shape.
+    pub shape: Shape,
+    /// Smoke per second, as the column density it makes right at the source (1 is the
+    /// kind's normal amount).
+    pub amount: f64,
+    /// Heat: scales the buoyant rise near this source (0 drifts, negative sinks).
+    pub temperature: f64,
+    /// Width of the source in document units; `None` uses the op's `size`.
+    pub size: Option<f64>,
+    /// Time emission starts (seconds); `None` means it has always been on.
+    pub start: Option<f64>,
+    /// Time emission stops (seconds); `None` means it never stops.
+    pub stop: Option<f64>,
+}
+
+fn num(v: &Value) -> Option<f64> {
+    v.as_f64()
+}
+
+fn pair(v: &Value) -> Option<[f64; 2]> {
+    match v {
+        Value::List(items) if items.len() == 2 => Some([num(&items[0])?, num(&items[1])?]),
+        Value::Array(a) if a.data.len() == 2 && a.shape.len() == 1 => Some([a.data[0] as f64, a.data[1] as f64]),
+        _ => None,
+    }
+}
+
+/// Points of a polyline from a list of pairs or an `(n, 2)` array.
+pub fn polyline(v: &Value, who: &str) -> Result<Vec<[f64; 2]>> {
+    let pts: Option<Vec<[f64; 2]>> = match v {
+        Value::Points(p) => Some(p.clone()),
+        Value::Array(a) if a.shape.len() == 2 && a.shape[1] >= 2 => {
+            let c = a.shape[1];
+            Some(a.data.chunks_exact(c).map(|r| [r[0] as f64, r[1] as f64]).collect())
+        }
+        Value::List(items) => items.iter().map(pair).collect(),
+        _ => None,
+    };
+    match pts {
+        Some(p) if p.len() >= 2 && p.iter().all(|q| q[0].is_finite() && q[1].is_finite()) => Ok(p),
+        Some(_) => Err(Error::value(format!("{who}: needs at least two finite (x, y) points"))),
+        None => Err(Error::type_(format!("{who}: points must be a list of (x, y) pairs or an (n, 2) array"))),
+    }
+}
+
+fn dict_get<'a>(d: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    d.iter().find(|(k, _)| k == key).map(|(_, v)| v).filter(|v| !matches!(v, Value::None))
+}
+
+fn from_dict(d: &[(String, Value)]) -> Result<Source> {
+    let f = |k: &str| dict_get(d, k).and_then(num);
+    let kind = match dict_get(d, "type") {
+        Some(Value::Str(s)) => s.as_str(),
+        _ => return Err(Error::value("smoke source: a dict source needs a 'type' (use smoke_point, smoke_line, ...)")),
+    };
+    let need = |k: &str| f(k).ok_or_else(|| Error::value(format!("smoke source '{kind}' needs '{k}'")));
+    let shape = match kind {
+        "point" => Shape::Point { x: need("x")?, y: need("y")? },
+        "line" => Shape::Polyline { pts: vec![[need("x1")?, need("y1")?], [need("x2")?, need("y2")?]], closed: false },
+        "ring" => {
+            let (cx, cy, r) = (need("x")?, need("y")?, need("radius")?.abs().max(1e-6));
+            let ry = f("radius_y").map(f64::abs).unwrap_or(r).max(1e-6);
+            let n = 72;
+            let pts = (0..n)
+                .map(|i| {
+                    let a = i as f64 / n as f64 * std::f64::consts::TAU;
+                    [cx + r * a.cos(), cy + ry * a.sin()]
+                })
+                .collect();
+            Shape::Polyline { pts, closed: true }
+        }
+        "path" => {
+            let pts = polyline(dict_get(d, "points").unwrap_or(&Value::None), "smoke_path")?;
+            let closed = matches!(dict_get(d, "closed"), Some(Value::Bool(true)));
+            Shape::Polyline { pts, closed }
+        }
+        "area" => match dict_get(d, "field") {
+            Some(Value::Field(field)) => Shape::Area { field: field.clone() },
+            Some(Value::Layer(l)) => Shape::Area { field: Arc::new(Field::from_alpha(l)) },
+            _ => return Err(Error::value("smoke_area: needs a Field (or a Layer, whose alpha is used)")),
+        },
+        other => return Err(Error::value(format!("smoke source: unknown type '{other}'"))),
+    };
+    Ok(Source {
+        shape,
+        amount: f("amount").unwrap_or(1.0),
+        temperature: f("temperature").unwrap_or(1.0),
+        size: f("size").filter(|s| *s > 0.0),
+        start: f("start"),
+        stop: f("stop"),
+    })
+}
+
+fn plain(shape: Shape) -> Source {
+    Source { shape, amount: 1.0, temperature: 1.0, size: None, start: None, stop: None }
+}
+
+/// Reads `sources=`: a source made by `smoke_point` and friends, an `(x, y)` pair (a
+/// point), a Field or Layer (an emitting area), or a list of any of these.
+pub fn parse(v: &Value) -> Result<Vec<Source>> {
+    let mut out = Vec::new();
+    collect(v, &mut out, 0)?;
+    if out.is_empty() {
+        return Err(Error::value("smoke: sources= is empty; give a point (x, y), a smoke_point(...), or a list"));
+    }
+    Ok(out)
+}
+
+fn collect(v: &Value, out: &mut Vec<Source>, depth: usize) -> Result<()> {
+    if let Some([x, y]) = pair(v) {
+        out.push(plain(Shape::Point { x, y }));
+        return Ok(());
+    }
+    match v {
+        Value::Dict(d) => out.push(from_dict(d)?),
+        Value::Field(f) => out.push(plain(Shape::Area { field: f.clone() })),
+        Value::Layer(l) => out.push(plain(Shape::Area { field: Arc::new(Field::from_alpha(l)) })),
+        Value::List(items) if depth < 2 => {
+            for it in items {
+                collect(it, out, depth + 1)?;
+            }
+        }
+        Value::Points(p) => out.extend(p.iter().map(|&[x, y]| plain(Shape::Point { x, y }))),
+        Value::Array(a) if a.shape.len() == 2 && a.shape[1] == 2 => {
+            out.extend(a.data.chunks_exact(2).map(|r| plain(Shape::Point { x: r[0] as f64, y: r[1] as f64 })))
+        }
+        other => {
+            return Err(Error::type_(format!(
+                "smoke: cannot use a {} as a source; give (x, y), a Field, or smoke_point/line/ring/path/area(...)",
+                other.type_name()
+            )));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Primitives for the trace
+
+/// A flattened emitter the tracer evaluates: everything in document units, `f32`.
+#[derive(Clone, Debug)]
+pub struct Prim {
+    /// Geometry.
+    pub geo: Geo,
+    /// Source width (sigma of the emission profile) in document units.
+    pub sigma0: f32,
+    /// Emission scale (already normalized so the column density at the source is `amount`).
+    pub q: f32,
+    /// Emission window in seconds.
+    pub start: f32,
+    /// Emission window end.
+    pub stop: f32,
+    /// Bounding box (x0, y0, x1, y1) of the geometry, without the kernel.
+    pub bbox: [f32; 4],
+    /// Which source this came from (for puffing phase).
+    pub id: u32,
+    /// Uneven emission along lines: amount, 1 / length of the patches, noise.
+    pub patch: Option<(f32, f32, Noise)>,
+}
+
+/// The shape of one primitive.
+#[derive(Clone, Debug)]
+pub enum Geo {
+    /// A point.
+    Point { c: [f32; 2] },
+    /// A segment with its unit direction and length.
+    Seg { a: [f32; 2], e: [f32; 2], len: f32, u0: f32 },
+    /// A field read at the trace position.
+    Area { field: Arc<Field> },
+}
+
+/// Gaussian CDF.
+#[inline]
+fn phi(x: f32) -> f32 {
+    0.5 * (1.0 + erf(x / SQRT_2))
+}
+
+/// Error function (Abramowitz and Stegun 7.1.26, max error 1.5e-7).
+#[inline]
+pub fn erf(x: f32) -> f32 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
+    let y = 1.0
+        - (((((1.061_405_4 * t - 1.453_152_1) * t) + 1.421_413_8) * t - 0.284_496_74) * t + 0.254_829_6)
+            * t
+            * (-x * x).exp();
+    y.copysign(x)
+}
+
+/// `∫₀¹ exp(-h(s)² / 2σ²) ds` for `h` linear from `h0` to `h1`.
+#[inline]
+fn gauss_line_integral(h0: f32, h1: f32, sigma: f32) -> f32 {
+    let dh = h1 - h0;
+    let k = 1.0 / (sigma * SQRT_2);
+    if dh.abs() * k < 1e-3 {
+        let hm = 0.5 * (h0 + h1);
+        return (-hm * hm * k * k).exp();
+    }
+    // σ√(π/2)/|dh| · (erf(h1 k) − erf(h0 k)) with signs folded.
+    (sigma * (PI / 2.0).sqrt() / dh) * (erf(h1 * k) - erf(h0 * k))
+}
+
+impl Prim {
+    /// Emission integrated along the trace step from `p0` to `p1`, per unit of
+    /// emission rate and time. The source profile is widened by the covariance
+    /// `cov` (`[xx, xy, yy]`, document units squared). The caller multiplies by `q`,
+    /// the time step and the age weight.
+    #[inline]
+    pub fn integral(&self, p0: [f32; 2], p1: [f32; 2], cov: [f32; 3]) -> f32 {
+        let s0 = self.sigma0 * self.sigma0;
+        let (cxx, cxy, cyy) = (s0 + cov[0], cov[1], s0 + cov[2]);
+        match &self.geo {
+            Geo::Point { c } => {
+                // An elliptical Gaussian integrated along the step, in closed form.
+                let det = (cxx * cyy - cxy * cxy).max(1e-20);
+                let m = [cyy / det, -cxy / det, cxx / det];
+                let d = [p1[0] - p0[0], p1[1] - p0[1]];
+                let r = [p0[0] - c[0], p0[1] - c[1]];
+                let quad =
+                    |u: [f32; 2], v: [f32; 2]| u[0] * (m[0] * v[0] + m[1] * v[1]) + u[1] * (m[1] * v[0] + m[2] * v[1]);
+                let a = quad(d, d);
+                let b = quad(d, r);
+                let c0 = quad(r, r);
+                let norm = 1.0 / (2.0 * PI * det.sqrt());
+                if a < 1e-9 {
+                    return norm * (-0.5 * c0).exp();
+                }
+                let base = (c0 - b * b / a).max(0.0);
+                let lateral = (-0.5 * base).exp();
+                if lateral < 1e-7 {
+                    return 0.0;
+                }
+                let k = (0.5 * a).sqrt();
+                let sstar = -b / a;
+                let s = (PI / (2.0 * a)).sqrt() * (erf(k * (1.0 - sstar)) - erf(-k * sstar));
+                norm * lateral * s
+            }
+            Geo::Seg { a, e, len, u0: arc0 } => {
+                let n = [-e[1], e[0]];
+                let sig_n = (n[0] * n[0] * cxx + 2.0 * n[0] * n[1] * cxy + n[1] * n[1] * cyy).max(1e-12).sqrt();
+                let sig_e = (e[0] * e[0] * cxx + 2.0 * e[0] * e[1] * cxy + e[1] * e[1] * cyy).max(1e-12).sqrt();
+                let r0 = [p0[0] - a[0], p0[1] - a[1]];
+                let r1 = [p1[0] - a[0], p1[1] - a[1]];
+                let h0 = r0[0] * n[0] + r0[1] * n[1];
+                let h1 = r1[0] * n[0] + r1[1] * n[1];
+                let lim = 5.0 * sig_n;
+                if (h0 > lim && h1 > lim) || (h0 < -lim && h1 < -lim) {
+                    return 0.0;
+                }
+                let u0 = r0[0] * e[0] + r0[1] * e[1];
+                let u1 = r1[0] * e[0] + r1[1] * e[1];
+                // Where along the step the trace is closest to the line.
+                let dh = h1 - h0;
+                let sm = if dh.abs() > 1e-9 { (-h0 / dh).clamp(0.0, 1.0) } else { 0.5 };
+                let um = u0 + sm * (u1 - u0);
+                let cap = phi(um / sig_e) - phi((um - len) / sig_e);
+                if cap < 1e-6 {
+                    return 0.0;
+                }
+                let norm = 1.0 / ((2.0 * PI).sqrt() * sig_n);
+                let mut patch = 1.0;
+                if let Some((amt, inv_len, n)) = &self.patch {
+                    let v = n.gradient2(((arc0 + um) * inv_len) as f64, self.id as f64 * 3.7);
+                    patch = (1.0 + amt * 1.8 * v).max(0.0);
+                }
+                norm * cap * patch * gauss_line_integral(h0, h1, sig_n)
+            }
+            Geo::Area { field } => {
+                let sigma = (0.5 * (cxx + cyy)).sqrt();
+                let d = [p1[0] - p0[0], p1[1] - p0[1]];
+                let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                let n = ((len / (0.4 * sigma.max(1e-3))).ceil() as usize).clamp(1, 24);
+                let mut acc = 0.0;
+                for i in 0..n {
+                    let s = (i as f32 + 0.5) / n as f32;
+                    acc += field.sample((p0[0] + d[0] * s) as f64, (p0[1] + d[1] * s) as f64).max(0.0);
+                }
+                acc / n as f32
+            }
+        }
+    }
+
+    /// Whether the step's box, grown by `margin`, can touch this primitive.
+    #[inline]
+    pub fn near(&self, lo: [f32; 2], hi: [f32; 2], margin: f32) -> bool {
+        !(hi[0] + margin < self.bbox[0]
+            || lo[0] - margin > self.bbox[2]
+            || hi[1] + margin < self.bbox[1]
+            || lo[1] - margin > self.bbox[3])
+    }
+}
+
+/// Flattens sources into primitives. `speed_at(x, y, temperature)` gives the
+/// local plume speed used to normalize each source's emission, so `amount` reads as
+/// the column density made right at the source.
+pub fn prims(
+    sources: &[Source],
+    default_size: f64,
+    patchy: (f64, f64, u64),
+    speed_at: impl Fn(f64, f64, f64) -> f64,
+) -> Vec<Prim> {
+    let patch = (patchy.0 > 1e-4).then(|| (patchy.0 as f32, (1.0 / patchy.1.max(1e-6)) as f32, Noise::new(patchy.2)));
+    let mut out = Vec::new();
+    let sqrt_tau = (2.0 * std::f64::consts::PI).sqrt();
+    for (id, s) in sources.iter().enumerate() {
+        let sigma0 = s.size.unwrap_or(default_size).max(1e-6) * 0.5;
+        let (start, stop) = (s.start.unwrap_or(f64::NEG_INFINITY) as f32, s.stop.unwrap_or(f64::INFINITY) as f32);
+        let mk = |geo: Geo, q: f64, bbox: [f32; 4]| Prim {
+            geo,
+            sigma0: sigma0 as f32,
+            q: q as f32,
+            start,
+            stop,
+            bbox,
+            id: id as u32,
+            patch,
+        };
+        match &s.shape {
+            Shape::Point { x, y } => {
+                let v = speed_at(*x, *y, s.temperature);
+                // Peak column density amount: Q / (σ v √(2π)) = amount.
+                let q = s.amount * v * sigma0 * sqrt_tau;
+                let (xf, yf) = (*x as f32, *y as f32);
+                out.push(mk(Geo::Point { c: [xf, yf] }, q, [xf, yf, xf, yf]));
+            }
+            Shape::Polyline { pts, closed } => {
+                let n = pts.len();
+                let segs = if *closed { n } else { n - 1 };
+                let mut arc = 0.0f64;
+                for i in 0..segs {
+                    let a = pts[i];
+                    let b = pts[(i + 1) % n];
+                    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                    let len = (dx * dx + dy * dy).sqrt();
+                    if len < 1e-9 {
+                        continue;
+                    }
+                    let v = speed_at(0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), s.temperature);
+                    // A line crossed by the flow: Q_l / v = amount.
+                    let q = s.amount * v;
+                    let bbox =
+                        [a[0].min(b[0]) as f32, a[1].min(b[1]) as f32, a[0].max(b[0]) as f32, a[1].max(b[1]) as f32];
+                    out.push(mk(
+                        Geo::Seg {
+                            a: [a[0] as f32, a[1] as f32],
+                            e: [(dx / len) as f32, (dy / len) as f32],
+                            len: len as f32,
+                            u0: arc as f32,
+                        },
+                        q,
+                        bbox,
+                    ));
+                    arc += len;
+                }
+            }
+            Shape::Area { field } => {
+                let e = field.extent;
+                let v = speed_at(e.x + e.w * 0.5, e.y + e.h * 0.5, s.temperature);
+                // A region the flow crosses in about `size`: amount per crossing.
+                let q = s.amount * v / (2.0 * sigma0).max(1e-6);
+                // The source's size softens the field, which also lets the tracer
+                // sample it at that spacing without aliasing.
+                let (sx, sy) = ((sigma0 * field.density_x()) as f32, (sigma0 * field.density_y()) as f32);
+                let field = if sx.max(sy) > 0.5 {
+                    let mut f = (**field).clone();
+                    doodla_core::blur::gaussian_field(&mut f, sx, sy, doodla_core::blur::Edge::Transparent);
+                    Arc::new(f)
+                } else {
+                    field.clone()
+                };
+                let bbox = [
+                    (e.x - 3.0 * sigma0) as f32,
+                    (e.y - 3.0 * sigma0) as f32,
+                    (e.x + e.w + 3.0 * sigma0) as f32,
+                    (e.y + e.h + 3.0 * sigma0) as f32,
+                ];
+                out.push(mk(Geo::Area { field }, q, bbox));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn point_integral_matches_sampling() {
+        let p = Prim {
+            geo: Geo::Point { c: [0.0, 0.0] },
+            sigma0: 1.0,
+            q: 1.0,
+            start: f32::NEG_INFINITY,
+            stop: f32::INFINITY,
+            bbox: [0.0; 4],
+            id: 0,
+            patch: None,
+        };
+        let (p0, p1, s) = ([-3.0f32, 0.7], [4.0f32, 1.1], 1.3f32);
+        let n = 20000;
+        let mut acc = 0.0f64;
+        for i in 0..n {
+            let t = (i as f32 + 0.5) / n as f32;
+            let q = [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t];
+            let r2 = q[0] * q[0] + q[1] * q[1];
+            acc += ((-r2 / (2.0 * s * s)).exp() / (2.0 * PI * s * s)) as f64;
+        }
+        let want = acc / n as f64;
+        let e = s * s - 1.0;
+        let got = p.integral(p0, p1, [e, 0.0, e]) as f64;
+        assert!((got - want).abs() < 1e-4 * want.max(1e-3), "{got} vs {want}");
+    }
+
+    #[test]
+    fn segment_integral_matches_sampling() {
+        let p = Prim {
+            geo: Geo::Seg { a: [0.0, 0.0], e: [1.0, 0.0], len: 10.0, u0: 0.0 },
+            sigma0: 1.0,
+            q: 1.0,
+            start: f32::NEG_INFINITY,
+            stop: f32::INFINITY,
+            bbox: [0.0, 0.0, 10.0, 0.0],
+            id: 0,
+            patch: None,
+        };
+        let (p0, p1, s) = ([5.0f32, -3.0], [5.5f32, 2.0], 0.9f32);
+        let n = 20000;
+        let mut acc = 0.0f64;
+        for i in 0..n {
+            let t = (i as f32 + 0.5) / n as f32;
+            let y = p0[1] + (p1[1] - p0[1]) * t;
+            acc += ((-y * y / (2.0 * s * s)).exp() / ((2.0 * PI).sqrt() * s)) as f64;
+        }
+        let want = acc / n as f64;
+        let e = s * s - 1.0;
+        let got = p.integral(p0, p1, [e, 0.0, e]) as f64;
+        assert!((got - want).abs() < 2e-3 * want, "{got} vs {want}");
+    }
+
+    #[test]
+    fn parses_pairs_dicts_and_lists() {
+        let v = Value::List(vec![
+            Value::List(vec![Value::Float(1.0), Value::Float(2.0)]),
+            Value::Dict(vec![
+                ("type".into(), Value::Str("ring".into())),
+                ("x".into(), Value::Float(5.0)),
+                ("y".into(), Value::Float(5.0)),
+                ("radius".into(), Value::Float(3.0)),
+                ("amount".into(), Value::Float(2.0)),
+            ]),
+        ]);
+        let s = parse(&v).unwrap();
+        assert_eq!(s.len(), 2);
+        assert!(matches!(s[0].shape, Shape::Point { .. }));
+        assert_eq!(s[1].amount, 2.0);
+        assert!(parse(&Value::Str("x".into())).is_err());
+    }
+}
