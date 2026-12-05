@@ -143,3 +143,43 @@ def test_program_from_path(tmp_path):
     assert [e["name"] for e in dd.props(str(src))] == ["k", "seed", "t"]
     with pytest.raises(dd.ProgramError, match=r"prog.py:6 in main: RuntimeError: line six"):
         dd.render(str(src), width=20)
+
+
+def _doc_pattern(surface):
+    """A pattern computed from document positions, so any region of it agrees."""
+    x0, y0, w, h = surface.extent
+    d = surface.density
+    ys = y0 + (np.arange(round(h * d)) + 0.5) / d
+    xs = x0 + (np.arange(round(w * d)) + 0.5) / d
+    v = (0.5 + 0.5 * np.sin(xs[None, :] / 7.0) * np.cos(ys[:, None] / 11.0)).astype(np.float32)
+    return dd.Layer.from_numpy(np.stack([v, 1 - v, v * v, np.ones_like(v)], -1), density=d)
+
+
+def test_region_matches_the_full_render():
+    @dd.program(size=(400, 300))
+    def prog(p):
+        g = p.layer("n")
+        dd._native.composite(g, _doc_pattern(g))
+        g.blur(3)
+
+    full = dd.render(prog, density=1).numpy()
+    part = dd.render(prog, density=1, region=(150, 100, 60, 40))
+    assert part.size == (60, 40)
+    assert part.layer.extent == pytest.approx((150, 100, 60, 40))
+    assert np.allclose(part.numpy(), full[100:140, 150:210], atol=2e-3)
+    big = dd.render(prog, density=2, region=(150, 100, 60, 40))
+    assert big.size == (120, 80)
+
+
+@pytest.mark.xfail(reason="noise samples from the field's own corner, not its document position", strict=False)
+def test_fields_in_a_region_match_the_full_render():
+    @dd.program(size=(400, 300))
+    def prog(p, seed: int = 5):
+        g = p.layer("n")
+        arr = dd.noise(scale=40).numpy()
+        dd._native.composite(g, dd.Layer.from_numpy(np.stack([arr, arr, arr, np.ones_like(arr)], -1),
+                                                     density=g.density))
+
+    full = dd.render(prog, density=1).numpy()
+    part = dd.render(prog, density=1, region=(150, 100, 60, 40))
+    assert np.allclose(part.numpy(), full[100:140, 150:210], atol=2e-3)

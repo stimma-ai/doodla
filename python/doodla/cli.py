@@ -78,7 +78,8 @@ def _cmd_look(a) -> int:
 
         target = load_image(target, a.density)
     out = a.output or "look.png"
-    look(target, grid=not a.no_grid, region=_floats(a.region, 4, "--region"), only=a.only, step=a.step, path=out)
+    look(target, grid=not a.no_grid, region=_floats(a.region, 4, "--region"), only=a.only, step=a.step,
+         facts=a.facts, path=out)
     print(out)
     return 0
 
@@ -168,6 +169,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--region", metavar="X,Y,W,H", help="crop to this rectangle (document units)")
     s.add_argument("--only", metavar="LAYER", help="one named layer on a checkerboard (programs only)")
     s.add_argument("--density", type=float, help="pixels per document unit of an image file (default 1)")
+    s.add_argument("--facts", action="store_true", help="outline ink boxes and clear space (programs only)")
     s.add_argument("-p", "--prop", action="append", metavar="NAME=VALUE")
     s.add_argument("--width", type=int, help="render width for a program")
     s.set_defaults(fn=_cmd_look)

@@ -119,17 +119,59 @@ def _fit(pic, enlarge: bool):
     return pic
 
 
+_BOX_COLORS = [(230, 57, 70), (42, 157, 143), (131, 56, 236), (255, 183, 3), (38, 70, 83), (244, 162, 97)]
+
+
+def _with_facts(pic, layer: Layer, image) -> Any:
+    """Draws each named layer's ink box and the canvas's largest clear rectangle."""
+    from PIL import ImageDraw
+
+    x0, y0, w, h = layer.extent
+    sx, sy = pic.width / w, pic.height / h
+    out = pic.convert("RGB").copy()
+    d = ImageDraw.Draw(out)
+    font = _font(max(11, min(15, pic.width // 60)))
+
+    def rect(r, color, label, dashed=False):
+        if not r:
+            return
+        a = ((r[0] - x0) * sx, (r[1] - y0) * sy)
+        b = ((r[0] + r[2] - x0) * sx - 1, (r[1] + r[3] - y0) * sy - 1)
+        if dashed:
+            for i in range(4):
+                p0 = [a, (b[0], a[1]), b, (a[0], b[1])][i]
+                p1 = [(b[0], a[1]), b, (a[0], b[1]), a][i]
+                n = max(1, int(math.hypot(p1[0] - p0[0], p1[1] - p0[1]) // 8))
+                for k in range(0, n, 2):
+                    t0, t1 = k / n, min(1, (k + 1) / n)
+                    d.line([(p0[0] + (p1[0] - p0[0]) * t0, p0[1] + (p1[1] - p0[1]) * t0),
+                            (p0[0] + (p1[0] - p0[0]) * t1, p0[1] + (p1[1] - p0[1]) * t1)], fill=color, width=2)
+        else:
+            d.rectangle([a, b], outline=color, width=2)
+        tw = font.getlength(label)
+        d.rectangle([a[0], a[1], a[0] + tw + 8, a[1] + font.size + 6], fill=color)
+        d.text((a[0] + 4, a[1] + 3), label, fill=(255, 255, 255), font=font)
+
+    facts = getattr(image, "facts", None) or {}
+    for i, (name, f) in enumerate((facts.get("layers") or {}).items()):
+        rect(f.get("ink_box"), _BOX_COLORS[i % len(_BOX_COLORS)], name)
+    canvas = facts.get("canvas") or {}
+    rect(canvas.get("clear_rect"), (20, 20, 20), "clear", dashed=True)
+    return out
+
+
 def look(img: Any, grid: bool = True, region: tuple | None = None, only: str | None = None,
          density: float | None = None, step: float | None = None, backdrop: str = "checker",
-         path: str | Path | None = None):
+         facts: bool = False, path: str | Path | None = None):
     """An inspection view of a render (an Image, a Layer or an image path).
 
     ``grid`` overlays a coordinate grid in document units every ``step`` units
     (default: a round step giving about ten lines). ``region=(x, y, w, h)`` in
     document units crops to that rectangle, enlarged so pixels show; with
     ``density=`` and a rendered Image, the region is re-rendered at that density.
-    ``only`` shows one named layer alone on a checkerboard. Returns a Pillow image,
-    also saved to ``path`` when given."""
+    ``only`` shows one named layer alone on a checkerboard. ``facts`` outlines each
+    named layer's ink box and the largest clear rectangle (dashed). Returns a
+    Pillow image, also saved to ``path`` when given."""
     layer, image = _as_layer(img)
     if only is not None:
         if image is None or only not in image.layers:
@@ -152,6 +194,8 @@ def look(img: Any, grid: bool = True, region: tuple | None = None, only: str | N
             layer = _native.crop(layer, max(0, int(math.floor((x - ox) * d))), max(0, int(math.floor((y - oy) * d))),
                                  max(1, int(math.ceil(w * d))), max(1, int(math.ceil(h * d))))
     pic = _fit(_to_pil(layer, backdrop), enlarge=region is not None)
+    if facts and image is not None and region is None:
+        pic = _with_facts(pic, layer, image)
     if grid:
         pic = _with_grid(pic, layer.extent, step)
     if path is not None:

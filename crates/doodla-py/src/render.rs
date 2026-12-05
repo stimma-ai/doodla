@@ -57,3 +57,15 @@ pub fn crop(layer: &Bound<'_, PyLayer>, x: usize, y: usize, w: usize, h: usize) 
 pub fn blend_modes() -> Vec<&'static str> {
     BlendMode::NAMES.to_vec()
 }
+
+/// Moves a layer's origin (its top-left corner in document units) in place, so a
+/// region of a document can be rendered on a layer the size of the region.
+#[pyfunction]
+pub fn set_origin(layer: &Bound<'_, PyLayer>, x: f64, y: f64) -> PyResult<()> {
+    if !(x.is_finite() && y.is_finite()) {
+        return Err(PyValueError::new_err("origin must be finite"));
+    }
+    let mut l = layer.borrow_mut();
+    Arc::make_mut(&mut l.inner).origin = (x, y);
+    Ok(())
+}

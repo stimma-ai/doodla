@@ -149,7 +149,8 @@ class _Surface(Canvas):
             raise ValueError(f"layer blend must be one of {', '.join(state['blend_modes'])}.{hint}")
         if not 0.0 <= opacity <= 1.0:
             raise ValueError(f"layer opacity must be between 0 and 1, got {opacity}")
-        g = _new_surface(self._doc[0], self._doc[1], self.density, state, name)
+        ex = self.extent
+        g = _new_surface(ex[2], ex[3], self.density, state, name, doc=self._doc, origin=(ex[0], ex[1]))
         state["layers"][name] = (g, blend, float(opacity))
         return g
 
@@ -194,12 +195,20 @@ class _Surface(Canvas):
         return timed
 
 
-def _new_surface(w: float, h: float, density: float, state: dict, key: str | None) -> _Surface:
+def _new_surface(w: float, h: float, density: float, state: dict, key: str | None,
+                 doc: tuple[float, float] | None = None, origin: tuple[float, float] | None = None) -> _Surface:
     s = _Surface(w, h, density=density)
+    if origin is not None and origin != (0.0, 0.0):
+        _native.set_origin(s, *origin)
     object.__setattr__(s, "_state", state)
     object.__setattr__(s, "_key", key if key is not None else "(offscreen)")
-    object.__setattr__(s, "_doc", (float(w), float(h)))
+    object.__setattr__(s, "_doc", doc or (float(w), float(h)))
     return s
+
+
+#: Extra pixels rendered around a region so ops that spread (blur, glow) see what
+#: lies just outside it.
+REGION_MARGIN = 64
 
 
 def _resolve_density(prog: Program, width, height, dpi, density) -> float:
@@ -271,7 +280,8 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     Size: ``width=`` and/or ``height=`` in pixels, ``dpi=``, or ``density=``
     (pixels per document unit); by default the long edge is 1024 pixels.
     ``seed`` and ``t`` override the props of those names. ``region=(x, y, w, h)``
-    in document units keeps only that rectangle. ``only="name"`` returns one named
+    in document units renders only that rectangle (plus a small margin, so blurs
+    near its edge match the full render). ``only="name"`` returns one named
     layer alone, on transparency. ``facts=False`` skips measuring.
     """
     t_start = time.perf_counter()
@@ -282,7 +292,23 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     values = prog.resolve(props, seed=seed, t=t)
     state: dict[str, Any] = {"layers": {}, "time": {}, "depth": 0, "seed": values["seed"], "t": values["t"],
                              "inch": prog.inch, "blend_modes": list(_native.blend_modes())}
-    canvas = _new_surface(prog.width, prog.height, d, state, "canvas")
+    crop_px = None
+    if region is None:
+        canvas = _new_surface(prog.width, prog.height, d, state, "canvas")
+    else:
+        x, y, w, h = (float(v) for v in region)
+        if not (w > 0 and h > 0):
+            raise ValueError("region needs a positive width and height: (x, y, w, h) in document units")
+        full_w, full_h = round(prog.width * d), round(prog.height * d)
+        rx0, ry0 = max(0, int(np.floor(x * d))), max(0, int(np.floor(y * d)))
+        rx1, ry1 = min(full_w, int(np.ceil((x + w) * d))), min(full_h, int(np.ceil((y + h) * d)))
+        if rx1 <= rx0 or ry1 <= ry0:
+            raise ValueError(f"region {tuple(region)} lies outside the {prog.width:g} x {prog.height:g} document")
+        fx0, fy0 = max(0, rx0 - REGION_MARGIN), max(0, ry0 - REGION_MARGIN)
+        fx1, fy1 = min(full_w, rx1 + REGION_MARGIN), min(full_h, ry1 + REGION_MARGIN)
+        canvas = _new_surface((fx1 - fx0) / d, (fy1 - fy0) / d, d, state, "canvas", doc=prog.size,
+                              origin=(fx0 / d, fy0 / d))
+        crop_px = (rx0 - fx0, ry0 - fy0, rx1 - rx0, ry1 - ry0)
     for verb in ("random_seed", "noise_seed"):
         fn = getattr(Canvas, verb, None)
         if fn is not None:
@@ -327,11 +353,9 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
 
     warnings = [f"prop '{n}' is never used by the program" for n in _unused_props(prog)]
     layers_out = {name: Layer.copy(g) for name, g in named.items()}
-    if region is not None:
-        x, y, w, h = (float(v) for v in region)
-        px = (int(np.floor(x * d)), int(np.floor(y * d)), max(1, int(np.ceil(w * d))), max(1, int(np.ceil(h * d))))
-        out = _native.crop(out, *px)
-        layers_out = {n: _native.crop(g, *px) for n, g in layers_out.items()}
+    if crop_px is not None:
+        out = _native.crop(out, *crop_px)
+        layers_out = {n: _native.crop(g, *crop_px) for n, g in layers_out.items()}
 
     t0 = time.perf_counter()
     facts_out: dict[str, Any] = {}

@@ -27,6 +27,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render::composite, m)?)?;
     m.add_function(wrap_pyfunction!(render::crop, m)?)?;
     m.add_function(wrap_pyfunction!(render::blend_modes, m)?)?;
+    m.add_function(wrap_pyfunction!(render::set_origin, m)?)?;
     canvas::register(m)?;
     Ok(())
 }
