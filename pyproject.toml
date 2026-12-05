@@ -1,0 +1,28 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "doodla"
+version = "0.1.0"
+description = "A drawing library for agents: p5-style verbs, real materials, a full filter set."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]
+
+[dependency-groups]
+dev = ["maturin>=1.16,<2", "pytest>=8", "pillow>=11"]
+
+[tool.maturin]
+manifest-path = "crates/doodla-py/Cargo.toml"
+python-source = "python"
+module-name = "doodla._native"
+
+[tool.uv]
+# The extension is built by `./dev build` (maturin, release); `uv sync` installs only
+# the dependencies.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

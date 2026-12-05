@@ -1,0 +1,140 @@
+//! The generic op dispatcher and the op catalog as plain data.
+
+use crate::convert::{PyObject_, from_value, to_pyerr, to_value};
+use crate::layer::PyLayer;
+use crate::registry;
+use doodla_core::Rect;
+use doodla_core::op::{DefaultValue, Env, OpKind, ParamKind, Target, Value};
+use pyo3::exceptions::PyTypeError;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+
+/// Calls op `name` on `target` (a Layer for filters and materials, an Object for
+/// methods, None otherwise) with keyword arguments.
+///
+/// Reserved keywords set the surroundings: `_like` (a Layer whose grid and density a
+/// field or constructor uses), `_size` (`(width, height)` in document units),
+/// `_density`, `_inch`, `_seed`. Validation, unit conversion, `mask=` and `amount=`
+/// happen in the core dispatcher, with the GIL released while the op runs.
+#[pyfunction]
+#[pyo3(signature = (name, target = None, **kwargs))]
+pub fn call_op(
+    py: Python<'_>,
+    name: &str,
+    target: Option<&Bound<'_, PyAny>>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Py<PyAny>> {
+    let reg = registry();
+    let spec = reg.get(name).map_err(to_pyerr)?;
+    let mut env = Env::default();
+    let mut size: Option<(f64, f64)> = None;
+    let mut args = Vec::new();
+    if let Some(kw) = kwargs {
+        for (k, v) in kw.iter() {
+            let key: String = k.extract()?;
+            match key.as_str() {
+                "_like" => {
+                    if !v.is_none() {
+                        let l = v.cast::<PyLayer>().map_err(|_| PyTypeError::new_err("like= expects a Layer"))?;
+                        let l = &l.borrow().inner;
+                        env.density = l.density;
+                        env.extent = l.extent();
+                    }
+                }
+                "_size" => size = if v.is_none() { None } else { Some(v.extract()?) },
+                "_density" => {
+                    if !v.is_none() {
+                        env.density = v.extract()?;
+                    }
+                }
+                "_inch" => {
+                    if !v.is_none() {
+                        env.inch = v.extract()?;
+                    }
+                }
+                "_seed" => {
+                    if !v.is_none() {
+                        env.seed = v.extract()?;
+                    }
+                }
+                _ => args.push((key, to_value(&v)?)),
+            }
+        }
+    }
+    if let Some((w, h)) = size {
+        env.extent = Rect::new(0.0, 0.0, w, h);
+    }
+    let needs_grid = matches!(spec.kind, OpKind::Field);
+    if needs_grid && env.extent.w <= 0.0 {
+        return Err(PyTypeError::new_err(format!(
+            "{}() makes a field and needs a canvas: pass like=<layer> or size=(width, height)",
+            spec.name
+        )));
+    }
+    let out: Value = match target {
+        Some(t) if !t.is_none() => {
+            if let Ok(layer) = t.cast::<PyLayer>() {
+                let mut guard = layer.borrow_mut();
+                let l = std::sync::Arc::make_mut(&mut guard.inner);
+                py.detach(|| reg.call(name, Target::Layer(l), args, env)).map_err(to_pyerr)?
+            } else if let Ok(obj) = t.cast::<PyObject_>() {
+                let o = obj.get().inner.clone();
+                py.detach(|| reg.call(name, Target::Object(&o), args, env)).map_err(to_pyerr)?
+            } else {
+                return Err(PyTypeError::new_err(format!(
+                    "{}() works on a Layer or an object, not {}",
+                    spec.name,
+                    t.get_type().name()?
+                )));
+            }
+        }
+        _ => py.detach(|| reg.call(name, Target::None, args, env)).map_err(to_pyerr)?,
+    };
+    from_value(py, out)
+}
+
+fn default_py(py: Python<'_>, d: DefaultValue) -> PyResult<Py<PyAny>> {
+    Ok(match d {
+        DefaultValue::Required | DefaultValue::None => py.None(),
+        DefaultValue::Bool(b) => from_value(py, Value::Bool(b))?,
+        DefaultValue::Int(i) => from_value(py, Value::Int(i))?,
+        DefaultValue::Float(f) => from_value(py, Value::Float(f))?,
+        DefaultValue::Str(s) => from_value(py, Value::Str(s.to_string()))?,
+    })
+}
+
+/// Every registered op as plain data: a list of dicts with `name`, `family`, `kind`,
+/// `doc` and `params` (each with `name`, `kind`, `default`, `required`, `range`,
+/// `sweep`, `choices`, `varying`, `doc`).
+#[pyfunction]
+pub fn ops(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
+    let out = PyList::empty(py);
+    for spec in registry().ops() {
+        let d = PyDict::new(py);
+        d.set_item("name", spec.name)?;
+        d.set_item("family", spec.family)?;
+        d.set_item("kind", spec.kind.name())?;
+        d.set_item("doc", spec.doc)?;
+        let params = PyList::empty(py);
+        for p in spec.params {
+            let pd = PyDict::new(py);
+            pd.set_item("name", p.name)?;
+            pd.set_item("kind", p.kind.name())?;
+            pd.set_item("default", default_py(py, p.default)?)?;
+            pd.set_item("required", p.default == DefaultValue::Required)?;
+            pd.set_item("range", p.range)?;
+            pd.set_item("sweep", p.sweep)?;
+            let choices: Option<Vec<&str>> = match p.kind {
+                ParamKind::Enum(c) => Some(c.to_vec()),
+                _ => None,
+            };
+            pd.set_item("choices", choices)?;
+            pd.set_item("varying", p.varying || p.kind == ParamKind::Scalar)?;
+            pd.set_item("doc", p.doc)?;
+            params.append(pd)?;
+        }
+        d.set_item("params", params)?;
+        out.append(d)?;
+    }
+    Ok(out)
+}

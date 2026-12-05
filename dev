@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# doodla task runner.
+#   ./dev build            release build of the extension into the uv environment
+#   ./dev test [family]    cargo tests and pytest (all, or one family)
+#   ./dev fmt              format Rust and Python
+#   ./dev lint             clippy and format checks
+set -euo pipefail
+cd "$(dirname "$0")"
+
+sync_env() { uv sync --quiet; }
+
+build() {
+    sync_env
+    uv run --no-sync maturin develop --release --uv --quiet
+}
+
+case "${1:-}" in
+    build)
+        build
+        ;;
+    test)
+        family="${2:-}"
+        if [ -n "$family" ]; then
+            cargo test -p "doodla-$family"
+        else
+            cargo test --workspace --exclude doodla-py
+        fi
+        build
+        if [ -n "$family" ]; then
+            if [ -d "tests/$family" ]; then uv run --no-sync pytest -q "tests/$family"; else echo "no tests/$family"; fi
+        else
+            uv run --no-sync pytest -q tests
+        fi
+        ;;
+    fmt)
+        cargo fmt --all
+        ;;
+    lint)
+        cargo fmt --all --check
+        cargo clippy --workspace --all-targets -- -D warnings
+        ;;
+    *)
+        sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
+        exit 2
+        ;;
+esac
