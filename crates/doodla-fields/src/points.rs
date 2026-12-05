@@ -350,12 +350,29 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut cells: Vec<Vec<u32>> = vec![Vec::new(); nx * ny];
     let mut circles: Vec<[f64; 3]> = Vec::new();
     let ci = |v: f64, o: f64, n: usize| (((v - o) / cell).floor() as isize).clamp(0, n as isize - 1);
-    for _ in 0..attempts {
-        let (x, y) = (region.x + r.f64() * region.w, region.y + r.f64() * region.h);
-        let target = match &size {
-            Some(s) => rmin + (rmax - rmin) * s.sample(x, y).clamp(0.0, 1.0) as f64,
-            None => rmax,
-        };
+    // Candidates with their target radius, largest targets first so a size field's
+    // big circles claim their space before small ones crowd it.
+    let mut cands: Vec<(f64, f64, f64)> = (0..attempts)
+        .map(|_| {
+            let (x, y) = (region.x + r.f64() * region.w, region.y + r.f64() * region.h);
+            let target = match &size {
+                Some(s) => rmin + (rmax - rmin) * s.sample(x, y).clamp(0.0, 1.0) as f64,
+                None => rmax,
+            };
+            (x, y, target)
+        })
+        .collect();
+    // With a size field: first the candidates sorted by target, accepted only when they
+    // reach most of their target size; then the same candidates in random order fill
+    // the gaps with whatever fits.
+    let mut order: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(cands.len() * 2);
+    if size.is_some() {
+        let mut sorted = cands.clone();
+        sorted.sort_by(|a, b| b.2.total_cmp(&a.2));
+        order.extend(sorted.into_iter().map(|(x, y, t)| (x, y, t, (0.6 * t).max(rmin))));
+    }
+    order.extend(cands.into_iter().map(|(x, y, t)| (x, y, t, rmin)));
+    for (x, y, target, floor) in order {
         let mut best = target;
         if inside {
             best = best.min(x - region.x).min(y - region.y).min(region.x + region.w - x).min(region.y + region.h - y);
@@ -369,7 +386,7 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 best = best.min(d);
             }
         }
-        if best < rmin {
+        if best < floor {
             continue;
         }
         // Ring search outward while a closer circle could still exist.
@@ -398,12 +415,12 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     }
                 }
             }
-            if best < rmin {
+            if best < floor {
                 break;
             }
             k += 1;
         }
-        if best < rmin {
+        if best < floor {
             continue;
         }
         let rad = best.min(target);

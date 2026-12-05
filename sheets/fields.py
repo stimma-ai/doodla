@@ -136,7 +136,9 @@ def generators():
         ("waves", dd.pattern("waves", spacing=22, thickness=0.35, amplitude=0.6, like=g)),
         ("rings, soft", dd.pattern("rings", spacing=26, softness=6, like=g)),
         ("spiral arms=3", dd.pattern("spiral", spacing=24, arms=3, like=g)),
-        ("distance from a shape", (dd.distance(shapes, signed=True) / 60).clamp(-1, 1).remap(0, 1, -1, 1)),
+        ("signed distance from a shape", dd.distance(shapes, signed=True).apply(
+            lambda d: 0.5 + 0.5 * np.tanh(d / 30) * (0.82 + 0.18 * np.cos(d / 3.5))).colorize(
+            ["#1d3557", "#457b9d", "#f1faee", "#e9c46a", "#e76f51"])),
         ("distance bands (star)", dd.distance(_star(200, 200, 160, 70), signed=True, closed=True, like=g)
          .apply(lambda d: 0.5 + 0.5 * np.cos(d / 7)) * dd.distance(_star(200, 200, 160, 70), like=g).smoothstep(0, 30)
          .invert().remap(0.25, 1, 0, 1)),
@@ -162,9 +164,11 @@ def math_section():
         ("noise", n, "terraces (apply floor)", n.normalize().apply(lambda a: np.floor(a * 7) / 6)),
         ("checkers", dd.pattern("checkers", spacing=40, like=g), "blur 6",
          dd.pattern("checkers", spacing=40, like=g).blur(6)),
-        ("soft noise", n.blur(4), "sharpen", n.blur(4).sharpen(radius=6, amount=3)),
+        ("soft photo", inputs.photo("pearl-earring", 384, 400.0).field("lightness").blur(2.5), "sharpen",
+         inputs.photo("pearl-earring", 384, 400.0).field("lightness").blur(2.5).sharpen(radius=3, amount=2.5)),
         ("stripes", stripes, "warp by curl flow", stripes.warp(flow, distance=35)),
-        ("noise", n, "slope", n.slope().normalize()),
+        ("noise, 3 octaves", dd.noise(scale=150, octaves=3, like=g, seed=8), "slope",
+         dd.noise(scale=150, octaves=3, like=g, seed=8).slope().normalize()),
         ("ramp x noise", dd.ramp(like=g) * n, "screen with rings",
          (dd.ramp(like=g) * n).combine(dd.pattern("rings", spacing=40, softness=10, like=g), mode="screen")),
         ("radial", dd.ramp("radial", like=g), "mix(noise, t=radial)", n.mix(dd.cells(scale=50, like=g), t=dd.ramp("radial", like=g))),
@@ -187,26 +191,26 @@ def flow_drawing():
     flow = dd.curl_flow(scale=260, octaves=2, like=g, seed=21)
     flow = flow.add(dd.direction_flow(angle="-20deg", like=g), weight=0.35)
     spacing = dd.noise(scale=300, like=g, seed=5).remap(3.5, 11)
-    lines = flow.streamlines(spacing=spacing, separation=0.55, min_length=20, seed=3)
+    lines = flow.streamlines(spacing=spacing, separation=0.55, min_length=20, region=(34, 34, 532, 532), seed=3)
     ink = stroke(lines, 1.3, g)
-    frame = stroke([[(20, 20), (580, 20), (580, 580), (20, 580), (20, 20)]], 1.5, g)
+    frame = stroke([[(24, 24), (576, 24), (576, 576), (24, 576), (24, 24)]], 1.6, g)
     return paint(g, (ink, INK), (frame, INK)), f"flow field: {len(lines)} streamlines, spacing varies with noise"
 
 
 def topo_drawing():
     px, doc = 900, 600.0
     g = board(px, doc)
-    h = dd.noise(scale=380, octaves=6, warp=60, like=g, seed=7) * 0.75 + dd.noise(
-        scale=200, style="ridged", like=g, seed=9) * 0.25
+    h = dd.noise(scale=420, octaves=4, warp=90, like=g, seed=7) * 0.8 + dd.noise(
+        scale=260, octaves=3, style="ridged", like=g, seed=9) * 0.2
     h = h.normalize()
-    levels = [i / 40 for i in range(1, 40)]
+    levels = [i / 32 for i in range(1, 32)]
     cs = h.contours(levels, min_length=6)
-    minor = [ln for c in cs for ln in c["lines"] if round(c["level"] * 40) % 5]
-    major = [ln for c in cs for ln in c["lines"] if round(c["level"] * 40) % 5 == 0]
+    minor = [ln for c in cs for ln in c["lines"] if round(c["level"] * 32) % 4]
+    major = [ln for c in cs for ln in c["lines"] if round(c["level"] * 32) % 4 == 0]
     tint = h.colorize(["#dfe7d8", "#efe6cf", "#e7d2b4", "#d8bfa6", "#f6f2ee"]).numpy()[..., :3]
     rgb = paint(g, (stroke(minor, 0.7, g), "#6d5a4a"), (stroke(major, 1.6, g), "#4a3528"), paper=PAPER)
     rgb = rgb * 0.55 + rgb * tint * 0.45
-    return rgb, f"topographic: {len(minor) + len(major)} contour lines at 39 levels"
+    return rgb, f"topographic: {len(minor) + len(major)} contour lines at 31 levels"
 
 
 def leaf(size=1.0):
@@ -257,11 +261,10 @@ def borders():
 
 
 def motif(a: float):
-    """An asymmetric flag-like motif inside the cell's first quarter, size ~a/3."""
-    t = np.linspace(0, 1, 24)
-    curve = np.stack([0.10 * a + 0.22 * a * t, 0.08 * a + 0.10 * a * np.sin(t * 3.0) * t], 1)
-    back = curve[::-1] + np.array([0.0, 0.05 * a]) * (1 - t[::-1, None] * 0.7)
-    return np.vstack([curve, back, [(0.10 * a, 0.20 * a)]])
+    """An asymmetric, filled motif (no mirror or turn maps it to itself), about 0.4a."""
+    pts = np.array([(0.05, 0.08), (0.55, 0.02), (0.92, 0.22), (0.62, 0.30), (0.80, 0.58), (0.42, 0.46),
+                    (0.26, 0.86), (0.14, 0.42)])
+    return pts * 0.40 * a + np.array([0.06, 0.05]) * a
 
 
 def symmetry_section():
@@ -274,16 +277,17 @@ def symmetry_section():
     for gname in groups:
         if gname in ("rotate", "mirror", "kaleidoscope"):
             a = 300
-            m = motif(a) * 0.9 + np.array([-0.05 * a, -0.42 * a]) * 0.9
+            m = motif(a) * 0.75 + np.array([10, -120])
             ts = dd.symmetry(gname, n=7 if gname == "rotate" else 6, x=150, y=150)
         elif gname in ("p1_frieze", "p11g", "p1m1", "p2_frieze", "p2mg", "p11m", "p2mm"):
-            a = 75
-            m = motif(a * 1.5) - np.array([0.0, 0.32 * a])
+            a = 100
+            m = motif(a) * 1.1 + np.array([0.0, 2.0])
             ts = dd.symmetry(gname, cell=a, x=0, y=150, region=(0, 0, 300, 300))
         else:
-            a = 75
-            m = motif(a)
-            ts = dd.symmetry(gname, cell=a, x=0, y=0, region=(0, 0, 300, 300), ratio=1.3 if gname in
+            hexa = gname in ("p3", "p3m1", "p31m", "p6", "p6m")
+            a = 110 if hexa else 100
+            m = motif(a) * (0.8 if gname in ("p6m", "p4m", "p4g", "cmm", "p3m1", "p31m", "p6") else 1.0)
+            ts = dd.symmetry(gname, cell=a, x=0, y=0, region=(0, 0, 300, 300), ratio=1.2 if gname in
                              ("pm", "pg", "pmm", "pmg", "pgg", "cm", "cmm", "p1", "p2") else 1.0)
         items = []
         for t in ts:
@@ -306,7 +310,7 @@ def scatter_section():
         cells.append(paint(g, (fill_ink(dots, g), INK)))
         labels.append(f"scatter {kind} ({len(pts)})")
     # Stippling: Poisson disk with density from the photo's darkness.
-    dens = photo.field("lightness").invert().levels(black=0.15, white=0.95, gamma=0.8)
+    dens = photo.field("lightness").invert().levels(black=0.3, white=0.95, gamma=0.9)
     pts = dd.scatter(spacing=2.6, density=dens, seed=2)
     dots = [circle(x, y, 1.05, 8) for x, y, r in pts]
     cells.append(paint(g, (fill_ink(dots, g), "#141414")))
@@ -329,15 +333,15 @@ def scatter_section():
     raw = dd.voronoi(pts, like=g)
     cells.append(polygons(g, [(c, PALETTE[1 + i % 4]) for i, c in enumerate(raw)], outline="#1d2433", width=2.0))
     labels.append("voronoi (random points)")
-    rel = dd.voronoi(pts, like=g, relax=6)
+    rel = dd.voronoi(dd.scatter(spacing=11, like=g, seed=8), like=g, relax=3)
     pf = photo.numpy()
     items = []
     for c in rel:
         cx, cy = c.mean(0)
         col = pf[min(383, int(cy * 0.96)), min(383, int(cx * 0.96)), :3]
         items.append((c, "#%02x%02x%02x" % tuple(int(v * 255) for v in col)))
-    cells.append(polygons(g, items, outline="#1d2433", width=1.5))
-    labels.append("voronoi relax=6, colored from a photo")
+    cells.append(polygons(g, items, outline="#1d2433", width=0.6))
+    labels.append(f"voronoi relax=3, colored from a photo ({len(rel)})")
     pts = dd.scatter(spacing=16, density=photo.field("lightness").slope().normalize().levels(0, 0.4) + 0.08, seed=1)
     corners = [(0, 0), (400, 0), (400, 400), (0, 400)]
     tris = dd.delaunay(np.vstack([pts[:, :2], corners]))
