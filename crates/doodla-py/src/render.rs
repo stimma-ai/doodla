@@ -1,0 +1,59 @@
+//! Helpers for program rendering: compositing named layers and cropping regions.
+
+use crate::convert::to_pyerr;
+use crate::layer::PyLayer;
+use doodla_core::Layer;
+use doodla_core::blend::{BlendMode, Composite, composite as composite_layers};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use std::sync::Arc;
+
+/// Composites `src` onto `dst` in place with a blend mode and opacity. `x` and `y`
+/// offset the source in destination pixels.
+#[pyfunction]
+#[pyo3(signature = (dst, src, blend = "normal", opacity = 1.0, x = 0, y = 0))]
+pub fn composite(
+    py: Python<'_>,
+    dst: &Bound<'_, PyLayer>,
+    src: &Bound<'_, PyLayer>,
+    blend: &str,
+    opacity: f32,
+    x: i64,
+    y: i64,
+) -> PyResult<()> {
+    let mode = BlendMode::parse(blend).map_err(to_pyerr)?;
+    if !(0.0..=1.0).contains(&opacity) {
+        return Err(PyValueError::new_err(format!("opacity must be between 0 and 1, got {opacity}")));
+    }
+    let s = src.borrow().inner.clone();
+    let mut d = dst.borrow_mut();
+    let dl = Arc::make_mut(&mut d.inner);
+    py.detach(|| composite_layers(dl, &s, &Composite { mode, opacity, offset: (x, y), mask: None }));
+    Ok(())
+}
+
+/// A copy of the pixel rectangle `(x, y, w, h)` of a layer, clipped to it. The copy
+/// keeps the density and its origin is moved so document positions still agree.
+#[pyfunction]
+pub fn crop(layer: &Bound<'_, PyLayer>, x: usize, y: usize, w: usize, h: usize) -> PyResult<PyLayer> {
+    let src = layer.borrow().inner.clone();
+    let x1 = (x + w).min(src.width);
+    let y1 = (y + h).min(src.height);
+    if x >= x1 || y >= y1 {
+        return Err(PyValueError::new_err("crop rectangle is outside the layer"));
+    }
+    let (cw, ch) = (x1 - x, y1 - y);
+    let mut data = Vec::with_capacity(cw * ch * 4);
+    for row in y..y1 {
+        data.extend_from_slice(&src.row(row)[x * 4..x1 * 4]);
+    }
+    let mut out = Layer::from_data(cw, ch, src.density, data);
+    out.origin = (src.origin.0 + x as f64 / src.density, src.origin.1 + y as f64 / src.density);
+    Ok(PyLayer { inner: Arc::new(out) })
+}
+
+/// Names of the blend modes `composite` accepts.
+#[pyfunction]
+pub fn blend_modes() -> Vec<&'static str> {
+    BlendMode::NAMES.to_vec()
+}

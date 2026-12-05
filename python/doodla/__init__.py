@@ -10,10 +10,15 @@ from . import _native
 from ._native import Field, Layer, load_image
 from ._ops import help, install as _install, ops
 from .canvas import Canvas
+from .look import compare, look
+from .program import Color, Program, load_program, program, prop, props
+from .render import Image, ProgramError, render
 
 __version__ = _native.__version__
 
 __all__ = ["Canvas", "Field", "Layer", "help", "load_image", "ops"]
+__all__ += ["Color", "Image", "Program", "ProgramError", "compare", "load_program", "look", "program", "prop",
+            "props", "render"]
 __all__ += _install(globals())
 
 from .families import fields as _fields  # noqa: E402

@@ -11,6 +11,7 @@ mod convert;
 mod dispatch;
 mod layer;
 mod registry;
+mod render;
 
 pub use registry::registry;
 
@@ -23,6 +24,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dispatch::call_op, m)?)?;
     m.add_function(wrap_pyfunction!(dispatch::ops, m)?)?;
     m.add_function(wrap_pyfunction!(layer::load_image, m)?)?;
+    m.add_function(wrap_pyfunction!(render::composite, m)?)?;
+    m.add_function(wrap_pyfunction!(render::crop, m)?)?;
+    m.add_function(wrap_pyfunction!(render::blend_modes, m)?)?;
     canvas::register(m)?;
     Ok(())
 }

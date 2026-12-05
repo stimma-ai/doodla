@@ -9,6 +9,7 @@ methods of a generated class per object type. Every name is available in both
 
 from __future__ import annotations
 
+import contextvars
 import inspect
 from typing import Any
 
@@ -18,6 +19,16 @@ _P = inspect.Parameter
 _SPECS: dict[str, dict] = {}
 _ALIASES: dict[str, str] = {}
 _CLASSES: dict[str, type] = {}
+
+#: Surroundings a program render sets for every op call (``_seed``, ``_inch``, and
+#: ``_like``, the canvas fields fill by default). Empty outside a render.
+ENV: contextvars.ContextVar[dict] = contextvars.ContextVar("doodla_env", default={})
+
+
+def _env() -> dict:
+    """The render surroundings for ops that run on a target (no ``_like``)."""
+    e = ENV.get()
+    return {k: v for k, v in e.items() if k != "_like"} if "_like" in e else e
 
 #: Keywords every filter and material accepts, handled once by the dispatcher.
 _MIX_PARAMS = [
@@ -108,7 +119,7 @@ def _layer_method(spec: dict):
     name = spec["name"]
 
     def method(self, *args, **kwargs):
-        result = _native.call_op(name, self, **_bind(spec, args, kwargs))
+        result = _native.call_op(name, self, **_bind(spec, args, kwargs), **_env())
         return self if result is None else _wrap(result)
 
     params = [_P("self", _P.POSITIONAL_OR_KEYWORD)] + _sig_params(spec)
@@ -125,7 +136,11 @@ def _function(spec: dict):
     grid_params = [g for g in _GRID_PARAMS if g[0] not in own] if grid else []
 
     def function(*args, **kwargs):
-        env = {f"_{g}": kwargs.pop(g, None) for g, _ in grid_params}
+        env = dict(ENV.get())
+        for g, _ in grid_params:
+            v = kwargs.pop(g, None)
+            if v is not None:
+                env[f"_{g}"] = v
         return _wrap(_native.call_op(name, None, **_bind(spec, args, kwargs), **env))
 
     params = _sig_params(spec) + [_P(g, _P.KEYWORD_ONLY, default=None) for g, _ in grid_params]
@@ -152,7 +167,7 @@ def _object_method(spec: dict):
     name = spec["name"]
 
     def method(self, *args, **kwargs):
-        return _wrap(_native.call_op(name, self._handle, **_bind(spec, args, kwargs)))
+        return _wrap(_native.call_op(name, self._handle, **_bind(spec, args, kwargs), **_env()))
 
     method.__signature__ = inspect.Signature([_P("self", _P.POSITIONAL_OR_KEYWORD)] + _sig_params(spec))
     method.__doc__ = _docstring(spec)
