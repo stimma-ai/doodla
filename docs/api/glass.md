@@ -18,12 +18,12 @@ layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, ir
 | `height` | field | `None` |  | Any Field as the glass surface, heights in document units (times depth); replaces surface. |
 | `scale` | length | `None` | 0 to 1e+06 | Size of the pattern: reed pitch, dimple spacing, block size. Default suits the surface (reeds about 9 mm). |
 | `angle` | angle | `0.0` |  | Rotation of the pattern; reeds run vertically at 0. |
-| `depth` | float | `None` | -4 to 4 | How pronounced the relief is (negative inverts it: reeds become flutes). Default suits the surface. |
+| `depth` | float | `None` | -4 to 4 | How pronounced the relief is (negative inverts it: reeds become flutes). Default suits the surface or the op. |
 | `irregularity` | float | `0.15` | 0 to 2 | How far the pattern wanders from perfectly regular, as in hand-rolled glass. |
 | `thickness` | length | `None` | 0 to 1e+06 | How far what lies beneath is from the glass surface: more bends the view further. Default suits each op. |
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.3` | 0 to 2 | Color fringes where the surface is steep (red and blue bend differently), 0 none. |
-| `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface. |
+| `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
 | `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
@@ -55,7 +55,7 @@ layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, thickne
 | `thickness` | length | `None` | 0 to 1e+06 | How far what lies beneath is from the glass surface: more bends the view further. Default suits each op. |
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.4` | 0 to 2 | Color fringes in the rim. |
-| `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface. |
+| `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
 | `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
@@ -85,7 +85,7 @@ layer.glass_shape(shape, profile='pillow', bevel=None, thickness=None, ior=1.5, 
 | `thickness` | length | `None` | 0 to 1e+06 | How far what lies beneath is from the glass surface: more bends the view further. Default suits each op. |
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.5` | 0 to 2 | Color fringes at the edges. |
-| `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface. |
+| `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
 | `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
@@ -110,9 +110,9 @@ dd.glass_surface(surface='reeded', scale=None, angle=0.0, depth=None, irregulari
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `surface` | `'clear'` \| `'frosted'` \| `'reeded'` \| `'dimpled'` \| `'hammered'` \| `'pebbled'` \| `'seeded'` \| `'blocks'` \| `'prism'` | `'reeded'` |  | The pattern: 'clear', 'frosted', 'reeded', 'dimpled', 'hammered', 'pebbled', 'seeded', 'blocks' or 'prism'. |
-| `scale` | length | `None` | 0 to 1e+06 | Size of the pattern. Default suits the surface. |
+| `scale` | length | `None` | 0 to 1e+06 | Size of the pattern. Default suits the surface or the op. |
 | `angle` | angle | `0.0` |  | Rotation of the pattern; reeds run vertically at 0. |
-| `depth` | float | `None` | -4 to 4 | How pronounced the relief is. Default suits the surface. |
+| `depth` | float | `None` | -4 to 4 | How pronounced the relief is. Default suits the surface or the op. |
 | `irregularity` | float | `0.15` | 0 to 2 | How far the pattern wanders. |
 | `seed` | seed | `None` |  | Seed for the random parts. |
 
@@ -164,7 +164,7 @@ layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
 | `edges` | float | `0.4` | 0 to 1 | How dark the rim of the glass gets. |
-| `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface. |
+| `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
 | `caustics` | float | `0.0` | 0 to 1 | Sunlight focused by the lens onto the page (a burning spot), 0 none. |
 | `shadow` | float | `0.3` | 0 to 1 | Soft shadow the glass casts on what is beneath, 0 none. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
@@ -177,14 +177,14 @@ layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a
 *filter*. Puts the layer under a sheet of moving water seen from above: wind waves and rings spreading from points bend the view, focus sunlight into bright caustic networks on the bottom, tint it with depth, and glint. t moves the water.
 
 ```python
-layer.water(depth=None, scale=None, waves=0.5, angle=0.4, points=None, ripple=None, ripple_height=1.0, caustics=0.85, tint='#cbe9e4', murk=0.08, ior=1.33, dispersion=0.1, reflection=1.0, environment='sky', glints=0.5, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, t=0.0, seed=None, *, mask=None, amount=1.0)
+layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=None, ripple_height=1.0, caustics=0.85, tint='#cbe9e4', murk=0.08, ior=1.33, dispersion=0.1, reflection=1.0, environment='sky', glints=0.5, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, t=0.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `depth` | length | `None` | 0 to 1e+06 | Depth of the water over the layer: deeper bends the view more and spreads the caustics. Default 90 mm. |
-| `scale` | length | `None` | 0 to 1e+06 | Typical length of the waves; default 40 mm. |
-| `waves` | float | `0.5` | 0 to 3 | How rough the water is, 0 still. |
+| `depth` | length | `None` | 0 to 1e+06 | Depth of the water over the layer: deeper bends the view more and spreads the caustics. Default 140 mm. |
+| `scale` | length | `None` | 0 to 1e+06 | Typical length of the waves; default 60 mm. |
+| `waves` | float | `0.55` | 0 to 3 | How rough the water is, 0 still. |
 | `angle` | angle | `0.4` |  | Direction the wind blows the waves. |
 | `points` | points | `None` |  | Centers of ring ripples, [(x, y), ...] in document units. |
 | `ripple` | length | `None` | 0 to 1e+06 | Wavelength of the rings; default 6 mm. |
