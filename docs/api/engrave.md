@@ -6,7 +6,7 @@
 
 ### `carve`
 
-*material*. Woodcut or linocut cutting: bold black shapes and tapered white gouges that follow the form, solid in the shadows and bare in the lights, with rough knife edges and outlines. Print the result with woodblock or linocut for the ink and paper.
+*material*. Woodcut or linocut cutting: bold black shapes and tapered white gouges that follow the form, solid in the shadows and bare in the lights, with rough knife edges and outlines. Print the result with woodblock or linocut for the ink and paper. Examples: `layer.carve(photo)` is a woodcut of the photo; `layer.carve(photo, style="linocut")` a linocut.
 
 ```python
 layer.carve(source=None, color='#14110e', style='woodcut', spacing=None, lines='form', angle=0.35, roughness=0.5, outline=0.6, center=None, flow=None, smooth=None, gamma=1.0, contrast=0.8, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
@@ -35,29 +35,30 @@ layer.carve(source=None, color='#14110e', style='woodcut', spacing=None, lines='
 
 ### `engrave`
 
-*material*. Line engraving: lines that swell with darkness, parallel, in rings or following the form of the picture (banknote and certificate portraiture), with crossing layers in the shadows, dot-and-lozenge, and wavy lines.
+*material*. Line engraving: lines that swell with darkness, parallel, in rings or following the form of the picture (banknote and certificate portraiture), with crossing layers in the shadows, dot-and-lozenge, and wavy lines. Flat backgrounds get one calm, even system of lines. Examples: `layer.engrave(photo, style="banknote")` engraves a portrait like a banknote; `layer.engrave(photo, lines="parallel", dots=1)` is dot-and-lozenge.
 
 ```python
-layer.engrave(source=None, color='#14110e', spacing=None, lines='form', angle=-0.5235987755982989, layers=2, cross=0.7853981633974483, weight=1.0, dots=0.0, wave=0.0, wavelength=None, center=None, flow=None, smooth=None, gamma=1.0, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
+layer.engrave(source=None, color='#14110e', style='line', spacing=None, lines=None, angle=-0.5235987755982989, layers=2, cross=None, weight=1.0, dots=None, wave=0.0, wavelength=None, center=None, flow=None, smooth=None, gamma=None, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `source` | any | `None` |  | What to draw: a Layer (a picture, read by its tone) or a Field of ink coverage 0..1. Default: the layer's own picture, which the line work replaces. |
 | `color` | color | `'#14110e'` |  | Ink color. |
-| `spacing` | length | `None` | 0.001 to 1e+07 | Distance between lines, in document units (default 1/24 inch). |
-| `lines` | `'form'` \| `'across'` \| `'parallel'` \| `'concentric'` | `'form'` |  | form: lines run along the picture's light and dark contours, wrapping around shapes; across: lines cross those contours, like rings around a cylinder (reads well on faces); parallel: straight rules at angle; concentric: rings around center. |
+| `style` | `'line'` \| `'banknote'` | `'line'` |  | line: lines following the form; banknote: banknote portraiture (fine lines, 1/48 inch apart, running across the broad form, crossed at 55 degrees in the shadows, dots in the midtones, a lighter tone curve). Arguments you give override the style's. |
+| `spacing` | length | `None` | 0.001 to 1e+07 | Distance between lines, in document units (default 1/24 inch; 1/48 for style="banknote"). |
+| `lines` | `'form'` \| `'across'` \| `'parallel'` \| `'concentric'` | `None` |  | form (the default; across for style="banknote"): lines run along the picture's light and dark contours, wrapping around shapes; across: lines cross those contours, like rings around a cylinder (reads well on faces); parallel: straight rules at angle; concentric: rings around center. |
 | `angle` | angle | `-0.5235987755982989` |  | Direction of parallel lines, and of form lines where the picture is flat, radians clockwise from the x axis. |
 | `layers` | int | `2` | 1 to 4 | Sets of lines: each extra set crosses the first and comes in as the tone deepens (cross-hatching). |
-| `cross` | angle | `0.7853981633974483` |  | Angle between the first set of lines and the crossing sets. |
+| `cross` | angle | `None` |  | Angle between the first set of lines and the crossing sets (default 45 degrees; 55 for style="banknote"). |
 | `weight` | float | `1.0` | 0.05 to 2 | Widest a line gets, as a fraction of the spacing; at 1 the darkest lines merge into solid ink. |
-| `dots` | float | `0.0` | 0 to 1 | Dots set between the lines in the midtones (dot-and-lozenge), 0 none to 1 full. |
+| `dots` | float | `None` | 0 to 1 | Dots set between the lines in the midtones (dot-and-lozenge), 0 none to 1 full (default 0; 0.3 for style="banknote"). |
 | `wave` | float | `0.0` | 0 to 4 | Wavy lines: amplitude of the wave as a fraction of the spacing. |
 | `wavelength` | length | `None` | 0.001 to 1e+07 | Length of one wave along the line (default 8 times the spacing). |
 | `center` | any | `None` |  | (x, y) the rings or spiral turn around, in document units; default the middle of the layer. |
 | `flow` | any | `None` |  | A Flow (curl_flow, direction_flow, ...) or a Field of angles for the lines to follow instead of the picture's own form. |
 | `smooth` | length | `None` | 0 to 1e+07 | For form lines: how broadly they follow the picture's shapes, in document units (default 8 times the spacing). |
-| `gamma` | float | `1.0` | 0.1 to 5 | Tone curve: above 1 leaves more white, below 1 more ink. |
+| `gamma` | float | `None` | 0.1 to 5 | Tone curve: above 1 leaves more white, below 1 more ink. |
 | `contrast` | float | `0.0` | -0.3 to 3 | Steepens the midtones toward solid ink and bare paper (0 leaves the tone as it is). |
 | `background` | color | `'white'` |  | Paper color the layer is filled with first, when there is no source (the picture is replaced). |
 | `paths` | bool | `False` |  | Return the lines instead of drawing them: a list of (n, 3) arrays of x, y and ink width in document units (a single row is a dot). |
@@ -67,7 +68,7 @@ layer.engrave(source=None, color='#14110e', spacing=None, lines='form', angle=-0
 
 ### `guilloche`
 
-*material*. Guilloche ornament, the interlaced line patterns of banknotes and certificates: a rosette, a straight band, or a frame running around a rectangle.
+*material*. Guilloche ornament, the interlaced line patterns of banknotes and certificates: a rosette, a straight band, a frame running around a rectangle, or a certificate border (a frame with corner rosettes). Examples: `layer.guilloche(shape="certificate")` borders the whole layer; `layer.guilloche(center=(300, 200), radius="1in")` is one rosette.
 
 ```python
 layer.guilloche(shape='rosette', center=None, radius=None, inner=0.45, rect=None, size=None, count=24, waves=16, twist=0.35, width=None, color='#14110e', paths=False, *, mask=None, amount=1.0)
@@ -75,7 +76,7 @@ layer.guilloche(shape='rosette', center=None, radius=None, inner=0.45, rect=None
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `shape` | `'rosette'` \| `'band'` \| `'frame'` | `'rosette'` |  | rosette: a ring of woven waves around center; band: a straight strip across rect; frame: a strip running around rect's border. |
+| `shape` | `'rosette'` \| `'band'` \| `'frame'` \| `'certificate'` | `'rosette'` |  | rosette: a ring of woven waves around center; band: a straight strip across rect; frame: a strip running around rect's border; certificate: a frame with a rosette over each corner, for a certificate or bond border. |
 | `center` | any | `None` |  | (x, y) the rings or spiral turn around, in document units; default the middle of the layer. |
 | `radius` | length | `None` | 0.001 to 1e+07 | Rosette outer radius, in document units (default 1.5 inches). |
 | `inner` | float | `0.45` | 0 to 0.98 | Rosette inner radius as a fraction of the outer radius. |
@@ -92,17 +93,18 @@ layer.guilloche(shape='rosette', center=None, radius=None, inner=0.45, rect=None
 
 ### `ink_lines`
 
-*material*. Draws line work given as paths: (n, 3) arrays of x, y and width (as the engrave ops return with paths=True) or (n, 2) arrays with one width, antialiased, in one ink.
+*material*. Draws line work given as paths: (n, 3) arrays of x, y and width (as the engrave ops return with paths=True) or (n, 2) arrays with one width, antialiased, in one ink. Example: `layer.ink_lines(photo.engrave(spacing=4, paths=True), spacing=4)`.
 
 ```python
-layer.ink_lines(paths, color='#14110e', width=1.0, *, mask=None, amount=1.0)
+layer.ink_lines(paths, color='#14110e', width=1.0, spacing=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `paths` | any | required |  | One path or a list: (n, 3) arrays of x, y, width, or (n, 2) arrays of x, y (drawn at width). |
+| `paths` | any | required |  | One path, a list of paths, or a list of groups (lists of paths): (n, 3) arrays of x, y, width, or (n, 2) arrays of x, y (drawn at width). Paths in one group keep the darker ink where they overlap; separate groups (crossing sets of lines) layer like films of ink. |
 | `color` | color | `'#14110e'` |  | Ink color. |
 | `width` | length | `1.0` | 0 to 1e+07 | Width of paths that give no width of their own. |
+| `spacing` | length | `None` | 0.0001 to 1e+07 | The pitch of the line work (the spacing it was made with), so work finer than a couple of pixels settles to its true tone; default three times the finest width. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -110,7 +112,7 @@ Also available as `inkLines`.
 
 ### `line_screen`
 
-*material*. A line screen: one family of lines (straight rows, rings, or a single spiral, as in one-line spiral portraits) that renders the picture by changing width, by waving, or by being pushed aside.
+*material*. A line screen: one family of lines (straight rows, rings, or a single spiral, as in one-line spiral portraits) that renders the picture by changing width, by waving, or by being pushed aside. Example: `layer.line_screen(photo, layout="spiral")` is a single-line spiral portrait; add `paths=True` to get the one line for a plotter.
 
 ```python
 layer.line_screen(source=None, color='#14110e', layout='lines', modulate='width', spacing=None, angle=0.0, center=None, weight=1.0, amplitude=1.0, wavelength=None, gamma=1.0, contrast=0.0, background='white', paths=False, *, mask=None, amount=1.0)
@@ -139,7 +141,7 @@ Also available as `lineScreen`.
 
 ### `pen_ink`
 
-*material*. Pen-and-ink drawing of a picture: hand-drawn hatching that builds tone in crossing layers, contour hatching that follows the form, or scribble, with clean outlines around the main shapes.
+*material*. Pen-and-ink drawing of a picture: hand-drawn hatching that builds tone in crossing layers, contour hatching that follows the form, or scribble, with clean outlines around the main shapes. Examples: `layer.pen_ink(photo)` cross-hatches a photo; `layer.pen_ink(photo, style="scribble")` scribbles it in one looping line.
 
 ```python
 layer.pen_ink(source=None, color='#14110e', style='crosshatch', spacing=None, angle=-0.7853981633974483, weight=0.3, jitter=0.5, outline=0.5, flow=None, smooth=None, gamma=1.0, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
@@ -149,7 +151,7 @@ layer.pen_ink(source=None, color='#14110e', style='crosshatch', spacing=None, an
 |---|---|---|---|---|
 | `source` | any | `None` |  | What to draw: a Layer (a picture, read by its tone) or a Field of ink coverage 0..1. Default: the layer's own picture, which the line work replaces. |
 | `color` | color | `'#14110e'` |  | Ink color. |
-| `style` | `'crosshatch'` \| `'hatch'` \| `'contour'` \| `'scribble'` | `'crosshatch'` |  | crosshatch: layers of strokes at new angles as tone deepens; hatch: one direction, closer strokes in the dark; contour: strokes along the form; scribble: a looping line. |
+| `style` | `'crosshatch'` \| `'hatch'` \| `'contour'` \| `'scribble'` | `'crosshatch'` |  | crosshatch: layers of strokes at new angles as tone deepens; hatch: one direction, closer strokes in the dark; contour: strokes along the form; scribble: one continuous looping line whose loops tighten and pile up as the tone deepens. |
 | `spacing` | length | `None` | 0.001 to 1e+07 | Distance between strokes, in document units (default 1/20 inch). |
 | `angle` | angle | `-0.7853981633974483` |  | Direction of the first strokes, radians clockwise from the x axis. |
 | `weight` | float | `0.3` | 0.02 to 1 | Pen width as a fraction of the spacing. |
@@ -169,7 +171,7 @@ Also available as `penInk`.
 
 ### `stipple`
 
-*material*. Stippling: dots placed with even, random (blue-noise) spacing, crowding together in the dark and thinning out in the light, larger where the tone is deeper.
+*material*. Stippling: dots placed with even, random (blue-noise) spacing, crowding together in the dark and thinning out in the light, larger where the tone is deeper. Example: `layer.stipple(photo)` stipples a photo; `spacing="0.02in"` for finer dots.
 
 ```python
 layer.stipple(source=None, color='#14110e', spacing=None, size=0.8, variation=0.6, gamma=1.0, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)

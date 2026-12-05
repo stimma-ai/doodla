@@ -16,6 +16,13 @@ use doodla_core::{Error, Field, Layer, Rect, Result, par};
 use doodla_fields::Flow;
 use std::sync::Arc;
 
+/// How strongly flat areas settle to the default angle.
+const CALM: f32 = 1.0;
+/// How strongly the eye of a whorl is filled with the calm direction.
+const CORE: f32 = 1.2;
+/// Broad form strength below which an area reads as flat, and above which as form.
+const PRESENCE: (f64, f64) = (0.03, 0.14);
+
 /// The largest tone grid along either side.
 const MAX_GRID: f64 = 2048.0;
 
@@ -347,6 +354,9 @@ pub struct Orient {
     rot: f64,
     rc: f64,
     rs: f64,
+    /// How flat (formless) the picture is around each point, 0..1, with the angle
+    /// lines settle to there; only for orientation read from a picture.
+    calm: Option<(Arc<Field>, f64)>,
 }
 
 /// Fast bilinear orientation sampler with precomputed grid transforms.
@@ -407,7 +417,7 @@ impl Orient {
     pub fn constant(angle: f64, ext: Rect) -> Orient {
         let c = Field::from_data(1, 1, ext, vec![(2.0 * angle).cos() as f32]);
         let s = Field::from_data(1, 1, ext, vec![(2.0 * angle).sin() as f32]);
-        Orient { c: Arc::new(c), s: Arc::new(s), rot: 0.0, rc: 1.0, rs: 0.0 }
+        Orient { c: Arc::new(c), s: Arc::new(s), rot: 0.0, rc: 1.0, rs: 0.0, calm: None }
     }
 
     /// Lines along the large-scale iso-tone contours of `tone`, smoothed over
@@ -453,6 +463,12 @@ impl Orient {
                 wf.data[i] = w;
             }
         }
+        // How much real form there is around each point, over a broad area: flat
+        // backgrounds (a dark studio wall, a clear sky) get one calm, even system of
+        // lines instead of swirls traced from faint texture and vignetting.
+        let mut presence = wf.clone();
+        let sig_p = (0.8 * scale / cell) as f32;
+        gaussian_field(&mut presence, sig_p, sig_p, Edge::Extend);
         let sig = (0.85 * scale / cell) as f32;
         gaussian_field(&mut a, sig, sig, Edge::Extend);
         gaussian_field(&mut b, sig, sig, Edge::Extend);
@@ -467,8 +483,29 @@ impl Orient {
             let r = (ai * ai + bi * bi).sqrt();
             let coh = (r / (wf.data[i] + 1e-6)) as f64;
             let keep = smoothstep(0.18, 0.58, coh) as f32;
-            a.data[i] = ai * keep + 0.14 * fc;
-            b.data[i] = bi * keep + 0.14 * fs;
+            let flat = 1.0 - smoothstep(PRESENCE.0, PRESENCE.1, presence.data[i] as f64) as f32;
+            presence.data[i] = flat;
+            let calm = 0.14 + CALM * flat;
+            a.data[i] = ai * keep + calm * fc;
+            b.data[i] = bi * keep + calm * fs;
+        }
+        // Singular points (the eye of a whorl, where lines would converge into a
+        // starburst) are where the field fades well below its surroundings: fill them
+        // with the calm direction, in proportion to that local strength, so lines
+        // pass straight through instead of meeting in a point.
+        let mut strength = a.clone();
+        for (m, (x, y)) in strength.data.iter_mut().zip(a.data.iter().zip(&b.data)) {
+            *m = (x * x + y * y).sqrt();
+        }
+        let mut around = strength.clone();
+        let sig_c = (1.2 * scale / cell) as f32;
+        gaussian_field(&mut around, sig_c, sig_c, Edge::Extend);
+        for i in 0..n {
+            let (r, ref_r) = (strength.data[i], around.data[i]);
+            let hole = 1.0 - smoothstep(0.25, 0.75, (r / ref_r.max(1e-6)) as f64) as f32;
+            let fill = CORE * ref_r * hole;
+            a.data[i] += fill * fc;
+            b.data[i] += fill * fs;
         }
         let sig2 = (0.65 * scale / cell) as f32;
         gaussian_field(&mut a, sig2, sig2, Edge::Extend);
@@ -478,7 +515,20 @@ impl Orient {
             a.data[i] += 0.02 * fc;
             b.data[i] += 0.02 * fs;
         }
-        Orient { c: Arc::new(a), s: Arc::new(b), rot: 0.0, rc: 1.0, rs: 0.0 }
+        Orient {
+            c: Arc::new(a),
+            s: Arc::new(b),
+            rot: 0.0,
+            rc: 1.0,
+            rs: 0.0,
+            calm: Some((Arc::new(presence), fallback)),
+        }
+    }
+
+    /// How flat the picture is around each point (0 form .. 1 flat), and the
+    /// direction lines take there, if this orientation was read from a picture.
+    pub fn calm(&self) -> Option<(&Field, f64)> {
+        self.calm.as_ref().map(|(f, a)| (&**f, a + self.rot))
     }
 
     /// Lines along a flow (its direction; its strength is ignored).
@@ -492,7 +542,7 @@ impl Orient {
             c.data[i] = (x * x - y * y) / m.sqrt();
             s.data[i] = 2.0 * x * y / m.sqrt();
         }
-        Orient { c: Arc::new(c), s: Arc::new(s), rot: 0.0, rc: 1.0, rs: 0.0 }
+        Orient { c: Arc::new(c), s: Arc::new(s), rot: 0.0, rc: 1.0, rs: 0.0, calm: None }
     }
 
     /// Lines at the angle a field gives (radians) at each point.
@@ -503,7 +553,7 @@ impl Orient {
             c.data[i] = (2.0 * f.data[i]).cos();
             s.data[i] = (2.0 * f.data[i]).sin();
         }
-        Orient { c: Arc::new(c), s: Arc::new(s), rot: 0.0, rc: 1.0, rs: 0.0 }
+        Orient { c: Arc::new(c), s: Arc::new(s), rot: 0.0, rc: 1.0, rs: 0.0, calm: None }
     }
 
     /// From a `flow=` argument: a Flow object or a Field of angles.
@@ -522,7 +572,7 @@ impl Orient {
     /// The same orientation turned by `angle` radians.
     pub fn rotated(&self, angle: f64) -> Orient {
         let rot = self.rot + angle;
-        Orient { c: self.c.clone(), s: self.s.clone(), rot, rc: rot.cos(), rs: rot.sin() }
+        Orient { c: self.c.clone(), s: self.s.clone(), rot, rc: rot.cos(), rs: rot.sin(), calm: self.calm.clone() }
     }
 
     /// Fast sampler for repeated queries (e.g. streamline integration).

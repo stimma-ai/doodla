@@ -182,11 +182,14 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut lines: Vec<Vec<Pt>>;
     let mut edges: Vec<Vec<Pt>> = Vec::new();
     let shape = p.s("shape");
+    // Width of the strip the lines weave across (their pitch is this over the count).
+    let mut strip = size;
     match shape {
         "rosette" => {
             let c = point_arg(p.get("center"), middle(canvas), "guilloche: center")?;
             let r1 = doc_len(p, "radius", inch * 1.5);
             let r0 = r1 * p.f("inner");
+            strip = r1 - r0;
             let samples = rosette_samples(r0, r1, waves, twist, tol_for(r1));
             check_points("points", samples * n as f64)?;
             lines = rosette(c, r0, r1, n, waves, twist, samples as usize);
@@ -207,6 +210,7 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 ([r.x + r.w / 2.0, r.y], [r.x + r.w / 2.0, r.y + r.h], r.w)
             };
             let (len, bw) = (dist(a, b), waves.div_ceil(4).max(1));
+            strip = h;
             let lambda = wave_length(len, h * 3.0, bw, false);
             let step = lambda / per_wave(0.5 * h * (1.0 + 1.6 * twist), tol_for(len));
             check_points("points", (len / step + 2.0) * (n + 2) as f64)?;
@@ -224,8 +228,8 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 return Err(Error::value("guilloche: the frame's rect is smaller than its strip"));
             }
             let cert = shape == "certificate";
-            // Certificate corners are covered by rosettes, so the strip turns tighter.
-            let corner = if cert { size * 0.5 } else { size * 0.9 };
+            // Certificate corners turn wider, so the rosettes over them hide the turn.
+            let corner = if cert { size * 1.4 } else { size * 0.9 };
             let side = (mid.w + mid.h) / 2.0;
             let perimeter = 2.0 * (mid.w + mid.h);
             let lambda = wave_length(perimeter, side, waves, true);
@@ -239,10 +243,16 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             }
             if cert {
                 // A rosette over each corner; the strip stops cleanly at its rim.
-                let r1 = (size * 1.3).min(mid.w.min(mid.h) * 0.45);
+                // Each rosette sits inside the outer corner and covers the strip's turn.
+                let r1 = (size * 1.3).min(outer.w.min(outer.h) * 0.3);
                 let r0 = r1 * p.f("inner").min(0.6);
-                let cs =
-                    [[mid.x, mid.y], [mid.x + mid.w, mid.y], [mid.x, mid.y + mid.h], [mid.x + mid.w, mid.y + mid.h]];
+                let k = r1 + width * 3.0;
+                let cs = [
+                    [outer.x + k, outer.y + k],
+                    [outer.x + outer.w - k, outer.y + k],
+                    [outer.x + k, outer.y + outer.h - k],
+                    [outer.x + outer.w - k, outer.y + outer.h - k],
+                ];
                 let holes: Vec<(Pt, f64)> = cs.iter().map(|&c| (c, r1 + width * 2.5)).collect();
                 lines = cut_holes(lines, &holes);
                 edges = cut_holes(edges, &holes);
@@ -262,7 +272,9 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut strokes: Vec<Stroke> = lines.into_iter().map(|l| Stroke::even(l, width)).collect();
     strokes.extend(edges.into_iter().map(|l| Stroke::even(l, width * 1.6)));
     let ink = p.color("color");
-    finish(layer, p, &strokes, ink, width * 4.0)
+    // Lines finer than a pixel or two band-limit to their tone only where the weave
+    // itself is that fine.
+    finish(layer, p, &strokes, ink, (width * 4.0).max(strip / n as f64))
 }
 
 #[cfg(test)]

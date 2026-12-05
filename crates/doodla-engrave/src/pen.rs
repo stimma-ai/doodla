@@ -7,7 +7,7 @@
 
 use crate::engrave::{Center, Lines, centerlines};
 use crate::geom::{Pt, Stroke, chaikin, dist, grow, inside, noise1, normals, resample, smoothstep};
-use crate::stipple::blue_noise_tiles;
+use crate::layout::MAX_POINTS;
 use crate::tone::{Orient, Tone};
 use crate::{doc_len, finish_groups, take_source};
 use doodla_core::blur::{Edge, gaussian_field};
@@ -341,7 +341,10 @@ fn patch_hatch(
                     let on = ts > edge_th && tf > (edge_th - 0.04).max(0.04);
                     if on && !jump {
                         cur.pts.push(q);
-                        let w_val = pen * press * (0.70 + 0.52 * smoothstep(tau, tau + 0.30, tf));
+                        // The crossing layers overlap less than they add: thinner
+                        // strokes through the midtones keep the overall tone true.
+                        let true_tone = 0.72 + 0.36 * smoothstep(0.5, 1.0, ts);
+                        let w_val = pen * press * true_tone * (0.70 + 0.52 * smoothstep(tau, tau + 0.30, tf));
                         cur.w.push(w_val);
                         prev_t = Some(tf);
                     } else {
@@ -421,7 +424,9 @@ fn hand_strokes(
                 let q = c.pts[k];
                 st.pts.push([q[0] + ns[k][0] * o, q[1] + ns[k][1] * o]);
                 let t = tone_s.at(q[0], q[1]);
-                st.w.push(pen * press * (0.72 + 0.52 * smoothstep(tau, tau + 0.28, t)));
+                // Contour strokes break up more than patch strokes: a little wider
+                // so the tone matches.
+                st.w.push(CONTOUR_PRESS * pen * press * (0.72 + 0.52 * smoothstep(tau, tau + 0.28, t)));
             }
             lift(&mut st, d * 0.6, d * 1.4);
             out.push(st);
@@ -436,181 +441,132 @@ fn hand_strokes(
     }
 }
 
-/// Organic multi-directional pen scribble: blue-noise waypoints weighted by tone
-/// chained into continuous wandering paths that swing irregular loops and figure-8s,
-/// lifting off cleanly in white areas with no parallel row structure.
-fn scribble(tone: &Tone, canvas: Rect, ext: Rect, d: f64, pen: f64, jitter: f64, seed: u64) -> Vec<Stroke> {
-    let base_sp = d * 0.78;
-    let pts = blue_noise_tiles(
-        canvas,
-        base_sp,
-        &tone.f,
-        |v| {
-            let t = v as f64;
-            if t < 0.04 {
-                0.0
-            } else {
-                // Denser waypoints in dark areas, sparser in light areas.
-                let dens = (t * 1.10).clamp(0.04, 1.0);
-                (base_sp / dens.sqrt()) as f32
-            }
-        },
-        seed ^ 0x5c21_bb1e,
-    );
-    if pts.is_empty() {
-        return Vec::new();
-    }
+/// Pen width of contour strokes relative to patch hatching, for a true tone.
+const CONTOUR_PRESS: f64 = 1.2;
 
-    // Spatial hash for fast nearest-neighbor chaining of waypoints.
-    let cell = (base_sp * 2.8).max(1e-5);
-    let nx = ((canvas.w / cell).ceil() as usize).max(1);
-    let ny = ((canvas.h / cell).ceil() as usize).max(1);
-    let mut head = vec![u32::MAX; nx * ny];
-    let mut next_link = vec![u32::MAX; pts.len()];
-    let cell_of = |x: f64, y: f64| -> (usize, usize) {
-        let i = (((x - canvas.x) / cell).floor() as isize).clamp(0, nx as isize - 1) as usize;
-        let j = (((y - canvas.y) / cell).floor() as isize).clamp(0, ny as isize - 1) as usize;
-        (i, j)
+/// Rows of a scribble, as a fraction of the spacing apart.
+const SCRIBBLE_ROW: f64 = 1.2;
+
+/// Scribble: one continuous pen line looping along rows across the picture, like a
+/// hand filling tone with circles. Loops are wide and drawn out in the light and
+/// tighten and pile up over each other as the tone deepens; the pen lifts over bare
+/// paper. The advance per loop is set so the ink covers about the tone.
+fn scribble(
+    tone: &Tone,
+    canvas: Rect,
+    ext: Rect,
+    d: f64,
+    pen: f64,
+    angle: f64,
+    jitter: f64,
+    seed: u64,
+) -> Result<Vec<Stroke>> {
+    let h = SCRIBBLE_ROW * d;
+    let ts = tone.sampler();
+    // In the light the hand works every second or fourth row with wider loops.
+    let level = |t: f64| {
+        if t < 0.12 {
+            4
+        } else if t < 0.36 {
+            2
+        } else {
+            1
+        }
     };
-    for (idx, p) in pts.iter().enumerate() {
-        let (ci, cj) = cell_of(p[0] as f64, p[1] as f64);
-        let c = cj * nx + ci;
-        next_link[idx] = head[c];
-        head[c] = idx as u32;
+    // The same, changing smoothly with tone so loops grow without a jump.
+    let spread = |t: f64| 1.0 + (1.0 - smoothstep(0.30, 0.42, t)) + 2.0 * (1.0 - smoothstep(0.07, 0.17, t));
+    // Loop radius and advance per loop at darkness t.
+    let radius = |t: f64| h * spread(t) * (0.95 - 0.25 * t);
+    let advance = |t: f64, r: f64| {
+        // Paper covered by overlapping loops: 1 - exp(-ink length * pen / area).
+        let x = -(1.0 - 0.96 * t).ln();
+        (pen * TAU * r / (h * spread(t) * x.max(1e-6))).clamp(0.12 * r, 6.0 * r)
+    };
+    // Bound the work before tracing: the pen line's length over the canvas.
+    let (gw, gh) = (tone.f.width, tone.f.height);
+    let cell_area = canvas.w * canvas.h / (gw * gh) as f64;
+    let mut length = 0.0;
+    for &v in &tone.f.data {
+        let t = v as f64;
+        if t >= 0.03 {
+            let r = radius(t);
+            length += cell_area / (h * spread(t)) * (TAU * r / advance(t, r) + 1.0);
+        }
     }
+    let step_min = 0.3 * radius(1.0);
+    doodla_core::op::check_count_f64("pen_ink", "scribble points", length / step_min.min(d / 3.0), MAX_POINTS)?;
 
-    let tone_s = tone.sampler();
-    let max_hop = base_sp * 3.2;
-    let max_hop2 = max_hop * max_hop;
-    let mut visited = vec![false; pts.len()];
-    let clip = grow(ext, d * 4.0);
+    let u = [angle.cos(), angle.sin()];
+    let nrm = [-u[1], u[0]];
+    let corners = [
+        [canvas.x, canvas.y],
+        [canvas.x + canvas.w, canvas.y],
+        [canvas.x, canvas.y + canvas.h],
+        [canvas.x + canvas.w, canvas.y + canvas.h],
+    ];
+    let span = |v: Pt| {
+        let p = corners.map(|c| c[0] * v[0] + c[1] * v[1]);
+        (p.iter().copied().fold(f64::INFINITY, f64::min), p.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+    };
+    let (a0, a1) = span(u);
+    let (b0, b1) = span(nrm);
+    let rows = ((b1 - b0) / h).ceil() as i64 + 1;
+    let clip = grow(ext, d * 3.0);
+    let loose = 0.25 + 0.75 * jitter;
     let mut out = Vec::new();
-    let mut chain_id = 0u64;
-
-    for start in 0..pts.len() {
-        if visited[start] {
-            continue;
-        }
-        // Build a wandering chain of nearby unvisited waypoints.
-        let mut chain: Vec<Pt> = Vec::with_capacity(32);
-        let mut cur = start;
-        let mut heading = [1.0f64, 0.0];
-        let mut has_heading = false;
-        let mut any_in = false;
-        loop {
-            visited[cur] = true;
-            let p = [pts[cur][0] as f64, pts[cur][1] as f64];
-            if inside(clip, p) {
-                any_in = true;
-            }
-            chain.push(p);
-            if chain.len() >= 140 {
-                break;
-            }
-            let (ci, cj) = cell_of(p[0], p[1]);
-            let mut best: Option<(usize, f64)> = None;
-            let j0 = cj.saturating_sub(1);
-            let j1 = (cj + 1).min(ny - 1);
-            let i0 = ci.saturating_sub(1);
-            let i1 = (ci + 1).min(nx - 1);
-            for jj in j0..=j1 {
-                for ii in i0..=i1 {
-                    let mut idx = head[jj * nx + ii];
-                    while idx != u32::MAX {
-                        let u = idx as usize;
-                        if !visited[u] {
-                            let q = [pts[u][0] as f64, pts[u][1] as f64];
-                            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
-                            let d2 = dx * dx + dy * dy;
-                            if d2 < max_hop2 && d2 > 1e-12 {
-                                // Gentle momentum preference keeps pen strokes sweeping organically.
-                                let dl = d2.sqrt();
-                                let align = if has_heading { (dx * heading[0] + dy * heading[1]) / dl } else { 0.0 };
-                                let jitter_bias = rand(seed ^ 0x4444, u as u64, chain_id) * 0.35 * base_sp;
-                                let score = dl - align * 0.45 * base_sp + jitter_bias;
-                                if best.is_none_or(|(_, bs)| score < bs) {
-                                    best = Some((u, score));
-                                }
-                            }
-                        }
-                        idx = next_link[u];
-                    }
-                }
-            }
-            if let Some((nxt, _)) = best {
-                let q = [pts[nxt][0] as f64, pts[nxt][1] as f64];
-                // Don't jump across pure white gaps.
-                let mid_t = tone_s.at((p[0] + q[0]) * 0.5, (p[1] + q[1]) * 0.5);
-                if mid_t < 0.03 {
-                    break;
-                }
-                let l = dist(p, q).max(1e-9);
-                heading = [(q[0] - p[0]) / l, (q[1] - p[1]) / l];
-                has_heading = true;
-                cur = nxt;
-            } else {
-                break;
-            }
-        }
-        chain_id += 1;
-        if !any_in || chain.len() < 2 {
-            continue;
-        }
-
-        // Convert waypoint chain into a continuous, erratic looping scribble stroke.
-        let mut st = Stroke::default();
-        let mut phi = rand(seed ^ 0x5c01, chain_id, 0) * TAU;
-        let mut spin = if rand(seed ^ 0x5c02, chain_id, 1) < 0.5 { 1.0 } else { -1.0 };
-        let jitter_eff = 0.35 + 0.65 * jitter;
-
-        for seg in 0..chain.len() - 1 {
-            let a = chain[seg];
-            let b = chain[seg + 1];
-            let h_id = chain_id * 1009 + seg as u64;
-            let r1 = rand(seed ^ 0x5c11, h_id, 1);
-            let r2 = rand(seed ^ 0x5c12, h_id, 2);
-            let r3 = rand(seed ^ 0x5c13, h_id, 3);
-            let r4 = rand(seed ^ 0x5c14, h_id, 4);
-            let r5 = rand(seed ^ 0x5c15, h_id, 5);
-
-            // Occasionally reverse loop chirality for organic figure-8s and S-turns.
-            if r1 < 0.35 * jitter_eff {
-                spin = -spin;
-            }
-            let mid_t = tone_s.at((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
-            // More overlapping tangle in deep darks, loose meandering loops in midtones.
-            let turns = 0.36 + 1.18 * mid_t * (0.65 + 0.7 * r2);
-            let rx = d * (0.30 + 0.38 * r3) * (0.75 + 0.45 * jitter_eff);
-            let ry = rx * (0.45 + 0.55 * r4);
-            let tilt = r5 * PI;
-            let (ct, st_a) = (tilt.cos(), tilt.sin());
-            let total_dphi = turns * TAU;
-            let steps = ((total_dphi / 0.48).ceil() as usize).clamp(4, 24);
-            let dphi = spin * total_dphi / steps as f64;
-
-            for k in 0..steps {
-                let u = k as f64 / steps as f64;
-                let cx = a[0] + (b[0] - a[0]) * u;
-                let cy = a[1] + (b[1] - a[1]) * u;
-                let (sn, cs) = phi.sin_cos();
-                // Irregular radius wobble along each loop so loops never look circular/mechanical.
-                let wob = 1.0 + 0.28 * jitter_eff * (2.0 * phi + r2 * TAU).sin();
-                let ex = rx * wob * cs;
-                let ey = ry * wob * sn;
-                let px = cx + ex * ct - ey * st_a;
-                let py = cy + ex * st_a + ey * ct;
-                let t = tone_s.at(px, py);
-                st.pts.push([px, py]);
-                st.w.push(pen * (0.52 + 0.38 * smoothstep(0.10, 0.90, t)));
-                phi += dphi;
-            }
-        }
-        if st.pts.len() >= 2 {
-            lift(&mut st, d * 0.8, d * 1.2);
+    let mut cur = Stroke::default();
+    let flush = |cur: &mut Stroke, out: &mut Vec<Stroke>| {
+        if cur.pts.len() >= 2 && cur.pts.iter().any(|&q| inside(clip, q)) {
+            let mut st = std::mem::take(cur);
+            lift(&mut st, d * 0.6, d * 0.6);
             out.push(st);
         }
+        cur.pts.clear();
+        cur.w.clear();
+    };
+    let mut phi = rand(seed ^ 0x5c01, 0, 0) * TAU;
+    for row in 0..rows {
+        let rs = row as u64;
+        let off = b0 + (row as f64 + 0.5) * h;
+        // Rows run back and forth, as the hand does.
+        let (start, dir) = if row % 2 == 0 { (a0 - d, 1.0) } else { (a1 + d, -1.0) };
+        let len = a1 - a0 + 2.0 * d;
+        let mut s = 0.0;
+        while s < len {
+            let along = start + dir * s;
+            // The loop center wanders a little across its row.
+            let wander = loose * 0.5 * h * noise1(seed ^ 0x5c02, rs, s / (3.0 * d));
+            let c = [u[0] * along + nrm[0] * (off + wander), u[1] * along + nrm[1] * (off + wander)];
+            let t = ts.at(c[0], c[1]);
+            if t < 0.03 || row % level(t) != 0 {
+                flush(&mut cur, &mut out);
+                s += 0.5 * d;
+                continue;
+            }
+            let r0 = radius(t) * (1.0 + loose * 0.3 * noise1(seed ^ 0x5c03, rs, s / (1.7 * d)));
+            let a = advance(t, r0);
+            // Loops are ellipses whose shape and tilt drift as the hand moves.
+            let squash = 1.0 - loose * 0.35 * (0.5 + 0.5 * noise1(seed ^ 0x5c04, rs, s / (2.3 * d)));
+            let tilt = loose * 0.6 * noise1(seed ^ 0x5c05, rs, s / (4.0 * d));
+            let (sx, sy) = (r0, r0 * squash);
+            let (ct, st) = (tilt.cos(), tilt.sin());
+            let (cs, sn) = (phi.cos(), phi.sin());
+            let (ex, ey) = (sx * cs * dir, sy * sn);
+            let ox = ex * ct - ey * st;
+            let oy = ex * st + ey * ct;
+            let q = [c[0] + u[0] * ox + nrm[0] * oy, c[1] + u[1] * ox + nrm[1] * oy];
+            cur.pts.push(q);
+            cur.w.push(pen * (0.8 + 0.3 * t));
+            // About step along the pen line per sample.
+            let step = (0.3 * r0).min(d / 3.0);
+            let dphi = step / r0.max(1e-9);
+            phi += dphi;
+            s += a * dphi / TAU;
+        }
+        // The pen sweeps on into the next row (it lifts only over bare paper).
     }
-    out
+    flush(&mut cur, &mut out);
+    Ok(out)
 }
 
 /// `pen_ink`.
@@ -642,7 +598,7 @@ pub fn pen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     soft.blur(0.75 * d);
 
     let groups: Vec<Vec<Stroke>> = if style == "scribble" {
-        vec![scribble(&tone, canvas, ext, d, pen, jitter, seed)]
+        vec![scribble(&tone, canvas, ext, d, pen, angle, jitter, seed)?]
     } else if style == "contour" {
         let o = orient.as_ref().unwrap();
         // Progressive contour layers: primary direction in lights/midtones,

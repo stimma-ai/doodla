@@ -12,7 +12,7 @@ use crate::tone::{Orient, Tone};
 use crate::{doc_len, finish_groups, middle, pen, point_arg, take_source};
 use doodla_core::op::{OpCtx, Params, Value};
 use doodla_core::{Error, Field, Rect, Result};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// Thresholds at which each set of lines comes in, by number of sets.
 /// For 2 layers, cross-hatching enters only in the genuine darks (>= 0.56).
@@ -208,8 +208,17 @@ fn source_orient(p: &Params, tone: &Tone, d: f64, angle: f64, smooth: f64, who: 
     })
 }
 
-fn line_kind(p: &Params, tone: &Tone, d: f64, angle: f64, canvas: Rect, smooth: f64, who: &str) -> Result<Lines> {
-    let mode = if p.is_set("flow") { "form" } else { p.s("lines") };
+fn line_kind(
+    p: &Params,
+    mode: &str,
+    tone: &Tone,
+    d: f64,
+    angle: f64,
+    canvas: Rect,
+    smooth: f64,
+    who: &str,
+) -> Result<Lines> {
+    let mode = if p.is_set("flow") { "form" } else { mode };
     Ok(match mode {
         "parallel" => Lines::Parallel(angle),
         "concentric" => Lines::Rings(point_arg(p.get("center"), middle(canvas), &format!("{who}: center"))?),
@@ -218,13 +227,59 @@ fn line_kind(p: &Params, tone: &Tone, d: f64, angle: f64, canvas: Rect, smooth: 
     })
 }
 
+/// The settings of an engraving style: anything the caller sets explicitly wins.
+pub struct Style {
+    /// `lines`.
+    pub lines: &'static str,
+    /// `cross`, radians.
+    pub cross: f64,
+    /// `dots`.
+    pub dots: f64,
+    /// `gamma`.
+    pub gamma: f64,
+    /// Default smoothing of form lines, in spacings.
+    pub smooth: f64,
+    /// Default lines per inch.
+    pub per_inch: f64,
+}
+
+impl Style {
+    /// The style `p` asks for, with its explicit arguments applied.
+    pub fn of(p: &Params) -> Style {
+        let banknote = p.s("style") == "banknote";
+        let base = if banknote {
+            // Banknote portraiture: lines run across the form, a second set crosses
+            // them at a shallow angle in the shadows, and dots fill the midtones.
+            Style { lines: "across", cross: 55f64.to_radians(), dots: 0.3, gamma: 1.2, smooth: 24.0, per_inch: 48.0 }
+        } else {
+            Style { lines: "form", cross: FRAC_PI_4, dots: 0.0, gamma: 1.0, smooth: 11.0, per_inch: 24.0 }
+        };
+        // These parameters are optional so a style can tell what the caller gave.
+        let lines = match if p.is_set("lines") { p.s("lines") } else { base.lines } {
+            "across" => "across",
+            "parallel" => "parallel",
+            "concentric" => "concentric",
+            _ => "form",
+        };
+        Style {
+            lines,
+            cross: if p.is_set("cross") { p.angle("cross") } else { base.cross },
+            dots: if p.is_set("dots") { p.f("dots") } else { base.dots },
+            gamma: if p.is_set("gamma") { p.f("gamma") } else { base.gamma },
+            smooth: base.smooth,
+            per_inch: base.per_inch,
+        }
+    }
+}
+
 /// `engrave`.
 pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (inch, seed, canvas) = (ctx.inch, p.seed("seed"), ctx.canvas);
     let layer = ctx.layer()?;
     let ext = layer.extent();
-    let d = doc_len(p, "spacing", inch / 24.0);
-    let cross = p.angle("cross");
+    let style = Style::of(p);
+    let d = doc_len(p, "spacing", inch / style.per_inch);
+    let cross = style.cross;
     let offsets = distinct_offsets(&set_offsets(cross, p.i("layers")));
     let sets = offsets.len();
     let wave = p.f("wave") * d;
@@ -240,18 +295,20 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     tone.blur(0.3 * d);
     let angle = p.angle("angle");
     // Broad default smoothing (11 * d) derives calm large-scale form lines.
-    let first = line_kind(p, &tone, d, angle, canvas, 11.0, "engrave")?;
-    tone.shape(p.f("gamma"), p.f("contrast"));
+    let first = line_kind(p, style.lines, &tone, d, angle, canvas, style.smooth, "engrave")?;
+    tone.shape(style.gamma, p.f("contrast"));
     // Crossing sets read a softer tone, so they come in as whole patches of long
     // lines rather than flickering in and out along the way.
     let mut soft = tone.clone();
     soft.blur(1.2 * d);
     let tone_s = tone.sampler();
     let soft_s = soft.sampler();
-    let widths = Widths::new(sets, p.f("weight"));
+    let weight = p.f("weight");
+    let widths = Widths::new(sets, weight);
+    let merge = weight >= 0.95;
     // Lines thinner than this break off: only the faintest highlights go bare.
     let min_w = 0.012 * d;
-    let dots = p.f("dots");
+    let dots = style.dots;
     // Dots take their share of the tone, so the lines thin to make room for them.
     let lozenge = matches!(&first, Lines::Parallel(_) if sets >= 2);
     let dot_cell = if lozenge { 1.0 / offsets[1].sin().abs().max(0.2) } else { 1.0 };
@@ -283,7 +340,21 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if !c.pts.iter().any(|&q| inside(clip, q)) {
                 continue;
             }
-            let mut w: Vec<f64> = c.pts.iter().map(|q| widths.at(line_t(ts.at(q[0], q[1])))[k] * d).collect();
+            let mut w: Vec<f64> = c
+                .pts
+                .iter()
+                .map(|q| {
+                    let t = ts.at(q[0], q[1]);
+                    let mut wk = widths.at(line_t(t))[k] * d;
+                    // Where lines may merge, the deepest shadows close up solid: the
+                    // first set swells a little past the spacing, so lines a touch
+                    // farther apart (where form lines diverge) leave no white seam.
+                    if k == 0 && merge {
+                        wk = wk.max(weight * d * (1.0 + 0.4 * smoothstep(0.9, 1.0, t)) * smoothstep(0.88, 0.96, t));
+                    }
+                    wk
+                })
+                .collect();
             taper_clipped_ends(c, &mut w, d, 1.2 * d);
             split_runs(&c.pts, &w, min_w, &mut out);
         }
@@ -546,7 +617,7 @@ pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let angle = p.angle("angle");
     // Linocut uses slightly broader gouge rhythm than woodcut at the same nominal spacing.
     let gd = if lino { d * 1.15 } else { d * 0.92 };
-    let kind = line_kind(p, &simp, gd, angle, canvas, 6.0, "carve")?;
+    let kind = line_kind(p, p.s("lines"), &simp, gd, angle, canvas, 6.0, "carve")?;
     let rough = p.f("roughness");
     let taper_len = if lino { 0.85 * gd } else { 2.1 * gd };
     let min_w = 0.06 * gd;

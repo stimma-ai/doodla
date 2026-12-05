@@ -19,6 +19,17 @@
 //! - `guilloche`: interlaced rosettes, bands and frames.
 //! - `ink_lines`: draws line work given as paths.
 //!
+//! The common jobs are one call each (`photo` is a Layer holding the picture):
+//!
+//! ```python
+//! layer.engrave(photo, style="banknote")      # a portrait engraved like a banknote
+//! layer.stipple(photo)                        # a stippled photo
+//! layer.carve(photo)                          # a woodcut (style="linocut" for linocut)
+//! layer.line_screen(photo, layout="spiral")   # a single-line spiral portrait
+//! layer.guilloche(shape="certificate")        # a certificate border with corner rosettes
+//! layer.guilloche(center=(x, y), radius="1in")  # one rosette
+//! ```
+//!
 //! All lengths are document units; line pitch never depends on the render density,
 //! and work finer than about two pixels is band-limited to its mean tone.
 
@@ -68,11 +79,12 @@ fn source_reach(p: &Params) -> f64 {
 }
 
 fn engrave_reach(p: &Params) -> f64 {
-    let lines = p.s("lines");
+    let style = engrave::Style::of(p);
+    let lines = style.lines;
     let global_lines = p.is_set("flow") || lines == "form" || lines == "across";
     // Dots between curved or single-set lines are placed along the lines' whole length.
-    let sets = engrave::distinct_offsets(&engrave::set_offsets(p.angle("cross"), p.i("layers"))).len();
-    let global_dots = p.f("dots") > 0.0 && !(lines == "parallel" && sets >= 2);
+    let sets = engrave::distinct_offsets(&engrave::set_offsets(style.cross, p.i("layers"))).len();
+    let global_dots = style.dots > 0.0 && !(lines == "parallel" && sets >= 2);
     if global_lines || global_dots { f64::INFINITY } else { source_reach(p) }
 }
 
@@ -136,13 +148,16 @@ pub const ENGRAVE: OpSpec = OpSpec {
     name: "engrave",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Line engraving: lines that swell with darkness, parallel, in rings or following the form of the picture (banknote and certificate portraiture), with crossing layers in the shadows, dot-and-lozenge, and wavy lines.",
+    doc: "Line engraving: lines that swell with darkness, parallel, in rings or following the form of the picture (banknote and certificate portraiture), with crossing layers in the shadows, dot-and-lozenge, and wavy lines. Flat backgrounds get one calm, even system of lines. Examples: `layer.engrave(photo, style=\"banknote\")` engraves a portrait like a banknote; `layer.engrave(photo, lines=\"parallel\", dots=1)` is dot-and-lozenge.",
     params: &[
         source(),
         color(),
-        spacing("Distance between lines, in document units (default 1/24 inch)."),
-        ParamSpec::choice("lines", &["form", "across", "parallel", "concentric"], "form").doc(
-            "form: lines run along the picture's light and dark contours, wrapping around shapes; across: lines cross those contours, like rings around a cylinder (reads well on faces); parallel: straight rules at angle; concentric: rings around center.",
+        ParamSpec::choice("style", &["line", "banknote"], "line").doc(
+            "line: lines following the form; banknote: banknote portraiture (fine lines, 1/48 inch apart, running across the broad form, crossed at 55 degrees in the shadows, dots in the midtones, a lighter tone curve). Arguments you give override the style's.",
+        ),
+        spacing("Distance between lines, in document units (default 1/24 inch; 1/48 for style=\"banknote\")."),
+        ParamSpec::choice("lines", &["form", "across", "parallel", "concentric"], "form").optional().doc(
+            "form (the default; across for style=\"banknote\"): lines run along the picture's light and dark contours, wrapping around shapes; across: lines cross those contours, like rings around a cylinder (reads well on faces); parallel: straight rules at angle; concentric: rings around center.",
         ),
         ParamSpec::angle("angle", -FRAC_PI_6).doc(
             "Direction of parallel lines, and of form lines where the picture is flat, radians clockwise from the x axis.",
@@ -151,15 +166,16 @@ pub const ENGRAVE: OpSpec = OpSpec {
             .range(1.0, 4.0)
             .sweep(1.0, 4.0)
             .doc("Sets of lines: each extra set crosses the first and comes in as the tone deepens (cross-hatching)."),
-        ParamSpec::angle("cross", FRAC_PI_4).doc("Angle between the first set of lines and the crossing sets."),
+        ParamSpec::angle("cross", FRAC_PI_4).optional().doc("Angle between the first set of lines and the crossing sets (default 45 degrees; 55 for style=\"banknote\")."),
         ParamSpec::float("weight", 1.0)
             .range(0.05, 2.0)
             .sweep(0.3, 1.3)
             .doc("Widest a line gets, as a fraction of the spacing; at 1 the darkest lines merge into solid ink."),
         ParamSpec::float("dots", 0.0)
+            .optional()
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
-            .doc("Dots set between the lines in the midtones (dot-and-lozenge), 0 none to 1 full."),
+            .doc("Dots set between the lines in the midtones (dot-and-lozenge), 0 none to 1 full (default 0; 0.3 for style=\"banknote\")."),
         ParamSpec::float("wave", 0.0)
             .range(0.0, 4.0)
             .sweep(0.0, 1.5)
@@ -171,7 +187,7 @@ pub const ENGRAVE: OpSpec = OpSpec {
         center(),
         flow(),
         smooth(SMOOTH8),
-        gamma(),
+        gamma().optional(),
         contrast(0.0),
         background(),
         paths(),
@@ -185,12 +201,12 @@ pub const PEN_INK: OpSpec = OpSpec {
     name: "pen_ink",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Pen-and-ink drawing of a picture: hand-drawn hatching that builds tone in crossing layers, contour hatching that follows the form, or scribble, with clean outlines around the main shapes.",
+    doc: "Pen-and-ink drawing of a picture: hand-drawn hatching that builds tone in crossing layers, contour hatching that follows the form, or scribble, with clean outlines around the main shapes. Examples: `layer.pen_ink(photo)` cross-hatches a photo; `layer.pen_ink(photo, style=\"scribble\")` scribbles it in one looping line.",
     params: &[
         source(),
         color(),
         ParamSpec::choice("style", &["crosshatch", "hatch", "contour", "scribble"], "crosshatch").doc(
-            "crosshatch: layers of strokes at new angles as tone deepens; hatch: one direction, closer strokes in the dark; contour: strokes along the form; scribble: a looping line.",
+            "crosshatch: layers of strokes at new angles as tone deepens; hatch: one direction, closer strokes in the dark; contour: strokes along the form; scribble: one continuous looping line whose loops tighten and pile up as the tone deepens.",
         ),
         spacing("Distance between strokes, in document units (default 1/20 inch)."),
         ParamSpec::angle("angle", -FRAC_PI_4).doc("Direction of the first strokes, radians clockwise from the x axis."),
@@ -219,7 +235,7 @@ pub const STIPPLE: OpSpec = OpSpec {
     name: "stipple",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Stippling: dots placed with even, random (blue-noise) spacing, crowding together in the dark and thinning out in the light, larger where the tone is deeper.",
+    doc: "Stippling: dots placed with even, random (blue-noise) spacing, crowding together in the dark and thinning out in the light, larger where the tone is deeper. Example: `layer.stipple(photo)` stipples a photo; `spacing=\"0.02in\"` for finer dots.",
     params: &[
         source(),
         color(),
@@ -246,7 +262,7 @@ pub const CARVE: OpSpec = OpSpec {
     name: "carve",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Woodcut or linocut cutting: bold black shapes and tapered white gouges that follow the form, solid in the shadows and bare in the lights, with rough knife edges and outlines. Print the result with woodblock or linocut for the ink and paper.",
+    doc: "Woodcut or linocut cutting: bold black shapes and tapered white gouges that follow the form, solid in the shadows and bare in the lights, with rough knife edges and outlines. Print the result with woodblock or linocut for the ink and paper. Examples: `layer.carve(photo)` is a woodcut of the photo; `layer.carve(photo, style=\"linocut\")` a linocut.",
     params: &[
         source(),
         color(),
@@ -282,7 +298,7 @@ pub const LINE_SCREEN: OpSpec = OpSpec {
     name: "line_screen",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "A line screen: one family of lines (straight rows, rings, or a single spiral, as in one-line spiral portraits) that renders the picture by changing width, by waving, or by being pushed aside.",
+    doc: "A line screen: one family of lines (straight rows, rings, or a single spiral, as in one-line spiral portraits) that renders the picture by changing width, by waving, or by being pushed aside. Example: `layer.line_screen(photo, layout=\"spiral\")` is a single-line spiral portrait; add `paths=True` to get the one line for a plotter.",
     params: &[
         source(),
         color(),
@@ -366,7 +382,7 @@ pub const INK_LINES: OpSpec = OpSpec {
     name: "ink_lines",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Draws line work given as paths: (n, 3) arrays of x, y and width (as the engrave ops return with paths=True) or (n, 2) arrays with one width, antialiased, in one ink. Example: `layer.ink_lines(photo_layer.engrave(paths=True), spacing=\"1/24in\")`.",
+    doc: "Draws line work given as paths: (n, 3) arrays of x, y and width (as the engrave ops return with paths=True) or (n, 2) arrays with one width, antialiased, in one ink. Example: `layer.ink_lines(photo.engrave(spacing=4, paths=True), spacing=4)`.",
     params: &[
         ParamSpec::new("paths", ParamKind::Any, DefaultValue::Required).doc(
             "One path, a list of paths, or a list of groups (lists of paths): (n, 3) arrays of x, y, width, or (n, 2) arrays of x, y (drawn at width). Paths in one group keep the darker ink where they overlap; separate groups (crossing sets of lines) layer like films of ink.",

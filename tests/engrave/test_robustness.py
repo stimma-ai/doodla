@@ -78,8 +78,9 @@ def test_huge_smoothing_costs_nothing_extra():
 def test_scribble_work_is_bounded_on_a_black_layer():
     t = time.perf_counter()
     layer = dd.Layer(512, 512, background="white")
-    layer.pen_ink(flat(1.0, 512), style="scribble", angle=0, jitter=0, weight=0.02, spacing=0.4, outline=0)
-    assert time.perf_counter() - t < 20.0
+    with pytest.raises(ValueError, match="scribble points"):
+        layer.pen_ink(flat(1.0, 512), style="scribble", angle=0, jitter=0, weight=0.02, spacing=0.4, outline=0)
+    assert time.perf_counter() - t < 2.0
 
 
 def test_ink_lines_refuses_paths_that_cross_every_band_a_million_times():
@@ -250,3 +251,48 @@ def test_a_steep_taper_keeps_its_wide_end_round():
     layer.ink_lines(np.array([[10, 16, 1], [11, 16, 20]], np.float32), color="black")
     px = layer.numpy()
     assert px[16, 5, 0] < 0.01 and px[16, 8, 0] < 0.01
+
+
+@pytest.mark.parametrize("style", ["crosshatch", "hatch", "contour", "scribble"])
+def test_pen_and_ink_tracks_the_midtones(style):
+    for tone in (0.3, 0.5, 0.7):
+        layer = paper()
+        layer.pen_ink(flat(tone), spacing=6, jitter=0, outline=0, color="black", style=style)
+        assert abs(coverage(layer).mean() - tone) < 0.07, (style, tone, float(coverage(layer).mean()))
+
+
+def test_scribble_is_a_few_long_continuous_lines():
+    paths = dd.Layer(192, 192).pen_ink(flat(0.6), style="scribble", spacing=6, outline=0, paths=True)
+    assert len(paths) <= 3
+    assert sum(len(p) for p in paths) > 2000
+
+
+def test_banknote_style_is_one_argument_and_explicit_arguments_win():
+    photo = _shaded_portrait()
+    a = dd.Layer(160, 160, background="white")
+    a.engrave(photo, style="banknote")
+    b = dd.Layer(160, 160, background="white")
+    b.engrave(photo, style="banknote", lines="parallel")
+    c = dd.Layer(160, 160, background="white")
+    c.engrave(photo)
+    assert not np.array_equal(a.numpy(), b.numpy())
+    assert not np.array_equal(a.numpy(), c.numpy())
+
+
+def _shaded_portrait(n=160):
+    ys, xs = np.mgrid[0:n, 0:n].astype(np.float32)
+    r = np.hypot(xs - n * 0.5, ys - n * 0.45) / (n * 0.3)
+    v = np.where(r < 1, 0.8 - 0.5 * np.clip(1 - r, 0, 1), 0.15).astype(np.float32)
+    rgba = np.stack([v, v, v, np.ones_like(v)], -1)
+    return dd.Layer.from_numpy(rgba)
+
+
+def test_certificate_border_has_corner_rosettes_inside_the_rect():
+    layer = dd.Layer(400, 300, background="white")
+    layer.guilloche(shape="certificate", rect=(10, 10, 380, 280), size=30, count=8, waves=18, width=0.6,
+                    color="black")
+    ink = 1.0 - layer.numpy()[..., 0]
+    assert ink[:8].max() < 0.02 and ink[-8:].max() < 0.02  # nothing outside the rect
+    assert ink[:, :8].max() < 0.02 and ink[:, -8:].max() < 0.02
+    assert ink[130:170, 150:250].max() < 0.02  # the middle is left for the text
+    assert ink[20:100, 20:100].mean() > ink[20:100, 160:240].mean()  # a rosette in the corner

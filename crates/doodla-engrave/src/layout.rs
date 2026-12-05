@@ -384,6 +384,25 @@ pub fn streamlines_ex(
     const MAX_TURN: f64 = 3.5 * PI;
 
     let mut queue: VecDeque<Pt> = VecDeque::new();
+    // Flat areas are seeded first, one seed per stretch of each line of the
+    // document-anchored parallel grid that crosses them: there the field is
+    // straight, so these lines come out as one calm, even system that bends into
+    // the form of the subject instead of colliding with lines spawned from it.
+    if let Some((flat, angle)) = orient.calm() {
+        for (pts, _) in parallel(bounds, angle, spacing, [0.0, 0.0], spacing) {
+            let mut run: Vec<Pt> = Vec::new();
+            for q in pts.into_iter().chain(std::iter::once([f64::NAN, f64::NAN])) {
+                if q[0].is_finite() && inside(bounds, q) && flat.sample(q[0], q[1]) > 0.75 {
+                    run.push(q);
+                } else if !run.is_empty() {
+                    if run.len() >= 3 {
+                        queue.push_back(run[run.len() / 2]);
+                    }
+                    run.clear();
+                }
+            }
+        }
+    }
     queue.push_back([region.x + region.w * 0.5, region.y + region.h * 0.5]);
     let mut r = rng(seed, 0xe9a7);
     let mut fallback: Vec<Pt> = Vec::new();

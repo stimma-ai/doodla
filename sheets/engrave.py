@@ -1,5 +1,6 @@
 """Engraving, hatching and stipple: a portrait and a landscape photograph rendered
-every way; a banknote vignette inside guilloche ornament; close-ups at high density;
+every way; the common jobs as one call each (with a certificate border); a banknote
+vignette inside guilloche ornament; close-ups at high density;
 and a shaded sphere (a Field) hatched to show its form.
 
 Every cell is an ordinary program: the photograph is drawn into an offscreen layer
@@ -102,6 +103,57 @@ def closeups():
         cells.append(zoom(styled(photo, op, kw), cx, cy, inches))
         labels.append(label)
     return grid(cells, labels, cols=5, cell=PX, title="Close-ups at high density: the same programs, rendered finer")
+
+
+# ---------------------------------------------------------------------------
+# The common jobs, one call each, at the ops' own defaults.
+
+
+def one_call(photo, op, kw):
+    """A program that renders ``photo`` with a single call of ``op`` at its defaults."""
+
+    @dd.program(size=(f"{SIDE}in", f"{SIDE}in"))
+    def prog(p, seed: int = 3):
+        g = p.create_graphics(p.width, p.height)
+        g.image(_photo(photo), 0, 0, p.width, p.height, fit="cover")
+        p.background(PAPER)
+        getattr(p, op)(g, **kw)
+
+    return prog
+
+
+CERT_INK = "#3a2a1c"
+
+
+@dd.program(size=("5.5in", "4.25in"))
+def certificate(p, seed: int = 4):
+    """A certificate: one guilloche call for the border and its corner rosettes."""
+    p.background("#f6efdc")
+    p.guilloche(shape="certificate", size="0.4in", count=8, waves=18, twist=0.3, width=0.25, color=CERT_INK)
+    p.no_stroke()
+    p.fill(CERT_INK)
+    p.text_font("serif")
+    p.text_weight(700)
+    p.text_align("center", "center")
+    p.text_size(p.height * 0.1)
+    p.text("CERTIFICATE", p.width / 2, p.height * 0.4)
+    p.text_weight(400)
+    p.text_size(p.height * 0.045)
+    p.text("of one hundred shares", p.width / 2, p.height * 0.56)
+
+
+def common_jobs():
+    specs = [
+        ('engrave(photo, style="banknote")', "engrave", dict(style="banknote")),
+        ("stipple(photo)", "stipple", {}),
+        ("carve(photo)", "carve", {}),
+        ('line_screen(photo, layout="spiral")', "line_screen", dict(layout="spiral")),
+    ]
+    cells = [full(one_call("pearl-earring", op, kw)) for _, op, kw in specs]
+    labels = [label for label, _, _ in specs]
+    cells.append(dd.render(certificate, width=PX, facts=False).layer)
+    labels.append('guilloche(shape="certificate")')
+    return grid(cells, labels, cols=5, cell=PX, title="The common jobs, one call each, at the defaults")
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +316,7 @@ def form():
 def sheet():
     from PIL import Image
 
-    sections = [every_way(), closeups(), banknote_section(), form()]
+    sections = [common_jobs(), every_way(), closeups(), banknote_section(), form()]
     w = max(s.width for s in sections)
     h = sum(s.height for s in sections)
     out = Image.new("RGB", (w, h), (244, 242, 238))
@@ -318,4 +370,5 @@ def stippled_earth(p, seed: int = 1):
     p.stipple(g, spacing="0.025in")
 
 
-PROGRAMS = {"engraved_portrait": engraved_portrait, "stippled_earth": stippled_earth, "banknote": banknote}
+PROGRAMS = {"engraved_portrait": engraved_portrait, "stippled_earth": stippled_earth, "banknote": banknote,
+            "certificate": certificate}
