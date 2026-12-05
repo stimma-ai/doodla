@@ -53,8 +53,17 @@ pub const H_FIX: f32 = 2e-4;
 const EVAPORATION: f32 = 0.0006;
 /// Fastest absorption into fully absorbent dry paper, mm per second.
 const ABSORB_RATE: f32 = 0.35;
-/// Largest number of steps one `run` or pour takes (rarely binds with multi-cell stepping).
-pub const MAX_STEPS: usize = 400;
+/// Clock ticks per second. Frame times at 24, 25, 30, 48, 50, 60 and 120 frames per
+/// second and whole milliseconds are exact numbers of ticks, so `run(1/24)` repeated
+/// 24 times reaches exactly the same clock as `run(1)`.
+pub const TICKS: f64 = 1_200_000.0;
+/// Shortest step, seconds.
+pub const DT_MIN: f64 = 0.004;
+/// Longest step, seconds.
+pub const DT_MAX: f64 = 0.5;
+/// Thinnest liquid (mm) that pushes wash pigment aside where it flows into a wet wash:
+/// twice the sheen of water that stands on fully wet paper.
+const PUSH_MIN: f32 = 0.06;
 /// Maximum dry cells a fast front can look ahead in a single implicit step.
 const MAX_LOOKAHEAD: usize = 6;
 
@@ -75,6 +84,17 @@ pub struct Dot {
     pub h0: f32,
     /// Which liquid (index into the palette).
     pub liquid: u16,
+    /// Share of the droplet still liquid, 1 fresh to 0 soaked in or dried.
+    pub wet: f32,
+}
+
+impl Dot {
+    /// Liquid volume of the droplet (a paraboloid cap), mm^3, for `mm` millimeters per
+    /// document unit.
+    pub fn volume(&self, mm: f64) -> f64 {
+        let minor = self.r / self.elong.max(1.0);
+        0.5 * std::f64::consts::PI * self.r * minor * mm * mm * self.h0 as f64 * self.wet as f64
+    }
 }
 
 /// A liquid that has been added, for rendering.
@@ -84,7 +104,14 @@ pub struct Entry {
     pub liquid: Liquid,
     /// Its carried quantities per mm.
     pub q: [f32; NP],
+    /// The slot that keeps it apart from liquids it does not mix with. The first
+    /// [`SLOTS`] liquids get a slot each; later ones share the slot of the most similar
+    /// earlier liquid, so adding a liquid never changes how existing paint is drawn.
+    pub slot: usize,
 }
+
+/// Most distinct liquids one sheet can hold.
+pub const MAX_LIQUIDS: usize = 4096;
 
 /// Which carried channels actually vary across the palette, so constant physical
 /// properties skip transport and `.exp()` calls.
@@ -228,9 +255,17 @@ pub struct Sim {
     pub tilt: f64,
     /// Downhill direction in the canvas, radians (pi/2 is down the page).
     pub direction: f64,
-    /// Simulated time, seconds.
+    /// Simulated time, seconds: where the last `run` or addition left the sheet.
     pub time: f64,
-    /// Current time step, seconds.
+    /// Committed simulation clock, in [`TICKS`]. Whole steps are taken on this clock,
+    /// sized from the state alone; the part of `target` not yet covered by a whole step
+    /// is simulated on a copy when the state is looked at ([`Sim::view`]) and made real
+    /// only when liquid is added ([`Sim::settle`]). So the state after a given time does
+    /// not depend on how that time was split into calls.
+    pub clock: u64,
+    /// Requested time, in [`TICKS`] (`time` in ticks).
+    pub target: u64,
+    /// Next step size, seconds (from how fast the liquid moved in the last step).
     pub dt: f64,
     /// Steps taken.
     pub steps: u64,
@@ -242,6 +277,8 @@ pub struct Sim {
     pub palette: Vec<Entry>,
     /// Droplets kept as shapes.
     pub dots: Vec<Dot>,
+    /// Pours in progress: liquid added at a steady rate while the sheet runs.
+    pub streams: Vec<crate::add::Stream>,
     /// Channels whose stored `m` values may be stale because they were constant
     /// during the last `advance()`.
     stale_const: bool,
@@ -279,14 +316,32 @@ impl Sim {
             tilt: 0.0,
             direction: std::f64::consts::FRAC_PI_2,
             time: 0.0,
+            clock: 0,
+            target: 0,
             dt: 0.03,
             steps: 0,
             seed,
             adds: 0,
             palette: Vec::new(),
             dots: Vec::new(),
+            streams: Vec::new(),
             stale_const: false,
         }
+    }
+
+    /// Bytes of state and per-step scratch per simulation cell, for budgeting a grid
+    /// (the state, a copy for [`Sim::view`], and the column solver's transposed rows).
+    pub const BYTES_PER_CELL: usize = 4 * (2 * (8 + NP + SS) + 8 + NP);
+
+    /// Grid size for `extent` with cells `cell` units wide, refusing grids that are
+    /// absurdly large for the memory they need.
+    pub fn grid_size(extent: Rect, cell: f64, op: &str) -> doodla_core::Result<(usize, usize)> {
+        use doodla_core::op::{MAX_BYTES, check_alloc, check_count_f64, check_grid};
+        let nx = check_count_f64(op, "simulation cells across", (extent.w / cell).ceil(), 1 << 20)?.max(2);
+        let ny = check_count_f64(op, "simulation cells down", (extent.h / cell).ceil(), 1 << 20)?.max(2);
+        let n = check_grid(op, "simulation grid", nx, ny, doodla_core::op::MAX_PIXELS)?;
+        check_alloc(op, "simulation grid", n, Self::BYTES_PER_CELL, MAX_BYTES)?;
+        Ok((nx, ny))
     }
 
     /// Cell size in mm.
@@ -349,17 +404,44 @@ impl Sim {
     }
 
     /// Registers a liquid (reusing an identical earlier one) and returns its index.
-    pub fn liquid(&mut self, l: &Liquid) -> u16 {
+    pub fn liquid(&mut self, l: &Liquid) -> doodla_core::Result<u16> {
         if let Some(i) = self.palette.iter().position(|e| e.liquid == *l) {
-            return i as u16;
+            return Ok(i as u16);
+        }
+        if self.palette.len() >= MAX_LIQUIDS {
+            return Err(doodla_core::Error::value(format!(
+                "fluid: a sheet holds at most {MAX_LIQUIDS} different liquids"
+            )));
         }
         // Before adding a new liquid that might turn a previously constant channel
         // into a varying one, ensure existing cells carry their constant values.
         self.sync_const_channels();
         let mut q = l.carried();
-        q[P_SLOT + self.palette.len() % SLOTS] = 1.0;
-        self.palette.push(Entry { liquid: *l, q });
-        (self.palette.len() - 1) as u16
+        let slot = if self.palette.len() < SLOTS {
+            self.palette.len()
+        } else {
+            // Share the slot of the most similar liquid already on the sheet.
+            let dist = |e: &Entry| -> f32 {
+                (0..P_SLOT).map(|p| (e.q[p] - q[p]).abs() / (e.q[p].abs() + q[p].abs() + 1e-3)).sum()
+            };
+            let first = |s: usize| self.palette.iter().find(|e| e.slot == s).expect("every slot is used");
+            (0..SLOTS).min_by(|&a, &b| dist(first(a)).total_cmp(&dist(first(b)))).unwrap_or(0)
+        };
+        q[P_SLOT + slot] = 1.0;
+        self.palette.push(Entry { liquid: *l, q, slot });
+        Ok((self.palette.len() - 1) as u16)
+    }
+
+    /// The carried quantities that stand for each slot: those of the first liquid given
+    /// the slot, so adding liquids never changes how existing paint is drawn.
+    pub fn slot_q(&self) -> [Option<[f32; NP]>; SLOTS] {
+        let mut out = [None; SLOTS];
+        for e in &self.palette {
+            if out[e.slot].is_none() {
+                out[e.slot] = Some(e.q);
+            }
+        }
+        out
     }
 
     /// Adds `dh` mm of liquid `q` to cell `k = y * nx + x`.
@@ -378,29 +460,16 @@ impl Sim {
         }
     }
 
-    /// Moves the concentration of cell `k` toward liquid `q` by `t` (0..1), keeping
-    /// its thickness.
-    pub fn recolor(&mut self, k: usize, q: &[f32; NP], t: f32) {
-        let nx = self.nx;
-        let y = k / nx;
-        let x = k - y * nx;
-        let hv = self.h[k];
-        let row_base = y * NP * nx + x;
-        for p in 0..NP {
-            let idx = row_base + p * nx;
-            self.m[idx] += (hv * q[p] - self.m[idx]) * t;
-        }
-    }
-
     /// Thickness of every cell as a vector (mm).
     pub fn thickness(&self) -> Vec<f32> {
         self.h.clone()
     }
 
-    /// Total liquid volume on the surface, mm^3.
+    /// Total liquid volume on the surface (the grid and the droplets kept as shapes),
+    /// mm^3.
     pub fn volume(&self) -> f64 {
         let a = self.dx() * self.dx();
-        self.h.iter().map(|&v| v as f64).sum::<f64>() * a
+        self.h.iter().map(|&v| v as f64).sum::<f64>() * a + self.dots.iter().map(|d| d.volume(self.mm)).sum::<f64>()
     }
 
     /// Bounding box of cells holding liquid, as `(x0, y0, x1, y1)` (exclusive), with
@@ -436,40 +505,144 @@ impl Sim {
         ))
     }
 
-    /// Advances the simulation by `time` seconds under the current tilt, with
-    /// `before_step(sim, t0, dt)` called before each step (used by pours).
-    pub fn advance(&mut self, time: f64, mut before_step: impl FnMut(&mut Sim, f64, f64)) {
-        self.advance_with_dt_cap(time, 0.5, |s, t0, dt| before_step(s, t0, dt));
+    /// Advances the simulation by `time` seconds under the current tilt.
+    ///
+    /// Whole steps are taken on the committed clock, each sized from the state alone
+    /// (how fast the liquid moved in the last step, and the pours in progress). What is
+    /// left before the requested time is not committed: [`Sim::view`] simulates it on a
+    /// copy, and [`Sim::settle`] makes it real before liquid is added. So `advance(a + b)`
+    /// gives exactly the state of `advance(a)` followed by `advance(b)`.
+    pub fn advance(&mut self, time: f64) {
+        if time > 0.0 {
+            self.target += (time * TICKS).round() as u64;
+        }
+        self.time = self.target as f64 / TICKS;
+        self.catch_up();
     }
 
-    /// Advances the simulation by `time` seconds with a maximum step size `dt_cap`.
-    pub fn advance_with_dt_cap(&mut self, time: f64, dt_cap: f64, mut before_step: impl FnMut(&mut Sim, f64, f64)) {
-        if time <= 0.0 {
+    /// Ticks in the next whole step.
+    fn next_step_ticks(&self) -> u64 {
+        let mut cap = DT_MAX;
+        for st in &self.streams {
+            if st.active_at(self.clock) {
+                cap = cap.min(st.dt_cap);
+            }
+        }
+        let dt = self.dt.clamp(DT_MIN, cap.max(DT_MIN));
+        let mut ticks = ((dt * TICKS).round() as u64).max(1);
+        // A pour ends on a step boundary, so all of it lands.
+        for st in &self.streams {
+            if st.active_at(self.clock) {
+                ticks = ticks.min(st.end() - self.clock);
+            }
+        }
+        ticks
+    }
+
+    /// Takes every whole step that ends at or before the requested time.
+    fn catch_up(&mut self) {
+        if self.clock >= self.target {
             return;
         }
-        let dt_cap = dt_cap.clamp(1e-3, 0.5);
-        let floor = time / MAX_STEPS as f64;
         let plan = ChannelPlan::build(&self.palette, self.has_absorb);
         let mut work = WorkBufs::default();
-        let mut done = 0.0;
-        while done < time - 1e-9 {
-            let dt = self.dt.clamp(floor, dt_cap).min(time - done);
-            before_step(self, done, dt);
-            let courant = self.step_with(dt, &plan, &mut work);
-            done += dt;
+        loop {
+            let ticks = self.next_step_ticks();
+            if self.clock + ticks > self.target {
+                break;
+            }
+            let courant = self.step_ticks(ticks, &plan, &mut work);
             // The solve is implicit with multi-cell front lookahead, so liquid can
             // safely cross ~4 cells per step while staying accurate.
             let target_cfl = if self.has_water { 3.5 } else { 4.5 };
             let k = if courant > 1e-6 { (target_cfl / courant).clamp(0.5, 1.45) } else { 1.45 };
-            self.dt = (dt * k as f64).clamp(1e-4, dt_cap);
+            self.dt = (ticks as f64 / TICKS * k as f64).clamp(DT_MIN, DT_MAX);
         }
         if plan.n_active < NP {
             self.stale_const = true;
         }
     }
 
-    /// One step of `dt` seconds. Returns the largest Courant number seen (cells
-    /// crossed per step by the fastest liquid).
+    /// Brings the state to the requested time. Called before liquid is added, so the
+    /// addition lands on the state at that time (see [`Sim::view`]).
+    pub fn settle(&mut self) {
+        if let Some(b) = self.between() {
+            *self = b;
+        }
+    }
+
+    /// The state at the requested time, with every carried channel up to date: this
+    /// sheet itself when the clock has reached it, or the state between the last whole
+    /// step and the next one.
+    pub fn view(&mut self) -> std::borrow::Cow<'_, Sim> {
+        self.sync_const_channels();
+        match self.between() {
+            None => std::borrow::Cow::Borrowed(self),
+            Some(b) => std::borrow::Cow::Owned(b),
+        }
+    }
+
+    /// Between two whole steps, the state is the blend of the two, by how far the
+    /// requested time has come: it moves smoothly from one frame to the next, keeps
+    /// every volume and pigment total (both ends do), and depends only on the
+    /// committed state and the requested time.
+    fn between(&mut self) -> Option<Sim> {
+        if self.clock >= self.target {
+            return None;
+        }
+        self.sync_const_channels();
+        let ticks = self.next_step_ticks().max(self.target - self.clock);
+        let mut next = self.clone();
+        let plan = ChannelPlan::build(&next.palette, next.has_absorb);
+        let mut work = WorkBufs::default();
+        next.step_ticks(ticks, &plan, &mut work);
+        if plan.n_active < NP {
+            next.stale_const = true;
+        }
+        next.sync_const_channels();
+        let a = ((self.target - self.clock) as f64 / ticks as f64) as f32;
+        let mut out = self.clone();
+        let lerp = |dst: &mut [f32], to: &[f32]| {
+            for (d, &t) in dst.iter_mut().zip(to) {
+                *d += (t - *d) * a;
+            }
+        };
+        lerp(&mut out.h, &next.h);
+        lerp(&mut out.w, &next.w);
+        lerp(&mut out.m, &next.m);
+        lerp(&mut out.tide, &next.tide);
+        lerp(&mut out.stain, &next.stain);
+        for (d, n) in out.dots.iter_mut().zip(&next.dots) {
+            d.wet += (n.wet - d.wet) * a;
+        }
+        // Liquid a pour has landed so far, in the same share.
+        if !out.streams.is_empty() {
+            out.streams.retain(|st| st.end() > self.target);
+        }
+        out.has_stain |= next.has_stain;
+        out.clock = self.target;
+        Some(out)
+    }
+
+    /// One step of `ticks`, with pours in progress adding their liquid first. Returns
+    /// the largest Courant number seen.
+    fn step_ticks(&mut self, ticks: u64, plan: &ChannelPlan, work: &mut WorkBufs) -> f32 {
+        let (t0, t1) = (self.clock, self.clock + ticks);
+        if !self.streams.is_empty() {
+            let streams = std::mem::take(&mut self.streams);
+            for st in &streams {
+                st.inject(self, t0, t1);
+            }
+            self.streams = streams;
+            self.streams.retain(|st| st.end() > t1);
+        }
+        let c = self.step_with(ticks as f64 / TICKS, plan, work);
+        self.clock = t1;
+        c
+    }
+
+    /// One step of `dt` seconds outside the clock (for tests). Returns the largest
+    /// Courant number seen (cells crossed per step by the fastest liquid).
     pub fn step(&mut self, dt: f64) -> f32 {
         let plan = ChannelPlan::build(&self.palette, self.has_absorb);
         let mut work = WorkBufs::default();
@@ -519,7 +692,7 @@ impl Sim {
             }
         }
         self.mix(dt as f32, plan, work);
-        self.time += dt;
+        self.dry_dots(dt as f32);
         self.steps += 1;
         f32::from_bits(courant.load(Ordering::Relaxed))
     }
@@ -861,12 +1034,8 @@ impl Sim {
             (Some(b), false) => b,
             (None, false) => return,
         };
-        let mut slot_q: [Option<[f32; NP]>; SLOTS] = [None; SLOTS];
-        if do_sep {
-            for (i, e) in self.palette.iter().enumerate() {
-                slot_q[i % SLOTS] = Some(e.q);
-            }
-        }
+        // Un-mixing is a rate, so a step's share of it follows the step's length.
+        let sep_rate = 1.0 - (-3.0 * dt).exp();
         let absorb = &self.absorb;
         let active = &plan.active[..plan.n_active];
         let any_stain = AtomicU32::new(self.has_stain as u32);
@@ -895,7 +1064,7 @@ impl Sim {
                     continue;
                 }
                 if do_sep {
-                    separate_soa(hv, mrow, nx, x, plan, &slot_q);
+                    separate_soa(hv, mrow, nx, x, plan, sep_rate);
                 }
                 let ab = if has_absorb { arow[x] } else { 0.0 };
                 if ab > 0.0 {
@@ -935,9 +1104,9 @@ impl Sim {
                                 nh * plan.base_q[P_K + c]
                             };
                             st[c] += mv;
-                        }
-                        if nh > 0.0 {
-                            row_stained = true;
+                            if mv > 0.0 {
+                                row_stained = true;
+                            }
                         }
                         hrow[x] = 0.0;
                         for &p in active {
@@ -968,9 +1137,12 @@ impl Sim {
                             mrow[p * nx + x] = 0.0;
                         }
                     } else {
+                        // Water leaves; pigment stays in what is left.
                         let keep = nh / hv;
                         for &p in active {
-                            mrow[p * nx + x] *= keep;
+                            if p >= 6 {
+                                mrow[p * nx + x] *= keep;
+                            }
                         }
                         hrow[x] = nh;
                     }
@@ -981,6 +1153,50 @@ impl Sim {
             }
         });
         self.has_stain = any_stain.load(Ordering::Relaxed) != 0;
+    }
+
+    /// Droplets kept as shapes soak into the paper under them and evaporate at the same
+    /// rates as liquid on the grid; their pigment stays where they landed.
+    fn dry_dots(&mut self, dt: f32) {
+        if self.dots.is_empty() {
+            return;
+        }
+        let (nx, ny) = (self.nx, self.ny);
+        let cell_area = (self.dx() * self.dx()) as f32;
+        let cap = self.cap;
+        let mm = self.mm;
+        for k in 0..self.dots.len() {
+            let d = self.dots[k];
+            if d.wet <= 0.0 || d.h0 <= 0.0 {
+                continue;
+            }
+            let (gx, gy) = self.to_grid(d.x, d.y);
+            let inside = gx > -0.5 && gy > -0.5 && gx < nx as f64 - 0.5 && gy < ny as f64 - 0.5;
+            let cidx = inside.then(|| {
+                let i = (gx.round() as usize).min(nx - 1);
+                let j = (gy.round() as usize).min(ny - 1);
+                j * nx + i
+            });
+            let left = d.h0 * d.wet;
+            let mut soak = 0.0f32;
+            if let Some(c) = cidx
+                && self.has_absorb
+            {
+                let wv = self.w[c];
+                let wf = (wv / cap.max(1e-6)).clamp(0.0, 1.0);
+                soak = (ABSORB_RATE * self.absorb[c] * (1.0 - wf) * (1.0 - wf) * dt).min(left);
+                // The soaked volume joins the paper water of its cell, up to what it holds.
+                let want = (d.volume(mm) * (soak / left) as f64 / cell_area as f64) as f32;
+                let dw = want.min((cap - wv).max(0.0));
+                if want > 0.0 && dw < want {
+                    soak *= dw / want;
+                }
+                self.w[c] = wv + dw;
+            }
+            let evap = (EVAPORATION * dt).min(left - soak);
+            let now = left - soak - evap;
+            self.dots[k].wet = if now < H_FIX { 0.0 } else { now / d.h0 };
+        }
     }
 
     /// The thickness as a [`Field`] in mm on the simulation grid.
@@ -1005,18 +1221,12 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Fast, mass-conserving un-mixing for immiscible thick paints (replaces 8x `powf`
-/// with a polynomial contrast stretch `w_i <- w_i * (1 + beta * (w_i - mean_w))`
-/// that preserves the sum of shares exactly).
+/// Un-mixing for paints that resist mixing: sharpens which liquid each cell holds
+/// (the slot shares, whose sum it keeps) with a polynomial contrast stretch
+/// `w_i <- w_i * (1 + beta * (w_i - mean_w))`. It changes no volume or pigment; the
+/// renderer draws each side of a boundary in its dominant liquid's color.
 #[inline]
-fn separate_soa(
-    h: f32,
-    mrow: &mut [f32],
-    nx: usize,
-    x: usize,
-    plan: &ChannelPlan,
-    slot_q: &[Option<[f32; NP]>; SLOTS],
-) {
+fn separate_soa(h: f32, mrow: &mut [f32], nx: usize, x: usize, plan: &ChannelPlan, rate: f32) {
     let inv = 1.0 / h;
     let snap = match plan.const_snap {
         Some(s) => s,
@@ -1043,24 +1253,11 @@ fn separate_soa(
         return;
     }
     let mean = sum2 / sum;
-    let beta = 0.14 * snap;
-    let mut mix = [0.0f32; 6];
-    let mut old = [0.0f32; 6];
+    let beta = rate * snap;
     for i in 0..ns {
-        let nw = (w[i] * (1.0 + beta * (w[i] - mean))).max(0.0);
-        mrow[(P_SLOT + i) * nx + x] = nw * h;
-        if let Some(q) = &slot_q[i] {
-            for c in 0..6 {
-                mix[c] += nw * q[P_K + c];
-                old[c] += w[i] * q[P_K + c];
-            }
-        }
-    }
-    for c in 0..6 {
-        if plan.pos_of[P_K + c] != usize::MAX {
-            let idx = (P_K + c) * nx + x;
-            let cur = mrow[idx] * inv;
-            mrow[idx] = ((cur + (mix[c] - old[c]) * snap) * h).max(0.0);
+        if plan.pos_of[P_SLOT + i] != usize::MAX {
+            let nw = (w[i] * (1.0 + beta * (w[i] - mean))).max(0.0);
+            mrow[(P_SLOT + i) * nx + x] = nw * h;
         }
     }
 }
@@ -1119,6 +1316,8 @@ struct Scratch {
     done: Vec<bool>,
     runs: Vec<(usize, usize)>,
     push_k: Vec<f32>,
+    push_tot: Vec<f32>,
+    pushes: Vec<(u32, u32, f32)>,
 }
 
 /// Runs of cells to solve on a line of `n`: every wet cell plus `pad` cells on each
@@ -1600,63 +1799,26 @@ fn solve_line_impl(
         let (hi, hj) = (s.hn[f], s.hn[f + 1]);
         s.flux[f] = s.fa[f] * ((hi + z[f]) - (hj + z[f + 1])) + s.vp[f] * hi - s.vm[f] * hj;
     }
+    // A cell can give at most what it holds plus what flows into it this step, less
+    // the residual film it keeps. Each cell is limited after the cells that feed it,
+    // so every inflow it counts on is final and no cell ends below zero: cells that
+    // give both ways (no inflow) first, then cells giving rightward from left to
+    // right, then cells giving leftward from right to left.
+    let gives_right = |fl: &[f32], i: usize| i < nf && fl[i] > 0.0;
+    let gives_left = |fl: &[f32], i: usize| i > 0 && fl[i - 1] < 0.0;
     for i in 0..n {
-        let h0 = h[i];
-        let mut out = 0.0;
-        let mut inflow = 0.0;
-        if i < nf {
-            let f = s.flux[i];
-            if f > 0.0 { out += f } else { inflow -= f }
+        if gives_right(&s.flux, i) && gives_left(&s.flux, i) {
+            limit_cell(i, h, p, plan, s, m);
         }
-        if i > 0 {
-            let f = s.flux[i - 1];
-            if f < 0.0 { out -= f } else { inflow += f }
+    }
+    for i in 0..n {
+        if gives_right(&s.flux, i) && !gives_left(&s.flux, i) {
+            limit_cell(i, h, p, plan, s, m);
         }
-        // A draining cell (including a newly-wetted lookahead transit cell) keeps
-        // its residual wetting film so fast drip heads leave continuous trails.
-        let keep = if h0 > 0.0 {
-            let res = match plan.const_res {
-                Some(r) => r,
-                None => m.get_ch(plan, P_RES, i) / h0,
-            } * p.res_scale;
-            res.min(h0)
-        } else if inflow > 0.0 && out > 0.0 {
-            let res = match plan.const_res {
-                Some(r) => r,
-                None => {
-                    let mut found = 0.0f32;
-                    let dir_pos = i > 0 && s.flux[i - 1] > 0.0;
-                    for d in 1..=MAX_LOOKAHEAD {
-                        let u = if dir_pos {
-                            if i >= d { Some(i - d) } else { None }
-                        } else if i + d < n {
-                            Some(i + d)
-                        } else {
-                            None
-                        };
-                        if let Some(u) = u
-                            && h[u] > 0.0
-                        {
-                            found = m.get_ch(plan, P_RES, u) / h[u];
-                            break;
-                        }
-                    }
-                    found
-                }
-            } * p.res_scale;
-            res.min(inflow)
-        } else {
-            0.0
-        };
-        let avail = (h0 + inflow - keep).max(0.0);
-        if out > avail && out > 0.0 {
-            let k = avail / out;
-            if i < nf && s.flux[i] > 0.0 {
-                s.flux[i] *= k;
-            }
-            if i > 0 && s.flux[i - 1] < 0.0 {
-                s.flux[i - 1] *= k;
-            }
+    }
+    for i in (0..n).rev() {
+        if gives_left(&s.flux, i) && !gives_right(&s.flux, i) {
+            limit_cell(i, h, p, plan, s, m);
         }
     }
     let mut front_c = 0.0f32;
@@ -1679,6 +1841,74 @@ fn solve_line_impl(
     // 5. Implicit upwind transport of active carried quantities + thickness update.
     transport_active(h, tide, w, p, plan, s, m, n);
     courant
+}
+
+/// Scales the outflows of cell `i` so that it gives no more than it holds plus its
+/// (final) inflows, less the residual film it keeps.
+#[inline]
+fn limit_cell(i: usize, h: &[f32], p: &LineParams, plan: &ChannelPlan, s: &mut Scratch, m: &impl MView) {
+    let n = h.len();
+    let nf = n - 1;
+    let h0 = h[i];
+    let mut out = 0.0;
+    let mut inflow = 0.0;
+    if i < nf {
+        let f = s.flux[i];
+        if f > 0.0 { out += f } else { inflow -= f }
+    }
+    if i > 0 {
+        let f = s.flux[i - 1];
+        if f < 0.0 { out -= f } else { inflow += f }
+    }
+    if out <= 0.0 {
+        return;
+    }
+    // A draining cell (including a newly-wetted lookahead transit cell) keeps
+    // its residual wetting film so fast drip heads leave continuous trails.
+    let keep = if h0 > 0.0 {
+        let res = match plan.const_res {
+            Some(r) => r,
+            None => m.get_ch(plan, P_RES, i) / h0,
+        } * p.res_scale;
+        res.min(h0)
+    } else if inflow > 0.0 {
+        let res = match plan.const_res {
+            Some(r) => r,
+            None => {
+                let mut found = 0.0f32;
+                let dir_pos = i > 0 && s.flux[i - 1] > 0.0;
+                for d in 1..=MAX_LOOKAHEAD {
+                    let u = if dir_pos {
+                        if i >= d { Some(i - d) } else { None }
+                    } else if i + d < n {
+                        Some(i + d)
+                    } else {
+                        None
+                    };
+                    if let Some(u) = u
+                        && h[u] > 0.0
+                    {
+                        found = m.get_ch(plan, P_RES, u) / h[u];
+                        break;
+                    }
+                }
+                found
+            }
+        } * p.res_scale;
+        res.min(inflow)
+    } else {
+        0.0
+    };
+    let avail = (h0 + inflow - keep).max(0.0);
+    if out > avail {
+        let k = avail / out;
+        if i < nf && s.flux[i] > 0.0 {
+            s.flux[i] *= k;
+        }
+        if i > 0 && s.flux[i - 1] < 0.0 {
+            s.flux[i - 1] *= k;
+        }
+    }
 }
 
 /// Implicit upwind transport of ONLY the active carried quantities, plus exact
@@ -1797,6 +2027,9 @@ fn transport_active<M: MView>(
         if n_pig > 0 {
             s.push_k.clear();
             s.push_k.resize(n * n_pig, 0.0);
+            s.push_tot.clear();
+            s.push_tot.resize(n, 0.0);
+            s.pushes.clear();
             let pig_sum = |i: usize, m: &M| -> f32 {
                 let mut tot = 0.0f32;
                 for &ai in &pig_ch[..n_pig] {
@@ -1816,6 +2049,12 @@ fn transport_active<M: MView>(
                     if fl > 0.0 { (f, f + 1, (f + 2 < n).then_some(f + 2)) } else { (f + 1, f, f.checked_sub(1)) };
                 let (hu, hd) = (h[up], h[dn]);
                 if hu <= 1e-5 || hd <= 1e-5 {
+                    continue;
+                }
+                // Only a liquid that pushes (stands thicker than what it flows into)
+                // sweeps pigment ahead of it; the paper's own water film seeping back
+                // into a wash leaves the wash smooth.
+                if hu <= hd.max(PUSH_MIN) {
                     continue;
                 }
                 let snap = match plan.const_snap {
@@ -1839,17 +2078,17 @@ fn transport_active<M: MView>(
                     // dark crinkled backrun tide line.
                     let contrast = ((cd - cu) / (cd + 0.08)).clamp(0.0, 1.0);
                     let push = (0.92 * f_frac * contrast).clamp(0.0, 0.78);
+                    // Only clearly more dilute liquid leaves a hard tide line; small
+                    // ripples in a wash move a little pigment and leave it smooth.
+                    let line = smoothstep(0.15, 0.4, contrast);
                     if let Some(nx_i) = next {
                         if h[nx_i] > 1e-5 && w[nx_i] > p.wet_paper {
-                            for (pi, &ai) in pig_ch[..n_pig].iter().enumerate() {
-                                let amt = m.get_active(plan, ai, dn) * push;
-                                s.push_k[dn * n_pig + pi] -= amt;
-                                s.push_k[nx_i * n_pig + pi] += amt;
-                            }
-                            tide[nx_i] = (tide[nx_i] + push * contrast * cd * hd * 8.0).min(4.0);
+                            s.pushes.push((dn as u32, nx_i as u32, push));
+                            s.push_tot[dn] += push;
+                            tide[nx_i] = (tide[nx_i] + line * push * contrast * cd * hd * 8.0).min(4.0);
                         }
                     } else {
-                        tide[dn] = (tide[dn] + push * contrast * cd * hd * 8.0).min(4.0);
+                        tide[dn] = (tide[dn] + line * push * contrast * cd * hd * 8.0).min(4.0);
                     }
                 } else if cu > 0.12 {
                     // Case B: contrasting ink invading a wet wash (different pigment
@@ -1867,17 +2106,25 @@ fn transport_active<M: MView>(
                         let push = (0.72 * f_frac * col_contrast).clamp(0.0, 0.58);
                         if let Some(nx_i) = next {
                             if h[nx_i] > 1e-5 && w[nx_i] > p.wet_paper {
-                                for (pi, &ai) in pig_ch[..n_pig].iter().enumerate() {
-                                    let amt = m.get_active(plan, ai, dn) * push;
-                                    s.push_k[dn * n_pig + pi] -= amt;
-                                    s.push_k[nx_i * n_pig + pi] += amt;
-                                }
+                                s.pushes.push((dn as u32, nx_i as u32, push));
+                                s.push_tot[dn] += push;
                                 tide[nx_i] = (tide[nx_i] + f_frac * col_contrast * (cu + cd) * hd * 4.5).min(4.0);
                             }
                         } else {
                             tide[dn] = (tide[dn] + f_frac * col_contrast * (cu + cd) * hd * 4.5).min(4.0);
                         }
                     }
+                }
+            }
+            // A cell pushed from both sides gives at most 90% of its pigment, so pushes
+            // only move pigment and never create it.
+            for &(dn, nx_i, push) in &s.pushes {
+                let (dn, nx_i) = (dn as usize, nx_i as usize);
+                let scale = (0.9 / s.push_tot[dn].max(0.9)).min(1.0);
+                for (pi, &ai) in pig_ch[..n_pig].iter().enumerate() {
+                    let amt = m.get_active(plan, ai, dn) * push * scale;
+                    s.push_k[dn * n_pig + pi] -= amt;
+                    s.push_k[nx_i * n_pig + pi] += amt;
                 }
             }
             for i in 0..n {
@@ -1903,7 +2150,7 @@ mod tests {
     }
 
     fn puddle(s: &mut Sim, l: &Liquid, cx: usize, cy: usize, r: usize, h: f32) {
-        let li = s.liquid(l);
+        let li = s.liquid(l).unwrap();
         let q = s.palette[li as usize].q;
         for y in cy - r..=cy + r {
             for x in cx - r..=cx + r {
@@ -1921,7 +2168,7 @@ mod tests {
         let l = Liquid::preset("acrylic");
         puddle(&mut s, &l, 48, 48, 6, 4.0);
         let v0 = s.volume();
-        s.advance(5.0, |_, _, _| {});
+        s.advance(5.0);
         let v1 = s.volume();
         assert!((v1 - v0).abs() / v0 < 0.02, "{v0} {v1}");
         let wet = s.thickness().iter().filter(|&&h| h > H_WET).count();
@@ -1930,8 +2177,8 @@ mod tests {
         let max = h.iter().cloned().fold(0.0, f32::max);
         assert!(max < 4.0 && max > 0.3, "{max}");
         assert!(h.iter().all(|&v| v >= 0.0));
-        // With larger stable steps and lookahead, the 400-step cap should not bind.
-        assert!(s.steps < MAX_STEPS as u64, "step cap bound: {}", s.steps);
+        // Larger stable steps and lookahead keep the step count modest.
+        assert!(s.steps < 400, "too many steps: {}", s.steps);
     }
 
     #[test]
@@ -1940,7 +2187,7 @@ mod tests {
         s.tilt = 1.2;
         let l = Liquid::preset("enamel");
         puddle(&mut s, &l, 48, 20, 5, 3.0);
-        s.advance(20.0, |_, _, _| {});
+        s.advance(20.0);
         let h = s.thickness();
         let (mut cy, mut m) = (0.0, 0.0);
         for (k, v) in h.iter().enumerate() {
@@ -1958,7 +2205,7 @@ mod tests {
                 s.tilt = 0.6;
                 puddle(&mut s, &Liquid::preset("acrylic"), 30, 20, 6, 3.0);
                 puddle(&mut s, &Liquid::preset("ink"), 36, 24, 4, 1.0);
-                s.advance(3.0, |_, _, _| {});
+                s.advance(3.0);
                 s.sync_const_channels();
                 (s.h, s.w, s.m, s.tide)
             })
@@ -1973,16 +2220,16 @@ mod tests {
         wet.w.fill(0.25);
         wet.has_water = true;
         puddle(&mut wet, &Liquid::preset("ink"), 48, 48, 5, 1.5);
-        wet.advance(5.0, |_, _, _| {});
+        wet.advance(5.0);
         assert!((wet.time - 5.0).abs() < 1e-4, "time={}", wet.time);
-        assert!(wet.steps < MAX_STEPS as u64, "wet ink hit step cap: {}", wet.steps);
+        assert!(wet.steps < 400, "wet ink took {} steps", wet.steps);
 
         let mut steep = sim(96);
         steep.tilt = 75.0_f64.to_radians();
         puddle(&mut steep, &Liquid::preset("enamel"), 48, 16, 6, 3.0);
-        steep.advance(25.0, |_, _, _| {});
+        steep.advance(25.0);
         assert!((steep.time - 25.0).abs() < 1e-4, "time={}", steep.time);
-        assert!(steep.steps < MAX_STEPS as u64, "steep enamel hit step cap: {}", steep.steps);
+        assert!(steep.steps < 400, "steep enamel took {} steps", steep.steps);
     }
 
     #[test]
@@ -1992,7 +2239,7 @@ mod tests {
         s.w.fill(0.25);
         s.has_water = true;
         let wash = Liquid::preset("watercolor");
-        let wli = s.liquid(&wash);
+        let wli = s.liquid(&wash).unwrap();
         let wq = s.palette[wli as usize].q;
         for y in 16..64 {
             for x in 16..64 {
@@ -2000,7 +2247,7 @@ mod tests {
             }
         }
         puddle(&mut s, &Liquid::preset("water"), 40, 40, 5, 1.2);
-        s.advance(3.0, |_, _, _| {});
+        s.advance(3.0);
         let max_tide = s.tide.iter().cloned().fold(0.0f32, f32::max);
         assert!(max_tide > 0.1, "expected backrun tide line, got max_tide={max_tide}");
     }
@@ -2010,7 +2257,7 @@ mod tests {
         let mut s = sim(96);
         s.tilt = std::f64::consts::FRAC_PI_2;
         let l = Liquid::preset("enamel");
-        let li = s.liquid(&l);
+        let li = s.liquid(&l).unwrap();
         let q = s.palette[li as usize].q;
         // Deposit a smooth band with a thicker central bulge (no surface-noise pinning).
         for y in 10..20 {
@@ -2019,7 +2266,7 @@ mod tests {
                 s.add_cell(y * s.nx + x, 1.4 * bulge, &q);
             }
         }
-        s.advance(20.0, |_, _, _| {});
+        s.advance(20.0);
         // Inspect the central drip column below the band.
         let col: Vec<(usize, f32)> = (24..s.ny).map(|y| (y, s.h[y * s.nx + 48])).filter(|&(_, h)| h > H_WET).collect();
         assert!(col.len() >= 10, "expected a long drip from the thick bulge, len={}", col.len());
@@ -2028,5 +2275,223 @@ mod tests {
         let mid_y = 24 + (tip_y - 24) / 2;
         let trail_h = s.h[mid_y * s.nx + 48];
         assert!(head_h > trail_h * 1.15, "drip head ({head_h}) should be thicker than trail ({trail_h})");
+    }
+
+    /// Total thickness and total pigment (liquid plus stain), in grid units.
+    fn totals(s: &mut Sim) -> (f64, f64) {
+        s.sync_const_channels();
+        let h: f64 = s.h.iter().map(|&v| v as f64).sum();
+        let mut pig = s.stain.iter().map(|&v| v as f64).sum::<f64>();
+        for y in 0..s.ny {
+            for c in 0..6 {
+                for x in 0..s.nx {
+                    pig += s.m[s.m_idx(x, y, P_K + c)] as f64;
+                }
+            }
+        }
+        (h, pig)
+    }
+
+    #[test]
+    fn flux_limiter_never_creates_liquid() {
+        // A fast column next to slow ones on a vertical sheet flowing sideways: the
+        // limiter must spend each inflow only after its donor was limited.
+        let mut s = Sim::new(Rect::new(0.0, 0.0, 3.0, 2.0), 0.1, 25.4, 1);
+        s.roughness = 0.0;
+        s.tilt = std::f64::consts::FRAC_PI_2;
+        s.direction = std::f64::consts::PI;
+        let fast = Liquid { viscosity: 0.0005, wetting: 1.0, ..Liquid::preset("water") };
+        let slow = Liquid { viscosity: 0.01, wetting: 0.1, ..Liquid::preset("water") };
+        let (a, b) = (s.liquid(&fast).unwrap(), s.liquid(&slow).unwrap());
+        let (qa, qb) = (s.palette[a as usize].q, s.palette[b as usize].q);
+        for y in 0..s.ny {
+            s.add_cell(y * s.nx, 10.0, &qa);
+            s.add_cell(y * s.nx + 1, 10.0, &qb);
+            s.add_cell(y * s.nx + 2, 10.0, &qb);
+        }
+        let (h0, _) = totals(&mut s);
+        for _ in 0..6 {
+            s.step(0.02);
+            let (h1, _) = totals(&mut s);
+            assert!(h1 <= h0 * (1.0 + 1e-5), "liquid created: {h0} -> {h1}");
+            assert!(s.h.iter().all(|&v| v >= 0.0));
+        }
+    }
+
+    #[test]
+    fn steep_relief_does_not_create_liquid() {
+        let mut s = Sim::new(Rect::new(0.0, 0.0, 20.0, 20.0), 2.0, 0.254, 1);
+        for j in 0..s.ny {
+            for i in 0..s.nx {
+                s.ground[j * s.nx + i] = 80.0 * i as f32 / s.nx as f32;
+            }
+        }
+        let li = s.liquid(&Liquid::preset("water")).unwrap();
+        let q = s.palette[li as usize].q;
+        for k in 0..s.nx * s.ny {
+            s.add_cell(k, 1.0, &q);
+        }
+        let (h0, _) = totals(&mut s);
+        s.step(0.02);
+        let (h1, _) = totals(&mut s);
+        assert!(h1 <= h0 * (1.0 + 1e-5), "{h0} -> {h1}");
+    }
+
+    #[test]
+    fn volume_and_pigment_are_conserved_through_runs_tilts_and_mixing() {
+        let mut s = sim(96);
+        s.roughness = 0.2;
+        let red = Liquid { color: doodla_core::Color::rgb(0.8, 0.1, 0.1), ..Liquid::preset("acrylic") };
+        let blue = Liquid { color: doodla_core::Color::rgb(0.1, 0.2, 0.8), ..Liquid::preset("ink") };
+        puddle(&mut s, &red, 40, 30, 8, 2.5);
+        puddle(&mut s, &blue, 52, 34, 7, 1.5);
+        let (h0, p0) = totals(&mut s);
+        let cells = (s.nx * s.ny) as f64;
+        let evap_bound = |t: f64| EVAPORATION as f64 * t * cells;
+        let mut t = 0.0;
+        for (tilt, dir, dt) in [(0.0, 0.0, 1.0), (1.2, 1.0, 3.0), (0.6, 3.0, 2.0), (1.5, 1.57, 4.0)] {
+            s.tilt = tilt;
+            s.direction = dir;
+            s.advance(dt);
+            t += dt;
+            let (h1, p1) = totals(&mut s);
+            assert!(h1 <= h0 * (1.0 + 1e-4) && h1 >= h0 - evap_bound(t) - 1e-3 * h0, "volume {h0} -> {h1}");
+            assert!((p1 - p0).abs() <= 2e-3 * p0, "pigment {p0} -> {p1}");
+        }
+    }
+
+    #[test]
+    fn absorbed_and_evaporated_liquid_is_all_that_leaves() {
+        let mut s = sim(64);
+        s.absorb.fill(0.8);
+        s.has_absorb = true;
+        s.cap = 0.25;
+        let ink = Liquid::preset("ink");
+        puddle(&mut s, &ink, 32, 32, 9, 0.8);
+        let (h0, p0) = totals(&mut s);
+        s.advance(6.0);
+        let (h1, p1) = totals(&mut s);
+        let w1: f64 = s.w.iter().map(|&v| v as f64).sum();
+        let lost = h0 - h1 - w1;
+        assert!(lost >= -1e-3 * h0 && lost <= EVAPORATION as f64 * 6.0 * (s.nx * s.ny) as f64, "{h0} {h1} {w1}");
+        assert!((p1 - p0).abs() <= 2e-3 * p0, "pigment {p0} -> {p1}");
+    }
+
+    fn split_state(splits: &[f64]) -> Sim {
+        let mut s = sim(80);
+        s.tilt = 0.56;
+        puddle(&mut s, &Liquid::preset("ink"), 40, 30, 8, 1.5);
+        puddle(&mut s, &Liquid::preset("acrylic"), 30, 40, 6, 2.0);
+        for &t in splits {
+            s.advance(t);
+        }
+        s.view().into_owned()
+    }
+
+    #[test]
+    fn the_state_after_a_time_does_not_depend_on_how_it_was_split() {
+        let whole = split_state(&[2.0]);
+        for splits in [vec![1.0, 1.0], vec![0.5, 1.5], vec![0.3, 0.7, 0.25, 0.75], vec![1.0 / 24.0; 48]] {
+            let parts = split_state(&splits);
+            assert_eq!(whole.h, parts.h, "split {splits:?}");
+            assert_eq!(whole.m, parts.m, "split {splits:?}");
+        }
+    }
+
+    #[test]
+    fn a_pour_in_progress_composes_like_a_run() {
+        let make = |splits: &[f64]| {
+            let mut s = sim(80);
+            let a = s.liquid(&Liquid::preset("acrylic")).unwrap();
+            let b = s
+                .liquid(&Liquid { color: doodla_core::Color::rgb(0.9, 0.8, 0.2), ..Liquid::preset("acrylic") })
+                .unwrap();
+            let mut rng = doodla_core::rng::Rng::new(3, 1);
+            s.pour(&[[30.0, 30.0], [50.0, 45.0]], 6.0, 0.3, 2.0, &[a, b], 3, &mut rng);
+            for &t in splits {
+                s.advance(t);
+            }
+            s.view().into_owned()
+        };
+        let whole = make(&[3.0]);
+        let parts = make(&[0.125; 24]);
+        assert_eq!(whole.h, parts.h);
+        // Everything poured lands.
+        let poured = 0.3 * 1000.0;
+        let v = whole.volume();
+        assert!((v - poured).abs() < 0.01 * poured, "{v} of {poured}");
+    }
+
+    #[test]
+    fn a_clear_pour_pushes_paint_aside_instead_of_erasing_it() {
+        let mut s = sim(80);
+        let red = Liquid { color: doodla_core::Color::rgb(0.9, 0.1, 0.1), ..Liquid::preset("acrylic") };
+        let li = s.liquid(&red).unwrap();
+        let q = s.palette[li as usize].q;
+        for y in 30..50 {
+            for x in 30..50 {
+                s.add_cell(y * s.nx + x, 1.0, &q);
+            }
+        }
+        let (_, p0) = totals(&mut s);
+        let water = s.liquid(&Liquid::preset("water")).unwrap();
+        let mut rng = doodla_core::rng::Rng::new(1, 1);
+        s.pour(&[[40.0, 40.0]], 12.0, 0.1, 0.02, &[water], 1, &mut rng);
+        s.advance(0.02);
+        let (_, p1) = totals(&mut s);
+        assert!((p1 - p0).abs() < 1e-3 * p0, "pigment {p0} -> {p1}");
+    }
+
+    #[test]
+    fn long_runs_and_pours_are_fine() {
+        let mut s = sim(40);
+        puddle(&mut s, &Liquid::preset("ink"), 20, 20, 5, 1.0);
+        s.advance(101.0);
+        let li = s.liquid(&Liquid::preset("acrylic")).unwrap();
+        let mut rng = doodla_core::rng::Rng::new(1, 1);
+        s.pour(&[[20.0, 20.0]], 6.0, 1.0, 101.0, &[li], 1, &mut rng);
+        s.advance(101.0);
+        assert!((s.time - 202.0).abs() < 1e-9);
+        assert!(s.h.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn new_liquids_never_change_the_slot_of_existing_ones() {
+        let mut s = sim(20);
+        let mut slots = Vec::new();
+        for i in 0..12 {
+            let l = Liquid { color: doodla_core::Color::rgb(i as f32 / 12.0, 0.3, 0.5), ..Liquid::preset("acrylic") };
+            let li = s.liquid(&l).unwrap();
+            slots.push(s.palette[li as usize].slot);
+            let first = s.slot_q();
+            for (k, e) in s.palette.iter().enumerate().take(SLOTS) {
+                assert_eq!(first[e.slot].unwrap(), s.palette[k].q, "slot {k} changed");
+            }
+        }
+        assert_eq!(&slots[..SLOTS], &(0..SLOTS).collect::<Vec<_>>()[..]);
+    }
+
+    #[test]
+    fn elongated_deposits_lie_along_their_angle_on_the_grid_and_as_dots() {
+        for r in [4.9, 5.1, 12.0] {
+            let mut s = Sim::new(Rect::new(0.0, 0.0, 80.0, 80.0), 2.0, 0.5, 1);
+            let li = s.liquid(&Liquid::preset("ink")).unwrap();
+            s.deposit(40.0, 40.0, r, 2.0, 0.0, 1.0, li);
+            if let Some(d) = s.dots.first() {
+                assert_eq!(d.angle, 0.0);
+                continue;
+            }
+            let (mut sx, mut sy, mut sw) = (0.0, 0.0, 0.0);
+            for j in 0..s.ny {
+                for i in 0..s.nx {
+                    let v = s.h[j * s.nx + i] as f64;
+                    let (x, y) = s.cell_center(i, j);
+                    sx += v * (x - 40.0).powi(2);
+                    sy += v * (y - 40.0).powi(2);
+                    sw += v;
+                }
+            }
+            assert!(sx / sw > 2.0 * sy / sw, "r={r}: long axis should be horizontal");
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 # fluid
 
-[`draw_fluid`](#draw_fluid) [`fluid`](#fluid) [`fluid.brush`](#fluidbrush) [`fluid.drop`](#fluiddrop) [`fluid.field`](#fluidfield) [`fluid.fill`](#fluidfill) [`fluid.pour`](#fluidpour) [`fluid.run`](#fluidrun) [`fluid.splatter`](#fluidsplatter)
+[`draw_fluid`](#draw_fluid) [`fluid`](#fluid) [`fluid.bloom`](#fluidbloom) [`fluid.brush`](#fluidbrush) [`fluid.cover`](#fluidcover) [`fluid.drip`](#fluiddrip) [`fluid.drop`](#fluiddrop) [`fluid.field`](#fluidfield) [`fluid.fill`](#fluidfill) [`fluid.pour`](#fluidpour) [`fluid.run`](#fluidrun) [`fluid.splatter`](#fluidsplatter)
 
 ### `draw_fluid`
 
@@ -47,6 +47,36 @@ dd.fluid(canvas=None, paper=None, absorbency=None, roughness=None, wet=0.0, tilt
 | `cell` | length | `None` | 0 to 1e+06 | Simulation cell size in document units; default 0.4 mm, or 1/400 of the long edge on sheets over 160 mm. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 
+### `fluid.bloom`
+
+*method*. An ink drop blooming on wet paper: wets the paper around (x, y), drops the ink and lets it feather out along the fibers for a few seconds. Example: `f = dd.fluid(paper=p.paper("cold_press")); f.bloom(150, 150); p.draw_fluid(f)`.
+
+```python
+fluid.bloom(x, y, size=None, wet=1.0, spread=5.0, time=4.0, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `x` | float | required |  | Where, document units. |
+| `y` | float | required |  | Where, document units. |
+| `size` | length | `None` | 0 to 1e+07 | Diameter of the drop where it lands, document units. Default 9 mm. |
+| `wet` | float | `1.0` | 0 to 1 | How wet the paper is under it, 0..1: wetter paper feathers further and softer. |
+| `spread` | float | `5.0` | 1 to 10 | How far the wet patch reaches, in drop diameters. |
+| `time` | float | `4.0` | 0 to 3600 | Seconds it blooms. |
+| `liquid` | `'ink'` \| `'watercolor'` \| `'water'` \| `'gouache'` \| `'acrylic'` \| `'enamel'` \| `'resin'` | `'ink'` |  | What is added: ink, watercolor, water (clear), gouache, acrylic (pouring paint), enamel or resin. Sets every property below; any property given explicitly overrides it. |
+| `color` | color | `None` |  | Color of a thick, full-strength layer; defaults to the liquid's own. |
+| `viscosity` | float | `None` | 0.0005 to 200 | Pascal-seconds: water 0.001, ink 0.003, enamel 0.6, pouring acrylic 1.2, resin 2.5. Thick liquids flow slowly and keep their shape. |
+| `tension` | float | `None` | 0.01 to 0.1 | Surface tension in N/m: water 0.072, inks and paints 0.03 to 0.05. Higher holds drops rounder and edges back. |
+| `wetting` | float | `None` | 0 to 1 | How readily it wets the surface: 0 beads up like water on wax, 1 spreads into a thin film. |
+| `density` | float | `None` | 0.5 to 3 | g/cm^3: water 1, paints 1.2 to 1.4. Heavier liquids run faster on a tilt. |
+| `pigment` | float | `None` | 0 to 3 | Pigment load: 0 clear, 1 full strength. Color deepens with thickness, so pools read darker than films. |
+| `opacity` | float | `None` | 0 to 1 | 0 a transparent dye or glaze that tints what is under it, 1 a body color that covers it. |
+| `gloss` | float | `None` | 0 to 1 | Shine of the dried film: 0 matte (watercolor), 1 glassy (enamel, resin). |
+| `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
+| `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
+
+Also available as `fluidBloom`.
+
 ### `fluid.brush`
 
 *method*. Paints a stroke with a loaded brush along a path: ridged by the bristles, thinning as the brush unloads and breaking into dry-brush streaks at the end. Thin paint then levels and pools; thick paint keeps its ridges.
@@ -75,9 +105,68 @@ fluid.brush(points, size=None, load=0.7, liquid='acrylic', color=None, viscosity
 
 Also available as `fluidBrush`.
 
+### `fluid.cover`
+
+*method*. A poured-paint background: pours a cup layered with the colors in a spiral over the sheet, then tilts the sheet three ways so the paint runs out toward the edges in marbled cells and lacing. Example: `f = dd.fluid(absorbency=0); f.cover(color=["#13315c", "#f2c14e", "#f78154", "#faf3dd"]); p.draw_fluid(f)`.
+
+```python
+fluid.cover(color=None, amount=None, cycles=6, tilt=0.45, liquid='acrylic', viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `color` | any | `None` |  | The colors poured in turns (a list); default navy, gold, coral, green and cream. |
+| `amount` | float | `None` | 0 to 1e+06 | Milliliters poured; default enough to cover the sheet (about 1.5 ml per 10 square cm). |
+| `cycles` | int | `6` | 1 to 100 | How many times the colors repeat in the cup. |
+| `tilt` | angle | `0.45` | 0 to 1.5708 | How far the sheet is tilted each way; more runs the paint further and thinner. |
+| `liquid` | `'ink'` \| `'watercolor'` \| `'water'` \| `'gouache'` \| `'acrylic'` \| `'enamel'` \| `'resin'` | `'acrylic'` |  | What is added: ink, watercolor, water (clear), gouache, acrylic (pouring paint), enamel or resin. Sets every property below; any property given explicitly overrides it. |
+| `viscosity` | float | `None` | 0.0005 to 200 | Pascal-seconds: water 0.001, ink 0.003, enamel 0.6, pouring acrylic 1.2, resin 2.5. Thick liquids flow slowly and keep their shape. |
+| `tension` | float | `None` | 0.01 to 0.1 | Surface tension in N/m: water 0.072, inks and paints 0.03 to 0.05. Higher holds drops rounder and edges back. |
+| `wetting` | float | `None` | 0 to 1 | How readily it wets the surface: 0 beads up like water on wax, 1 spreads into a thin film. |
+| `density` | float | `None` | 0.5 to 3 | g/cm^3: water 1, paints 1.2 to 1.4. Heavier liquids run faster on a tilt. |
+| `pigment` | float | `None` | 0 to 3 | Pigment load: 0 clear, 1 full strength. Color deepens with thickness, so pools read darker than films. |
+| `opacity` | float | `None` | 0 to 1 | 0 a transparent dye or glaze that tints what is under it, 1 a body color that covers it. |
+| `gloss` | float | `None` | 0 to 1 | Shine of the dried film: 0 matte (watercolor), 1 glassy (enamel, resin). |
+| `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
+| `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+
+Also available as `fluidCover`.
+
+### `fluid.drip`
+
+*method*. Paint dripping from an edge: lays a heavy band of paint along the path, stands the sheet up and lets it run for a while, so drips run down from the band with round heads and thin trails. Example: `f = dd.fluid(absorbency=0); f.drip([[20, 40], [280, 40]], color="#b5172b"); p.draw_fluid(f)`.
+
+```python
+fluid.drip(points, size=None, load=0.8, time=15.0, tilt=None, direction=None, liquid='enamel', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `points` | any | required |  | The edge the paint runs from, an (N, 2) array in document units (or a list of strokes). |
+| `size` | length | `None` | 0 to 1e+07 | Width of the band of paint, document units. Default 8 mm. |
+| `load` | float | `0.8` | 0 to 1 | How heavily it is laid: more runs further. |
+| `time` | float | `15.0` | 0 to 3600 | Seconds it runs; the drips lengthen with time. |
+| `tilt` | angle | `None` | 0 to 1.5708 | How far the sheet stands up; default upright ('90deg'). It stays for later runs. |
+| `direction` | angle | `None` |  | Which way is downhill; default down the page ('90deg'). |
+| `liquid` | `'ink'` \| `'watercolor'` \| `'water'` \| `'gouache'` \| `'acrylic'` \| `'enamel'` \| `'resin'` | `'enamel'` |  | What is added: ink, watercolor, water (clear), gouache, acrylic (pouring paint), enamel or resin. Sets every property below; any property given explicitly overrides it. |
+| `color` | color | `None` |  | Color of a thick, full-strength layer; defaults to the liquid's own. |
+| `viscosity` | float | `None` | 0.0005 to 200 | Pascal-seconds: water 0.001, ink 0.003, enamel 0.6, pouring acrylic 1.2, resin 2.5. Thick liquids flow slowly and keep their shape. |
+| `tension` | float | `None` | 0.01 to 0.1 | Surface tension in N/m: water 0.072, inks and paints 0.03 to 0.05. Higher holds drops rounder and edges back. |
+| `wetting` | float | `None` | 0 to 1 | How readily it wets the surface: 0 beads up like water on wax, 1 spreads into a thin film. |
+| `density` | float | `None` | 0.5 to 3 | g/cm^3: water 1, paints 1.2 to 1.4. Heavier liquids run faster on a tilt. |
+| `pigment` | float | `None` | 0 to 3 | Pigment load: 0 clear, 1 full strength. Color deepens with thickness, so pools read darker than films. |
+| `opacity` | float | `None` | 0 to 1 | 0 a transparent dye or glaze that tints what is under it, 1 a body color that covers it. |
+| `gloss` | float | `None` | 0 to 1 | Shine of the dried film: 0 matte (watercolor), 1 glassy (enamel, resin). |
+| `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
+| `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+
+Also available as `fluidDrip`.
+
 ### `fluid.drop`
 
-*method*. Drops liquid at (x, y): numbers, or equal lists for many drops. Each lands as a rounded drop that spreads, pins, soaks in and dries with a darker rim.
+*method*. Drops liquid at (x, y): numbers, or equal lists for many drops. Each lands as a rounded drop that spreads, pins, soaks in and dries with a darker rim. Example: `f = dd.fluid(); f.drop(100, 100, size="8mm"); p.draw_fluid(f)` is one ink drop.
 
 ```python
 fluid.drop(x, y, size=None, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)
@@ -104,7 +193,7 @@ Also available as `fluidDrop`.
 
 ### `fluid.field`
 
-*method*. The state as a Field on the simulation grid: thickness (mm of liquid), wet (paper water 0..1) or stain (pigment soaked into the paper).
+*method*. The state as a Field on the simulation grid: thickness (mm of liquid), wet (paper water 0..1), stain (pigment soaked into the paper) or pigment (pigment carried by the liquid), at the time the last run reached.
 
 ```python
 fluid.field(quantity='thickness')
@@ -112,13 +201,13 @@ fluid.field(quantity='thickness')
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `quantity` | `'thickness'` \| `'wet'` \| `'stain'` | `'thickness'` |  | Which quantity. |
+| `quantity` | `'thickness'` \| `'wet'` \| `'stain'` \| `'pigment'` | `'thickness'` |  | Which quantity. |
 
 Also available as `fluidField`.
 
 ### `fluid.fill`
 
-*method*. Floods a region with liquid: a polygon (an (N, 2) array, or a list of them, holes by even-odd), letter outlines from text_paths(), or a Field (0..1) giving the depth fraction per point.
+*method*. Floods a region with liquid: a polygon (an (N, 2) array, or a list of them, holes by even-odd), letter outlines from text_paths(), or a Field (0..1) giving the depth fraction per point. Example: `f = dd.fluid(absorbency=0); f.fill(dd.text_field("pour", x=150, y=150, align="center", valign="center", size=120), liquid="resin"); p.draw_fluid(f)` is glossy resin letters.
 
 ```python
 fluid.fill(shape, depth=None, liquid='watercolor', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)
@@ -127,7 +216,7 @@ fluid.fill(shape, depth=None, liquid='watercolor', color=None, viscosity=None, t
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The region: polygon(s) or a Field. |
-| `depth` | length | `None` | 0 to 1e+07 | How deep the liquid is laid, document units (or '0.3mm'). Default 0.3 mm, a wet wash. |
+| `depth` | length | `None` | 0 to 1e+07 | How deep the liquid is laid, document units (or '0.3mm'). Default 0.3 mm (a wet wash) for ink, watercolor and water, 0.6 mm for gouache, 1.2 mm (a thick glossy layer) for acrylic, enamel and resin. |
 | `liquid` | `'ink'` \| `'watercolor'` \| `'water'` \| `'gouache'` \| `'acrylic'` \| `'enamel'` \| `'resin'` | `'watercolor'` |  | What is added: ink, watercolor, water (clear), gouache, acrylic (pouring paint), enamel or resin. Sets every property below; any property given explicitly overrides it. |
 | `color` | color | `None` |  | Color of a thick, full-strength layer; defaults to the liquid's own. |
 | `viscosity` | float | `None` | 0.0005 to 200 | Pascal-seconds: water 0.001, ink 0.003, enamel 0.6, pouring acrylic 1.2, resin 2.5. Thick liquids flow slowly and keep their shape. |
@@ -144,10 +233,10 @@ Also available as `fluidFill`.
 
 ### `fluid.pour`
 
-*method*. Pours liquid along a path (an (N, 2) array; one point pours in place) over a few seconds while the sheet flows. A list of colors pours them in turns like a cup layered with paint: poured in place and then tilted, they make marbled cells and lacing.
+*method*. Pours liquid along a path (an (N, 2) array; one point pours in place) over a few seconds while the sheet flows. A list of colors pours them in turns like a cup layered with paint: poured in place and then tilted, they make marbled cells and lacing. Example: `f.pour([[150, 150]], amount=10, color=["#13315c", "#f2c14e", "#faf3dd"])`; to cover the whole sheet, use cover().
 
 ```python
-fluid.pour(points, amount=5.0, duration=3.0, width=None, cycles=3, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
+fluid.pour(points, amount=5.0, duration=3.0, width=None, cycles=3, wait=True, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -157,6 +246,7 @@ fluid.pour(points, amount=5.0, duration=3.0, width=None, cycles=3, liquid='acryl
 | `duration` | float | `3.0` | 0.01 to 600 | Seconds the pour takes; the sheet flows meanwhile. |
 | `width` | length | `None` | 0 to 1e+07 | Width of the stream where it lands, document units. Default 6 mm. |
 | `cycles` | int | `3` | 1 to 100 | With a list of colors: how many times the sequence repeats during the pour. |
+| `wait` | bool | `True` |  | True runs the sheet until the pour ends; False starts it and returns at once, so later run() calls show it landing (frames of a pour in progress). |
 | `liquid` | `'ink'` \| `'watercolor'` \| `'water'` \| `'gouache'` \| `'acrylic'` \| `'enamel'` \| `'resin'` | `'acrylic'` |  | What is added: ink, watercolor, water (clear), gouache, acrylic (pouring paint), enamel or resin. Sets every property below; any property given explicitly overrides it. |
 | `color` | any | `None` |  | A color, or a list of colors poured in turns; defaults to the liquid's own. |
 | `viscosity` | float | `None` | 0.0005 to 200 | Pascal-seconds: water 0.001, ink 0.003, enamel 0.6, pouring acrylic 1.2, resin 2.5. Thick liquids flow slowly and keep their shape. |
@@ -190,7 +280,7 @@ Also available as `fluidRun`.
 
 ### `fluid.splatter`
 
-*method*. Flings liquid at (x, y): a body where it hits, rim fingers ending in beads, and satellite droplets that stretch into streaks further out. Give angle for a sideways throw.
+*method*. Flings liquid at (x, y): a body where it hits, rim fingers ending in beads, and satellite droplets that stretch into streaks further out. Give angle for a sideways throw. Example: `f = dd.fluid(); f.splatter(150, 150); p.draw_fluid(f)` is an ink splatter there.
 
 ```python
 fluid.splatter(x, y, size=None, energy=0.5, angle=None, spread=0.5, amount=1.0, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)

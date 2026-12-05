@@ -22,13 +22,13 @@
 //!   specular highlights while preserving thick drip heads, thin trails, and brush
 //!   ridges.
 
-use crate::liquid::{NP, P_GLOSS, P_GRAN, P_K, P_LC, P_RING, P_S, P_SLOT, P_SNAP, P_SOLID, SLOTS, km_reflect};
+use crate::liquid::{NP, P_ADV, P_GLOSS, P_GRAN, P_K, P_LC, P_RING, P_S, P_SLOT, P_SNAP, P_SOLID, SLOTS, km_reflect};
 use crate::sim::{SS, Sim};
 use doodla_core::color::{linear_to_srgb_fast, srgb_to_linear_fast};
 use doodla_core::distance::{
     Edge as DistEdge, signed_distance as core_sdf, signed_distance_bounded as core_sdf_bounded,
 };
-use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use doodla_core::noise::{Noise, NoiseKind};
 use doodla_core::{Field, Layer, Rect, color, par};
 use doodla_relief::light::apply_terms_linear;
 use doodla_relief::surface::{Environment, Surface, View, shade_surface};
@@ -44,6 +44,9 @@ const RING_MM: f32 = 0.3;
 const DYE_SAT: f32 = 3.5;
 /// Thickness (mm) at which a cell reads as fully covered.
 const H_VIS: f32 = 0.006;
+/// Thickest film (mm) at which relief lighting starts to fade in, and where it is full.
+const LIT_FROM: f32 = 0.01;
+const LIT_FULL: f32 = 0.03;
 /// Stain amount (absorption plus scattering optical depth) that reads as stained.
 const S_VIS: f32 = 0.012;
 
@@ -279,6 +282,80 @@ fn label(nx: usize, ny: usize, inside: &[bool]) -> (Vec<u32>, usize) {
 
 /// Parallel ping-pong morphological extension of `data` (`ch` channels interleaved)
 /// into unknown 4-neighbors within `bbox`, `iters` times.
+/// Extends values past the cells that hold them, like [`extend_bbox`], but with a
+/// confidence per cell (0..1) instead of known or unknown: a cell keeps its own value
+/// in proportion to its confidence and takes its neighbors' (weighted by theirs) for
+/// the rest. Everything varies continuously with the confidences, so a cell growing
+/// past a threshold between two frames never makes the picture jump.
+#[allow(clippy::too_many_arguments)]
+fn extend_soft(
+    data: &mut [f32],
+    conf: &mut [f32],
+    nx: usize,
+    ny: usize,
+    ch: usize,
+    bbox: (usize, usize, usize, usize),
+    iters: usize,
+) {
+    let (x0, y0, x1, y1) = bbox;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let mut prev = vec![0.0f32; data.len()];
+    let mut prev_conf = vec![0.0f32; conf.len()];
+    for _ in 0..iters {
+        prev.copy_from_slice(data);
+        prev_conf.copy_from_slice(conf);
+        let mut rows: Vec<(&mut [f32], &mut [f32])> =
+            data.chunks_mut(nx * ch).zip(conf.chunks_mut(nx)).skip(y0).take(y1 - y0).collect();
+        par::rows_mut(&mut rows, 1, |ry, slot| {
+            let y = y0 + ry;
+            let (drow, crow) = &mut slot[0];
+            let mut nb = [0.0f32; CC];
+            for x in x0..x1 {
+                let k = y * nx + x;
+                let c = prev_conf[k];
+                if c >= 1.0 {
+                    continue;
+                }
+                let mut wsum = 0.0f32;
+                let mut wmax = 0.0f32;
+                nb[..ch].fill(0.0);
+                for q in [
+                    (x > 0).then(|| k - 1),
+                    (x + 1 < nx).then(|| k + 1),
+                    (y > 0).then(|| k - nx),
+                    (y + 1 < ny).then(|| k + nx),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let wq = prev_conf[q];
+                    if wq > 0.0 {
+                        for (n, &v) in nb[..ch].iter_mut().zip(&prev[q * ch..(q + 1) * ch]) {
+                            *n += wq * v;
+                        }
+                        wsum += wq;
+                        wmax = wmax.max(wq);
+                    }
+                }
+                if wsum <= 0.0 {
+                    continue;
+                }
+                // How much the neighbors can say, and how much of that this cell takes.
+                let s = wsum.min(1.0);
+                let take = (1.0 - c) * s;
+                let own = &prev[k * ch..(k + 1) * ch];
+                let dst = &mut drow[x * ch..(x + 1) * ch];
+                for i in 0..ch {
+                    dst[i] = own[i] + (nb[i] / wsum - own[i]) * take;
+                }
+                crow[x] = c + (1.0 - c) * wmax;
+            }
+        });
+    }
+}
+
 fn extend_bbox(
     data: &mut [f32],
     known: &mut [bool],
@@ -382,12 +459,19 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
     // `conc` only stores surface-liquid channels, so any single-liquid sim can skip it
     // even when stain is present (huge win for single-color ink splatters on paper).
     let uniform_q = (sim.palette.len() == 1).then(|| sim.palette[0].q);
+    // Length over which the free surface curves down to the contact line: the
+    // capillary length, longer for liquids that bead up (a steep contact angle keeps a
+    // drop a round dome to a larger size, where a wetting one flattens into a puddle).
     let lc_mm = if sim.palette.is_empty() {
         1.8
     } else {
-        sim.palette.iter().map(|e| e.q[P_LC]).sum::<f32>() / sim.palette.len() as f32
+        let n = sim.palette.len() as f32;
+        let lc = sim.palette.iter().map(|e| e.q[P_LC]).sum::<f32>() / n;
+        // sin(contact angle / 2), from the puddle height 2 lc sin(theta / 2).
+        let s = sim.palette.iter().map(|e| e.q[P_ADV] / (2.0 * e.q[P_LC]).max(1e-6)).sum::<f32>() / n;
+        lc * (1.0 + 2.2 * (s - 0.5).max(0.0))
     }
-    .clamp(0.8, 3.5);
+    .clamp(0.8, 5.0);
 
     // Smooth local thickness scale: preserve sub-cell rim coverage (linear ramp,
     // not clipped S-curve) and attenuate diagonal Nyquist stair-stepping with sigma=0.68
@@ -407,22 +491,31 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
 
     // Smoothly extended thickness for Kubelka-Munk optical depth.
     let mut h_ext = h.clone();
-    let mut h_known: Vec<bool> = h.iter().map(|&v| v > H_VIS).collect();
+    let mut h_known: Vec<f32> = h.iter().map(|&v| smoothstep(0.5 * H_VIS, 2.0 * H_VIS, v)).collect();
     let bbox = sim.wet_bounds(4).unwrap_or((0, 0, 0, 0));
     if bbox.2 > bbox.0 && bbox.3 > bbox.1 {
-        extend_bbox(&mut h_ext, &mut h_known, nx, ny, 1, bbox, 2);
+        extend_soft(&mut h_ext, &mut h_known, nx, ny, 1, bbox, 2);
     }
     let h_smooth = soften_sigma(sim, h_ext, 0.65);
 
     // Smooth non-vanishing plateau thickness for 3D dome/meniscus relief (only built
     // when relief lighting will actually run).
     let h_plat = if needs_relief {
-        let mut hp = h.clone();
-        let mut p_known: Vec<bool> = (0..n).map(|k| h[k] > H_VIS.max(0.45 * h_loc[k])).collect();
+        // The dome profile gives the shape; this gives its scale: the thickness of the
+        // nearby peak, nearly constant across a bead so the grid's own bumps never show
+        // as facets.
+        let peak = max_filter(h, nx, ny, 2);
+        let mut hp: Vec<f32> = (0..n).map(|k| if h[k] > 0.0 { peak[k] } else { 0.0 }).collect();
+        let mut p_known: Vec<f32> = (0..n)
+            .map(|k| {
+                let t = H_VIS.max(0.45 * h_loc[k]);
+                smoothstep(0.7 * t, 1.3 * t, h[k])
+            })
+            .collect();
         if bbox.2 > bbox.0 && bbox.3 > bbox.1 {
-            extend_bbox(&mut hp, &mut p_known, nx, ny, 1, bbox, 4);
+            extend_soft(&mut hp, &mut p_known, nx, ny, 1, bbox, 4);
         }
-        soften_sigma(sim, hp, 1.1)
+        soften_sigma(sim, hp, 1.6)
     } else {
         Vec::new()
     };
@@ -465,9 +558,9 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
             })
             .collect();
         let mut sd = sim.stain.clone();
-        let mut sk: Vec<bool> = st_tot.iter().map(|&t| t > 0.25 * S_VIS).collect();
+        let mut sk: Vec<f32> = st_tot.iter().map(|&t| smoothstep(0.15 * S_VIS, 0.35 * S_VIS, t)).collect();
         if stain_bbox.2 > stain_bbox.0 && stain_bbox.3 > stain_bbox.1 {
-            extend_bbox(&mut sd, &mut sk, nx, ny, SS, stain_bbox, 3);
+            extend_soft(&mut sd, &mut sk, nx, ny, SS, stain_bbox, 3);
         }
         (sp, sh, sd, st_tot)
     } else {
@@ -520,8 +613,8 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
         Vec::new()
     } else {
         let mut cbuf = vec![0.0f32; n * CC];
-        let mut known = vec![false; n];
-        let mut rows: Vec<(&mut [f32], &mut [bool])> = cbuf.chunks_mut(nx * CC).zip(known.chunks_mut(nx)).collect();
+        let mut known = vec![0.0f32; n];
+        let mut rows: Vec<(&mut [f32], &mut [f32])> = cbuf.chunks_mut(nx * CC).zip(known.chunks_mut(nx)).collect();
         par::rows_mut(&mut rows, 1, |y, slot| {
             let (crow, krow) = &mut slot[0];
             let hrow = &h[y * nx..(y + 1) * nx];
@@ -536,13 +629,13 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
                     for p in 0..NP {
                         dst[p] = mrow[p * nx + x] * inv;
                     }
-                    krow[x] = true;
+                    krow[x] = smoothstep(1e-6, 2e-4, hv);
                 }
             }
         });
         drop(rows);
         if bbox.2 > bbox.0 && bbox.3 > bbox.1 {
-            extend_bbox(&mut cbuf, &mut known, nx, ny, CC, bbox, 3);
+            extend_soft(&mut cbuf, &mut known, nx, ny, CC, bbox, 3);
         }
         cbuf
     };
@@ -649,14 +742,25 @@ impl DotTiles {
 struct Edge {
     noise: Noise,
     feature: f64,
-    octaves: f32,
-    fiber_octaves: f32,
-    fine_octaves: f32,
     amp: f32,
     mm: f64,
+    /// Pixels per millimeter, so each noise is band-limited to what pixels show.
+    px_mm: f64,
 }
 
+/// Design octave counts of the edge, fiber and fine-tendril noises.
+const EDGE_OCTAVES: f32 = 4.0;
+const FIBER_OCTAVES: f32 = 3.0;
+const FINE_OCTAVES: f32 = 2.0;
+
 impl Edge {
+    /// Fractal noise at `(a, b)` in units of a noise cell `scale_mm` millimeters wide
+    /// (its finest axis), band-limited to the pixels it is drawn on.
+    #[inline]
+    fn fbm(&self, a: f64, b: f64, octaves: f32, scale_mm: f64, gain: f32) -> f32 {
+        self.noise.fbm2_px(NoiseKind::Gradient, a, b, octaves, scale_mm * self.px_mm, gain)
+    }
+
     /// Multi-scale paper capillary fiber network driven by `paper.height` and
     /// `paper.absorbency`. Returns `(conductance, crinkle, mottle)`:
     /// - `conductance` (0..1.45) peaks sharply along long, domain-warped branching
@@ -666,20 +770,18 @@ impl Edge {
     /// - `mottle` (0..1) captures uneven capillary pooling across paper valleys.
     #[inline]
     fn fiber_network(&self, x: f64, y: f64, ph: f32, pa: f32) -> (f32, f32, f32) {
-        let n = &self.noise;
-        let k = NoiseKind::Gradient;
         let xm = x * self.mm;
         let ym = y * self.mm;
 
         // Domain-warp coordinates slightly so crossing fiber strands bend and branch
         // organically like real rag/cold-press paper fibers (not straight hatched lines).
-        let bx = n.fbm2(k, xm / 1.8 + 5.1, ym / 1.8 - 2.3, 2.0, 0.5) as f64;
-        let by = n.fbm2(k, xm / 1.8 - 9.4, ym / 1.8 + 6.7, 2.0, 0.5) as f64;
+        let bx = self.fbm(xm / 1.8 + 5.1, ym / 1.8 - 2.3, 2.0, 1.8, 0.5) as f64;
+        let by = self.fbm(xm / 1.8 - 9.4, ym / 1.8 + 6.7, 2.0, 1.8, 0.5) as f64;
         let wx = xm + 0.55 * bx;
         let wy = ym + 0.55 * by;
 
         // Slowly turning fiber orientation across the paper (~6 mm scale).
-        let a = std::f64::consts::PI * n.fbm2(k, xm / 6.0 + 13.0, ym / 6.0 - 7.0, 2.0, 0.5) as f64;
+        let a = std::f64::consts::PI * self.fbm(xm / 6.0 + 13.0, ym / 6.0 - 7.0, 2.0, 6.0, 0.5) as f64;
         let (sa, ca) = a.sin_cos();
         let (u1, v1) = (wx * ca + wy * sa, -wx * sa + wy * ca);
         // Second and third crossing fiber families at +/- 60 deg.
@@ -690,37 +792,33 @@ impl Edge {
 
         // Long primary fibrous veins (sharp cubed ridges: narrow bright tracks with
         // wide low-conductance gaps between them so fingers separate cleanly!).
-        let o1 = self.fiber_octaves;
-        let r1 = (1.0 - n.fbm2(k, u1 / 0.34 + 2.1, v1 / 3.2 - 1.3, o1, 0.55).abs()).max(0.0);
-        let r2 = (1.0 - n.fbm2(k, u2 / 0.38 - 4.7, v2 / 3.5 + 3.2, o1, 0.55).abs()).max(0.0);
-        let r3 = (1.0 - n.fbm2(k, u3 / 0.30 + 8.3, v3 / 2.8 - 5.1, o1, 0.55).abs()).max(0.0);
+        let r1 = (1.0 - self.fbm(u1 / 0.34 + 2.1, v1 / 3.2 - 1.3, FIBER_OCTAVES, 0.34, 0.55).abs()).max(0.0);
+        let r2 = (1.0 - self.fbm(u2 / 0.38 - 4.7, v2 / 3.5 + 3.2, FIBER_OCTAVES, 0.38, 0.55).abs()).max(0.0);
+        let r3 = (1.0 - self.fbm(u3 / 0.30 + 8.3, v3 / 2.8 - 5.1, FIBER_OCTAVES, 0.3, 0.55).abs()).max(0.0);
         let primary = (r1 * r1 * r1).max(r2 * r2 * r2).max(r3 * r3 * r3 * 0.92);
 
         // Fine branching offshoot tendrils (band-limited to pixel density so low-res
         // previews match high-res downsampled).
-        let o2 = self.fine_octaves;
-        let fine = if o2 > 0.5 {
-            let f1 = (1.0 - n.fbm2(k, u1 / 0.13 + 19.0, v1 / 1.15 + 4.0, o2, 0.55).abs()).max(0.0);
-            let f2 = (1.0 - n.fbm2(k, u2 / 0.14 - 11.0, v2 / 1.25 - 8.0, o2, 0.55).abs()).max(0.0);
+        let fine = {
+            let f1 = (1.0 - self.fbm(u1 / 0.13 + 19.0, v1 / 1.15 + 4.0, FINE_OCTAVES, 0.13, 0.55).abs()).max(0.0);
+            let f2 = (1.0 - self.fbm(u2 / 0.14 - 11.0, v2 / 1.25 - 8.0, FINE_OCTAVES, 0.14, 0.55).abs()).max(0.0);
             (f1 * f1 * f1).max(f2 * f2 * f2)
-        } else {
-            primary
         };
 
         // Macro paper-valley & absorbency lanes (~2.2 mm) so fingers cluster into
         // asymmetric branching plumes instead of a uniform circular fringe.
         let valley = (1.0 - ph).clamp(0.0, 1.0);
-        let macro_lobe = 0.5 + 0.5 * n.fbm2(k, xm / 2.4 - 3.7, ym / 2.4 + 9.2, 2.0, 0.5);
+        let macro_lobe = 0.5 + 0.5 * self.fbm(xm / 2.4 - 3.7, ym / 2.4 + 9.2, 2.0, 2.4, 0.5);
         let strands = 0.60 * primary + 0.40 * fine * (0.35 + 0.65 * primary);
         let cap = (0.58 * strands + 0.28 * valley + 0.24 * pa + 0.28 * (macro_lobe - 0.5)).clamp(0.0, 1.45);
 
         // Sharp cauliflower crinkle cusps (ridged cellular-like modulation for backruns).
-        let c1 = (1.0 - n.fbm2(k, xm / 0.95 + 31.0, ym / 0.95 - 17.0, self.octaves, 0.6).abs()).max(0.0);
-        let c2 = (1.0 - n.fbm2(k, wx / 0.42 - 14.0, wy / 0.42 + 23.0, o1, 0.55).abs()).max(0.0);
+        let c1 = (1.0 - self.fbm(xm / 0.95 + 31.0, ym / 0.95 - 17.0, EDGE_OCTAVES, 0.95, 0.6).abs()).max(0.0);
+        let c2 = (1.0 - self.fbm(wx / 0.42 - 14.0, wy / 0.42 + 23.0, FIBER_OCTAVES, 0.42, 0.55).abs()).max(0.0);
         let crinkle = (0.65 * c1 * c1 + 0.35 * c2 * c2).clamp(0.0, 1.0);
 
         // Slow interior uneven pooling mottle.
-        let pool = (0.5 + 0.5 * n.fbm2(k, xm / 1.9 + 41.0, ym / 1.9 - 29.0, 2.5, 0.55)).clamp(0.0, 1.0);
+        let pool = (0.5 + 0.5 * self.fbm(xm / 1.9 + 41.0, ym / 1.9 - 29.0, 2.5, 1.9, 0.55)).clamp(0.0, 1.0);
         let mottle = (0.45 * pool + 0.35 * valley + 0.20 * pa).clamp(0.0, 1.0);
         (cap, crinkle, mottle)
     }
@@ -730,31 +828,23 @@ impl Edge {
     /// boundaries into organic dendritic fingers and cauliflower petals.
     #[inline]
     fn wet_warp(&self, sim: &Sim, x: f64, y: f64, water: f32, ph: f32, pa: f32) -> (f64, f64) {
-        let n = &self.noise;
-        let k = NoiseKind::Gradient;
         let xm = x * self.mm;
         let ym = y * self.mm;
-        let o = self.octaves;
         // Macro cauliflower lobe warp (~2.2 mm) + medium cusp warp (~0.72 mm).
         let (qx, qy) = (
-            n.fbm2(k, xm / 2.2 + 3.1, ym / 2.2 - 1.7, o, 0.55) as f64,
-            n.fbm2(k, xm / 2.2 - 8.3, ym / 2.2 + 4.9, o, 0.55) as f64,
+            self.fbm(xm / 2.2 + 3.1, ym / 2.2 - 1.7, EDGE_OCTAVES, 2.2, 0.55) as f64,
+            self.fbm(xm / 2.2 - 8.3, ym / 2.2 + 4.9, EDGE_OCTAVES, 2.2, 0.55) as f64,
         );
         let (ux, uy) = (xm + 1.15 * qx, ym + 1.15 * qy);
         let (rx, ry) = (
-            n.fbm2(k, ux / 0.72 + 11.0, uy / 0.72, o, 0.6) as f64,
-            n.fbm2(k, ux / 0.72, uy / 0.72 - 13.0, o, 0.6) as f64,
+            self.fbm(ux / 0.72 + 11.0, uy / 0.72, EDGE_OCTAVES, 0.72, 0.6) as f64,
+            self.fbm(ux / 0.72, uy / 0.72 - 13.0, EDGE_OCTAVES, 0.72, 0.6) as f64,
         );
         // Fine directional fiber pull so color boundaries feather along paper fibers.
-        let o1 = self.fiber_octaves;
-        let (fx, fy) = if o1 > 0.5 {
-            (
-                n.fbm2(k, ux / 0.28 + 23.0, uy / 1.4 - 7.0, o1, 0.55) as f64,
-                n.fbm2(k, ux / 1.4 - 19.0, uy / 0.28 + 11.0, o1, 0.55) as f64,
-            )
-        } else {
-            (0.0, 0.0)
-        };
+        let (fx, fy) = (
+            self.fbm(ux / 0.28 + 23.0, uy / 1.4 - 7.0, FIBER_OCTAVES, 0.28, 0.55) as f64,
+            self.fbm(ux / 1.4 - 19.0, uy / 0.28 + 11.0, FIBER_OCTAVES, 0.28, 0.55) as f64,
+        );
         // Paper absorbency & valleys amplify local wicking reach.
         let paper_boost = (0.72 + 0.75 * (1.0 - ph) + 0.55 * (pa - 0.5)).clamp(0.35, 1.8) as f64;
         let w = water as f64 * paper_boost;
@@ -768,16 +858,37 @@ impl Edge {
         if self.amp <= 0.0 {
             return 0.0;
         }
-        self.amp * self.noise.fbm2(NoiseKind::Gradient, x / self.feature, y / self.feature, self.octaves, 0.55)
+        self.amp
+            * self.noise.fbm2_px(
+                NoiseKind::Gradient,
+                x / self.feature,
+                y / self.feature,
+                EDGE_OCTAVES,
+                self.feature * self.px_mm * self.mm,
+                0.55,
+            )
     }
 }
 
 /// Where a pixel falls inside a dot: `(mask, normalized radius squared)`.
 #[inline]
 fn dot_hit(dot: &crate::sim::Dot, x: f64, y: f64, px_doc: f64, wobble: f32) -> Option<(f32, f32)> {
+    let minor = dot.r / dot.elong;
+    if minor < 0.8 * px_doc {
+        // Narrower than a pixel: spread its area over the pixels around it with a tent,
+        // so it covers as much as it would averaged down from a fine render.
+        let reach = px_doc + dot.r;
+        let d = (x - dot.x).hypot(y - dot.y);
+        if d >= reach {
+            return None;
+        }
+        let area = std::f64::consts::PI * dot.r * minor;
+        let m = 3.0 * area / (std::f64::consts::PI * reach * reach) * (1.0 - d / reach);
+        // A negative second value marks a speck narrower than a pixel.
+        return Some((m.min(1.0) as f32, -1.0));
+    }
     let (s, c) = dot.angle.sin_cos();
     let (dx, dy) = (x - dot.x, y - dot.y);
-    let minor = dot.r / dot.elong;
     let u = (dx * c + dy * s) / dot.r;
     let v = (-dx * s + dy * c) / minor;
     let q2 = u * u + v * v;
@@ -1109,8 +1220,24 @@ fn solve_dome_profile(dm_px: &[f32], bw: usize, bh: usize, px_mm: f32, lc_mm: f3
 }
 
 /// Draws `sim` onto `layer` and returns the film height and coverage.
+/// Refuses draws whose scratch would be absurdly large: the output-size height,
+/// coverage and gloss rows plus the per-pixel mask, distance and dome buffers over the
+/// area the liquid covers.
+pub fn check_budget(layer: &Layer, sim: &Sim, op: &str) -> doodla_core::Result<()> {
+    use doodla_core::op::{MAX_BYTES, MAX_PIXELS, check_alloc, check_grid};
+    let n = check_grid(op, "output", layer.width, layer.height, MAX_PIXELS)?;
+    // Three output-size rows, up to eight liquid-area buffers, and the grid buffers.
+    let grid = sim.nx * sim.ny * (CC + 16);
+    check_alloc(op, "drawing scratch", n.saturating_mul(11).saturating_add(grid), 4, 4 * MAX_BYTES)?;
+    Ok(())
+}
+
+/// Draws `sim` onto `layer` and returns the film height and coverage.
 pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
     let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 {
+        return Drawn { height: Field::like_layer(layer), coverage: Field::like_layer(layer) };
+    }
     let ext = layer.extent();
     let d = layer.density;
     let mm = sim.mm as f32;
@@ -1123,7 +1250,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
     let max_dot_h = dots.iter().map(|dt| dt.h0).fold(0.0f32, f32::max);
     let max_solid = palette.iter().map(|e| e.q[P_SOLID]).fold(0.0f32, f32::max);
     let max_film_est = max_sim_h.max(max_dot_h) * if o.dry { max_solid } else { 1.0 };
-    let needs_relief = o.relief > 0.0 && (max_film_est > 0.025 || !o.dry);
+    let needs_relief = o.relief > 0.0 && (max_film_est > LIT_FROM || !o.dry);
 
     let prep = prepare(sim, needs_relief);
     let (nx, ny) = (prep.nx, prep.ny);
@@ -1134,19 +1261,17 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
     let edge = Edge {
         noise: Noise::new(sim.seed ^ 0xed6e),
         feature,
-        octaves: octaves_for(feature * d, 4.0),
-        fiber_octaves: octaves_for((0.24 / sim.mm) * d, 3.0),
-        fine_octaves: octaves_for((0.10 / sim.mm) * d, 2.0),
+        px_mm: d / sim.mm,
         amp: (0.38 * (0.04 + 0.18 * sim.roughness as f64) / sim.dx()) as f32,
         mm: sim.mm,
     };
     let tiles = DotTiles::new(sim, layer);
-    let mut slot_q: [Option<[f32; NP]>; SLOTS] = [None; SLOTS];
+    let slot_q = sim.slot_q();
     let mut slot_pig = [0.0f32; SLOTS];
-    for (i, e) in palette.iter().enumerate() {
-        let s = i % SLOTS;
-        slot_q[s] = Some(e.q);
-        slot_pig[s] = (P_K..P_K + 3).chain(P_S..P_S + 3).map(|c| e.q[c]).sum();
+    for (s, q) in slot_q.iter().enumerate() {
+        if let Some(q) = q {
+            slot_pig[s] = (P_K..P_K + 3).chain(P_S..P_S + 3).map(|c| q[c]).sum();
+        }
     }
     let snap_half = (0.12 / cell_px as f32).clamp(0.01, 0.5);
 
@@ -1232,6 +1357,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
         }
     }
 
+    let sheet = sim.grid_extent();
     let needs_ring = o.dry && o.ring > 0.0 && (prep.has_ring || prep.has_stain);
     let inv_cell_px = 1.0 / cell_px as f32;
     let edge_band = edge.amp + 0.18;
@@ -1312,6 +1438,13 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                             let d_px = (p + wob - 0.5) / grad_px.max(0.08 * inv_cell_px);
                             smoothstep(-half_px, half_px, d_px)
                         };
+                        // Nothing lies past the sheet's edge.
+                        let inside =
+                            ((x - sheet.x).min(sheet.x + sheet.w - x).min(y - sheet.y).min(sheet.y + sheet.h - y)
+                                / px_doc
+                                + 0.5)
+                                .clamp(0.0, 1.0) as f32;
+                        let mg = mg * inside;
                         mgrow[rx_i] = mg;
                         m = mg;
 
@@ -1328,6 +1461,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                                 let d_px = (sp + 0.6 * wob - 0.5) / grad_px.max(0.08 * inv_cell_px);
                                 smoothstep(-half_px, half_px, d_px)
                             };
+                            let ms = ms * inside;
                             ms_r[rx_i] = ms;
                             if ms > 0.0 {
                                 m = m.max(ms * bilinear(&prep.ssharp, nx, ny, 1, 0, gx, gy));
@@ -1540,7 +1674,8 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
 
                         // Smooth organic interior pooling (no abrupt ring-shaped core hole).
                         let core_dep = 1.0 - 0.18 * water * r_pig * r_pig;
-                        let uneven = (0.52 + 0.86 * mottle_f).clamp(0.48, 1.40);
+                        // Gentle uneven pooling: a wet wash stays smooth and luminous.
+                        let uneven = (0.76 + 0.48 * mottle_f).clamp(0.74, 1.24);
                         let wf = dendrite * stop_ring * core_dep * (1.0 + (uneven - 1.0) * water);
 
                         // Hard, narrow crinkled cauliflower backrun tide line where clear water
@@ -1554,7 +1689,9 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                         (1.0, 1.0, 0.5, 0.5)
                     };
 
-                    let mut add = |c: &dyn Fn(usize) -> f32, hh: f32, a_mm: f32| -> f32 {
+                    // `liq` is the share still liquid (droplets kept as shapes dry on
+                    // their own); the dried share keeps its pigment and its solids.
+                    let mut add = |c: &dyn Fn(usize) -> f32, hh: f32, a_mm: f32, liq: f32| -> f32 {
                         if hh <= 0.0 {
                             return 0.0;
                         }
@@ -1576,10 +1713,11 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                             sx[ch] += c(P_S + ch) * amt;
                         }
                         let g = gloss_override.unwrap_or_else(|| c(P_GLOSS));
-                        let f = if o.dry { hh * c(P_SOLID) } else { hh };
+                        let solid = c(P_SOLID);
+                        let f = if o.dry { hh * solid } else { hh * (liq + (1.0 - liq) * solid) };
                         film += f;
                         gloss_w += g * f;
-                        liquid_h += hh;
+                        liquid_h += hh * liq;
                         f
                     };
 
@@ -1594,7 +1732,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                         };
                         if let Some(uq) = prep.uniform_q {
                             let a_mm = if prep.has_ring { taps.get(&prep.catchment, 1, 0) } else { 0.5 };
-                            add(&|ch| uq[ch], hh_pig, a_mm);
+                            add(&|ch| uq[ch], hh_pig, a_mm, 1.0);
                             grid_film_plat = if o.dry { hh_plat * uq[P_SOLID] } else { hh_plat };
                         } else {
                             let mut cv = [0.0f32; CC];
@@ -1614,12 +1752,15 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                                 );
                                 hh_pig *= bloom_boost;
                             }
-                            add(&|ch| cv[ch], hh_pig, cv[NP]);
+                            add(&|ch| cv[ch], hh_pig, cv[NP], 1.0);
                             grid_film_plat = if o.dry { hh_plat * cv[P_SOLID] } else { hh_plat };
                         }
                     }
 
                     let mut md = 0.0f32;
+                    let mut md_wet = 0.0f32;
+                    let (mut speck_k, mut speck_s, mut speck_cov) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
+                    let mut speck_film = 0.0f32;
                     let mut dot_film = 0.0f32;
                     if near_dot {
                         let wob = edge.displace(x, y) * 0.15;
@@ -1627,15 +1768,32 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                             let dot = &dots[i as usize];
                             if let Some((dm, q2)) = dot_hit(dot, x, y, px_doc, wob) {
                                 md = md.max(dm);
+                                md_wet = md_wet.max(dm * dot.wet);
                                 let q = &palette[dot.liquid as usize].q;
+                                if q2 < 0.0 {
+                                    // A speck narrower than a pixel: full strength on the share
+                                    // of the pixel it covers.
+                                    let hh = dot.h0 * 0.62;
+                                    for ch in 0..3 {
+                                        speck_k[ch] += q[P_K + ch] * hh * dm;
+                                        speck_s[ch] += q[P_S + ch] * hh * dm;
+                                    }
+                                    speck_cov = 1.0 - (1.0 - speck_cov) * (1.0 - dm);
+                                    let f = hh * dm * if o.dry { q[P_SOLID] } else { 1.0 };
+                                    speck_film += f;
+                                    continue;
+                                }
                                 // Smooth spherical-cap height for small analytical dots (no rim cliff!).
                                 let cap = ((1.0 - q2.min(1.0) * 0.88).sqrt() - 0.3464) / (1.0 - 0.3464);
                                 let hh = dot.h0 * cap.max(0.0) * dm;
                                 let a_mm = (0.5 * dot.r / dot.elong) as f32 * mm;
-                                dot_film += add(&|ch| q[ch], hh, a_mm);
+                                dot_film += add(&|ch| q[ch], hh, a_mm, dot.wet);
                             }
                         }
                     }
+
+                    film += speck_film;
+                    dot_film += speck_film;
 
                     // Pigment held in the paper (stain). On wet paper, attenuate sharp dry-edge
                     // cutoff so wet washes never show an artificial inner rectangle frame.
@@ -1675,48 +1833,73 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                     }
 
                     let m = mg.max(md);
-                    let wet = if o.dry { 0.0 } else { m.max(water) };
-                    if kx.iter().chain(sx.iter()).all(|&v| v <= 1e-6) && wet <= 0.0 {
+                    let wet = if o.dry { 0.0 } else { mg.max(md_wet).max(water) };
+                    // Clear liquid still has a surface: keep its height, gloss and coverage.
+                    if kx.iter().chain(sx.iter()).all(|&v| v <= 1e-6) && speck_cov <= 0.0 && wet <= 0.0 && film <= 1e-6
+                    {
                         continue;
                     }
 
                     let pp = &mut pix[px * 4..px * 4 + 4];
                     let a = pp[3];
                     let inv = if a > 1e-6 { 1.0 / a } else { 0.0 };
+                    let wet_dark = 1.0 - 0.22 * wet;
                     let mut rg = [0.0f32; 3];
                     for ch in 0..3 {
                         let v = srgb_to_linear_fast((pp[ch] * inv).clamp(0.0, 1.0));
-                        rg[ch] = v * (1.0 - 0.22 * wet);
+                        rg[ch] = v * wet_dark;
                     }
-                    let mut over = [0.0f32; 3];
-                    let mut on_white = [0.0f32; 3];
-                    let mut on_black = [0.0f32; 3];
-                    for ch in 0..3 {
-                        over[ch] = km_reflect(kx[ch], sx[ch], rg[ch]);
-                        if a < 0.999 {
-                            on_white[ch] = km_reflect(kx[ch], sx[ch], 1.0);
-                            on_black[ch] = km_reflect(kx[ch], sx[ch], 0.0);
+                    // Specks: their pigment per covered area, and how much of the pixel
+                    // they cover, so a pixel mixes "with speck" and "without" by area.
+                    let sc = speck_cov.max(1e-6);
+                    let (sk, ss) = (speck_k.map(|v| v / sc), speck_s.map(|v| v / sc));
+                    let refl = |ch: usize, g: f32| -> f32 {
+                        let base = km_reflect(kx[ch], sx[ch], g);
+                        if speck_cov > 0.0 {
+                            base + (km_reflect(kx[ch] + sk[ch], sx[ch] + ss[ch], g) - base) * speck_cov
+                        } else {
+                            base
                         }
-                    }
-                    let (out_rgb, out_a) = if a >= 0.999 {
-                        (over, a)
-                    } else {
-                        let lift = (0..3).map(|ch| on_white[ch] - on_black[ch]).fold(1.0f32, f32::min).clamp(0.0, 1.0);
-                        let ap = (1.0 - lift).clamp(0.0, 1.0);
-                        let mut c = [0.0f32; 3];
-                        for ch in 0..3 {
-                            let paint =
-                                if ap > 1e-6 { ((on_white[ch] - (1.0 - ap)) / ap).clamp(0.0, 1.0) } else { 0.0 };
-                            c[ch] = a * over[ch] + (1.0 - a) * ap * paint;
-                        }
-                        let na = a + (1.0 - a) * ap;
-                        let inv = if na > 1e-6 { 1.0 / na } else { 0.0 };
-                        ([c[0] * inv, c[1] * inv, c[2] * inv], na)
                     };
+                    let mut over = [0.0f32; 3];
                     for ch in 0..3 {
-                        pp[ch] = linear_to_srgb_fast(out_rgb[ch]) * out_a;
+                        over[ch] = refl(ch, rg[ch]);
                     }
-                    pp[3] = out_a;
+                    // Where the layer is transparent, the liquid becomes a pixel of its own
+                    // whose sRGB source-over composite onto white is what drawing it on
+                    // white gives (wet darkening included), and onto black nearly so.
+                    let mut out_rgb = over;
+                    let (mut paint, mut ap) = ([0.0f32; 3], 0.0f32);
+                    if a < 0.999 {
+                        let mut ws = [0.0f32; 3];
+                        let mut bs = [0.0f32; 3];
+                        for ch in 0..3 {
+                            ws[ch] = linear_to_srgb_fast(refl(ch, wet_dark));
+                            bs[ch] = linear_to_srgb_fast(refl(ch, 0.0));
+                        }
+                        let lift = (0..3).map(|ch| ws[ch] - bs[ch]).fold(1.0f32, f32::min).clamp(0.0, 1.0);
+                        ap = 1.0 - lift;
+                        for ch in 0..3 {
+                            paint[ch] = (ws[ch] - lift).clamp(0.0, ap);
+                        }
+                    }
+                    // Glossy liquid standing as a dome turns dark in a thin band where it
+                    // meets the surface: the steep rim bends light away from the viewer.
+                    let mut dark = 1.0f32;
+                    if let Some(prof) = &dome_prof {
+                        let gl = if o.dry { gloss_w / film.max(1e-6) } else { 0.85 };
+                        let rim = 1.0 - smoothstep(0.0, 0.22, prof[idx]);
+                        dark = 1.0 - 0.55 * rim * gl.clamp(0.0, 1.0) * mg.max(md) * smoothstep(0.03, 0.2, film);
+                    }
+                    for v in &mut out_rgb {
+                        *v *= dark;
+                    }
+                    // Premultiplied sRGB: the covered part keeps the liquid over what was
+                    // there; the uncovered part gets the liquid's own pixel.
+                    for ch in 0..3 {
+                        pp[ch] = a * linear_to_srgb_fast(out_rgb[ch]) + (1.0 - a) * paint[ch] * dark;
+                    }
+                    pp[3] = a + (1.0 - a) * ap;
 
                     // Smooth 3D film height: apply the cut-cell multigrid convex dome/meniscus
                     // profile to non-vanishing plateau thickness so beads form round spherical
@@ -1747,8 +1930,17 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
     if needs_relief {
         let max_h = height.data.iter().cloned().fold(0.0f32, f32::max);
         let max_g = gloss_cov.iter().cloned().fold(0.0f32, f32::max);
-        if max_h * mm > 0.025 || max_g > 0.01 {
-            light_film_region(layer, &height, &gloss_cov, (bx0, by0, bx1, by1), max_h, sim, o);
+        // Lighting fades in with the film rather than switching on at a threshold, so
+        // frames of a film soaking away never pop.
+        let lit = smoothstep(LIT_FROM, LIT_FULL, max_h * mm).max(smoothstep(0.004, 0.01, max_g));
+        if lit > 0.0 {
+            let faded = DrawOpts { relief: o.relief * lit, ..*o };
+            if lit < 1.0 {
+                for g in &mut gloss_cov {
+                    *g *= lit;
+                }
+            }
+            light_film_region(layer, &height, &gloss_cov, (bx0, by0, bx1, by1), max_h, sim, &faded);
         }
     }
     Drawn { height, coverage }
@@ -1792,7 +1984,7 @@ fn light_film_region(
 
     // If the padded region covers almost the whole layer, light directly in place.
     if rw * rh * 5 >= w * h * 4 {
-        light_in_place(layer, height, gloss, &shading, o);
+        light_in_place(layer, height, gloss, &shading, o, sim.grid_extent());
         return;
     }
 
@@ -1810,14 +2002,21 @@ fn light_film_region(
         sub_g[ry * rw..(ry + 1) * rw].copy_from_slice(&gloss[y * w + x0..y * w + x1]);
     }
     let sub_field = Field::from_data(rw, rh, sub_ext, sub_h);
-    light_in_place(&mut sub_layer, &sub_field, &sub_g, &shading, o);
+    light_in_place(&mut sub_layer, &sub_field, &sub_g, &shading, o, sim.grid_extent());
     for ry in 0..rh {
         let y = y0 + ry;
         layer.data[(y * w + x0) * 4..(y * w + x1) * 4].copy_from_slice(&sub_layer.data[ry * rw * 4..(ry + 1) * rw * 4]);
     }
 }
 
-fn light_in_place(layer: &mut Layer, height: &Field, gloss: &[f32], shading: &ReliefShading, o: &DrawOpts) {
+fn light_in_place(
+    layer: &mut Layer,
+    height: &Field,
+    gloss: &[f32],
+    shading: &ReliefShading,
+    o: &DrawOpts,
+    sheet: Rect,
+) {
     let terms = relief_terms(layer, height, &o.light, shading);
     color::to_linear_premul(&mut layer.data);
     apply_terms_linear(layer, height, &terms, &o.light, shading);
@@ -1836,7 +2035,9 @@ fn light_in_place(layer: &mut Layer, height: &Field, gloss: &[f32], shading: &Re
             iridescence: 0.0,
             sheen_angle: 0.0,
         };
-        let view = View::framing(gloss, layer.width, layer.height);
+        // Seen from above the middle of the sheet: fixed in the document, so
+        // reflections neither jump between frames nor differ in a region render.
+        let view = View::over(sheet, layer);
         shade_surface(layer, gloss, &terms, &o.light, &surface, &view);
     }
     color::to_srgb_premul(&mut layer.data);

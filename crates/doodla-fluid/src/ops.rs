@@ -1,6 +1,6 @@
 //! The registered ops: the `fluid` constructor, its methods, and `draw_fluid`.
 
-use crate::liquid::{LIQUID_NAMES, Liquid, NP};
+use crate::liquid::{LIQUID_NAMES, Liquid, NP, P_K};
 use crate::render::{DrawOpts, draw};
 use crate::sim::{SS, Sim};
 use doodla_core::op::to_color;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Every op of the family, in registration order.
-pub const OPS: [OpSpec; 9] = [FLUID, DROP, SPLATTER, POUR, BRUSH, FILL, RUN, FIELD, DRAW_FLUID];
+pub const OPS: [OpSpec; 12] = [FLUID, DROP, SPLATTER, POUR, BRUSH, FILL, RUN, FIELD, DRAW_FLUID, DRIP, COVER, BLOOM];
 
 const SEED: ParamSpec = ParamSpec::seed("seed").doc("Random seed; defaults to the program seed.");
 /// Water sheen standing on fully wet paper, mm.
@@ -94,6 +94,23 @@ fn with_sim<R>(ctx: &OpCtx, f: impl FnOnce(&mut Sim) -> Result<R>) -> Result<R> 
     ctx.object()?.with::<Sim, _>(f)?
 }
 
+/// Like [`with_sim`] for ops that add liquid: the sheet is first brought to the
+/// requested time, so the liquid lands on the state the last `run` asked for.
+fn adding<R>(ctx: &OpCtx, f: impl FnOnce(&mut Sim) -> Result<R>) -> Result<R> {
+    with_sim(ctx, |sim| {
+        sim.settle();
+        f(sim)
+    })
+}
+
+/// Most points one call may pass (drop centers, path points).
+const MAX_POINTS: usize = 1_000_000;
+
+/// Checks a Field argument can be sampled and holds only finite numbers.
+fn checked_field(f: &Field, who: &str) -> Result<()> {
+    doodla_core::op::check_field(f, true).map_err(|m| Error::value(format!("{who}: {m}")))
+}
+
 /// A length argument in document units, or `mm` millimeters when not given.
 fn len_or_mm(p: &Params, name: &str, mm: f64, sim: &Sim) -> f64 {
     if p.is_set(name) { p.f(name) } else { mm / sim.mm }
@@ -161,10 +178,15 @@ pub const FLUID: OpSpec = OpSpec {
 };
 
 fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let has_canvas = ctx.canvas.w > 0.0 && ctx.canvas.h > 0.0;
     let ext = match p.layer("canvas") {
+        // A layer of the program being rendered (its extent is the area being drawn,
+        // rounded to whole pixels): the whole document, exactly, so the grid does not
+        // depend on the pixel density or on a region render.
+        Some(l) if has_canvas && same_area(l.extent(), ctx.extent, 1.0 / l.density) => ctx.canvas,
         Some(l) => l.extent(),
         // The whole document, so a render of a region simulates the same sheet.
-        None if ctx.canvas.w > 0.0 && ctx.canvas.h > 0.0 => ctx.canvas,
+        None if has_canvas => ctx.canvas,
         None => ctx.extent,
     };
     if ext.w <= 0.0 || ext.h <= 0.0 {
@@ -174,11 +196,16 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
     let mm = 25.4 / ctx.inch;
     let cell = if p.is_set("cell") {
-        p.f("cell").max(1e-6)
+        let c = p.f("cell");
+        if c <= 0.0 {
+            return Err(Error::value(format!("fluid: cell must be greater than 0, got {c}")));
+        }
+        c
     } else {
         // 0.4 mm, but no more than about 400 cells along the long edge.
         (0.4 / mm).max(ext.w.max(ext.h) / 400.0)
     };
+    Sim::grid_size(ext, cell, "fluid")?;
     let mut sim = Sim::new(ext, cell, mm, p.seed("seed"));
     sim.tilt = p.angle("tilt");
     sim.direction = p.angle("direction");
@@ -190,7 +217,13 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     _ => None,
                 })
             };
-            (get("absorbency"), get("height"))
+            let (a, h) = (get("absorbency"), get("height"));
+            for (f, key) in [(&a, "absorbency"), (&h, "height")] {
+                if let Some(f) = f {
+                    checked_field(f, &format!("fluid: paper['{key}']"))?;
+                }
+            }
+            (a, h)
         }
         Value::None => (None, None),
         v => return Err(Error::type_(format!("fluid: paper expects the dict paper() returns, got {}", v.type_name()))),
@@ -325,7 +358,7 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
     // Only register water and populate the wet-paper sheen when the sheet is actually wet.
     if sim.has_water {
-        let wi = sim.liquid(&Liquid::preset("water"));
+        let wi = sim.liquid(&Liquid::preset("water"))?;
         let q = sim.palette[wi as usize].q;
         let inv_cap = 1.0 / cap.max(1e-6);
         let w_ref = &sim.w;
@@ -374,7 +407,8 @@ pub const DROP: OpSpec = OpSpec {
     family: "fluid",
     kind: OpKind::Method,
     doc: "Drops liquid at (x, y): numbers, or equal lists for many drops. Each lands as a rounded drop that \
-          spreads, pins, soaks in and dries with a darker rim.",
+          spreads, pins, soaks in and dries with a darker rim. Example: `f = dd.fluid(); f.drop(100, 100, \
+          size=\"8mm\"); p.draw_fluid(f)` is one ink drop.",
     params: &[
         ParamSpec::new("x", ParamKind::Any, DefaultValue::Required)
             .doc("Where, in document units: a number or a list."),
@@ -403,21 +437,38 @@ fn drop_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if xs.len() != ys.len() {
         return Err(Error::value("drop: x and y need the same number of values".to_string()));
     }
+    ctx.check_count("drops", xs.len(), MAX_POINTS)?;
     let l = liquid_of(p, None)?;
     let env = ctx_env(ctx);
-    with_sim(ctx, |sim| {
+    adding(ctx, |sim| {
         let sizes = match p.get("size") {
             Value::None => vec![6.0 / sim.mm],
             Value::Str(s) => vec![doodla_core::op::parse_length(s, &env).map_err(Error::value)?],
             v => numbers(v, "drop: size")?,
         };
-        let li = sim.liquid(&l);
+        if sizes.len() != 1 && sizes.len() != xs.len() {
+            return Err(Error::value(format!(
+                "drop: size needs one value or one per drop ({}), got {}",
+                xs.len(),
+                sizes.len()
+            )));
+        }
+        if let Some(bad) = sizes.iter().find(|s| !(s.is_finite() && **s >= 0.0)) {
+            return Err(Error::value(format!("drop: size must be a finite number of at least 0, got {bad}")));
+        }
+        doodla_core::op::check_count("fluid.drop", "droplets on the sheet", sim.dots.len() + xs.len(), MAX_POINTS)?;
+        let li = sim.liquid(&l)?;
         for (k, (&x, &y)) in xs.iter().zip(&ys).enumerate() {
             let s = sizes[k.min(sizes.len() - 1)];
             sim.drop_at(x, y, s, li);
         }
         Ok(Value::None)
     })
+}
+
+/// Whether two rectangles cover the same area to within `tol` document units.
+fn same_area(a: doodla_core::Rect, b: doodla_core::Rect, tol: f64) -> bool {
+    (a.x - b.x).abs() <= tol && (a.y - b.y).abs() <= tol && (a.w - b.w).abs() <= tol && (a.h - b.h).abs() <= tol
 }
 
 fn ctx_env(ctx: &OpCtx) -> doodla_core::op::Env {
@@ -436,7 +487,8 @@ pub const SPLATTER: OpSpec = OpSpec {
     family: "fluid",
     kind: OpKind::Method,
     doc: "Flings liquid at (x, y): a body where it hits, rim fingers ending in beads, and satellite droplets that \
-          stretch into streaks further out. Give angle for a sideways throw.",
+          stretch into streaks further out. Give angle for a sideways throw. Example: `f = dd.fluid(); \
+          f.splatter(150, 150); p.draw_fluid(f)` is an ink splatter there.",
     params: &[
         ParamSpec::float("x", 0.0).required().doc("Impact point, document units."),
         ParamSpec::float("y", 0.0).required().doc("Impact point, document units."),
@@ -475,10 +527,12 @@ pub const SPLATTER: OpSpec = OpSpec {
 fn splatter_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let l = liquid_of(p, None)?;
     let seed = p.is_set("seed").then(|| p.seed("seed"));
-    with_sim(ctx, |sim| {
-        let li = sim.liquid(&l);
+    adding(ctx, |sim| {
+        let li = sim.liquid(&l)?;
         let size = len_or_mm(p, "size", 60.0, sim);
         let angle = p.is_set("angle").then(|| p.angle("angle"));
+        // A splatter keeps at most a few thousand droplets.
+        doodla_core::op::check_count("fluid.splatter", "droplets on the sheet", sim.dots.len() + 8000, MAX_POINTS)?;
         let mut rng = sim.next_rng(seed);
         sim.splatter(p.f("x"), p.f("y"), size, p.f("energy"), angle, p.angle("spread"), p.f("amount"), li, &mut rng);
         Ok(Value::None)
@@ -492,7 +546,8 @@ pub const POUR: OpSpec = OpSpec {
     kind: OpKind::Method,
     doc: "Pours liquid along a path (an (N, 2) array; one point pours in place) over a few seconds while the \
           sheet flows. A list of colors pours them in turns like a cup layered with paint: poured in place and \
-          then tilted, they make marbled cells and lacing.",
+          then tilted, they make marbled cells and lacing. Example: `f.pour([[150, 150]], amount=10, \
+          color=[\"#13315c\", \"#f2c14e\", \"#faf3dd\"])`; to cover the whole sheet, use cover().",
     params: &[
         ParamSpec::new("points", ParamKind::Any, DefaultValue::Required)
             .doc("Where the stream lands, document units: (x, y), or an (N, 2) path followed at an even pace."),
@@ -510,6 +565,10 @@ pub const POUR: OpSpec = OpSpec {
         ParamSpec::int("cycles", 3)
             .range(1.0, 100.0)
             .doc("With a list of colors: how many times the sequence repeats during the pour."),
+        ParamSpec::bool("wait", true).doc(
+            "True runs the sheet until the pour ends; False starts it and returns at once, so later run() calls \
+             show it landing (frames of a pour in progress).",
+        ),
         liquid_param("acrylic"),
         ParamSpec::new("color", ParamKind::Any, DefaultValue::None)
             .doc("A color, or a list of colors poured in turns; defaults to the liquid's own."),
@@ -532,6 +591,7 @@ fn pour_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if pts.is_empty() {
         return Err(Error::value("pour: points is empty".to_string()));
     }
+    ctx.check_count("points", pts.len(), MAX_POINTS)?;
     let colors: Vec<Value> = match p.get("color") {
         Value::List(items) if items.iter().all(|i| !matches!(i, Value::Int(_) | Value::Float(_))) => items.clone(),
         Value::Array(a) if a.shape.len() == 2 && (a.shape[1] == 3 || a.shape[1] == 4) => a
@@ -542,6 +602,7 @@ fn pour_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         Value::None => Vec::new(),
         v => vec![v.clone()],
     };
+    ctx.check_count("colors", colors.len(), 256)?;
     let mut liquids = Vec::new();
     if colors.is_empty() {
         liquids.push(liquid_of(p, None)?);
@@ -551,11 +612,15 @@ fn pour_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
     }
     let seed = p.is_set("seed").then(|| p.seed("seed"));
-    with_sim(ctx, |sim| {
-        let idx: Vec<u16> = liquids.iter().map(|l| sim.liquid(l)).collect();
+    let duration = p.f("duration");
+    adding(ctx, |sim| {
+        let idx = liquids.iter().map(|l| sim.liquid(l)).collect::<Result<Vec<u16>>>()?;
         let width = len_or_mm(p, "width", 6.0, sim);
         let mut rng = sim.next_rng(seed);
-        sim.pour(&pts, width, p.f("amount"), p.f("duration"), &idx, p.i("cycles") as usize, &mut rng);
+        sim.pour(&pts, width, p.f("amount"), duration, &idx, p.i("cycles") as usize, &mut rng);
+        if p.b("wait") {
+            sim.advance(duration);
+        }
         Ok(Value::None)
     })
 }
@@ -596,11 +661,22 @@ pub const BRUSH: OpSpec = OpSpec {
 
 fn brush_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let strokes = doodla_strokes::input::strokes(p.get("points"), "brush: points")?;
+    ctx.check_count("points", strokes.iter().map(|s| s.pts.len()).sum(), MAX_POINTS)?;
     let l = liquid_of(p, None)?;
     let seed = p.is_set("seed").then(|| p.seed("seed"));
-    with_sim(ctx, |sim| {
-        let li = sim.liquid(&l);
+    adding(ctx, |sim| {
+        let li = sim.liquid(&l)?;
+        // Each stroke scans its path for every cell it covers.
         let size = len_or_mm(p, "size", 12.0, sim);
+        let mut work = 0usize;
+        for s in &strokes {
+            let (bx0, by0, bx1, by1) = crate::add::Polyline::new(&s.pts).bounds();
+            let cells = (((bx1 - bx0 + size) / sim.cell).ceil().max(1.0)
+                * ((by1 - by0 + size) / sim.cell).ceil().max(1.0))
+            .min(sim.nx as f64 * sim.ny as f64);
+            work = work.saturating_add((cells * s.pts.len() as f64).min(usize::MAX as f64) as usize);
+        }
+        doodla_core::op::check_count("fluid.brush", "cells times path points", work, 2_000_000_000)?;
         for s in &strokes {
             let mut rng = sim.next_rng(seed);
             sim.brush(&s.pts, size, p.f("load"), li, &mut rng);
@@ -615,12 +691,17 @@ pub const FILL: OpSpec = OpSpec {
     family: "fluid",
     kind: OpKind::Method,
     doc: "Floods a region with liquid: a polygon (an (N, 2) array, or a list of them, holes by even-odd), \
-          letter outlines from text_paths(), or a Field (0..1) giving the depth fraction per point.",
+          letter outlines from text_paths(), or a Field (0..1) giving the depth fraction per point. Example: \
+          `f = dd.fluid(absorbency=0); f.fill(dd.text_field(\"pour\", x=150, y=150, align=\"center\", \
+          valign=\"center\", size=120), liquid=\"resin\"); p.draw_fluid(f)` is glossy resin letters.",
     params: &[
         ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required).doc("The region: polygon(s) or a Field."),
         ParamSpec::new("depth", ParamKind::Length, DefaultValue::None)
             .range(0.0, 1e7)
-            .doc("How deep the liquid is laid, document units (or '0.3mm'). Default 0.3 mm, a wet wash."),
+            .doc(
+                "How deep the liquid is laid, document units (or '0.3mm'). Default 0.3 mm (a wet wash) for ink, \
+                 watercolor and water, 0.6 mm for gouache, 1.2 mm (a thick glossy layer) for acrylic, enamel and resin.",
+            ),
         liquid_param("watercolor"),
         COLOR,
         VISCOSITY,
@@ -636,16 +717,31 @@ pub const FILL: OpSpec = OpSpec {
     run: fill_op,
 };
 
+/// Depth a fill lays when none is given, mm: a wet wash for thin liquids, a thick
+/// glossy layer for paints and resin.
+fn default_depth(liquid: &str) -> f64 {
+    match liquid {
+        "acrylic" | "enamel" | "resin" => 1.2,
+        "gouache" => 0.6,
+        _ => 0.3,
+    }
+}
+
 fn fill_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let l = liquid_of(p, None)?;
     let shape = p.get("shape").clone();
-    with_sim(ctx, |sim| {
-        let li = sim.liquid(&l);
-        let depth = len_or_mm(p, "depth", 0.3, sim) * sim.mm;
+    if let Value::Field(f) = &shape {
+        checked_field(f, "fill: shape")?;
+    }
+    adding(ctx, |sim| {
+        let li = sim.liquid(&l)?;
+        let depth = len_or_mm(p, "depth", default_depth(p.s("liquid")), sim) * sim.mm;
         match &shape {
             Value::Field(f) => sim.fill_field(f, depth, li),
             v => {
                 let polys = doodla_strokes::input::shapes(v, "fill: shape")?;
+                let edges: usize = polys.iter().map(|s| s.len()).sum();
+                ctx.check_count("polygon points", edges, MAX_POINTS)?;
                 let (ox, oy, c) = (sim.origin.0, sim.origin.1, sim.cell);
                 let grid: Vec<Vec<[f64; 2]>> =
                     polys.iter().map(|s| s.iter().map(|q| [(q[0] - ox) / c, (q[1] - oy) / c]).collect()).collect();
@@ -693,7 +789,7 @@ fn run_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         if p.is_set("direction") {
             sim.direction = p.angle("direction");
         }
-        sim.advance(p.f("time"), |_, _, _| {});
+        sim.advance(p.f("time"));
         Ok(Value::Float(sim.time))
     })
 }
@@ -703,18 +799,25 @@ pub const FIELD: OpSpec = OpSpec {
     name: "fluid.field",
     family: "fluid",
     kind: OpKind::Method,
-    doc: "The state as a Field on the simulation grid: thickness (mm of liquid), wet (paper water 0..1) or stain \
-          (pigment soaked into the paper).",
-    params: &[ParamSpec::choice("quantity", &["thickness", "wet", "stain"], "thickness").doc("Which quantity.")],
+    doc: "The state as a Field on the simulation grid: thickness (mm of liquid), wet (paper water 0..1), stain \
+          (pigment soaked into the paper) or pigment (pigment carried by the liquid), at the time the last run \
+          reached.",
+    params: &[
+        ParamSpec::choice("quantity", &["thickness", "wet", "stain", "pigment"], "thickness").doc("Which quantity.")
+    ],
     run: field_op,
 };
 
 fn field_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_sim(ctx, |sim| {
+        let sim = sim.view();
         let ext = sim.grid_extent();
         let data: Vec<f32> = match p.s("quantity") {
             "wet" => sim.w.iter().map(|&w| (w / sim.cap).clamp(0.0, 1.0)).collect(),
             "stain" => sim.stain.chunks_exact(SS).map(|c| c.iter().sum::<f32>()).collect(),
+            "pigment" => {
+                (0..sim.nx * sim.ny).map(|k| (P_K..P_K + 6).map(|c| sim.m[sim.m_idx_k(k, c)]).sum::<f32>()).collect()
+            }
             _ => sim.thickness(),
         };
         Ok(Value::Field(Arc::new(Field::from_data(sim.nx, sim.ny, ext, data))))
@@ -776,11 +879,204 @@ fn draw_fluid_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let layer = ctx.layer()?;
     let drawn = obj.with::<Sim, _>(|sim| {
-        sim.sync_const_channels();
-        draw(layer, sim, &opts)
-    })?;
+        let sim = sim.view();
+        crate::render::check_budget(layer, &sim, "draw_fluid")?;
+        Ok::<_, Error>(draw(layer, &sim, &opts))
+    })??;
     Ok(Value::Dict(vec![
         ("height".into(), Value::Field(Arc::new(drawn.height))),
         ("coverage".into(), Value::Field(Arc::new(drawn.coverage))),
     ]))
+}
+
+// ---- Common jobs in one call ------------------------------------------------------------
+
+/// `fluid.drip(points, ...)`.
+pub const DRIP: OpSpec = OpSpec {
+    name: "fluid.drip",
+    family: "fluid",
+    kind: OpKind::Method,
+    doc: "Paint dripping from an edge: lays a heavy band of paint along the path, stands the sheet up and lets \
+          it run for a while, so drips run down from the band with round heads and thin trails. Example: \
+          `f = dd.fluid(absorbency=0); f.drip([[20, 40], [280, 40]], color=\"#b5172b\"); p.draw_fluid(f)`.",
+    params: &[
+        ParamSpec::new("points", ParamKind::Any, DefaultValue::Required)
+            .doc("The edge the paint runs from, an (N, 2) array in document units (or a list of strokes)."),
+        ParamSpec::new("size", ParamKind::Length, DefaultValue::None)
+            .range(0.0, 1e7)
+            .doc("Width of the band of paint, document units. Default 8 mm."),
+        ParamSpec::float("load", 0.8).range(0.0, 1.0).sweep(0.3, 1.0).doc("How heavily it is laid: more runs further."),
+        ParamSpec::float("time", 15.0)
+            .range(0.0, 3600.0)
+            .sweep(2.0, 40.0)
+            .doc("Seconds it runs; the drips lengthen with time."),
+        ParamSpec::new("tilt", ParamKind::Angle, DefaultValue::None)
+            .range(0.0, FRAC_PI_2)
+            .doc("How far the sheet stands up; default upright ('90deg'). It stays for later runs."),
+        ParamSpec::new("direction", ParamKind::Angle, DefaultValue::None)
+            .doc("Which way is downhill; default down the page ('90deg')."),
+        liquid_param("enamel"),
+        COLOR,
+        VISCOSITY,
+        TENSION,
+        WETTING,
+        DENSITY,
+        PIGMENT,
+        OPACITY,
+        GLOSS,
+        SOLIDS,
+        GRANULATION,
+        SEED,
+    ],
+    run: drip_op,
+};
+
+fn drip_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let strokes = doodla_strokes::input::strokes(p.get("points"), "drip: points")?;
+    ctx.check_count("points", strokes.iter().map(|s| s.pts.len()).sum(), MAX_POINTS)?;
+    let l = liquid_of(p, None)?;
+    let seed = p.is_set("seed").then(|| p.seed("seed"));
+    adding(ctx, |sim| {
+        let li = sim.liquid(&l)?;
+        let size = len_or_mm(p, "size", 8.0, sim);
+        for s in &strokes {
+            let mut rng = sim.next_rng(seed);
+            sim.brush(&s.pts, size, p.f("load"), li, &mut rng);
+        }
+        sim.tilt = if p.is_set("tilt") { p.angle("tilt") } else { FRAC_PI_2 };
+        sim.direction = if p.is_set("direction") { p.angle("direction") } else { FRAC_PI_2 };
+        sim.advance(p.f("time"));
+        Ok(Value::Float(sim.time))
+    })
+}
+
+/// Where the spiral of a cover pour starts, from the sheet's seed.
+fn rng_turn(seed: u64) -> f64 {
+    doodla_core::rng::Rng::new(seed ^ 0xc0e7, 1).range(0.0, std::f64::consts::TAU)
+}
+
+/// A palette for poured-paint backgrounds when no colors are given.
+const COVER_COLORS: [&str; 5] = ["#13315c", "#f2c14e", "#f78154", "#4d9078", "#faf3dd"];
+
+/// `fluid.cover(...)`.
+pub const COVER: OpSpec = OpSpec {
+    name: "fluid.cover",
+    family: "fluid",
+    kind: OpKind::Method,
+    doc: "A poured-paint background: pours a cup layered with the colors in a spiral over the sheet, then tilts \
+          the sheet three ways so the paint runs out toward the edges in marbled cells and lacing. Example: \
+          `f = dd.fluid(absorbency=0); f.cover(color=[\"#13315c\", \"#f2c14e\", \"#f78154\", \"#faf3dd\"]); \
+          p.draw_fluid(f)`.",
+    params: &[
+        ParamSpec::new("color", ParamKind::Any, DefaultValue::None)
+            .doc("The colors poured in turns (a list); default navy, gold, coral, green and cream."),
+        ParamSpec::new("amount", ParamKind::Float, DefaultValue::None)
+            .range(0.0, 1e6)
+            .doc("Milliliters poured; default enough to cover the sheet (about 1.5 ml per 10 square cm)."),
+        ParamSpec::int("cycles", 6).range(1.0, 100.0).doc("How many times the colors repeat in the cup."),
+        ParamSpec::angle("tilt", 0.45)
+            .range(0.0, FRAC_PI_2)
+            .doc("How far the sheet is tilted each way; more runs the paint further and thinner."),
+        liquid_param("acrylic"),
+        VISCOSITY,
+        TENSION,
+        WETTING,
+        DENSITY,
+        PIGMENT,
+        OPACITY,
+        GLOSS,
+        SOLIDS,
+        GRANULATION,
+        SEED,
+    ],
+    run: cover_op,
+};
+
+fn cover_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let colors: Vec<Value> = match p.get("color") {
+        Value::List(items) if items.iter().all(|i| !matches!(i, Value::Int(_) | Value::Float(_))) => items.clone(),
+        Value::None => COVER_COLORS.iter().map(|c| Value::Str((*c).into())).collect(),
+        v => vec![v.clone()],
+    };
+    ctx.check_count("colors", colors.len(), 256)?;
+    let liquids = colors.iter().map(|c| liquid_of(p, Some(c))).collect::<Result<Vec<_>>>()?;
+    let seed = p.is_set("seed").then(|| p.seed("seed"));
+    adding(ctx, |sim| {
+        let idx = liquids.iter().map(|l| sim.liquid(l)).collect::<Result<Vec<u16>>>()?;
+        let g = sim.grid_extent();
+        let area_mm2 = g.w * g.h * sim.mm * sim.mm;
+        let ml = if p.is_set("amount") { p.f("amount") } else { area_mm2 * 1.5e-3 };
+        // A loose spiral out from the middle: the layers of the cup land as bands
+        // that the tilts stretch into cells.
+        let (cx, cy) = (g.x + 0.5 * g.w, g.y + 0.5 * g.h);
+        let reach = 0.3 * g.w.min(g.h);
+        let turn0 = rng_turn(sim.seed);
+        let spiral: Vec<[f64; 2]> = (0..=90)
+            .map(|k| {
+                let t = k as f64 / 90.0;
+                let a = turn0 + t * 3.0 * std::f64::consts::TAU;
+                let r = reach * (0.08 + 0.92 * t);
+                [cx + r * a.cos(), cy + r * a.sin()]
+            })
+            .collect();
+        let width = (0.035 * g.w.min(g.h)).max(4.0 / sim.mm);
+        let mut rng = sim.next_rng(seed);
+        sim.pour(&spiral, width, ml, 8.0, &idx, p.i("cycles").max(1) as usize, &mut rng);
+        sim.advance(8.0);
+        let tilt = p.angle("tilt");
+        for (dir_deg, secs, k) in [(30.0f64, 4.0, 1.0), (210.0, 4.0, 1.0), (120.0, 3.0, 0.8)] {
+            sim.tilt = tilt * k;
+            sim.direction = dir_deg.to_radians();
+            sim.advance(secs);
+        }
+        Ok(Value::Float(sim.time))
+    })
+}
+
+/// `fluid.bloom(x, y, ...)`.
+pub const BLOOM: OpSpec = OpSpec {
+    name: "fluid.bloom",
+    family: "fluid",
+    kind: OpKind::Method,
+    doc: "An ink drop blooming on wet paper: wets the paper around (x, y), drops the ink and lets it feather out \
+          along the fibers for a few seconds. Example: `f = dd.fluid(paper=p.paper(\"cold_press\")); \
+          f.bloom(150, 150); p.draw_fluid(f)`.",
+    params: &[
+        ParamSpec::float("x", 0.0).required().doc("Where, document units."),
+        ParamSpec::float("y", 0.0).required().doc("Where, document units."),
+        ParamSpec::new("size", ParamKind::Length, DefaultValue::None)
+            .range(0.0, 1e7)
+            .doc("Diameter of the drop where it lands, document units. Default 9 mm."),
+        ParamSpec::float("wet", 1.0)
+            .range(0.0, 1.0)
+            .doc("How wet the paper is under it, 0..1: wetter paper feathers further and softer."),
+        ParamSpec::float("spread", 5.0).range(1.0, 10.0).doc("How far the wet patch reaches, in drop diameters."),
+        ParamSpec::float("time", 4.0).range(0.0, 3600.0).sweep(0.5, 10.0).doc("Seconds it blooms."),
+        liquid_param("ink"),
+        COLOR,
+        VISCOSITY,
+        TENSION,
+        WETTING,
+        DENSITY,
+        PIGMENT,
+        OPACITY,
+        GLOSS,
+        SOLIDS,
+        GRANULATION,
+    ],
+    run: bloom_op,
+};
+
+fn bloom_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let l = liquid_of(p, None)?;
+    adding(ctx, |sim| {
+        let size = len_or_mm(p, "size", 9.0, sim);
+        let (x, y) = (p.f("x"), p.f("y"));
+        let water = sim.liquid(&Liquid::preset("water"))?;
+        sim.wet_patch(x, y, 0.5 * size * p.f("spread"), p.f("wet") as f32, WET_FILM, water);
+        let li = sim.liquid(&l)?;
+        sim.drop_at(x, y, size, li);
+        sim.advance(p.f("time"));
+        Ok(Value::Float(sim.time))
+    })
 }

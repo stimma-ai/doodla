@@ -23,13 +23,24 @@ pub use liquid::Liquid;
 pub use render::{DrawOpts, Drawn, draw};
 pub use sim::Sim;
 
-use doodla_core::op::Registry;
+use doodla_core::op::{Reach, Registry};
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
     for op in ops::OPS {
         reg.add(op);
+        // The sheet and everything done to it live on a grid fixed in document units
+        // over the whole document (a region render simulates the same sheet), and
+        // read no pixels: local. Drawing depends on whole drops and pools (their
+        // dome shape, rings and lighting), so it reads the whole sheet.
+        let reach = if op.name == "draw_fluid" { Reach::Fn(whole_sheet) } else { Reach::Local };
+        reg.set_reach(op.name, reach);
     }
+}
+
+/// Reach of an op whose every pixel can depend on the whole sheet.
+fn whole_sheet(_: &doodla_core::op::Params) -> f64 {
+    f64::INFINITY
 }
 
 #[cfg(test)]
@@ -40,6 +51,16 @@ mod tests {
 
     fn env(w: f64) -> Env {
         Env { density: 2.0, inch: 100.0, extent: Rect::new(0.0, 0.0, w, w), canvas: Rect::new(0.0, 0.0, w, w), seed: 3 }
+    }
+
+    #[test]
+    fn every_op_declares_its_reach() {
+        let mut reg = Registry::new();
+        register(&mut reg);
+        for op in ops::OPS {
+            let spec = reg.get(op.name).unwrap();
+            assert!(!matches!(reg.reach(spec), Reach::Unknown), "{} has no reach", op.name);
+        }
     }
 
     #[test]

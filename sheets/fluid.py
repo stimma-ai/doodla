@@ -169,11 +169,9 @@ def pour_at(t):
         p.background(240, 238, 232)
         f = dd.fluid(absorbency=0, roughness=0.15, tilt="12deg", direction="60deg")
         path = np.array([[80, 70], [150, 120], [210, 110], [240, 200]], float)
-        pour = 3.0
-        f.pour(path, amount=2.2 * min(t, pour) / pour, duration=min(t, pour), color=["#c0392b", "#f5f0e1"],
-               cycles=3)
-        if t > pour:
-            f.run(t - pour)
+        # One three-second pour, looked at t seconds after it starts.
+        f.pour(path, amount=2.2, duration=3.0, color=["#c0392b", "#f5f0e1"], cycles=3, wait=False)
+        f.run(t)
         p.draw_fluid(f, dry=False)
 
     return prog
@@ -264,8 +262,8 @@ ARGS = {"draw_fluid": {"fluid": _prepared()._handle}}
 INPUTS = {"draw_fluid": "paper"}
 
 #: Targets at 1024 x 1024: drawing a busy sheet is a material (500 ms); making the
-#: sheet is a constructor.
-TARGETS = {"draw_fluid": 500.0, "fluid": 150.0}
+#: sheet is a constructor; cover() is a whole pour simulation (3 s).
+TARGETS = {"draw_fluid": 500.0, "fluid": 150.0, "fluid.cover": 3000.0}
 
 #: The constructor and the draw op have no numeric parameters worth sweeping on
 #: their own; methods are covered by the programs above.

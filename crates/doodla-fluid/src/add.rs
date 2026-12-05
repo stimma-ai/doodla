@@ -5,7 +5,8 @@
 //! preview and a final render get the same liquid. Droplets smaller than about a
 //! grid cell are kept as exact shapes ([`Dot`]) and drawn at full resolution.
 
-use crate::sim::{Dot, Sim};
+use crate::liquid::NP;
+use crate::sim::{Dot, Sim, TICKS};
 use doodla_core::Field;
 use doodla_core::noise::Noise;
 use doodla_core::rng::Rng;
@@ -15,6 +16,7 @@ use std::f64::consts::TAU;
 const DOT_CELLS: f64 = 2.5;
 
 /// A path with arc length, in document units.
+#[derive(Clone, Debug)]
 pub struct Polyline {
     pts: Vec<[f64; 2]>,
     acc: Vec<f64>,
@@ -103,7 +105,7 @@ impl Sim {
         let elong = elong.max(1.0);
         let minor = r / elong;
         if minor < DOT_CELLS * 0.5 * self.cell {
-            self.dots.push(Dot { x, y, r, elong, angle, h0, liquid });
+            self.dots.push(Dot { x, y, r, elong, angle, h0, liquid, wet: 1.0 });
             return;
         }
         let q = self.palette[liquid as usize].q;
@@ -176,6 +178,9 @@ impl Sim {
         liquid: u16,
         rng: &mut Rng,
     ) {
+        if size <= 0.0 || amount <= 0.0 {
+            return;
+        }
         let e = energy.clamp(0.0, 1.0);
         let reach = 0.5 * size;
         let core = reach * (0.13 + 0.12 * (1.0 - e)) * amount.sqrt().clamp(0.3, 2.0);
@@ -237,7 +242,7 @@ impl Sim {
             let u = rng.f64();
             let dist = core * 1.05 + (reach - core).max(0.0) * u.powf(1.7 - 0.9 * e);
             let rel = (dist / reach).min(1.0);
-            let r0 = core * 0.16 * rng.f64().powf(2.6) * (1.0 - 0.55 * rel) + 0.06 / mm;
+            let r0 = core * 0.16 * rng.f64().powf(2.6) * (1.0 - 0.55 * rel) + (0.06 / mm).min(0.02 * reach);
             let el = 1.0 + 4.0 * e * rel * rel * rng.f64();
             let (c, s) = (phi.cos(), phi.sin());
             let (cx, cy) = (x + dist * c, y + dist * s);
@@ -300,6 +305,43 @@ impl Sim {
         }
     }
 
+    /// Wets the paper within `r` document units of `(x, y)` to `wet` (0..1 of what it
+    /// holds, fading over the outer third), with a sheen of `film` mm of `water`
+    /// standing on it, as a brush of clean water would.
+    pub fn wet_patch(&mut self, x: f64, y: f64, r: f64, wet: f32, film: f32, water: u16) {
+        if r <= 0.0 || wet <= 0.0 {
+            return;
+        }
+        let q = self.palette[water as usize].q;
+        let (gx, gy) = self.to_grid(x, y);
+        let rc = r / self.cell + 1.0;
+        let span = |c: f64, n: usize| {
+            ((c - rc).floor().clamp(0.0, n as f64) as usize, ((c + rc).ceil() + 1.0).clamp(0.0, n as f64) as usize)
+        };
+        let ((i0, i1), (j0, j1)) = (span(gx, self.nx), span(gy, self.ny));
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let (cx, cy) = self.cell_center(i, j);
+                let d = (cx - x).hypot(cy - y) / r;
+                if d >= 1.0 {
+                    continue;
+                }
+                let t = ((1.0 - d) / 0.33).clamp(0.0, 1.0) as f32;
+                let wv = wet * t * t * (3.0 - 2.0 * t);
+                let k = j * self.nx + i;
+                let target = wv * self.cap;
+                if target > self.w[k] {
+                    self.w[k] = target;
+                    self.has_water = true;
+                }
+                let stand = film * wv - self.h[k];
+                if stand > 0.0 {
+                    self.add_cell(k, stand, &q);
+                }
+            }
+        }
+    }
+
     /// Fills cells by a coverage function `cov(i, j)` (0..1) with `depth` mm.
     pub fn fill_with(&mut self, depth: f64, liquid: u16, cov: impl Fn(usize, usize) -> f32) {
         let q = self.palette[liquid as usize].q;
@@ -322,10 +364,10 @@ impl Sim {
         self.fill_with(depth, liquid, |i, j| vals[j * nx + i]);
     }
 
-    /// Pours `ml` milliliters along `points` (or at one point) over `duration`
-    /// seconds, in a stream `width` document units wide, letting the sheet flow
-    /// meanwhile. `liquids` cycle `cycles` times through the pour, like a cup filled
-    /// with layers of color.
+    /// Starts pouring `ml` milliliters along `points` (or at one point) over
+    /// `duration` seconds from the current time, in a stream `width` document units
+    /// wide. The liquid lands while the sheet runs ([`Sim::advance`]). `liquids` cycle
+    /// `cycles` times through the pour, like a cup filled with layers of color.
     #[allow(clippy::too_many_arguments)]
     pub fn pour(
         &mut self,
@@ -337,14 +379,16 @@ impl Sim {
         cycles: usize,
         rng: &mut Rng,
     ) {
-        if liquids.is_empty() || ml <= 0.0 {
+        if liquids.is_empty() || ml <= 0.0 || points.is_empty() {
             return;
         }
+        self.settle();
         let path = Polyline::new(points);
-        let duration = duration.max(1e-3);
+        let len = ((duration.max(1e-3) * TICKS).round() as u64).max(1);
+        let duration = len as f64 / TICKS;
         // The cup's layers: each color pours for a jittered share of each cycle.
-        let mut schedule: Vec<(f64, u16)> = Vec::new();
         let cycles = cycles.max(1);
+        let mut schedule: Vec<(f64, u16)> = Vec::with_capacity(cycles * liquids.len());
         let mut t = 0.0;
         let per = duration / cycles as f64;
         for _ in 0..cycles {
@@ -355,61 +399,187 @@ impl Sim {
                 schedule.push((t, l));
             }
         }
-        let wobble = Noise::new(rng.next_u64());
-        let vol = ml * 1000.0; // mm^3
-        let sigma = (0.5 * width).max(self.cell); // document units
-        let dx2 = self.dx() * self.dx();
-        let len = path.length();
-        // Keep step size fine enough to resolve each color layer cleanly without ripples.
-        let n_layers = (cycles * liquids.len()).max(1) as f64;
-        let dt_cap = (0.45 * duration / n_layers).clamp(0.02, 0.08);
-        let mut wts = Vec::new();
-        self.advance_with_dt_cap(duration, dt_cap, |sim, t0, dt| {
-            let tm = (t0 + 0.5 * dt).min(duration);
-            let idx = schedule.iter().find(|s| s.0 >= tm).map_or(liquids[liquids.len() - 1], |s| s.1);
-            let q = sim.palette[idx as usize].q;
-            let (p, _) = path.at(len * tm / duration);
-            let wob = 0.35 * sigma;
-            let (x, y) = (
-                p[0] + wob * wobble.gradient2(tm * 0.9, 0.0) as f64,
-                p[1] + wob * wobble.gradient2(0.0, tm * 0.9) as f64,
-            );
-            let v = vol * dt.min(duration - t0) / duration;
-            let (gx, gy) = sim.to_grid(x, y);
-            let rc = 2.0 * sigma / sim.cell + 1.0;
-            let (i0, i1) = ((gx - rc).floor().max(0.0) as usize, ((gx + rc).ceil() as usize + 1).min(sim.nx));
-            let (j0, j1) = ((gy - rc).floor().max(0.0) as usize, ((gy + rc).ceil() as usize + 1).min(sim.ny));
-            wts.clear();
-            let mut sum = 0.0;
-            for j in j0..j1 {
-                for i in i0..i1 {
-                    let (cx, cy) = sim.cell_center(i, j);
-                    let r2 = ((cx - x).powi(2) + (cy - y).powi(2)) / (sigma * sigma);
-                    let w = if r2 < 4.0 { (1.0 - r2 / 4.0).powi(2) } else { 0.0 };
-                    sum += w;
-                    wts.push(w);
+        if let Some(last) = schedule.last_mut() {
+            last.0 = duration;
+        }
+        // Keep steps fine enough to resolve each color layer cleanly without ripples.
+        let n_layers = schedule.len() as f64;
+        self.streams.push(Stream {
+            path,
+            sigma: (0.5 * width).max(self.cell),
+            vol: ml * 1000.0,
+            start: self.clock,
+            len,
+            schedule,
+            wobble: Noise::new(rng.next_u64()),
+            dt_cap: (0.45 * duration / n_layers).clamp(0.02, 0.08),
+        });
+    }
+}
+
+/// A pour in progress: liquid landing along a path at a steady rate.
+#[derive(Clone, Debug)]
+pub struct Stream {
+    path: Polyline,
+    /// Half-width of the stream where it lands, document units.
+    sigma: f64,
+    /// Volume poured over the whole stream, mm^3.
+    vol: f64,
+    /// Clock tick the pour starts at.
+    start: u64,
+    /// Ticks it lasts.
+    len: u64,
+    /// Seconds from the start at which each layer of the cup ends, and its liquid.
+    schedule: Vec<(f64, u16)>,
+    wobble: Noise,
+    /// Longest step while it pours, seconds.
+    pub dt_cap: f64,
+}
+
+/// Longest piece of a pour landed at one point, seconds.
+const LAND_PIECE: f64 = 0.01;
+/// How long the stream takes to push aside what is under it, seconds.
+const PUSH_TIME: f64 = 0.03;
+
+impl Stream {
+    /// Clock tick the pour ends at.
+    pub fn end(&self) -> u64 {
+        self.start + self.len
+    }
+
+    /// Whether liquid is landing at clock tick `t`.
+    pub fn active_at(&self, t: u64) -> bool {
+        t >= self.start && t < self.end()
+    }
+
+    /// Lands the liquid poured between clock ticks `t0` and `t1`: each layer of the cup
+    /// in its own share, at the point the stream reached halfway through that share.
+    pub fn inject(&self, sim: &mut Sim, t0: u64, t1: u64) {
+        let (a, b) = (t0.max(self.start), t1.min(self.end()));
+        if a >= b {
+            return;
+        }
+        let (sa, sb) = ((a - self.start) as f64 / TICKS, (b - self.start) as f64 / TICKS);
+        let mut lo_seg = 0.0;
+        for &(hi_seg, liquid) in &self.schedule {
+            let (lo, hi) = (sa.max(lo_seg), sb.min(hi_seg));
+            if hi > lo {
+                // Land in short pieces so the stream sweeps smoothly along its path
+                // instead of jumping once per step.
+                let pieces = ((hi - lo) / LAND_PIECE).ceil().clamp(1.0, 64.0) as usize;
+                for k in 0..pieces {
+                    let a = lo + (hi - lo) * k as f64 / pieces as f64;
+                    let b = lo + (hi - lo) * (k + 1) as f64 / pieces as f64;
+                    self.land(sim, a, b, liquid);
                 }
             }
-            if sum <= 0.0 {
-                return;
+            lo_seg = hi_seg;
+            if lo_seg >= sb {
+                break;
             }
-            // The stream pushes what is under it aside: the core of the impact holds
-            // only fresh paint, which keeps the cup's layers apart as rings.
-            let mut k = 0;
+        }
+    }
+
+    /// Lands liquid `liquid` poured from `lo` to `hi` seconds into the pour.
+    fn land(&self, sim: &mut Sim, lo: f64, hi: f64, liquid: u16) {
+        let duration = self.len as f64 / TICKS;
+        let tm = 0.5 * (lo + hi);
+        let q = sim.palette[liquid as usize].q;
+        let (p, _) = self.path.at(self.path.length() * tm / duration);
+        let sigma = self.sigma;
+        let wob = 0.35 * sigma;
+        let (x, y) = (
+            p[0] + wob * self.wobble.gradient2(tm * 0.9, 0.0) as f64,
+            p[1] + wob * self.wobble.gradient2(0.0, tm * 0.9) as f64,
+        );
+        let v = self.vol * (hi - lo) / duration;
+        let dx2 = sim.dx() * sim.dx();
+        let (gx, gy) = sim.to_grid(x, y);
+        let rc = 2.0 * sigma / sim.cell + 1.0;
+        let clip = |lo: f64, hi: f64, n: usize| -> (usize, usize) {
+            let a = lo.floor().clamp(0.0, n as f64) as usize;
+            let b = (hi.ceil() + 1.0).clamp(0.0, n as f64) as usize;
+            (a, b.max(a))
+        };
+        let (i0, i1) = clip(gx - rc, gx + rc, sim.nx);
+        let (j0, j1) = clip(gy - rc, gy + rc, sim.ny);
+        if i0 >= i1 || j0 >= j1 {
+            // The stream lands off the sheet.
+            return;
+        }
+        let (ox, oy, cell) = (sim.origin.0, sim.origin.1, sim.cell);
+        let weight = |i: usize, j: usize| {
+            let (cx, cy) = (ox + (i as f64 + 0.5) * cell, oy + (j as f64 + 0.5) * cell);
+            let r2 = ((cx - x).powi(2) + (cy - y).powi(2)) / (sigma * sigma);
+            if r2 < 4.0 { (1.0 - r2 / 4.0).powi(2) } else { 0.0 }
+        };
+        let (mut sum, mut rim) = (0.0, 0.0);
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let w = weight(i, j);
+                sum += w;
+                if w > 0.0 && w <= 0.4 {
+                    rim += w;
+                }
+            }
+        }
+        if sum <= 0.0 {
+            return;
+        }
+        // The stream pushes what is under it aside: liquid in the core of the impact
+        // moves out to the rim, which keeps the cup's layers apart as rings.
+        if rim > 0.0 {
+            let push = 1.0 - (-(hi - lo) / PUSH_TIME).exp();
+            let nx = sim.nx;
+            let mut moved_h = 0.0f64;
+            let mut moved_m = [0.0f64; NP];
             for j in j0..j1 {
                 for i in i0..i1 {
-                    let w = wts[k];
-                    k += 1;
-                    if w > 0.0 {
-                        let c = j * sim.nx + i;
-                        sim.add_cell(c, (v * w / sum / dx2) as f32, &q);
-                        if w > 0.4 {
-                            sim.recolor(c, &q, ((w - 0.4) / 0.4).min(1.0) as f32);
+                    let w = weight(i, j);
+                    if w <= 0.4 {
+                        continue;
+                    }
+                    let f = (((w - 0.4) / 0.4).min(1.0) * push) as f32;
+                    let k = j * nx + i;
+                    if sim.h[k] <= 0.0 || f <= 0.0 {
+                        continue;
+                    }
+                    let dh = sim.h[k] * f;
+                    sim.h[k] -= dh;
+                    moved_h += dh as f64;
+                    for (c, mm) in moved_m.iter_mut().enumerate() {
+                        let idx = sim.m_idx(i, j, c);
+                        let dm = sim.m[idx] * f;
+                        sim.m[idx] -= dm;
+                        *mm += dm as f64;
+                    }
+                }
+            }
+            if moved_h > 0.0 {
+                for j in j0..j1 {
+                    for i in i0..i1 {
+                        let w = weight(i, j);
+                        if w <= 0.0 || w > 0.4 {
+                            continue;
+                        }
+                        let share = w / rim;
+                        sim.h[j * nx + i] += (moved_h * share) as f32;
+                        for (c, mm) in moved_m.iter().enumerate() {
+                            let idx = sim.m_idx(i, j, c);
+                            sim.m[idx] += (mm * share) as f32;
                         }
                     }
                 }
             }
-        });
+        }
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let w = weight(i, j);
+                if w > 0.0 {
+                    sim.add_cell(j * sim.nx + i, (v * w / sum / dx2) as f32, &q);
+                }
+            }
+        }
     }
 }
 
