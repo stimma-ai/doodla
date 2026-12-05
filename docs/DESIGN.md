@@ -112,10 +112,11 @@ pub struct ParamSpec {
     pub kind: ParamKind,   // Float, Int, Bool, Enum, Color, Length, Angle, Seed,
                            // Scalar (number or Field), Field, Layer, Points,
                            // Array, Str, Object, Any
-    pub default: Default,
+    pub default: DefaultValue,         // Required, None, Bool, Int, Float, Str
     pub range: Option<(f64, f64)>,     // hard limits
     pub sweep: Option<(f64, f64)>,     // the useful range, used for sweep sheets
     pub doc: &'static str,
+    pub varying: bool,                 // Length/Angle/Float that also accepts a Field
 }
 ```
 

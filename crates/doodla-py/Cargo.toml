@@ -1,0 +1,36 @@
+[package]
+name = "doodla-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3.workspace = true
+numpy.workspace = true
+doodla-core.workspace = true
+doodla-vector = { path = "../doodla-vector" }
+doodla-text = { path = "../doodla-text" }
+doodla-fields = { path = "../doodla-fields" }
+doodla-filters = { path = "../doodla-filters" }
+doodla-effects = { path = "../doodla-effects" }
+doodla-paper = { path = "../doodla-paper" }
+doodla-relief = { path = "../doodla-relief" }
+doodla-strokes = { path = "../doodla-strokes" }
+doodla-print = { path = "../doodla-print" }
+doodla-imagekit = { path = "../doodla-imagekit" }
+doodla-smoke = { path = "../doodla-smoke" }
+doodla-fluid = { path = "../doodla-fluid" }
+doodla-glow = { path = "../doodla-glow" }
+doodla-marble = { path = "../doodla-marble" }
+doodla-growth = { path = "../doodla-growth" }
+doodla-engrave = { path = "../doodla-engrave" }
+doodla-glass = { path = "../doodla-glass" }
+
+[lints]
+workspace = true

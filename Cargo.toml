@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+
+[workspace.dependencies]
+doodla-core = { path = "crates/doodla-core" }
+rayon = "1.12"
+png = "0.18"
+zune-jpeg = "0.5"
+zune-core = "0.5"
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+numpy = "0.30"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = false
+incremental = false
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.test]
+opt-level = 3
+
+[workspace.lints.clippy]
+# Index loops are the clearest form for per-channel kernel code.
+needless_range_loop = "allow"
+chunks_exact_to_as_chunks = "allow"
+neg_cmp_op_on_partial_ord = "allow"
+collapsible_if = "allow"
+too_many_arguments = "allow"

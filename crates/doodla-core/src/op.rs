@@ -1,0 +1,1200 @@
+//! The op registry: self-describing ops, argument binding, and the one dispatcher.
+//!
+//! An op is a plain function plus a const [`OpSpec`]. Frontends (the Python
+//! extension, later a CLI or wasm) turn their arguments into [`Value`]s and call
+//! [`Registry::call`], which validates and converts every argument, applies `mask=`
+//! and `amount=` for filters, and runs the op.
+//!
+//! ```
+//! use doodla_core::op::*;
+//!
+//! const BRIGHTEN: OpSpec = OpSpec {
+//!     name: "brighten",
+//!     family: "example",
+//!     kind: OpKind::Filter,
+//!     doc: "Adds light to every pixel.",
+//!     params: &[ParamSpec::float("by", 0.1).range(-1.0, 1.0).sweep(0.0, 0.5).doc("How much to add.")],
+//!     run: brighten,
+//! };
+//!
+//! fn brighten(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+//!     let by = p.f("by") as f32;
+//!     let layer = ctx.layer()?;
+//!     for px in layer.data.chunks_exact_mut(4) {
+//!         let a = px[3];
+//!         for c in &mut px[..3] {
+//!             *c += by * a;
+//!         }
+//!     }
+//!     Ok(Value::None)
+//! }
+//!
+//! let mut reg = Registry::new();
+//! reg.add(BRIGHTEN);
+//! ```
+
+use crate::color::{Color, ColorMode};
+use crate::error::{Error, Result};
+use crate::field::Field;
+use crate::layer::{Layer, Rect};
+use std::any::Any;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// What an op does with its target and what it returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpKind {
+    /// Changes a layer in place. Gets `mask=` and `amount=` from the dispatcher.
+    Filter,
+    /// Makes a [`Field`] on the canvas grid.
+    Field,
+    /// Renders a material onto a layer in place. Gets `mask=` and `amount=` too.
+    Material,
+    /// Makes a new value (a layer or an object).
+    Constructor,
+    /// A method on an [`Object`], named `"<object>.<method>"`.
+    Method,
+}
+
+impl OpKind {
+    /// Lowercase name for docs and frontends.
+    pub fn name(self) -> &'static str {
+        match self {
+            OpKind::Filter => "filter",
+            OpKind::Field => "field",
+            OpKind::Material => "material",
+            OpKind::Constructor => "constructor",
+            OpKind::Method => "method",
+        }
+    }
+
+    /// Whether the op changes a target layer (and so takes `mask=` and `amount=`).
+    pub fn edits_layer(self) -> bool {
+        matches!(self, OpKind::Filter | OpKind::Material)
+    }
+}
+
+/// The type of a parameter, which decides how arguments are checked and converted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParamKind {
+    /// A number.
+    Float,
+    /// A whole number.
+    Int,
+    /// True or false.
+    Bool,
+    /// One of a fixed set of names.
+    Enum(&'static [&'static str]),
+    /// A color: name, hex string, gray number, or 1 to 4 numbers (0..255).
+    Color,
+    /// A length in document units; also accepts strings with units (`"2mm"`, `"0.1in"`,
+    /// `"12pt"`, `"3px"`). Read in pixels with [`Params::len`].
+    Length,
+    /// An angle in radians; also accepts `"45deg"` and `"0.25turn"`.
+    Angle,
+    /// A random seed; defaults to the program seed.
+    Seed,
+    /// A number or a [`Field`] giving a value per point.
+    Scalar,
+    /// A [`Field`].
+    Field,
+    /// A [`Layer`].
+    Layer,
+    /// A list of `(x, y)` points in document units.
+    Points,
+    /// A float array (numpy in Python).
+    Array,
+    /// Free text.
+    Str,
+    /// An opaque engine object.
+    Object,
+    /// Anything; the op checks it.
+    Any,
+}
+
+impl ParamKind {
+    /// Lowercase name for docs and frontends.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ParamKind::Float => "float",
+            ParamKind::Int => "int",
+            ParamKind::Bool => "bool",
+            ParamKind::Enum(_) => "enum",
+            ParamKind::Color => "color",
+            ParamKind::Length => "length",
+            ParamKind::Angle => "angle",
+            ParamKind::Seed => "seed",
+            ParamKind::Scalar => "scalar",
+            ParamKind::Field => "field",
+            ParamKind::Layer => "layer",
+            ParamKind::Points => "points",
+            ParamKind::Array => "array",
+            ParamKind::Str => "str",
+            ParamKind::Object => "object",
+            ParamKind::Any => "any",
+        }
+    }
+}
+
+/// A parameter's default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DefaultValue {
+    /// The caller must pass it.
+    Required,
+    /// Optional with no value (for seeds: use the program seed).
+    None,
+    /// A boolean.
+    Bool(bool),
+    /// A whole number.
+    Int(i64),
+    /// A number (lengths in document units, angles in radians).
+    Float(f64),
+    /// Text (enum choices and colors too).
+    Str(&'static str),
+}
+
+/// One parameter of an op. Build with the `const` constructors and chain the
+/// modifiers: `ParamSpec::length("radius", 4.0).range(0.0, 500.0).doc("...")`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParamSpec {
+    /// Name in `snake_case`; `camelCase` spellings are accepted too.
+    pub name: &'static str,
+    /// Type.
+    pub kind: ParamKind,
+    /// Default.
+    pub default: DefaultValue,
+    /// Hard limits; values outside are an error.
+    pub range: Option<(f64, f64)>,
+    /// The useful range, stepped across by sweep sheets.
+    pub sweep: Option<(f64, f64)>,
+    /// One sentence, model-facing.
+    pub doc: &'static str,
+    /// For `Length`, `Angle` and `Float`: a [`Field`] is accepted too, giving a value
+    /// per point. Read with [`Params::scalar`] or [`Params::len_scalar`].
+    pub varying: bool,
+}
+
+impl ParamSpec {
+    /// A parameter of any kind.
+    pub const fn new(name: &'static str, kind: ParamKind, default: DefaultValue) -> Self {
+        Self { name, kind, default, range: None, sweep: None, doc: "", varying: false }
+    }
+    /// A number.
+    pub const fn float(name: &'static str, default: f64) -> Self {
+        Self::new(name, ParamKind::Float, DefaultValue::Float(default))
+    }
+    /// A whole number.
+    pub const fn int(name: &'static str, default: i64) -> Self {
+        Self::new(name, ParamKind::Int, DefaultValue::Int(default))
+    }
+    /// A boolean.
+    pub const fn bool(name: &'static str, default: bool) -> Self {
+        Self::new(name, ParamKind::Bool, DefaultValue::Bool(default))
+    }
+    /// One of `choices`.
+    pub const fn choice(name: &'static str, choices: &'static [&'static str], default: &'static str) -> Self {
+        Self::new(name, ParamKind::Enum(choices), DefaultValue::Str(default))
+    }
+    /// A color, default given as a name or hex string.
+    pub const fn color(name: &'static str, default: &'static str) -> Self {
+        Self::new(name, ParamKind::Color, DefaultValue::Str(default))
+    }
+    /// A length in document units.
+    pub const fn length(name: &'static str, default: f64) -> Self {
+        Self::new(name, ParamKind::Length, DefaultValue::Float(default))
+    }
+    /// An angle in radians.
+    pub const fn angle(name: &'static str, default: f64) -> Self {
+        Self::new(name, ParamKind::Angle, DefaultValue::Float(default))
+    }
+    /// A seed defaulting to the program seed.
+    pub const fn seed(name: &'static str) -> Self {
+        Self::new(name, ParamKind::Seed, DefaultValue::None)
+    }
+    /// A number or a field.
+    pub const fn scalar(name: &'static str, default: f64) -> Self {
+        Self::new(name, ParamKind::Scalar, DefaultValue::Float(default)).varying()
+    }
+    /// An optional field.
+    pub const fn field(name: &'static str) -> Self {
+        Self::new(name, ParamKind::Field, DefaultValue::None)
+    }
+    /// An optional layer.
+    pub const fn layer(name: &'static str) -> Self {
+        Self::new(name, ParamKind::Layer, DefaultValue::None)
+    }
+    /// Free text.
+    pub const fn str(name: &'static str, default: &'static str) -> Self {
+        Self::new(name, ParamKind::Str, DefaultValue::Str(default))
+    }
+    /// Makes the parameter required.
+    pub const fn required(self) -> Self {
+        Self { default: DefaultValue::Required, ..self }
+    }
+    /// Makes the parameter optional with no default value.
+    pub const fn optional(self) -> Self {
+        Self { default: DefaultValue::None, ..self }
+    }
+    /// Sets hard limits.
+    pub const fn range(self, lo: f64, hi: f64) -> Self {
+        Self { range: Some((lo, hi)), ..self }
+    }
+    /// Sets the useful range for sweep sheets.
+    pub const fn sweep(self, lo: f64, hi: f64) -> Self {
+        Self { sweep: Some((lo, hi)), ..self }
+    }
+    /// Sets the doc sentence.
+    pub const fn doc(self, doc: &'static str) -> Self {
+        Self { doc, ..self }
+    }
+    /// Accepts a [`Field`] as well as a number.
+    pub const fn varying(self) -> Self {
+        Self { varying: true, ..self }
+    }
+}
+
+/// An op's full description and its function.
+#[derive(Clone, Copy, Debug)]
+pub struct OpSpec {
+    /// Name in `snake_case`, e.g. `"blur"` or `"brush.stroke"`.
+    pub name: &'static str,
+    /// Family (crate) it belongs to, e.g. `"filters"`.
+    pub family: &'static str,
+    /// What it does with its target.
+    pub kind: OpKind,
+    /// One or two sentences, model-facing.
+    pub doc: &'static str,
+    /// Parameters, in signature order.
+    pub params: &'static [ParamSpec],
+    /// The implementation.
+    pub run: fn(&mut OpCtx, &Params) -> Result<Value>,
+}
+
+impl OpSpec {
+    /// The parameter called `name`, if any.
+    pub fn param(&self, name: &str) -> Option<&ParamSpec> {
+        self.params.iter().find(|p| p.name == name)
+    }
+}
+
+/// A float array with a shape (numpy arrays in Python).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Array {
+    /// Dimensions, outermost first.
+    pub shape: Vec<usize>,
+    /// Values, row-major.
+    pub data: Vec<f32>,
+}
+
+/// An opaque engine state (a brush, a simulation) shared between calls.
+#[derive(Clone)]
+pub struct Object {
+    /// The object's type, which prefixes its method ops (`"brush"` for `"brush.stroke"`).
+    pub type_name: &'static str,
+    /// The state; methods downcast it.
+    pub state: Arc<Mutex<Box<dyn Any + Send>>>,
+}
+
+impl Object {
+    /// Wraps a state value.
+    pub fn new<T: Any + Send>(type_name: &'static str, state: T) -> Self {
+        Self { type_name, state: Arc::new(Mutex::new(Box::new(state))) }
+    }
+
+    /// Runs `f` with the state downcast to `T`.
+    pub fn with<T: Any + Send, R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R> {
+        let mut g = self.state.lock().map_err(|_| Error::runtime("object state is poisoned"))?;
+        let t = g.downcast_mut::<T>().ok_or_else(|| Error::type_(format!("object is not a {}", self.type_name)))?;
+        Ok(f(t))
+    }
+}
+
+impl std::fmt::Debug for Object {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Object({})", self.type_name)
+    }
+}
+
+/// Any argument or result.
+#[derive(Clone, Debug, Default)]
+pub enum Value {
+    /// No value.
+    #[default]
+    None,
+    /// Boolean.
+    Bool(bool),
+    /// Whole number.
+    Int(i64),
+    /// Number.
+    Float(f64),
+    /// Text.
+    Str(String),
+    /// Color.
+    Color(Color),
+    /// Float array.
+    Array(Array),
+    /// Field.
+    Field(Arc<Field>),
+    /// Layer.
+    Layer(Arc<Layer>),
+    /// Points in document units.
+    Points(Vec<[f64; 2]>),
+    /// List.
+    List(Vec<Value>),
+    /// String-keyed map, in order.
+    Dict(Vec<(String, Value)>),
+    /// Engine object.
+    Object(Object),
+}
+
+impl Value {
+    /// A short description of the value's type for error messages.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::None => "None",
+            Value::Bool(_) => "bool",
+            Value::Int(_) => "int",
+            Value::Float(_) => "float",
+            Value::Str(_) => "str",
+            Value::Color(_) => "color",
+            Value::Array(_) => "array",
+            Value::Field(_) => "Field",
+            Value::Layer(_) => "Layer",
+            Value::Points(_) => "points",
+            Value::List(_) => "list",
+            Value::Dict(_) => "dict",
+            Value::Object(_) => "object",
+        }
+    }
+
+    /// The value as a number, if it is one.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Float(v) => Some(*v),
+            Value::Int(v) => Some(*v as f64),
+            _ => None,
+        }
+    }
+}
+
+/// A number, or a field giving a number per document point.
+#[derive(Clone, Debug)]
+pub enum Scalar {
+    /// The same everywhere.
+    Const(f64),
+    /// `field.sample(x, y) * scale`.
+    Field {
+        /// The field.
+        field: Arc<Field>,
+        /// Multiplier (for lengths, the density).
+        scale: f64,
+    },
+}
+
+impl Scalar {
+    /// The value at a document position.
+    #[inline]
+    pub fn at(&self, x: f64, y: f64) -> f64 {
+        match self {
+            Scalar::Const(v) => *v,
+            Scalar::Field { field, scale } => field.sample(x, y) as f64 * scale,
+        }
+    }
+
+    /// The value when it is constant.
+    pub fn constant(&self) -> Option<f64> {
+        match self {
+            Scalar::Const(v) => Some(*v),
+            Scalar::Field { .. } => None,
+        }
+    }
+
+    /// Smallest and largest value anywhere.
+    pub fn bounds(&self) -> (f64, f64) {
+        match self {
+            Scalar::Const(v) => (*v, *v),
+            Scalar::Field { field, scale } => {
+                let (lo, hi) = field.min_max();
+                let (a, b) = (lo as f64 * scale, hi as f64 * scale);
+                (a.min(b), a.max(b))
+            }
+        }
+    }
+
+    /// The values sampled at every pixel center of `layer`.
+    pub fn on_grid_of(&self, layer: &Layer) -> Vec<f32> {
+        match self {
+            Scalar::Const(v) => vec![*v as f32; layer.width * layer.height],
+            Scalar::Field { field, scale } => {
+                let mut g = field.on_grid_of(layer).data;
+                g.iter_mut().for_each(|v| *v = (*v as f64 * scale) as f32);
+                g
+            }
+        }
+    }
+}
+
+/// Bound, validated arguments for one call, read by name.
+///
+/// Accessors panic if the op asks for a parameter it did not declare, or with the
+/// wrong accessor for its kind: that is a bug in the op, caught by its first test.
+#[derive(Clone, Debug)]
+pub struct Params {
+    op: &'static str,
+    names: Vec<&'static str>,
+    values: Vec<Value>,
+    density: f64,
+    seed: u64,
+}
+
+impl Params {
+    fn idx(&self, name: &str) -> usize {
+        self.names
+            .iter()
+            .position(|n| *n == name)
+            .unwrap_or_else(|| panic!("op '{}' read undeclared parameter '{name}'", self.op))
+    }
+
+    /// The raw bound value.
+    pub fn get(&self, name: &str) -> &Value {
+        &self.values[self.idx(name)]
+    }
+
+    /// Whether the parameter has a value (optional parameters may be `None`).
+    pub fn is_set(&self, name: &str) -> bool {
+        !matches!(self.get(name), Value::None)
+    }
+
+    /// A number (`Float`, `Int`, `Scalar` given as a number, `Length` in document units).
+    pub fn f(&self, name: &str) -> f64 {
+        self.get(name).as_f64().unwrap_or_else(|| panic!("{}: '{name}' is not a number", self.op))
+    }
+
+    /// A whole number.
+    pub fn i(&self, name: &str) -> i64 {
+        match self.get(name) {
+            Value::Int(v) => *v,
+            Value::Float(v) => *v as i64,
+            v => panic!("{}: '{name}' is {}, not an int", self.op, v.type_name()),
+        }
+    }
+
+    /// A boolean.
+    pub fn b(&self, name: &str) -> bool {
+        match self.get(name) {
+            Value::Bool(v) => *v,
+            v => panic!("{}: '{name}' is {}, not a bool", self.op, v.type_name()),
+        }
+    }
+
+    /// Text or an enum choice.
+    pub fn s(&self, name: &str) -> &str {
+        match self.get(name) {
+            Value::Str(v) => v,
+            v => panic!("{}: '{name}' is {}, not a str", self.op, v.type_name()),
+        }
+    }
+
+    /// A color.
+    pub fn color(&self, name: &str) -> Color {
+        match self.get(name) {
+            Value::Color(c) => *c,
+            v => panic!("{}: '{name}' is {}, not a color", self.op, v.type_name()),
+        }
+    }
+
+    /// A length in **pixels** (document units times density).
+    pub fn len(&self, name: &str) -> f64 {
+        self.f(name) * self.density
+    }
+
+    /// An angle in radians.
+    pub fn angle(&self, name: &str) -> f64 {
+        self.f(name)
+    }
+
+    /// A seed: the argument, or the program seed when none was given.
+    pub fn seed(&self, name: &str) -> u64 {
+        match self.get(name) {
+            Value::Int(v) => *v as u64,
+            _ => self.seed,
+        }
+    }
+
+    /// A number or a field, in the parameter's own units.
+    pub fn scalar(&self, name: &str) -> Scalar {
+        match self.get(name) {
+            Value::Field(f) => Scalar::Field { field: f.clone(), scale: 1.0 },
+            v => Scalar::Const(v.as_f64().unwrap_or_else(|| panic!("{}: '{name}' is not a scalar", self.op))),
+        }
+    }
+
+    /// A length that may vary per point, in **pixels**.
+    pub fn len_scalar(&self, name: &str) -> Scalar {
+        match self.scalar(name) {
+            Scalar::Const(v) => Scalar::Const(v * self.density),
+            Scalar::Field { field, scale } => Scalar::Field { field, scale: scale * self.density },
+        }
+    }
+
+    /// An optional field.
+    pub fn field(&self, name: &str) -> Option<&Arc<Field>> {
+        match self.get(name) {
+            Value::Field(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// An optional layer.
+    pub fn layer(&self, name: &str) -> Option<&Arc<Layer>> {
+        match self.get(name) {
+            Value::Layer(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// Pixels per document unit for this call.
+    pub fn density(&self) -> f64 {
+        self.density
+    }
+}
+
+/// A pool of reusable `f32` buffers for ops that need temporaries.
+#[derive(Default)]
+pub struct Scratch {
+    pool: Mutex<Vec<Vec<f32>>>,
+}
+
+impl Scratch {
+    /// A zeroed buffer of `len` values.
+    pub fn take(&self, len: usize) -> Vec<f32> {
+        let mut v = self.pool.lock().ok().and_then(|mut p| p.pop()).unwrap_or_default();
+        v.clear();
+        v.resize(len, 0.0);
+        v
+    }
+
+    /// Returns a buffer for reuse.
+    pub fn give(&self, v: Vec<f32>) {
+        if let Ok(mut p) = self.pool.lock() {
+            p.push(v);
+        }
+    }
+}
+
+/// The surroundings of a call: units, canvas and seed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Env {
+    /// Pixels per document unit.
+    pub density: f64,
+    /// Document units per inch.
+    pub inch: f64,
+    /// The canvas rectangle in document units.
+    pub extent: Rect,
+    /// The program seed.
+    pub seed: u64,
+}
+
+impl Default for Env {
+    fn default() -> Self {
+        Self { density: 1.0, inch: 96.0, extent: Rect::new(0.0, 0.0, 0.0, 0.0), seed: 0 }
+    }
+}
+
+/// What an op runs on.
+pub enum Target<'a> {
+    /// Nothing (fields and constructors).
+    None,
+    /// A layer changed in place (filters and materials).
+    Layer(&'a mut Layer),
+    /// An object (methods).
+    Object(&'a Object),
+}
+
+/// What an op's function sees besides its parameters.
+pub struct OpCtx<'a> {
+    /// The target layer, for filters and materials.
+    pub target: Option<&'a mut Layer>,
+    /// The object, for methods.
+    pub object: Option<&'a Object>,
+    /// Pixels per document unit.
+    pub density: f64,
+    /// Document units per inch.
+    pub inch: f64,
+    /// The canvas (or target layer) rectangle in document units.
+    pub extent: Rect,
+    /// The program seed.
+    pub seed: u64,
+    /// Reusable buffers.
+    pub scratch: &'a Scratch,
+}
+
+impl OpCtx<'_> {
+    /// The target layer, or an error if the op was called without one.
+    pub fn layer(&mut self) -> Result<&mut Layer> {
+        self.target.as_deref_mut().ok_or_else(|| Error::type_("this op needs a layer to work on"))
+    }
+
+    /// The object, or an error if the op was called without one.
+    pub fn object(&self) -> Result<&Object> {
+        self.object.ok_or_else(|| Error::type_("this op needs an object to work on"))
+    }
+
+    /// The canvas pixel grid size.
+    pub fn grid(&self) -> (usize, usize) {
+        (
+            (self.extent.w * self.density).round().max(1.0) as usize,
+            (self.extent.h * self.density).round().max(1.0) as usize,
+        )
+    }
+
+    /// A zero field on the canvas pixel grid.
+    pub fn new_field(&self) -> Field {
+        let (w, h) = self.grid();
+        Field::new(w, h, self.extent)
+    }
+}
+
+/// Every op, by name.
+#[derive(Default)]
+pub struct Registry {
+    ops: Vec<OpSpec>,
+    index: HashMap<&'static str, usize>,
+}
+
+impl Registry {
+    /// An empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds an op. Panics on a duplicate name or a malformed spec, so mistakes fail
+    /// the first test that builds the registry.
+    pub fn add(&mut self, spec: OpSpec) {
+        assert!(!self.index.contains_key(spec.name), "op '{}' registered twice", spec.name);
+        for p in spec.params {
+            assert!(
+                p.name != "mask" && p.name != "amount" || !spec.kind.edits_layer(),
+                "op '{}': 'mask' and 'amount' are added by the dispatcher",
+                spec.name
+            );
+            if let (ParamKind::Enum(choices), DefaultValue::Str(d)) = (p.kind, p.default) {
+                assert!(choices.contains(&d), "op '{}': default '{d}' is not a choice of '{}'", spec.name, p.name);
+            }
+        }
+        self.index.insert(spec.name, self.ops.len());
+        self.ops.push(spec);
+    }
+
+    /// Every op in registration order.
+    pub fn ops(&self) -> &[OpSpec] {
+        &self.ops
+    }
+
+    /// Looks up an op by `snake_case` or `camelCase` name.
+    pub fn get(&self, name: &str) -> Result<&OpSpec> {
+        let key = snake_case(name);
+        self.index.get(key.as_str()).map(|&i| &self.ops[i]).ok_or_else(|| {
+            let hint = did_you_mean(&key, self.ops.iter().map(|o| o.name));
+            Error::lookup(format!("there is no op named '{name}'.{hint}"))
+        })
+    }
+
+    /// Validates `args` against the op's spec, runs it on `target`, and applies
+    /// `mask=` and `amount=` for filters and materials.
+    pub fn call(&self, name: &str, target: Target<'_>, args: Vec<(String, Value)>, env: Env) -> Result<Value> {
+        let spec = self.get(name)?;
+        let mut env = env;
+        if let Target::Layer(l) = &target {
+            env.density = l.density;
+            env.extent = l.extent();
+        }
+        let mut args = args;
+        let (mask, amount) = if spec.kind.edits_layer() { take_mix_args(spec, &mut args, &env)? } else { (None, None) };
+        let params = bind(spec, args, &env)?;
+        let scratch = Scratch::default();
+        let mut ctx = OpCtx {
+            target: None,
+            object: None,
+            density: env.density,
+            inch: env.inch,
+            extent: env.extent,
+            seed: env.seed,
+            scratch: &scratch,
+        };
+        match target {
+            Target::Layer(layer) => {
+                if !spec.kind.edits_layer() {
+                    ctx.target = Some(layer);
+                    return (spec.run)(&mut ctx, &params);
+                }
+                let original = (mask.is_some() || amount.is_some()).then(|| layer.clone());
+                ctx.target = Some(&mut *layer);
+                let out = (spec.run)(&mut ctx, &params)?;
+                if let Some(orig) = original {
+                    let mut weight = match &amount {
+                        Some(a) => a.on_grid_of(layer),
+                        None => vec![1.0; layer.width * layer.height],
+                    };
+                    if let Some(m) = &mask {
+                        let m = m.on_grid_of(layer);
+                        weight.iter_mut().zip(&m.data).for_each(|(w, m)| *w *= m.clamp(0.0, 1.0));
+                    }
+                    let w = layer.width;
+                    crate::blend::mix_by(layer, &orig, &|x, y| weight[y * w + x]);
+                }
+                Ok(out)
+            }
+            Target::Object(o) => {
+                ctx.object = Some(o);
+                (spec.run)(&mut ctx, &params)
+            }
+            Target::None => {
+                if spec.kind.edits_layer() {
+                    return Err(Error::type_(format!(
+                        "{}() is a {} and must be called on a layer",
+                        spec.name,
+                        spec.kind.name()
+                    )));
+                }
+                (spec.run)(&mut ctx, &params)
+            }
+        }
+    }
+}
+
+/// Removes `mask` and `amount` from the arguments and converts them.
+fn take_mix_args(spec: &OpSpec, args: &mut Vec<(String, Value)>, env: &Env) -> Result<(Option<Field>, Option<Scalar>)> {
+    let mut mask = None;
+    let mut amount = None;
+    let mut i = 0;
+    while i < args.len() {
+        let key = snake_case(&args[i].0);
+        if key == "mask" || key == "amount" {
+            let (_, v) = args.remove(i);
+            if key == "mask" {
+                mask = match v {
+                    Value::None => None,
+                    Value::Field(f) => Some((*f).clone()),
+                    Value::Layer(l) => Some(Field::from_alpha(&l)),
+                    v => {
+                        return Err(Error::type_(format!(
+                            "{}: mask expects a Field or a Layer, got {}",
+                            spec.name,
+                            v.type_name()
+                        )));
+                    }
+                };
+            } else {
+                amount = match v {
+                    Value::None => None,
+                    Value::Field(f) => Some(Scalar::Field { field: f, scale: 1.0 }),
+                    v => match v.as_f64() {
+                        Some(a) if (0.0..=1.0).contains(&a) => (a < 1.0).then_some(Scalar::Const(a)),
+                        Some(a) => {
+                            return Err(Error::value(format!(
+                                "{}: amount must be between 0 and 1, got {a}",
+                                spec.name
+                            )));
+                        }
+                        None => {
+                            return Err(Error::type_(format!(
+                                "{}: amount expects a number or a Field, got {}",
+                                spec.name,
+                                v.type_name()
+                            )));
+                        }
+                    },
+                };
+            }
+        } else {
+            i += 1;
+        }
+    }
+    let _ = env;
+    Ok((mask, amount))
+}
+
+/// Validates and converts arguments against a spec. Exposed for frontends that want
+/// to check arguments without running the op.
+pub fn bind(spec: &OpSpec, args: Vec<(String, Value)>, env: &Env) -> Result<Params> {
+    let mut values: Vec<Option<Value>> = vec![None; spec.params.len()];
+    for (raw, v) in args {
+        let key = snake_case(&raw);
+        let Some(i) = spec.params.iter().position(|p| p.name == key) else {
+            let mut names: Vec<&str> = spec.params.iter().map(|p| p.name).collect();
+            if spec.kind.edits_layer() {
+                names.extend(["mask", "amount"]);
+            }
+            let hint = did_you_mean(&key, names.iter().copied());
+            return Err(Error::type_(format!(
+                "{}() got an unexpected argument '{raw}'.{hint} Its parameters are: {}.",
+                spec.name,
+                names.join(", ")
+            )));
+        };
+        values[i] = Some(convert(spec, &spec.params[i], v, env)?);
+    }
+    let mut out = Vec::with_capacity(spec.params.len());
+    for (p, v) in spec.params.iter().zip(values) {
+        out.push(match v {
+            Some(v) => v,
+            None => match p.default {
+                DefaultValue::Required => {
+                    return Err(Error::type_(format!("{}() is missing the required argument '{}'", spec.name, p.name)));
+                }
+                DefaultValue::None => Value::None,
+                DefaultValue::Bool(b) => Value::Bool(b),
+                DefaultValue::Int(i) => Value::Int(i),
+                DefaultValue::Float(f) => Value::Float(f),
+                DefaultValue::Str(s) => match p.kind {
+                    ParamKind::Color => Value::Color(Color::parse(s)?),
+                    _ => Value::Str(s.to_string()),
+                },
+            },
+        });
+    }
+    Ok(Params {
+        op: spec.name,
+        names: spec.params.iter().map(|p| p.name).collect(),
+        values: out,
+        density: env.density,
+        seed: env.seed,
+    })
+}
+
+fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
+    let who = || format!("{}: {}", spec.name, p.name);
+    let wrong = |want: &str, v: &Value| Error::type_(format!("{} expects {want}, got {}", who(), v.type_name()));
+    if matches!(v, Value::None) {
+        return match p.default {
+            DefaultValue::Required => Err(Error::type_(format!("{} is required", who()))),
+            _ => Ok(Value::None),
+        };
+    }
+    if p.varying || p.kind == ParamKind::Scalar {
+        if let Value::Field(f) = v {
+            return Ok(Value::Field(f));
+        }
+    }
+    let checked = |x: f64| -> Result<f64> {
+        if !x.is_finite() {
+            return Err(Error::value(format!("{} must be a finite number, got {x}", who())));
+        }
+        if let Some((lo, hi)) = p.range {
+            if x < lo || x > hi {
+                return Err(Error::value(format!("{} must be between {lo} and {hi}, got {x}", who())));
+            }
+        }
+        Ok(x)
+    };
+    Ok(match p.kind {
+        ParamKind::Float | ParamKind::Scalar => {
+            Value::Float(checked(v.as_f64().ok_or_else(|| wrong("a number", &v))?)?)
+        }
+        ParamKind::Int => match v {
+            Value::Int(i) => Value::Int(checked(i as f64)? as i64),
+            Value::Float(f) if f.fract() == 0.0 => Value::Int(checked(f)? as i64),
+            v => return Err(wrong("a whole number", &v)),
+        },
+        ParamKind::Bool => match v {
+            Value::Bool(b) => Value::Bool(b),
+            v => return Err(wrong("True or False", &v)),
+        },
+        ParamKind::Seed => match v {
+            Value::Int(i) => Value::Int(i),
+            v => return Err(wrong("a whole number", &v)),
+        },
+        ParamKind::Enum(choices) => match v {
+            Value::Str(s) => {
+                let key = snake_case(&s).replace('-', "_");
+                if !choices.contains(&key.as_str()) {
+                    let hint = did_you_mean(&key, choices.iter().copied());
+                    return Err(Error::value(format!(
+                        "{} must be one of {}, got '{s}'.{hint}",
+                        who(),
+                        choices.join(", ")
+                    )));
+                }
+                Value::Str(key)
+            }
+            v => return Err(wrong(&format!("one of {}", choices.join(", ")), &v)),
+        },
+        ParamKind::Str => match v {
+            Value::Str(s) => Value::Str(s),
+            v => return Err(wrong("text", &v)),
+        },
+        ParamKind::Color => {
+            Value::Color(to_color(&v).map_err(|e| Error::new(e.kind, format!("{}: {}", who(), e.message)))?)
+        }
+        ParamKind::Length => {
+            let x = match &v {
+                Value::Str(s) => parse_length(s, env).map_err(|m| Error::value(format!("{}: {m}", who())))?,
+                v => v.as_f64().ok_or_else(|| wrong("a length (number or string like '2mm')", v))?,
+            };
+            Value::Float(checked(x)?)
+        }
+        ParamKind::Angle => {
+            let x = match &v {
+                Value::Str(s) => parse_angle(s).map_err(|m| Error::value(format!("{}: {m}", who())))?,
+                v => v.as_f64().ok_or_else(|| wrong("an angle in radians (or a string like '45deg')", v))?,
+            };
+            Value::Float(checked(x)?)
+        }
+        ParamKind::Field => match v {
+            Value::Field(f) => Value::Field(f),
+            v => return Err(wrong("a Field", &v)),
+        },
+        ParamKind::Layer => match v {
+            Value::Layer(l) => Value::Layer(l),
+            v => return Err(wrong("a Layer", &v)),
+        },
+        ParamKind::Points => match v {
+            Value::Points(p) => Value::Points(p),
+            Value::Array(a) if a.shape.len() == 2 && a.shape[1] == 2 => {
+                Value::Points(a.data.chunks_exact(2).map(|c| [c[0] as f64, c[1] as f64]).collect())
+            }
+            Value::List(items) => Value::Points(
+                items
+                    .iter()
+                    .map(|it| match it {
+                        Value::List(xy) if xy.len() == 2 => match (xy[0].as_f64(), xy[1].as_f64()) {
+                            (Some(x), Some(y)) => Ok([x, y]),
+                            _ => Err(wrong("a list of (x, y) points", it)),
+                        },
+                        _ => Err(wrong("a list of (x, y) points", it)),
+                    })
+                    .collect::<Result<_>>()?,
+            ),
+            v => return Err(wrong("a list of (x, y) points", &v)),
+        },
+        ParamKind::Array => match v {
+            Value::Array(a) => Value::Array(a),
+            v => return Err(wrong("an array", &v)),
+        },
+        ParamKind::Object => match v {
+            Value::Object(o) => Value::Object(o),
+            v => return Err(wrong("an object", &v)),
+        },
+        ParamKind::Any => v,
+    })
+}
+
+/// Converts a color argument: a [`Color`], a name or hex string, a gray number, or a
+/// list of 1 to 4 numbers in p5's default 0..255 range.
+pub fn to_color(v: &Value) -> Result<Color> {
+    match v {
+        Value::Color(c) => Ok(*c),
+        Value::Str(s) => Color::parse(s),
+        Value::Int(_) | Value::Float(_) => Color::from_p5(&[v.as_f64().unwrap_or(0.0)], &ColorMode::default()),
+        Value::List(items) => {
+            let nums: Option<Vec<f64>> = items.iter().map(Value::as_f64).collect();
+            Color::from_p5(&nums.ok_or_else(|| Error::type_("a color list must hold numbers"))?, &ColorMode::default())
+        }
+        Value::Array(a) => Color::from_p5(&a.data.iter().map(|&x| x as f64).collect::<Vec<_>>(), &ColorMode::default()),
+        v => {
+            Err(Error::type_(format!("expects a color (name, '#hex', gray, or (r, g, b[, a])), got {}", v.type_name())))
+        }
+    }
+}
+
+/// Parses a length string into document units: plain numbers are document units;
+/// `in`, `mm`, `cm`, `pt` use the document's units per inch; `px` uses the density.
+pub fn parse_length(s: &str, env: &Env) -> std::result::Result<f64, String> {
+    let t = s.trim();
+    let split = t.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(t.len());
+    let (num, unit) = t.split_at(split);
+    let x: f64 = num
+        .trim()
+        .parse()
+        .map_err(|_| format!("'{s}' is not a length; use a number or e.g. '2mm', '0.5in', '12pt', '3px'"))?;
+    let k = match unit.trim() {
+        "" => 1.0,
+        "in" => env.inch,
+        "mm" => env.inch / 25.4,
+        "cm" => env.inch / 2.54,
+        "pt" => env.inch / 72.0,
+        "px" => 1.0 / env.density,
+        u => return Err(format!("unknown length unit '{u}' in '{s}'; use in, mm, cm, pt or px")),
+    };
+    Ok(x * k)
+}
+
+/// Parses an angle string into radians: `deg`, `rad`, `turn`, or a plain number
+/// (radians).
+pub fn parse_angle(s: &str) -> std::result::Result<f64, String> {
+    let t = s.trim();
+    let split = t.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(t.len());
+    let (num, unit) = t.split_at(split);
+    let x: f64 = num.trim().parse().map_err(|_| format!("'{s}' is not an angle; use radians or e.g. '45deg'"))?;
+    Ok(match unit.trim() {
+        "" | "rad" => x,
+        "deg" => x.to_radians(),
+        "turn" => x * std::f64::consts::TAU,
+        u => return Err(format!("unknown angle unit '{u}' in '{s}'; use deg, rad or turn")),
+    })
+}
+
+/// `camelCase` or `PascalCase` to `snake_case`; `snake_case` passes through.
+pub fn snake_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    let mut prev_lower = false;
+    for c in s.chars() {
+        if c.is_ascii_uppercase() {
+            if prev_lower {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+            prev_lower = false;
+        } else {
+            prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `snake_case` to `camelCase` (dots are kept).
+pub fn camel_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut up = false;
+    for c in s.chars() {
+        if c == '_' {
+            up = true;
+        } else if up {
+            out.push(c.to_ascii_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `" Did you mean 'x'?"` for the closest candidate within a small edit distance, or
+/// an empty string.
+pub fn did_you_mean<'a>(word: &str, candidates: impl Iterator<Item = &'a str>) -> String {
+    let limit = (word.len() / 3).max(2);
+    candidates
+        .map(|c| (edit_distance(word, c), c))
+        .filter(|(d, _)| *d <= limit)
+        .min()
+        .map(|(_, c)| format!(" Did you mean '{c}'?"))
+        .unwrap_or_default()
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        cur[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j] + (ca != cb) as usize).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ADD: OpSpec = OpSpec {
+        name: "add_light",
+        family: "test",
+        kind: OpKind::Filter,
+        doc: "Adds light.",
+        params: &[
+            ParamSpec::float("by", 0.5).range(0.0, 1.0).doc("How much."),
+            ParamSpec::length("width", 2.0),
+            ParamSpec::choice("mode", &["soft", "hard"], "soft"),
+            ParamSpec::color("tint", "white"),
+        ],
+        run: add_light,
+    };
+
+    fn add_light(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+        let by = p.f("by") as f32;
+        let w = p.len("width");
+        let l = ctx.layer()?;
+        l.data.iter_mut().for_each(|v| *v += by);
+        Ok(Value::Float(w))
+    }
+
+    fn reg() -> Registry {
+        let mut r = Registry::new();
+        r.add(ADD);
+        r
+    }
+
+    fn args(a: &[(&str, Value)]) -> Vec<(String, Value)> {
+        a.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    #[test]
+    fn binds_converts_and_runs() {
+        let r = reg();
+        let mut l = Layer::new(2, 2, 3.0);
+        let env = Env { inch: 100.0, ..Default::default() };
+        let out = r
+            .call(
+                "addLight",
+                Target::Layer(&mut l),
+                args(&[("by", Value::Float(0.25)), ("width", Value::Str("2.54cm".into()))]),
+                env,
+            )
+            .unwrap();
+        // 1 inch = 100 units, times density 3.
+        assert!((out.as_f64().unwrap() - 300.0).abs() < 1e-9);
+        assert_eq!(l.data[0], 0.25);
+    }
+
+    #[test]
+    fn errors_name_op_and_param() {
+        let r = reg();
+        let mut l = Layer::new(2, 2, 1.0);
+        let e = r
+            .call("add_light", Target::Layer(&mut l), args(&[("bye", Value::Float(0.2))]), Env::default())
+            .unwrap_err();
+        assert!(e.message.contains("'bye'") && e.message.contains("Did you mean 'by'"), "{}", e.message);
+        let e =
+            r.call("add_light", Target::Layer(&mut l), args(&[("by", Value::Float(2.0))]), Env::default()).unwrap_err();
+        assert!(e.message.contains("add_light: by must be between 0 and 1"), "{}", e.message);
+        let e = r
+            .call("add_light", Target::Layer(&mut l), args(&[("mode", Value::Str("hrad".into()))]), Env::default())
+            .unwrap_err();
+        assert!(e.message.contains("Did you mean 'hard'"), "{}", e.message);
+        let e = r.call("add_lihgt", Target::Layer(&mut l), vec![], Env::default()).unwrap_err();
+        assert!(e.message.contains("Did you mean 'add_light'"), "{}", e.message);
+        let e = r
+            .call("add_light", Target::Layer(&mut l), args(&[("tint", Value::Str("bleu".into()))]), Env::default())
+            .unwrap_err();
+        assert!(e.message.contains("add_light: tint") && e.message.contains("blue"), "{}", e.message);
+    }
+
+    #[test]
+    fn mask_and_amount_are_applied_once() {
+        let r = reg();
+        let mut l = Layer::new(2, 1, 1.0);
+        let mask = Field::from_data(2, 1, l.extent(), vec![1.0, 0.0]);
+        r.call(
+            "add_light",
+            Target::Layer(&mut l),
+            args(&[("by", Value::Float(1.0)), ("mask", Value::Field(Arc::new(mask))), ("amount", Value::Float(0.5))]),
+            Env::default(),
+        )
+        .unwrap();
+        assert_eq!(l.data[..4], [0.5; 4]);
+        assert_eq!(l.data[4..], [0.0; 4]);
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(snake_case("colorDodge"), "color_dodge");
+        assert_eq!(snake_case("already_snake"), "already_snake");
+        assert_eq!(camel_case("color_dodge"), "colorDodge");
+        assert_eq!(parse_angle("90deg").unwrap(), std::f64::consts::FRAC_PI_2);
+    }
+}
