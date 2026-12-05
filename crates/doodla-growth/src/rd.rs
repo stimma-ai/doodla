@@ -6,9 +6,12 @@
 //!
 //! The solve runs on its own grid whose cell is a fixed fraction of the pattern's
 //! wavelength in document units, so the result is the same at every output density.
-//! The final field is resampled bicubically onto the canvas and, by default,
-//! thresholded with an edge exactly one output pixel wide, so previews and finals
-//! match and print-resolution output stays sharp.
+//! Directional patterns (stripes, flows, fingerprints) add extra along-direction
+//! diffusion to the activator `v` while keeping cross-direction diffusion isotropic,
+//! so stripes align cleanly at any off-axis angle and keep their width independent
+//! of anisotropy. The final field is resampled bicubically onto the canvas and, by
+//! default, thresholded with an edge exactly one output pixel wide, so previews and
+//! finals match and print-resolution output stays sharp.
 
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value};
 use doodla_core::rng::{hash2, unit_f32};
@@ -17,21 +20,25 @@ use doodla_fields::Flow;
 use std::sync::Arc;
 
 /// Diffusion rate of `u` in cells squared per step; `v` diffuses at half this.
-const DU: f32 = 0.1;
-const DV: f32 = 0.05;
-/// How far diffusion speeds up along (and slows across) the stripe direction per unit
-/// of anisotropy; at most 0.7 keeps every stencil weight positive.
-const ALONG: f32 = 0.65;
-/// Time step.
-const DT: f32 = 1.6;
+/// Calibrated together with [`CELLS_PER_WAVE`] so physical wavelengths match `scale`
+/// while needing fewer cells and allowing a larger stable explicit time step.
+const DU: f32 = 0.067;
+const DV: f32 = 0.0335;
+/// Extra activator (`v`) diffusion along the stripe direction at `anisotropy = 1`.
+/// Suppresses transverse Turing modes along the stripe axis (ratio `DU/DV` drops
+/// below threshold along the stripe while remaining `2.0` across it), aligning
+/// stripes accurately at any angle without narrowing them or slowing the time step.
+const ANISO_EXTRA_V: f32 = 0.90;
+/// Time step (`DU * DT = 0.2144`, comfortably below the 9-point stability limit).
+const DT: f32 = 3.2;
 /// Solve cells per pattern wavelength at the base diffusion rate (measured).
-const CELLS_PER_WAVE: f64 = 9.3;
+const CELLS_PER_WAVE: f64 = 7.6;
 /// Fewest solve cells per wavelength anywhere (where `scale` is smallest).
-const MIN_CELLS_PER_WAVE: f64 = 7.0;
+const MIN_CELLS_PER_WAVE: f64 = 6.2;
 /// Largest solve grid side.
 const MAX_SIDE: usize = 3072;
 /// Diffusion-and-time product above which a cell slows its local clock instead.
-const STABLE: f32 = 0.3;
+const STABLE: f32 = 0.28;
 
 /// One named pattern: a point on the feed/kill plane and how long it takes to settle.
 #[derive(Clone, Copy, Debug)]
@@ -48,14 +55,14 @@ struct Preset {
 }
 
 const PRESETS: [Preset; 8] = [
-    Preset { name: "spots", feed: 0.034, kill: 0.065, steps: 3200, seeds: 0.9, blob: 0.55 },
-    Preset { name: "stripes", feed: 0.032, kill: 0.059, steps: 3200, seeds: 0.6, blob: 0.75 },
-    Preset { name: "maze", feed: 0.032, kill: 0.059, steps: 3200, seeds: 0.6, blob: 0.75 },
-    Preset { name: "coral", feed: 0.058, kill: 0.062, steps: 3200, seeds: 0.15, blob: 0.75 },
-    Preset { name: "cells", feed: 0.032, kill: 0.065, steps: 3200, seeds: 0.35, blob: 0.55 },
-    Preset { name: "fingerprint", feed: 0.037, kill: 0.060, steps: 3200, seeds: 0.6, blob: 0.75 },
-    Preset { name: "worms", feed: 0.048, kill: 0.065, steps: 3200, seeds: 0.5, blob: 0.75 },
-    Preset { name: "holes", feed: 0.042, kill: 0.059, steps: 3200, seeds: 0.6, blob: 0.75 },
+    Preset { name: "spots", feed: 0.035, kill: 0.0645, steps: 2800, seeds: 0.9, blob: 0.55 },
+    Preset { name: "stripes", feed: 0.032, kill: 0.059, steps: 2800, seeds: 0.65, blob: 0.72 },
+    Preset { name: "maze", feed: 0.032, kill: 0.059, steps: 2800, seeds: 0.6, blob: 0.75 },
+    Preset { name: "coral", feed: 0.058, kill: 0.062, steps: 3000, seeds: 0.15, blob: 0.75 },
+    Preset { name: "cells", feed: 0.029, kill: 0.0612, steps: 2000, seeds: 0.06, blob: 0.85 },
+    Preset { name: "fingerprint", feed: 0.037, kill: 0.060, steps: 2800, seeds: 0.6, blob: 0.75 },
+    Preset { name: "worms", feed: 0.048, kill: 0.065, steps: 2800, seeds: 0.5, blob: 0.75 },
+    Preset { name: "holes", feed: 0.042, kill: 0.059, steps: 2800, seeds: 0.6, blob: 0.75 },
 ];
 
 const NAMES: [&str; 8] = ["spots", "stripes", "maze", "coral", "cells", "fingerprint", "worms", "holes"];
@@ -103,7 +110,7 @@ pub const REACTION_DIFFUSION: OpSpec = OpSpec {
         ParamSpec::float("anisotropy", 0.9)
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
-            .doc("How strongly stripes line up with the flow or angle; strong alignment also narrows them."),
+            .doc("How strongly stripes line up with the flow or angle."),
         ParamSpec::new("grow_from", ParamKind::Any, DefaultValue::None).doc(
             "Where growth starts: a Layer (its alpha), a Field (above 0.5), or (n, 2) points. Default: scattered \
              everywhere. Text from text_field() grows into coral letters.",
@@ -151,6 +158,62 @@ impl Coef {
     fn row(&self, y: usize) -> &[f32] {
         if self.varies { &self.data[y * self.w..(y + 1) * self.w] } else { &self.data }
     }
+
+    #[inline]
+    fn constant(&self) -> Option<f32> {
+        (!self.varies).then(|| self.data.first().copied().unwrap_or(0.0))
+    }
+}
+
+/// Structure-of-arrays anisotropic stencil weights for `v` per cell (already
+/// multiplied by `DV * d * r * DT`), for vectorized stepping.
+struct TensorV {
+    a0: Vec<f32>,
+    a90: Vec<f32>,
+    a45: Vec<f32>,
+    a135: Vec<f32>,
+    w: usize,
+}
+
+impl TensorV {
+    fn new(w: usize, h: usize) -> Self {
+        let n = w * h;
+        TensorV { a0: vec![0.0; n], a90: vec![0.0; n], a45: vec![0.0; n], a135: vec![0.0; n], w }
+    }
+
+    #[inline]
+    fn set(&mut self, k: usize, w: [f32; 4]) {
+        self.a0[k] = w[0];
+        self.a90[k] = w[1];
+        self.a45[k] = w[2];
+        self.a135[k] = w[3];
+    }
+
+    fn constant(&self) -> Option<[f32; 4]> {
+        let first = [self.a0[0], self.a90[0], self.a45[0], self.a135[0]];
+        if self.a0.iter().all(|&v| v == first[0])
+            && self.a90.iter().all(|&v| v == first[1])
+            && self.a45.iter().all(|&v| v == first[2])
+            && self.a135.iter().all(|&v| v == first[3])
+        {
+            Some(first)
+        } else {
+            None
+        }
+    }
+}
+
+/// How `v` diffuses (`u` always uses isotropic 9-point diffusion `DU * diff`).
+enum VDiff {
+    /// Isotropic 9-point diffusion with scalar `[f, f+k, rate, diff]` when uniform.
+    IsoUniform([f32; 4]),
+    /// Isotropic 9-point diffusion with spatially varying coefficients.
+    IsoVarying,
+    /// Constant anisotropic `v` stencil `[va0, va90, va45_half, va135_half]` with
+    /// constant `[f, f+k, rate, du6]`.
+    AnisoUniform { f: f32, fk: f32, r: f32, du6: f32, va0: f32, va90: f32, vw45: f32, vw135: f32 },
+    /// Spatially varying anisotropic `v` stencil (`u` remains isotropic).
+    AnisoVarying(TensorV),
 }
 
 /// Per-cell coefficients of the solve.
@@ -160,11 +223,10 @@ struct Cells {
     kill: Coef,
     /// Local clock: multiplies the reaction where diffusion is fast.
     rate: Coef,
-    /// Directional diffusion per cell (from [`weights`]), already times the clock;
-    /// `None` is isotropic.
-    tensor: Option<Vec<[f32; 4]>>,
     /// Isotropic diffusion multiplier (times the clock).
     diff: Coef,
+    /// Specialized diffusion mode for the inner row kernel.
+    vdiff: VDiff,
     /// 1 where growth may happen, 0 where `u` is held at 1 and `v` at 0.
     keep: Option<Coef>,
 }
@@ -195,8 +257,8 @@ impl State {
     fn run(&mut self, c: &Cells, steps: u32) {
         let (w, h) = (self.w, self.h);
         let mut outside = 1.0f32;
-        let band = (h / 32).max(16).min(h);
-        let depth = (band / 4).clamp(2, 8) as u32;
+        let band = (h / 12).max(24).min(h);
+        let depth = (band / 3).clamp(2, 10) as u32;
         let mut left = steps;
         while left > 0 {
             let k = left.min(depth) as usize;
@@ -252,9 +314,7 @@ impl State {
             std::mem::swap(&mut self.a, &mut self.b);
         }
     }
-}
 
-impl State {
     /// The mean of `u` where growth may happen. Outside a mask, `u` is held at this,
     /// so the edge of the mask neither feeds nor starves the pattern (no bright rim).
     fn mean_u_inside(&self, keep: &Coef) -> f32 {
@@ -277,15 +337,12 @@ impl State {
 
 /// Updates one row from the rows above (`n`), at (`c`) and below (`s`) it, each
 /// `[u; w][v; w]`. `gy` is the global row, for the coefficients. Interior columns run
-/// as straight slices so they vectorize.
+/// as straight slices so they vectorize cleanly.
 fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usize, c: &Cells, outside: f32) {
     let (un, vn) = n.split_at(w);
     let (uc, vc) = cr.split_at(w);
     let (us, vs) = s.split_at(w);
     let (ou, ov) = out.split_at_mut(w);
-    let feed = c.feed.row(gy);
-    let kill = c.kill.row(gy);
-    let rate = c.rate.row(gy);
     let col = |x: isize| -> usize {
         if x < 0 {
             if c.wrap { w - 1 } else { 0 }
@@ -295,17 +352,59 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
             x as usize
         }
     };
-    match &c.tensor {
-        None => {
-            let diff = c.diff.row(gy);
-            // 9-point isotropic Laplacian: (4 * sides + corners - 20 * center) / 6.
-            let lap = |n: &[f32], cc: &[f32], s: &[f32], x: usize, xm: usize, xp: usize| {
-                (4.0 * (n[x] + s[x] + cc[xm] + cc[xp]) + (n[xm] + n[xp] + s[xm] + s[xp]) - 20.0 * cc[x]) * (1.0 / 6.0)
-            };
+    let lap9 = |n: &[f32], cc: &[f32], s: &[f32], x: usize, xm: usize, xp: usize| {
+        4.0 * (n[x] + s[x] + cc[xm] + cc[xp]) + (n[xm] + n[xp] + s[xm] + s[xp]) - 20.0 * cc[x]
+    };
+    match &c.vdiff {
+        VDiff::IsoUniform([f0, fk0, r0, d0]) => {
+            let du6 = d0 * (DU / 6.0);
+            let dv6 = d0 * (DV / 6.0);
+            let rf = r0 * f0;
+            let rfk = r0 * fk0;
             let mut edge = |x: usize| {
                 let (xm, xp) = (col(x as isize - 1), col(x as isize + 1));
-                let lu = DU * diff[x] * lap(un, uc, us, x, xm, xp);
-                let lv = DV * diff[x] * lap(vn, vc, vs, x, xm, xp);
+                let lu = du6 * lap9(un, uc, us, x, xm, xp);
+                let lv = dv6 * lap9(vn, vc, vs, x, xm, xp);
+                let (u, v) = (uc[x], vc[x]);
+                let ruvv = r0 * u * v * v;
+                ou[x] = u + lu + rf * (1.0 - u) - ruvv;
+                ov[x] = v + lv + ruvv - rfk * v;
+            };
+            edge(0);
+            if w > 1 {
+                edge(w - 1);
+            }
+            if w > 2 {
+                let m = w - 2;
+                let (unm, unc, unp) = (&un[..m], &un[1..m + 1], &un[2..m + 2]);
+                let (ucm, ucc, ucp) = (&uc[..m], &uc[1..m + 1], &uc[2..m + 2]);
+                let (usm, usc, usp) = (&us[..m], &us[1..m + 1], &us[2..m + 2]);
+                let (vnm, vnc, vnp) = (&vn[..m], &vn[1..m + 1], &vn[2..m + 2]);
+                let (vcm, vcc, vcp) = (&vc[..m], &vc[1..m + 1], &vc[2..m + 2]);
+                let (vsm, vsc, vsp) = (&vs[..m], &vs[1..m + 1], &vs[2..m + 2]);
+                let (ou, ov) = (&mut ou[1..m + 1], &mut ov[1..m + 1]);
+                for i in 0..m {
+                    let lu = 4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i])
+                        - 20.0 * ucc[i];
+                    let lv = 4.0 * (vnc[i] + vsc[i] + vcm[i] + vcp[i]) + (vnm[i] + vnp[i] + vsm[i] + vsp[i])
+                        - 20.0 * vcc[i];
+                    let u = ucc[i];
+                    let v = vcc[i];
+                    let ruvv = r0 * u * v * v;
+                    ou[i] = u + du6 * lu + rf * (1.0 - u) - ruvv;
+                    ov[i] = v + dv6 * lv + ruvv - rfk * v;
+                }
+            }
+        }
+        VDiff::IsoVarying => {
+            let feed = c.feed.row(gy);
+            let kill = c.kill.row(gy);
+            let rate = c.rate.row(gy);
+            let diff = c.diff.row(gy);
+            let mut edge = |x: usize| {
+                let (xm, xp) = (col(x as isize - 1), col(x as isize + 1));
+                let lu = diff[x] * (DU / 6.0) * lap9(un, uc, us, x, xm, xp);
+                let lv = diff[x] * (DV / 6.0) * lap9(vn, vc, vs, x, xm, xp);
                 let (a, b) = react(uc[x], vc[x], lu, lv, feed[x], kill[x], rate[x]);
                 ou[x] = a;
                 ov[x] = b;
@@ -315,20 +414,20 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                 edge(w - 1);
             }
             if w > 2 {
-                let n = w - 2;
-                let (unm, unc, unp) = (&un[..n], &un[1..n + 1], &un[2..n + 2]);
-                let (ucm, ucc, ucp) = (&uc[..n], &uc[1..n + 1], &uc[2..n + 2]);
-                let (usm, usc, usp) = (&us[..n], &us[1..n + 1], &us[2..n + 2]);
-                let (vnm, vnc, vnp) = (&vn[..n], &vn[1..n + 1], &vn[2..n + 2]);
-                let (vcm, vcc, vcp) = (&vc[..n], &vc[1..n + 1], &vc[2..n + 2]);
-                let (vsm, vsc, vsp) = (&vs[..n], &vs[1..n + 1], &vs[2..n + 2]);
-                let (f, k, r, d) = (&feed[1..n + 1], &kill[1..n + 1], &rate[1..n + 1], &diff[1..n + 1]);
-                let (ou, ov) = (&mut ou[1..n + 1], &mut ov[1..n + 1]);
-                for i in 0..n {
-                    let lu =
-                        4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i]) - 20.0 * ucc[i];
-                    let lv =
-                        4.0 * (vnc[i] + vsc[i] + vcm[i] + vcp[i]) + (vnm[i] + vnp[i] + vsm[i] + vsp[i]) - 20.0 * vcc[i];
+                let m = w - 2;
+                let (unm, unc, unp) = (&un[..m], &un[1..m + 1], &un[2..m + 2]);
+                let (ucm, ucc, ucp) = (&uc[..m], &uc[1..m + 1], &uc[2..m + 2]);
+                let (usm, usc, usp) = (&us[..m], &us[1..m + 1], &us[2..m + 2]);
+                let (vnm, vnc, vnp) = (&vn[..m], &vn[1..m + 1], &vn[2..m + 2]);
+                let (vcm, vcc, vcp) = (&vc[..m], &vc[1..m + 1], &vc[2..m + 2]);
+                let (vsm, vsc, vsp) = (&vs[..m], &vs[1..m + 1], &vs[2..m + 2]);
+                let (f, k, r, d) = (&feed[1..m + 1], &kill[1..m + 1], &rate[1..m + 1], &diff[1..m + 1]);
+                let (ou, ov) = (&mut ou[1..m + 1], &mut ov[1..m + 1]);
+                for i in 0..m {
+                    let lu = 4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i])
+                        - 20.0 * ucc[i];
+                    let lv = 4.0 * (vnc[i] + vsc[i] + vcm[i] + vcp[i]) + (vnm[i] + vnp[i] + vsm[i] + vsp[i])
+                        - 20.0 * vcc[i];
                     let u = ucc[i];
                     let v = vcc[i];
                     let uvv = u * v * v;
@@ -337,25 +436,109 @@ fn step_row(n: &[f32], cr: &[f32], s: &[f32], out: &mut [f32], w: usize, gy: usi
                 }
             }
         }
-        Some(t) => {
-            let t = &t[gy * w..(gy + 1) * w];
-            for x in 0..w {
+        &VDiff::AnisoUniform { f, fk, r, du6, va0, va90, vw45, vw135 } => {
+            let rf = r * f;
+            let rfk = r * fk;
+            let vcenter = 2.0 * (va0 + va90 + vw45 + vw135);
+            let mut edge = |x: usize| {
                 let (xm, xp) = (col(x as isize - 1), col(x as isize + 1));
-                // Nonnegative weights on the second differences along the axes and the
-                // diagonals (a positive scheme: stable, with no checkerboard modes).
-                let [a0, a90, a45, a135] = t[x];
-                let lap = |n: &[f32], cc: &[f32], s: &[f32]| {
-                    let c2 = 2.0 * cc[x];
-                    a0 * (cc[xm] + cc[xp] - c2)
-                        + a90 * (n[x] + s[x] - c2)
-                        + a45 * 0.5 * (s[xp] + n[xm] - c2)
-                        + a135 * 0.5 * (s[xm] + n[xp] - c2)
-                };
-                let lu = DU * lap(un, uc, us);
-                let lv = DV * lap(vn, vc, vs);
+                let lu = du6 * lap9(un, uc, us, x, xm, xp);
+                let lv = va0 * (vc[xm] + vc[xp])
+                    + va90 * (vn[x] + vs[x])
+                    + vw45 * (vs[xp] + vn[xm])
+                    + vw135 * (vs[xm] + vn[xp])
+                    - vcenter * vc[x];
+                let (u, v) = (uc[x], vc[x]);
+                let ruvv = r * u * v * v;
+                ou[x] = u + lu + rf * (1.0 - u) - ruvv;
+                ov[x] = v + lv + ruvv - rfk * v;
+            };
+            edge(0);
+            if w > 1 {
+                edge(w - 1);
+            }
+            if w > 2 {
+                let m = w - 2;
+                let (unm, unc, unp) = (&un[..m], &un[1..m + 1], &un[2..m + 2]);
+                let (ucm, ucc, ucp) = (&uc[..m], &uc[1..m + 1], &uc[2..m + 2]);
+                let (usm, usc, usp) = (&us[..m], &us[1..m + 1], &us[2..m + 2]);
+                let (vnm, vnc, vnp) = (&vn[..m], &vn[1..m + 1], &vn[2..m + 2]);
+                let (vcm, vcc, vcp) = (&vc[..m], &vc[1..m + 1], &vc[2..m + 2]);
+                let (vsm, vsc, vsp) = (&vs[..m], &vs[1..m + 1], &vs[2..m + 2]);
+                let (ou, ov) = (&mut ou[1..m + 1], &mut ov[1..m + 1]);
+                for i in 0..m {
+                    let lu = 4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i])
+                        - 20.0 * ucc[i];
+                    let v = vcc[i];
+                    let lv = va0 * (vcm[i] + vcp[i])
+                        + va90 * (vnc[i] + vsc[i])
+                        + vw45 * (vsp[i] + vnm[i])
+                        + vw135 * (vsm[i] + vnp[i])
+                        - vcenter * v;
+                    let u = ucc[i];
+                    let ruvv = r * u * v * v;
+                    ou[i] = u + du6 * lu + rf * (1.0 - u) - ruvv;
+                    ov[i] = v + lv + ruvv - rfk * v;
+                }
+            }
+        }
+        VDiff::AnisoVarying(t) => {
+            let feed = c.feed.row(gy);
+            let kill = c.kill.row(gy);
+            let rate = c.rate.row(gy);
+            let diff = c.diff.row(gy);
+            let off = gy * t.w;
+            let (ta0, ta90, ta45, ta135) = (
+                &t.a0[off..off + w],
+                &t.a90[off..off + w],
+                &t.a45[off..off + w],
+                &t.a135[off..off + w],
+            );
+            let mut edge = |x: usize| {
+                let (xm, xp) = (col(x as isize - 1), col(x as isize + 1));
+                let lu = diff[x] * (DU / 6.0) * lap9(un, uc, us, x, xm, xp);
+                let (a0, a90, w45, w135) = (ta0[x], ta90[x], ta45[x] * 0.5, ta135[x] * 0.5);
+                let vc2 = 2.0 * (a0 + a90 + w45 + w135) * vc[x];
+                let lv = a0 * (vc[xm] + vc[xp])
+                    + a90 * (vn[x] + vs[x])
+                    + w45 * (vs[xp] + vn[xm])
+                    + w135 * (vs[xm] + vn[xp])
+                    - vc2;
                 let (a, b) = react(uc[x], vc[x], lu, lv, feed[x], kill[x], rate[x]);
                 ou[x] = a;
                 ov[x] = b;
+            };
+            edge(0);
+            if w > 1 {
+                edge(w - 1);
+            }
+            if w > 2 {
+                let m = w - 2;
+                let (unm, unc, unp) = (&un[..m], &un[1..m + 1], &un[2..m + 2]);
+                let (ucm, ucc, ucp) = (&uc[..m], &uc[1..m + 1], &uc[2..m + 2]);
+                let (usm, usc, usp) = (&us[..m], &us[1..m + 1], &us[2..m + 2]);
+                let (vnm, vnc, vnp) = (&vn[..m], &vn[1..m + 1], &vn[2..m + 2]);
+                let (vcm, vcc, vcp) = (&vc[..m], &vc[1..m + 1], &vc[2..m + 2]);
+                let (vsm, vsc, vsp) = (&vs[..m], &vs[1..m + 1], &vs[2..m + 2]);
+                let (a0, a90, a45, a135) = (&ta0[1..m + 1], &ta90[1..m + 1], &ta45[1..m + 1], &ta135[1..m + 1]);
+                let (f, k, r, d) = (&feed[1..m + 1], &kill[1..m + 1], &rate[1..m + 1], &diff[1..m + 1]);
+                let (ou, ov) = (&mut ou[1..m + 1], &mut ov[1..m + 1]);
+                for i in 0..m {
+                    let u = ucc[i];
+                    let v = vcc[i];
+                    let lu = 4.0 * (unc[i] + usc[i] + ucm[i] + ucp[i]) + (unm[i] + unp[i] + usm[i] + usp[i])
+                        - 20.0 * u;
+                    let w45 = a45[i] * 0.5;
+                    let w135 = a135[i] * 0.5;
+                    let lv = a0[i] * (vcm[i] + vcp[i])
+                        + a90[i] * (vnc[i] + vsc[i])
+                        + w45 * (vsp[i] + vnm[i])
+                        + w135 * (vsm[i] + vnp[i])
+                        - 2.0 * (a0[i] + a90[i] + w45 + w135) * v;
+                    let uvv = u * v * v;
+                    ou[i] = u + d[i] * (DU / 6.0) * lu + r[i] * (f[i] * (1.0 - u) - uvv);
+                    ov[i] = v + lv + r[i] * (uvv - (f[i] + k[i]) * v);
+                }
             }
         }
     }
@@ -438,7 +621,7 @@ fn static_name(s: &str) -> &'static str {
     NAMES.iter().copied().find(|n| *n == s).unwrap_or("spots")
 }
 
-/// The solved chemical `v` on the solve grid, as a Field over the canvas.
+/// The solved chemical `v` on the solve grid.
 fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
     let ext = s.extent;
     let (smin, _smax) = s.scale.bounds();
@@ -446,11 +629,6 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
     // Solve cell: the smallest wavelength gets MIN_CELLS_PER_WAVE cells (or the base
     // count when the scale is constant), capped so the grid stays bounded.
     let per_wave = if s.scale.constant().is_some() { CELLS_PER_WAVE } else { MIN_CELLS_PER_WAVE };
-    let mixes = s.mix.bounds().1 > 0.0;
-    let fingerprint = s.a == "fingerprint" || (s.b == "fingerprint" && mixes);
-    let stripes = s.a == "stripes" || (s.b == "stripes" && mixes);
-    let aniso = s.flow.is_some() || s.angle.is_some() || fingerprint || stripes;
-    let a = if aniso { s.anisotropy.clamp(0.0, 1.0) as f32 } else { 0.0 };
     let mut cell = smin / per_wave;
     let side = (ext.w.max(ext.h) / cell).ceil();
     if side > MAX_SIDE as f64 {
@@ -459,22 +637,34 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
     let w = ((ext.w / cell).round() as usize).max(4);
     let h = ((ext.h / cell).round() as usize).max(4);
     let (cx, cy) = (ext.w / w as f64, ext.h / h as f64);
-    let center = |i: usize, j: usize| (ext.x + (i as f64 + 0.5) * cx, ext.y + (j as f64 + 0.5) * cy);
+
     let pa = preset(s.a);
     let pb = preset(s.b);
+    let mixes = s.mix.bounds().1 > 0.0;
+    let fingerprint = s.a == "fingerprint" || (s.b == "fingerprint" && mixes);
+    let stripes = s.a == "stripes" || (s.b == "stripes" && mixes);
+    let aniso = s.flow.is_some() || s.angle.is_some() || fingerprint || stripes;
+    let a = if aniso { s.anisotropy.clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let use_aniso = aniso && a > 1e-4;
+    // Extra `v` diffusion along the stripe axis; cross-stripe diffusion stays 1.0
+    // so stripe width does not depend on anisotropy.
+    let extra_v = if use_aniso { ANISO_EXTRA_V * a } else { 0.0 };
+    // Max discrete eigenvalue of `v`'s anisotropic stencil is (16/3 + 4 * extra_v),
+    // vs `16/3` for isotropic `u`. Since `DV = DU / 2`, `v`'s stiffness relative to
+    // `u` is `0.5 * (1 + 0.75 * extra_v)`.
+    let stiff = (0.5 * (1.0 + 0.75 * extra_v)).max(1.0);
 
     let n = w * h;
     let mut feed = vec![0.0f32; n];
     let mut kill = vec![0.0f32; n];
     let mut rate = vec![1.0f32; n];
     let mut diff = vec![1.0f32; n];
-    let mut tensor = if aniso { Some(vec![[0.0f32; 4]; n]) } else { None };
+    let mut tensor = if use_aniso { Some(TensorV::new(w, h)) } else { None };
     let mut slowest = 1.0f32;
-    // How much faster than isotropic the fastest diffusion is (for the stability limit).
-    let stiff = if aniso { 1.0 + ALONG * a } else { 1.0 };
     for j in 0..h {
+        let y = ext.y + (j as f64 + 0.5) * cy;
         for i in 0..w {
-            let (x, y) = center(i, j);
+            let x = ext.x + (i as f64 + 0.5) * cx;
             let m = s.mix.at(x, y).clamp(0.0, 1.0) as f32;
             let k = j * w + i;
             feed[k] = match &s.feed {
@@ -496,19 +686,17 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
             diff[k] = d * r * DT;
             if let Some(t) = &mut tensor {
                 let (dx, dy) = direction(s, x, y, fingerprint);
-                // Diffusing faster along the direction smooths the pattern along it, so
-                // stripes run along the direction.
-                let ai = ALONG * a;
-                let (along, across) = (1.0 + ai, 1.0 - ai);
-                t[k] = weights(dx as f32, dy as f32, d * r * DT * across, d * r * DT * (along - across));
+                let iso_v = DV * d * r * DT;
+                t.set(k, weights(dx as f32, dy as f32, iso_v, iso_v * extra_v));
             }
         }
     }
     let keep = inside.map(|f| {
         let mut k = vec![0.0f32; n];
         for j in 0..h {
+            let y = ext.y + (j as f64 + 0.5) * cy;
             for i in 0..w {
-                let (x, y) = center(i, j);
+                let x = ext.x + (i as f64 + 0.5) * cx;
                 k[j * w + i] = f.sample(x, y).clamp(0.0, 1.0);
             }
         }
@@ -517,33 +705,43 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
 
     // Initial state: u = 1, v = 0, with v seeded where growth starts.
     let mut st = State { w, h, a: vec![0.0; 2 * n], b: vec![0.0; 2 * n] };
-    let seeds = pa.seeds + (pb.seeds - pa.seeds) * s.mix.bounds().1 as f32 * 0.5;
-    let blob = pa.blob + (pb.blob - pa.blob) * s.mix.bounds().1 as f32 * 0.5;
     let site = (CELLS_PER_WAVE * 0.5).round().max(2.0) as usize; // seed sites half a wave apart
     let seed_ix = s.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5eed;
     let r_pts = 0.35 * smin;
     for j in 0..h {
+        let y = ext.y + (j as f64 + 0.5) * cy;
         for i in 0..w {
-            let k = j * w + i;
-            let (x, y) = center(i, j);
+            let x = ext.x + (i as f64 + 0.5) * cx;
             let on = match origin {
                 Origin::Scatter => {
                     let (si, sj) = ((i / site) as i64, (j / site) as i64);
-                    unit_f32(hash2(seed_ix, si, sj)) < seeds && {
+                    // Sample mix locally at the site center so transitions (e.g. spots -> maze)
+                    // seed each region with its own density and blob size (no clump artifacts).
+                    let site_i = ((si as usize) * site + site / 2).min(w - 1);
+                    let site_j = ((sj as usize) * site + site / 2).min(h - 1);
+                    let sx = ext.x + (site_i as f64 + 0.5) * cx;
+                    let sy = ext.y + (site_j as f64 + 0.5) * cy;
+                    let m = if mixes { s.mix.at(sx, sy).clamp(0.0, 1.0) as f32 } else { 0.0 };
+                    let local_seeds = pa.seeds + (pb.seeds - pa.seeds) * m;
+                    let local_blob = pa.blob + (pb.blob - pa.blob) * m;
+                    unit_f32(hash2(seed_ix, si, sj)) < local_seeds && {
                         // A disc near the middle of the site, nudged at random.
                         let (fx, fy) = ((i % site) as f32 + 0.5, (j % site) as f32 + 0.5);
                         let c = site as f32 * 0.5;
                         let hs = hash2(seed_ix ^ 0x0ff5e7, si, sj);
-                        let ox = c + (unit_f32(hs) - 0.5) * c * 0.4;
-                        let oy = c + (unit_f32(hs.rotate_left(24)) - 0.5) * c * 0.4;
+                        let ox = c + (unit_f32(hs) - 0.5) * c * 0.7;
+                        let oy = c + (unit_f32(hs.rotate_left(24)) - 0.5) * c * 0.7;
                         let (rx, ry) = (fx - ox, fy - oy);
-                        if aniso {
-                            // A dash along the stripe direction.
-                            let (dx, dy) = direction(s, x, y, fingerprint);
+                        if fingerprint && use_aniso {
+                            // Subtle oval along the whorl tangent helps the spiral core settle cleanly.
+                            let (dx, dy) = direction(s, x, y, true);
                             let (dx, dy) = (dx as f32, dy as f32);
-                            (rx * dy - ry * dx).abs() <= c * 0.45 && (rx * dx + ry * dy).abs() <= c * 1.3
+                            let along = rx * dx + ry * dy;
+                            let across = rx * dy - ry * dx;
+                            let r = c * local_blob;
+                            (along / (r * (1.0 + 0.35 * a))).powi(2) + (across / (r * (1.0 - 0.2 * a))).powi(2) <= 1.0
                         } else {
-                            rx * rx + ry * ry <= (c * blob).powi(2)
+                            rx * rx + ry * ry <= (c * local_blob).powi(2)
                         }
                     }
                 }
@@ -559,20 +757,34 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
                 st.a[row + i] = 1.0;
                 st.a[row + w + i] = 0.0;
             }
-            let _ = k;
         }
     }
-    let cells = Cells {
-        wrap: s.tile,
-        feed: Coef::from(feed, w),
-        kill: Coef::from(kill, w),
-        rate: Coef::from(rate, w),
-        tensor: tensor.take(),
-        diff: Coef::from(diff, w),
-        keep: keep.map(|k| Coef::from(k, w)),
+    let feed = Coef::from(feed, w);
+    let kill = Coef::from(kill, w);
+    let rate = Coef::from(rate, w);
+    let diff = Coef::from(diff, w);
+    let vdiff = match tensor {
+        None => match (feed.constant(), kill.constant(), rate.constant(), diff.constant()) {
+            (Some(f0), Some(k0), Some(r0), Some(d0)) => VDiff::IsoUniform([f0, f0 + k0, r0, d0]),
+            _ => VDiff::IsoVarying,
+        },
+        Some(t) => match (feed.constant(), kill.constant(), rate.constant(), diff.constant(), t.constant()) {
+            (Some(f), Some(k), Some(r), Some(d), Some([va0, va90, va45, va135])) => VDiff::AnisoUniform {
+                f,
+                fk: f + k,
+                r,
+                du6: d * (DU / 6.0),
+                va0,
+                va90,
+                vw45: va45 * 0.5,
+                vw135: va135 * 0.5,
+            },
+            _ => VDiff::AnisoVarying(t),
+        },
     };
-    let base = if s.steps > 0 { s.steps } else { pa.steps.max(if s.mix.bounds().1 > 0.0 { pb.steps } else { 0 }) };
-    let base = if s.steps > 0 { base as f32 } else { base as f32 / DT / slowest.max(0.25) };
+    let cells = Cells { wrap: s.tile, feed, kill, rate, diff, vdiff, keep: keep.map(|k| Coef::from(k, w)) };
+    let base = if s.steps > 0 { s.steps } else { pa.steps.max(if mixes { pb.steps } else { 0 }) };
+    let base = if s.steps > 0 { base as f32 } else { base as f32 / DT / slowest.max(0.2) };
     let steps = (base * s.t.clamp(0.0, 1.0) as f32).round() as u32;
     st.run(&cells, steps);
     let mut out = Field::new(w, h, ext);
@@ -629,36 +841,21 @@ fn direction(s: &Setup, x: f64, y: f64, fingerprint: bool) -> (f64, f64) {
     (1.0, 0.0)
 }
 
-/// Cubic B-spline sample at a document position: smoother than Catmull-Rom (its
-/// contours have no kinks at cell boundaries), at the cost of a slight softening
-/// that the threshold does not notice.
-fn bspline(f: &Field, x: f64, y: f64) -> f32 {
-    let (gx, gy) = f.to_grid(x, y);
-    let (x0, y0) = (gx.floor(), gy.floor());
-    let w = |t: f32| {
-        let t2 = t * t;
-        let t3 = t2 * t;
-        [
-            (1.0 - t) * (1.0 - t) * (1.0 - t) / 6.0,
-            (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
-            (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
-            t3 / 6.0,
-        ]
-    };
-    let (wx, wy) = (w((gx - x0) as f32), w((gy - y0) as f32));
-    let (i, j) = (x0 as isize, y0 as isize);
-    let mut acc = 0.0;
-    for (dj, wyj) in wy.iter().enumerate() {
-        let mut row = 0.0;
-        for (di, wxi) in wx.iter().enumerate() {
-            row += wxi * f.at(i + di as isize - 1, j + dj as isize - 1);
-        }
-        acc += wyj * row;
-    }
-    acc
+#[inline]
+fn bspline_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let omt = 1.0 - t;
+    [
+        omt * omt * omt * (1.0 / 6.0),
+        (3.0 * t3 - 6.0 * t2 + 4.0) * (1.0 / 6.0),
+        (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) * (1.0 / 6.0),
+        t3 * (1.0 / 6.0),
+    ]
 }
 
-/// Resamples the chemical onto `grid` and shapes it for output.
+/// Resamples the chemical onto `grid` with a separable cubic B-spline and shapes it
+/// for output.
 fn finish(v: &Field, grid: &mut Field, threshold: f32, smooth: bool) {
     // Normalize by the low and high ends of the chemical's range, ignoring the few
     // brightest samples.
@@ -666,33 +863,98 @@ fn finish(v: &Field, grid: &mut Field, threshold: f32, smooth: bool) {
     let mut sorted: Vec<f32> = v.data.iter().copied().step_by((v.data.len() / 20000).max(1)).collect();
     sorted.sort_by(f32::total_cmp);
     let hi = sorted.get(((sorted.len() as f64) * 0.995) as usize).copied().unwrap_or(1.0);
-    let span = (hi - lo).max(1e-6);
+    let inv_span = 1.0 / (hi - lo).max(1e-6);
     let gw = grid.width;
-    let ext = grid.extent;
-    let (px, py) = (ext.w / gw as f64, ext.h / grid.height as f64);
+    let gh = grid.height;
+    let (vw, vh) = (v.width, v.height);
+
+    // Separable 1D horizontal + 1D vertical cubic B-spline resample (8 taps instead of 16).
+    let mut ix = Vec::with_capacity(gw);
+    let mut wx = Vec::with_capacity(gw);
+    let max_x = (vw as isize - 1).max(0);
+    let sx = vw as f64 / gw as f64;
+    for i in 0..gw {
+        let gx = (i as f64 + 0.5) * sx - 0.5;
+        let x0 = gx.floor();
+        let base = x0 as isize - 1;
+        ix.push([
+            base.clamp(0, max_x) as usize,
+            (base + 1).clamp(0, max_x) as usize,
+            (base + 2).clamp(0, max_x) as usize,
+            (base + 3).clamp(0, max_x) as usize,
+        ]);
+        wx.push(bspline_weights((gx - x0) as f32));
+    }
+    let mut tmp = vec![0.0f32; vh * gw];
+    doodla_core::par::rows_mut(&mut tmp, gw, |j, row| {
+        let src = &v.data[j * vw..(j + 1) * vw];
+        for i in 0..gw {
+            let idx = ix[i];
+            let w = wx[i];
+            row[i] = w[0] * src[idx[0]] + w[1] * src[idx[1]] + w[2] * src[idx[2]] + w[3] * src[idx[3]];
+        }
+    });
+    let max_y = (vh as isize - 1).max(0);
+    let sy = vh as f64 / gh as f64;
     doodla_core::par::rows_mut(&mut grid.data, gw, |j, row| {
-        for (i, o) in row.iter_mut().enumerate() {
-            let x = ext.x + (i as f64 + 0.5) * px;
-            let y = ext.y + (j as f64 + 0.5) * py;
-            *o = ((bspline(v, x, y) - lo) / span).clamp(0.0, 1.0);
+        let gy = (j as f64 + 0.5) * sy - 0.5;
+        let y0 = gy.floor();
+        let base = y0 as isize - 1;
+        let r0 = &tmp[base.clamp(0, max_y) as usize * gw..][..gw];
+        let r1 = &tmp[(base + 1).clamp(0, max_y) as usize * gw..][..gw];
+        let r2 = &tmp[(base + 2).clamp(0, max_y) as usize * gw..][..gw];
+        let r3 = &tmp[(base + 3).clamp(0, max_y) as usize * gw..][..gw];
+        let [w0, w1, w2, w3] = bspline_weights((gy - y0) as f32);
+        for i in 0..gw {
+            let val = w0 * r0[i] + w1 * r1[i] + w2 * r2[i] + w3 * r3[i];
+            row[i] = ((val - lo) * inv_span).clamp(0.0, 1.0);
         }
     });
     if smooth {
         return;
     }
     // A threshold whose edge is one output pixel wide: divide by the local slope.
-    let gh = grid.height;
     let src = grid.data.clone();
     doodla_core::par::rows_mut(&mut grid.data, gw, |j, row| {
         let jm = j.saturating_sub(1);
         let jp = (j + 1).min(gh - 1);
-        for (i, o) in row.iter_mut().enumerate() {
-            let im = i.saturating_sub(1);
-            let ip = (i + 1).min(gw - 1);
-            let gx = (src[j * gw + ip] - src[j * gw + im]) / (ip - im).max(1) as f32;
-            let gy = (src[jp * gw + i] - src[jm * gw + i]) / (jp - jm).max(1) as f32;
-            let g = (gx * gx + gy * gy).sqrt().max(1e-4);
-            *o = (0.5 + (src[j * gw + i] - threshold) / g).clamp(0.0, 1.0);
+        let inv_dy = 1.0 / (jp - jm).max(1) as f32;
+        let rm = &src[jm * gw..(jm + 1) * gw];
+        let rc = &src[j * gw..(j + 1) * gw];
+        let rp = &src[jp * gw..(jp + 1) * gw];
+        if gw > 2 {
+            {
+                let gx = rc[1] - rc[0];
+                let gy = (rp[0] - rm[0]) * inv_dy;
+                let g = (gx * gx + gy * gy).sqrt().max(1e-4);
+                row[0] = (0.5 + (rc[0] - threshold) / g).clamp(0.0, 1.0);
+            }
+            let m = gw - 2;
+            let (rcm, rcc, rcp) = (&rc[..m], &rc[1..m + 1], &rc[2..m + 2]);
+            let (rmc, rpc) = (&rm[1..m + 1], &rp[1..m + 1]);
+            let out = &mut row[1..m + 1];
+            for i in 0..m {
+                let gx = (rcp[i] - rcm[i]) * 0.5;
+                let gy = (rpc[i] - rmc[i]) * inv_dy;
+                let g = (gx * gx + gy * gy).sqrt().max(1e-4);
+                out[i] = (0.5 + (rcc[i] - threshold) / g).clamp(0.0, 1.0);
+            }
+            {
+                let i = gw - 1;
+                let gx = rc[i] - rc[i - 1];
+                let gy = (rp[i] - rm[i]) * inv_dy;
+                let g = (gx * gx + gy * gy).sqrt().max(1e-4);
+                row[i] = (0.5 + (rc[i] - threshold) / g).clamp(0.0, 1.0);
+            }
+        } else {
+            for i in 0..gw {
+                let im = i.saturating_sub(1);
+                let ip = (i + 1).min(gw - 1);
+                let gx = (rc[ip] - rc[im]) / (ip - im).max(1) as f32;
+                let gy = (rp[i] - rm[i]) * inv_dy;
+                let g = (gx * gx + gy * gy).sqrt().max(1e-4);
+                row[i] = (0.5 + (rc[i] - threshold) / g).clamp(0.0, 1.0);
+            }
         }
     });
 }
@@ -736,8 +998,7 @@ mod tests {
         for k in 0..64 {
             let a = k as f32 / 64.0 * std::f32::consts::TAU;
             let (dx, dy) = (a.cos(), a.sin());
-            let ai = ALONG;
-            let (iso, extra) = (1.0 - ai, 2.0 * ai);
+            let (iso, extra) = (1.0, ANISO_EXTRA_V);
             let [a0, a90, a45, a135] = weights(dx, dy, iso, extra);
             assert!(a0 >= 0.0 && a90 >= 0.0 && a45 >= 0.0 && a135 >= 0.0);
             // The weights rebuild the tensor iso * I + extra * t t^T.
@@ -762,13 +1023,17 @@ mod tests {
         let n = w * h;
         let r = |i: usize, k: u64| unit_f32(hash2(k, i as i64, 0));
         for wrap in [false, true] {
+            let mut tensor = TensorV::new(w, h);
+            for i in 0..n {
+                tensor.set(i, weights(r(i, 2) * 0.6 + 0.2, 0.8, DV, DV * ANISO_EXTRA_V));
+            }
             let cells = Cells {
                 wrap,
                 feed: Coef::from((0..n).map(|i| 0.03 + 0.01 * r(i, 1)).collect(), w),
                 kill: Coef::from(vec![0.06; n], w),
                 rate: Coef::from(vec![1.0; n], w),
-                tensor: Some((0..n).map(|i| weights(r(i, 2) * 0.6 + 0.2, 0.8, 0.5, 0.8)).collect()),
                 diff: Coef::from(vec![1.0; n], w),
+                vdiff: VDiff::AnisoVarying(tensor),
                 keep: Some(Coef::from((0..n).map(|i| if i % w < 30 { 1.0 } else { 0.0 }).collect(), w)),
             };
             let mut init = vec![0.0f32; 2 * n];
