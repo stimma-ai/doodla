@@ -33,6 +33,7 @@ mod distance;
 pub mod height;
 pub mod light;
 mod ops;
+mod shadow;
 pub mod surface;
 
 pub use height::{HeightSpec, Profile, height_from_alpha, height_from_coverage, height_from_distance, signed_distance};

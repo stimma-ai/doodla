@@ -136,8 +136,35 @@ pub(crate) fn spec_margin_px(spec: &HeightSpec, density: f32) -> f32 {
     width_px + offset_px + 3.5 * crest + 3.5 * soft + 2.0
 }
 
-/// A height field from coverage (0..1), on the coverage's grid.
+/// The same field on a grid with square samples (the finer of its two spacings),
+/// or `None` when its samples are square already.
+fn isotropic(f: &Field) -> Option<Field> {
+    let (dx, dy) = (f.density_x(), f.density_y());
+    if (dx - dy).abs() <= 1e-6 * dx.max(dy) {
+        return None;
+    }
+    let d = dx.max(dy);
+    let w = ((f.extent.w * d).round() as usize).max(1);
+    let h = ((f.extent.h * d).round() as usize).max(1);
+    let e = f.extent;
+    let mut out = Field::new(w, h, e);
+    let (sx, sy) = (e.w / w as f64, e.h / h as f64);
+    par::rows_mut(&mut out.data, w, |y, row| {
+        let py = e.y + (y as f64 + 0.5) * sy;
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = f.sample(e.x + (x as f64 + 0.5) * sx, py);
+        }
+    });
+    Some(out)
+}
+
+/// A height field from coverage (0..1), on the coverage's grid (or, when its
+/// samples are not square, on a grid of square samples over the same extent, so
+/// widths are the same in every direction).
 pub fn height_from_coverage(coverage: &Field, spec: &HeightSpec) -> Field {
+    if let Some(iso) = isotropic(coverage) {
+        return height_from_coverage(&iso, spec);
+    }
     let (w, h) = (coverage.width, coverage.height);
     let density = coverage.density_x() as f32;
     let margin = spec_margin_px(spec, density);

@@ -67,7 +67,8 @@ fn read_light(p: &Params, ctx: &OpCtx) -> Result<Light> {
             Value::Array(a) => Some(a.data.iter().map(|&v| v as f64).collect()),
             _ => None,
         };
-        let e = ctx.extent;
+        // The default height belongs to the document, so a region render lights the same.
+        let e = ctx.canvas;
         match nums.as_deref() {
             Some([x, y]) => light.position = Some([*x, *y, 0.35 * e.w.max(e.h).max(1.0)]),
             Some([x, y, z]) => light.position = Some([*x, *y, *z]),
@@ -75,6 +76,34 @@ fn read_light(p: &Params, ctx: &OpCtx) -> Result<Light> {
         }
     }
     Ok(light)
+}
+
+/// Refuses a Field with no samples or with NaN samples, naming the parameter.
+pub(crate) fn check_field(f: &Field, op: &str, what: &str) -> Result<()> {
+    if f.width == 0 || f.height == 0 || f.data.is_empty() {
+        return Err(Error::value(format!("{op}: the {what} Field is empty ({} x {})", f.width, f.height)));
+    }
+    if f.data.iter().any(|v| v.is_nan()) {
+        return Err(Error::value(format!("{op}: the {what} Field contains NaN")));
+    }
+    Ok(())
+}
+
+/// Refuses a shape with no samples or with NaN samples.
+fn check_shape(v: &Value, op: &str) -> Result<()> {
+    match v {
+        Value::Field(f) => check_field(f, op, "shape"),
+        Value::Layer(l) => {
+            if l.width == 0 || l.height == 0 {
+                Err(Error::value(format!("{op}: the shape Layer is empty")))
+            } else if l.data.iter().skip(3).step_by(4).any(|a| a.is_nan()) {
+                Err(Error::value(format!("{op}: the shape Layer's alpha contains NaN")))
+            } else {
+                Ok(())
+            }
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The shape as coverage 0..1 on `layer`'s grid.
@@ -158,15 +187,19 @@ pub const RELIEF: OpSpec = OpSpec {
 
 fn relief_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mm = mm(ctx);
+    let linear = p.b("linear");
+    // Light colors are in the same encoding the lighting runs in.
+    let enc = |c: Color| if linear { lin(c) } else { [c.r, c.g, c.b] };
     let light = {
         let mut l = read_light(p, ctx)?;
         l.intensity = p.f("intensity") as f32;
+        l.color = enc(p.color("light_color"));
         l
     };
     let s = ReliefShading {
         strength: p.f("strength") as f32,
         ambient: p.f("ambient") as f32,
-        ambient_color: lin(p.color("ambient_color")),
+        ambient_color: enc(p.color("ambient_color")),
         specular: p.f("specular") as f32,
         gloss: p.f("gloss") as f32,
         shadow: p.f("shadow") as f32,
@@ -174,9 +207,10 @@ fn relief_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         occlusion: p.f("occlusion") as f32,
         occlusion_radius: len_or(p, "occlusion_radius", 1.0 * mm),
         keep_flat: p.b("keep_flat"),
-        linear: p.b("linear"),
+        linear,
     };
     let height = p.field("height").cloned().ok_or_else(|| Error::type_("relief: height is required"))?;
+    check_field(&height, "relief", "height")?;
     let layer = ctx.layer()?;
     shade_relief(layer, &height, &light, &s);
     Ok(Value::None)
@@ -199,7 +233,10 @@ pub const RELIEF_HEIGHT: OpSpec = OpSpec {
         ParamSpec::length("width", 0.0).optional().range(0.0, 1.0e5).doc("How far in from the edge the full height is reached; default about 1.2 mm."),
         ParamSpec::length("depth", 0.0).optional().range(-1.0e5, 1.0e5).doc("Full height; negative pushes down. Default about 0.4 mm."),
         ParamSpec::length("soften", 0.0).range(0.0, 1.0e5).sweep(0.0, 4.0).doc("Extra Gaussian softening of the heights."),
-        ParamSpec::length("offset", 0.0).range(-1.0e5, 1.0e5).doc("Grow (positive) or shrink (negative) the shape before raising it."),
+        ParamSpec::length("offset", 0.0)
+            .range(-1.0e5, 1.0e5)
+            .sweep(-6.0, 6.0)
+            .doc("Grow (positive) or shrink (negative) the shape before raising it."),
         P_SOURCE,
     ],
     run: relief_height_op,
@@ -214,6 +251,7 @@ fn relief_height_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         soften: p.f("soften"),
         offset: p.f("offset"),
     };
+    check_shape(p.get("shape"), "relief_height")?;
     let out = match p.get("shape") {
         Value::Layer(l) => height::height_from_alpha(l, &spec),
         Value::Field(f) => {
@@ -262,6 +300,7 @@ macro_rules! press_params {
                 .doc("How much the die irons the paper's texture flat where it presses."),
             ParamSpec::float("strength", 1.0).range(0.0, 20.0).sweep(0.25, 3.0).doc("Exaggerates the relief."),
             P_SOURCE,
+            ParamSpec::bool("linear", true).doc("Light in linear light, like the real thing."),
         ]
     };
 }
@@ -296,7 +335,7 @@ fn deboss_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
 fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
     let mm = mm(ctx);
-    let light = read_light(p, ctx)?;
+    let mut light = read_light(p, ctx)?;
     let spec = HeightSpec {
         profile: Profile::from_name(p.s("profile")).unwrap_or_default(),
         width: len_or(p, "width", 0.6 * mm),
@@ -313,12 +352,32 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
         shadow_softness: 0.25 * mm,
         occlusion: p.f("occlusion") as f32,
         occlusion_radius: 0.6 * mm,
+        linear: p.b("linear"),
         ..Default::default()
     };
+    if !s.linear {
+        let c = p.color("light_color");
+        light.color = [c.r, c.g, c.b];
+    }
     let burnish = p.f("burnish") as f32;
     let shape = p.get("shape").clone();
+    check_shape(&shape, if sign > 0.0 { "emboss" } else { "deboss" })?;
     let source = p.s("source").to_string();
     let layer = ctx.layer()?;
+    if let Value::Field(f) = &shape
+        && is_distance(f, &source)
+    {
+        // Signed distance carries the edge even where it lies outside the layer.
+        let g = crate::light::on_grid_cow(f, layer);
+        let d = layer.density as f32;
+        let sd: Vec<f32> = g.data.iter().map(|v| -v * d).collect();
+        let (hf, thin) = height::heights_from_px_adaptive(&sd, &g, d, &spec);
+        if burnish > 0.0 {
+            crate::light::burnish(layer, &hf, spec.depth as f32, burnish, (0.5 * mm * layer.density) as f32);
+        }
+        crate::light::shade_press(layer, &hf, &thin, &light, &s);
+        return Ok(Value::None);
+    }
     let cov = coverage_on(&shape, layer, &source)?;
     let density = layer.density as f32;
     let ext = layer.extent();
@@ -483,10 +542,15 @@ fn foil_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             occlusion_radius: 0.3 * mm,
             ..Default::default()
         },
+        canvas: ctx.canvas,
     };
     let shape = p.get("shape").clone();
     let source = p.s("source").to_string();
     let paper = p.field("paper").cloned();
+    check_shape(&shape, "foil")?;
+    if let Some(f) = &paper {
+        check_field(f, "foil", "paper")?;
+    }
     let layer = ctx.layer()?;
     let cov = coverage_on(&shape, layer, &source)?;
     surface::stamp_foil_with(layer, &cov, &foil, &light, paper.as_deref(), brush, tooth_boost);
@@ -558,9 +622,11 @@ fn spot_gloss_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             occlusion: 0.0,
             ..Default::default()
         },
+        canvas: ctx.canvas,
     };
     let shape = p.get("shape").clone();
     let source = p.s("source").to_string();
+    check_shape(&shape, "spot_gloss")?;
     let layer = ctx.layer()?;
     let cov = coverage_on(&shape, layer, &source)?;
     surface::spot_gloss(layer, &cov, &gloss, &light);

@@ -16,7 +16,7 @@
 //! highlight, and colored key and ambient light. By default flat areas keep their
 //! own color exactly (`keep_flat`), so relief can be added to finished artwork.
 
-use crate::distance::transpose;
+use crate::shadow::min_max_par;
 use crate::surface::lighting_margin_px;
 use doodla_core::blur;
 use doodla_core::{Field, Layer, Rect, color, par};
@@ -85,12 +85,6 @@ impl Light {
                 [(v[0] / n) as f32, (v[1] / n) as f32, (v[2] / n) as f32]
             }
         }
-    }
-
-    /// The direction used for cast shadows: exact for a directional light; for a
-    /// positioned light, the direction seen from the middle of `extent`.
-    fn shadow_dir(&self, cx: f64, cy: f64) -> [f32; 3] {
-        self.dir_at(cx, cy, 0.0)
     }
 }
 
@@ -213,6 +207,12 @@ fn smoothstep01(x: f32) -> f32 {
 
 const PYRAMID_ABOVE: f32 = 2.5;
 
+/// Bounds a blur's standard deviation by the size of the buffer it blurs.
+#[inline]
+fn cap_sigma(sigma: f32, w: usize, h: usize) -> f32 {
+    sigma.min(2.0 * w.max(h) as f32 + 1.0)
+}
+
 fn gauss_kernel_1d(sigma: f32) -> Vec<f32> {
     let rad = (sigma * 3.5).ceil().max(1.0) as i64;
     let s = sigma as f64;
@@ -226,6 +226,9 @@ fn gauss_kernel_1d(sigma: f32) -> Vec<f32> {
 /// Direct separable Gaussian blur with `Edge::Extend`, avoiding transposes by
 /// reading `2*rad + 1` contiguous rows directly in the vertical pass.
 fn blur_direct_1ch(data: &mut [f32], w: usize, h: usize, sigma: f32) {
+    // A Gaussian much wider than the buffer only smears the edge values across it;
+    // bounding it keeps absurd radii from costing billions of reads.
+    let sigma = cap_sigma(sigma, w, h);
     if !(sigma > 0.0) || w == 0 || h == 0 {
         return;
     }
@@ -353,6 +356,9 @@ fn expand_1ch(small: &[f32], rw: usize, rh: usize, f: usize, dst: &mut [f32], w:
 // TODO(consolidate): fold the transpose-free small blur and lower pyramid threshold
 // into `doodla_core::blur`.
 pub(crate) fn fast_blur_1ch(data: &mut [f32], w: usize, h: usize, sigma: f32) {
+    // A Gaussian much wider than the buffer only smears the edge values across it;
+    // bounding it keeps absurd radii from costing billions of reads.
+    let sigma = cap_sigma(sigma, w, h);
     if !(sigma > 0.0) || w == 0 || h == 0 {
         return;
     }
@@ -379,6 +385,9 @@ pub(crate) fn fast_blur_1ch(data: &mut [f32], w: usize, h: usize, sigma: f32) {
 /// Builds a reduced blurred version `(buf, rw, rh, factor)` of `src` with target `sigma`,
 /// leaving it at its reduced resolution for fused bilinear lookup.
 fn reduced_blur_1ch(src: &[f32], w: usize, h: usize, sigma: f32) -> (Vec<f32>, usize, usize, usize) {
+    // A Gaussian much wider than the buffer only smears the edge values across it;
+    // bounding it keeps absurd radii from costing billions of reads.
+    let sigma = cap_sigma(sigma, w, h);
     if sigma < PYRAMID_ABOVE || w < 8 || h < 8 {
         let mut out = src.to_vec();
         blur_direct_1ch(&mut out, w, h, sigma);
@@ -445,219 +454,7 @@ fn normals_fast(height: &Field, scale: f32) -> Vec<[f32; 3]> {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Parallel banded horizon shadow sweep
-
-/// Computes `(min, max)` of a slice in parallel.
-fn min_max_par(data: &[f32]) -> (f32, f32) {
-    const CHUNK: usize = 16384;
-    let n = data.len();
-    if n == 0 {
-        return (0.0, 0.0);
-    }
-    let chunks = n.div_ceil(CHUNK);
-    par::map(chunks, |c| {
-        let s = &data[c * CHUNK..((c + 1) * CHUNK).min(n)];
-        s.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)))
-    })
-    .into_iter()
-    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
-}
-
-/// Sweeps one row forward from `prev` into `cur` and writes `f(m - hv)` into `orow`.
-#[inline]
-fn sweep_one_row(
-    hrow: &[f32],
-    prev: &[f32],
-    cur: &mut [f32],
-    orow: &mut [f32],
-    ki: isize,
-    t: f32,
-    drop: f32,
-    mut map_out: impl FnMut(f32) -> f32,
-) {
-    let w = hrow.len();
-    let last = w as isize - 1;
-    // Interior x where 0 <= x + ki and x + ki + 1 <= w - 1
-    let x_lo = (-ki).max(0) as usize;
-    let x_hi = ((w as isize) - 1 - ki).clamp(0, w as isize) as usize;
-    let x_lo = x_lo.min(w);
-    let x_hi = x_hi.max(x_lo).min(w);
-
-    for x in 0..x_lo {
-        let x0 = x as isize + ki;
-        let i0 = x0.clamp(0, last) as usize;
-        let i1 = (x0 + 1).clamp(0, last) as usize;
-        let m = prev[i0] + (prev[i1] - prev[i0]) * t - drop;
-        let hv = hrow[x];
-        orow[x] = map_out(m - hv);
-        cur[x] = hv.max(m);
-    }
-    if x_lo < x_hi {
-        let p0 = &prev[(x_lo as isize + ki) as usize..(x_hi as isize + ki) as usize];
-        let p1 = &prev[(x_lo as isize + ki + 1) as usize..(x_hi as isize + ki + 1) as usize];
-        let hr = &hrow[x_lo..x_hi];
-        let cr = &mut cur[x_lo..x_hi];
-        let or = &mut orow[x_lo..x_hi];
-        for i in 0..hr.len() {
-            let m = p0[i] + (p1[i] - p0[i]) * t - drop;
-            let hv = hr[i];
-            or[i] = map_out(m - hv);
-            cr[i] = hv.max(m);
-        }
-    }
-    for x in x_hi..w {
-        let x0 = x as isize + ki;
-        let i0 = x0.clamp(0, last) as usize;
-        let i1 = (x0 + 1).clamp(0, last) as usize;
-        let m = prev[i0] + (prev[i1] - prev[i0]) * t - drop;
-        let hv = hrow[x];
-        orow[x] = map_out(m - hv);
-        cur[x] = hv.max(m);
-    }
-}
-
-/// Same as `sweep_one_row`, updating `cur` only (used during band warmup).
-#[inline]
-fn sweep_warmup_row(hrow: &[f32], prev: &[f32], cur: &mut [f32], ki: isize, t: f32, drop: f32) {
-    let w = hrow.len();
-    let last = w as isize - 1;
-    let x_lo = ((-ki).max(0) as usize).min(w);
-    let x_hi = (((w as isize) - 1 - ki).clamp(0, w as isize) as usize).max(x_lo).min(w);
-    for x in 0..x_lo {
-        let x0 = x as isize + ki;
-        let i0 = x0.clamp(0, last) as usize;
-        let i1 = (x0 + 1).clamp(0, last) as usize;
-        let m = prev[i0] + (prev[i1] - prev[i0]) * t - drop;
-        cur[x] = hrow[x].max(m);
-    }
-    if x_lo < x_hi {
-        let p0 = &prev[(x_lo as isize + ki) as usize..(x_hi as isize + ki) as usize];
-        let p1 = &prev[(x_lo as isize + ki + 1) as usize..(x_hi as isize + ki + 1) as usize];
-        let hr = &hrow[x_lo..x_hi];
-        let cr = &mut cur[x_lo..x_hi];
-        for i in 0..hr.len() {
-            let m = p0[i] + (p1[i] - p0[i]) * t - drop;
-            cr[i] = hr[i].max(m);
-        }
-    }
-    for x in x_hi..w {
-        let x0 = x as isize + ki;
-        let i0 = x0.clamp(0, last) as usize;
-        let i1 = (x0 + 1).clamp(0, last) as usize;
-        let m = prev[i0] + (prev[i1] - prev[i0]) * t - drop;
-        cur[x] = hrow[x].max(m);
-    }
-}
-
-/// How far each pixel lies below the shadow line cast toward it, in pixels
-/// (positive: in shadow). `hp` holds heights in pixels; `(dx, dy)` points toward the
-/// light in the canvas plane and `tan_e` is the tangent of its elevation.
-pub fn shadow_depth(hp: &[f32], w: usize, h: usize, dx: f32, dy: f32, tan_e: f32) -> Vec<f32> {
-    if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
-        return vec![f32::NEG_INFINITY; w * h];
-    }
-    let (h_min, h_max) = min_max_par(hp);
-    let range = h_max - h_min;
-    if range <= 1e-6 {
-        return vec![f32::NEG_INFINITY; w * h];
-    }
-    if dx.abs() > dy.abs() + 1e-6 {
-        let t = transpose(hp, w, h);
-        let d = sweep_rows_mapped(&t, h, w, dy, dx, tan_e, range, f32::NEG_INFINITY, |v| v);
-        return transpose(&d, h, w);
-    }
-    sweep_rows_mapped(hp, w, h, dx, dy, tan_e, range, f32::NEG_INFINITY, |v| v)
-}
-
-/// Parallel banded horizon sweep for lights with `|dy| >= |dx|`.
-/// Each horizontal band warms up for `ceil(range / drop)` rows ahead of itself so the
-/// result is mathematically bit-identical to a full sequential sweep across all rows.
-#[allow(clippy::too_many_arguments)]
-fn sweep_rows_mapped(
-    hp: &[f32],
-    w: usize,
-    h: usize,
-    dx: f32,
-    dy: f32,
-    tan_e: f32,
-    range: f32,
-    first_val: f32,
-    map_out: impl Fn(f32) -> f32 + Sync + Send,
-) -> Vec<f32> {
-    let k = dx / dy.abs();
-    let drop = (1.0 + k * k).sqrt() * tan_e;
-    let ki = k.floor() as isize;
-    let t = k - ki as f32;
-    let mut out = vec![0.0f32; w * h];
-    let warmup = if drop > 1e-5 { (range / drop).ceil() as usize } else { h };
-    const BAND: usize = 64;
-
-    if warmup <= 256 && h > BAND {
-        let top_down = dy < 0.0;
-        par::bands_mut(&mut out, w, BAND, |y0, band| {
-            let bh = band.len() / w;
-            let mut prev = vec![0.0f32; w];
-            let mut cur = vec![0.0f32; w];
-            if top_down {
-                let start = y0.saturating_sub(warmup);
-                prev.copy_from_slice(&hp[start * w..(start + 1) * w]);
-                for y in start + 1..y0 {
-                    sweep_warmup_row(&hp[y * w..(y + 1) * w], &prev, &mut cur, ki, t, drop);
-                    std::mem::swap(&mut prev, &mut cur);
-                }
-                for ly in 0..bh {
-                    let y = y0 + ly;
-                    let orow = &mut band[ly * w..(ly + 1) * w];
-                    if y == 0 {
-                        orow.fill(first_val);
-                        cur.copy_from_slice(&hp[0..w]);
-                    } else {
-                        sweep_one_row(&hp[y * w..(y + 1) * w], &prev, &mut cur, orow, ki, t, drop, &map_out);
-                    }
-                    std::mem::swap(&mut prev, &mut cur);
-                }
-            } else {
-                let y_end = y0 + bh - 1;
-                let start = (y_end + warmup).min(h - 1);
-                prev.copy_from_slice(&hp[start * w..(start + 1) * w]);
-                for y in (y_end + 1..start).rev() {
-                    sweep_warmup_row(&hp[y * w..(y + 1) * w], &prev, &mut cur, ki, t, drop);
-                    std::mem::swap(&mut prev, &mut cur);
-                }
-                for ly in (0..bh).rev() {
-                    let y = y0 + ly;
-                    let orow = &mut band[ly * w..(ly + 1) * w];
-                    if y == h - 1 {
-                        orow.fill(first_val);
-                        cur.copy_from_slice(&hp[(h - 1) * w..h * w]);
-                    } else {
-                        sweep_one_row(&hp[y * w..(y + 1) * w], &prev, &mut cur, orow, ki, t, drop, &map_out);
-                    }
-                    std::mem::swap(&mut prev, &mut cur);
-                }
-            }
-        });
-        return out;
-    }
-
-    // Fallback for extreme grazing angles with very tall relief.
-    let mut prev = vec![0.0f32; w];
-    let mut cur = vec![0.0f32; w];
-    for i in 0..h {
-        let y = if dy < 0.0 { i } else { h - 1 - i };
-        let hrow = &hp[y * w..(y + 1) * w];
-        let orow = &mut out[y * w..(y + 1) * w];
-        if i == 0 {
-            cur.copy_from_slice(hrow);
-            orow.fill(first_val);
-        } else {
-            sweep_one_row(hrow, &prev, &mut cur, orow, ki, t, drop, &map_out);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    out
-}
+pub use crate::shadow::shadow_depth;
 
 /// Computes normals, cast shadow and ambient occlusion for `height` (document
 /// units) resampled onto the grid of `layer`.
@@ -693,21 +490,27 @@ pub(crate) fn terms_on_grid(hf: &Field, density: f64, light: &Light, s: &ReliefS
             if s.shadow <= 0.0 || h_range <= 1e-6 {
                 return vec![1.0; w * h];
             }
-            let e = hf.extent;
-            let l = light.shadow_dir(e.x + e.w * 0.5, e.y + e.h * 0.5);
-            let horiz = (l[0] * l[0] + l[1] * l[1]).sqrt();
-            if horiz < 1e-4 || l[2] <= 0.0 {
-                return vec![1.0; w * h];
-            }
-            let tan_e = l[2] / horiz;
             let soft_px = (s.shadow_softness * density).max(0.5) as f32;
-            let inv_ramp = 1.0 / (soft_px * tan_e).max(0.02);
-            let mut amt = if l[0].abs() > l[1].abs() + 1e-6 {
-                let t = transpose(&hp, w, h);
-                let d = sweep_rows_mapped(&t, h, w, l[1], l[0], tan_e, h_range, 0.0, |d| smoothstep01(d * inv_ramp));
-                transpose(&d, h, w)
-            } else {
-                sweep_rows_mapped(&hp, w, h, l[0], l[1], tan_e, h_range, 0.0, |d| smoothstep01(d * inv_ramp))
+            let mut amt = match light.position {
+                Some([lx, ly, lz]) => {
+                    let e = hf.extent;
+                    let lp = [
+                        ((lx - e.x) * density - 0.5) as f32,
+                        ((ly - e.y) * density - 0.5) as f32,
+                        (lz * density) as f32,
+                    ];
+                    crate::shadow::point_shadow(&hp, w, h, lp, soft_px)
+                }
+                None => {
+                    let l = light.dir_at(0.0, 0.0, 0.0);
+                    let horiz = (l[0] * l[0] + l[1] * l[1]).sqrt();
+                    if horiz < 1e-4 || l[2] <= 0.0 {
+                        return vec![1.0; w * h];
+                    }
+                    let tan_e = l[2] / horiz;
+                    let inv_ramp = 1.0 / (soft_px * tan_e).max(0.02);
+                    crate::shadow::sweep(&hp, w, h, l[0], l[1], tan_e, h_range, 0.0, |d| smoothstep01(d * inv_ramp))
+                }
             };
             fast_blur_1ch(&mut amt, w, h, soft_px * 0.5);
             let sh = s.shadow.clamp(0.0, 1.0);
@@ -796,6 +599,15 @@ pub(crate) fn luminance(c: [f32; 3]) -> f32 {
 
 /// Lights `layer` in place by `height` (a field in document units, any grid).
 pub fn shade_relief(layer: &mut Layer, height: &Field, light: &Light, s: &ReliefShading) {
+    if height.width == 0 || height.height == 0 || layer.width == 0 || layer.height == 0 {
+        return;
+    }
+    if let Some(g) = Grown::new(layer, height, light, s) {
+        let terms = terms_on_grid(&g.hf, layer.density, light, s);
+        let (hf, terms) = g.crop(layer, &terms);
+        apply_terms_fused_sub(layer, 0, 0, &hf, &terms, light, s, s.linear, None);
+        return;
+    }
     let hf = on_grid_cow(height, layer);
     let (w, h) = (hf.width, hf.height);
     if w == 0 || h == 0 {
@@ -858,6 +670,73 @@ pub fn shade_relief(layer: &mut Layer, height: &Field, light: &Light, s: &Relief
     }
     let terms = terms_on_grid(&hf, layer.density, light, s);
     apply_terms_fused_sub(layer, 0, 0, &hf, &terms, light, s, s.linear, None);
+}
+
+/// A height field that reaches beyond the layer (a region render of a larger
+/// document), resampled onto the layer's pixel grid grown into it far enough for
+/// shadows and occlusion cast from outside the layer to fall on it.
+struct Grown {
+    hf: Field,
+    left: usize,
+    top: usize,
+}
+
+impl Grown {
+    /// Most pixels a grown grid adds on any side.
+    const MAX_PAD: usize = 1024;
+
+    fn new(layer: &Layer, height: &Field, light: &Light, s: &ReliefShading) -> Option<Self> {
+        let d = layer.density;
+        let (le, fe) = (layer.extent(), height.extent);
+        let room = |a: f64| (a * d + 1e-6).floor().max(0.0) as usize;
+        let rooms = [
+            room(le.x - fe.x),
+            room(le.y - fe.y),
+            room(fe.x + fe.w - (le.x + le.w)),
+            room(fe.y + fe.h - (le.y + le.h)),
+        ];
+        if rooms.iter().all(|&r| r == 0) || !(s.shadow > 0.0 || s.occlusion > 0.0) {
+            return None;
+        }
+        let (lo, hi) = min_max_par(&height.data);
+        if !(hi - lo > 0.0) {
+            return None;
+        }
+        let pad = (lighting_margin_px((hi - lo) as f64, d, light, le, s) + 2.0).ceil() as usize;
+        let pad = pad.min(Self::MAX_PAD);
+        let [left, top, right, bottom] = rooms.map(|r| r.min(pad));
+        if left + top + right + bottom == 0 {
+            return None;
+        }
+        let (gw, gh) = (layer.width + left + right, layer.height + top + bottom);
+        let ext = Rect::new(le.x - left as f64 / d, le.y - top as f64 / d, gw as f64 / d, gh as f64 / d);
+        let mut hf = Field::new(gw, gh, ext);
+        par::rows_mut(&mut hf.data, gw, |y, row| {
+            let py = ext.y + (y as f64 + 0.5) / d;
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = height.sample(ext.x + (x as f64 + 0.5) / d, py);
+            }
+        });
+        Some(Self { hf, left, top })
+    }
+
+    /// The heights and terms on the layer's own grid.
+    fn crop(&self, layer: &Layer, t: &ReliefTerms) -> (Field, ReliefTerms) {
+        let (w, h, gw) = (layer.width, layer.height, self.hf.width);
+        let pick = |src_row: usize| src_row * gw + self.left;
+        let mut data = Vec::with_capacity(w * h);
+        let mut normals = Vec::with_capacity(w * h);
+        let mut lit = Vec::with_capacity(w * h);
+        let mut open = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let i = pick(y + self.top);
+            data.extend_from_slice(&self.hf.data[i..i + w]);
+            normals.extend_from_slice(&t.normals[i..i + w]);
+            lit.extend_from_slice(&t.lit[i..i + w]);
+            open.extend_from_slice(&t.open[i..i + w]);
+        }
+        (Field::from_data(w, h, layer.extent(), data), ReliefTerms { width: w, height: h, normals, lit, open })
+    }
 }
 
 /// Lights a blind emboss/deboss on the full grid with feature-size-adapted shoulder
@@ -939,7 +818,10 @@ fn apply_terms_fused_sub(
     let density = layer.density;
     let origin = layer.origin;
     let strength = s.strength as f64;
-    let skip_flat = s.keep_flat && !positioned;
+    // Flat areas keep their color exactly; a positioned light reaches each point from
+    // its own direction, so it is normalized per pixel.
+    let skip_flat = s.keep_flat;
+    let point_flat = s.keep_flat && positioned;
     let has_spec = s.specular > 0.0;
 
     let slice = &mut layer.data[y0 * lw * 4..(y0 + bh) * lw * 4];
@@ -961,6 +843,12 @@ fn apply_terms_fused_sub(
                 l = light.dir_at(px, py, hf.data[i] as f64 * strength);
             }
             let nl = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]).max(0.0);
+            let (norm, spec_off) = if point_flat {
+                let off = if has_spec { s.specular * blinn(flat, l, exp) } else { 0.0 };
+                (std::array::from_fn(|c| 1.0 / (amb * acol[c] + dif * lcol[c] * l[2].max(0.0)).max(1e-3)), off)
+            } else {
+                (norm, spec_off)
+            };
             let spec = if has_spec {
                 let b = if positioned { blinn(n, l, exp) } else { bprep.eval(n, nl) };
                 s.specular * b * lit - spec_off
@@ -1039,6 +927,9 @@ fn apply_terms_fused_sub(
 /// Direct separable Gaussian blur for packed RGBA pixels with `Edge::Extend`,
 /// avoiding transposes by reading contiguous rows in the vertical pass.
 fn blur_direct_rgba(data: &mut [[f32; 4]], w: usize, h: usize, sigma: f32) {
+    // A Gaussian much wider than the buffer only smears the edge values across it;
+    // bounding it keeps absurd radii from costing billions of reads.
+    let sigma = cap_sigma(sigma, w, h);
     if !(sigma > 0.0) || w == 0 || h == 0 {
         return;
     }
@@ -1152,8 +1043,37 @@ fn reduce2_rgba(src: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, 
     (out, rw, rh)
 }
 
-/// Extracts and blurs the sub-rectangle `(px0..px0+pw, py0..py0+ph)` of `layer`,
-/// returning `(buf, rw, rh, factor)` at reduced resolution when `sigma >= PYRAMID_ABOVE`.
+/// One premultiplied sRGB pixel in premultiplied linear light.
+#[inline]
+fn px_to_linear(s: &[f32]) -> [f32; 4] {
+    let a = s[3];
+    if a > 0.0 && a != 1.0 {
+        let inv = 1.0 / a;
+        let f = |v: f32| color::srgb_to_linear_fast(v * inv) * a;
+        [f(s[0]), f(s[1]), f(s[2]), a]
+    } else {
+        let f = color::srgb_to_linear_fast;
+        [f(s[0]), f(s[1]), f(s[2]), a]
+    }
+}
+
+/// One premultiplied linear pixel back to premultiplied sRGB.
+#[inline]
+fn px_to_srgb(s: [f32; 4]) -> [f32; 4] {
+    let a = s[3];
+    if a > 0.0 && a != 1.0 {
+        let inv = 1.0 / a;
+        let f = |v: f32| color::linear_to_srgb_fast(v * inv) * a;
+        [f(s[0]), f(s[1]), f(s[2]), a]
+    } else {
+        let f = |v: f32| color::linear_to_srgb_fast(v.max(0.0));
+        [f(s[0]), f(s[1]), f(s[2]), a]
+    }
+}
+
+/// Extracts the sub-rectangle `(px0..px0+pw, py0..py0+ph)` of `layer` in linear light
+/// and blurs it, returning `(buf, rw, rh, factor)` at reduced resolution when
+/// `sigma >= PYRAMID_ABOVE`.
 fn reduced_blur_rgba_sub(
     layer: &Layer,
     px0: usize,
@@ -1162,48 +1082,23 @@ fn reduced_blur_rgba_sub(
     ph: usize,
     sigma: f32,
 ) -> (Vec<[f32; 4]>, usize, usize, usize) {
+    // A Gaussian much wider than the buffer only smears the edge values across it;
+    // bounding it keeps absurd radii from costing billions of reads.
+    let sigma = cap_sigma(sigma, pw, ph);
     let lw = layer.width;
+    let mut buf = vec![[0.0f32; 4]; pw * ph];
+    par::rows_mut(&mut buf, pw, |sy, row| {
+        let src = &layer.data[((py0 + sy) * lw + px0) * 4..((py0 + sy) * lw + px0 + pw) * 4];
+        for (o, s) in row.iter_mut().zip(src.chunks_exact(4)) {
+            *o = px_to_linear(s);
+        }
+    });
     if sigma < PYRAMID_ABOVE || pw < 8 || ph < 8 {
-        let mut buf = vec![[0.0f32; 4]; pw * ph];
-        par::rows_mut(&mut buf, pw, |sy, row| {
-            let src = &layer.data[((py0 + sy) * lw + px0) * 4..((py0 + sy) * lw + px0 + pw) * 4];
-            for (o, s) in row.iter_mut().zip(src.chunks_exact(4)) {
-                *o = [s[0], s[1], s[2], s[3]];
-            }
-        });
         blur_direct_rgba(&mut buf, pw, ph, sigma);
         return (buf, pw, ph, 1);
     }
-    // First 2x box reduction directly from layer.data (avoids full-res intermediate copy).
-    let rw0 = pw.div_ceil(2);
-    let rh0 = ph.div_ceil(2);
-    let mut cur = vec![[0.0f32; 4]; rw0 * rh0];
-    let full = pw / 2;
-    par::rows_mut(&mut cur, rw0, |j, row| {
-        let y0 = py0 + j * 2;
-        let y1 = py0 + (j * 2 + 1).min(ph - 1);
-        let r0 = &layer.data[(y0 * lw + px0) * 4..(y0 * lw + px0 + pw) * 4];
-        let r1 = &layer.data[(y1 * lw + px0) * 4..(y1 * lw + px0 + pw) * 4];
-        for (i, slot) in row[..full].iter_mut().enumerate() {
-            let b0 = i * 8;
-            let b1 = b0 + 4;
-            *slot = [
-                0.25 * (r0[b0] + r0[b1] + r1[b0] + r1[b1]),
-                0.25 * (r0[b0 + 1] + r0[b1 + 1] + r1[b0 + 1] + r1[b1 + 1]),
-                0.25 * (r0[b0 + 2] + r0[b1 + 2] + r1[b0 + 2] + r1[b1 + 2]),
-                0.25 * (r0[b0 + 3] + r0[b1 + 3] + r1[b0 + 3] + r1[b1 + 3]),
-            ];
-        }
-        if rw0 > full {
-            let b0 = (pw - 1) * 4;
-            row[full] = [
-                0.5 * (r0[b0] + r1[b0]),
-                0.5 * (r0[b0 + 1] + r1[b0 + 1]),
-                0.5 * (r0[b0 + 2] + r1[b0 + 2]),
-                0.5 * (r0[b0 + 3] + r1[b0 + 3]),
-            ];
-        }
-    });
+    let (mut cur, rw0, rh0) = reduce2_rgba(&buf, pw, ph);
+    drop(buf);
     let mut f = 2usize;
     let (mut cw, mut ch) = (rw0, rh0);
     while sigma / f as f32 >= PYRAMID_ABOVE && cw >= 8 && ch >= 8 {
@@ -1242,7 +1137,7 @@ fn active_bbox(data: &[f32], w: usize, h: usize, k: f32) -> Option<(usize, usize
 }
 
 /// Irons a surface's own texture flat where it is pressed: mixes `layer` toward a
-/// blurred copy (`radius` pixels) by `amount` times how far each pixel has moved,
+/// blurred copy (in linear light) (`radius` pixels) by `amount` times how far each pixel has moved,
 /// `height / depth` (0 untouched, 1 fully pressed). This is what a die does to the
 /// tooth of a sheet on the face it presses.
 pub fn burnish(layer: &mut Layer, height: &Field, depth: f32, amount: f32, radius: f32) {
@@ -1288,9 +1183,11 @@ pub(crate) fn burnish_sub(layer: &mut Layer, hf: &Field, hx0: usize, hy0: usize,
                 }
                 let di = (x0 + lx) * 4;
                 let s = srow[ox + lx];
+                let mut p = px_to_linear(&row[di..di + 4]);
                 for c in 0..4 {
-                    row[di + c] += (s[c] - row[di + c]) * t;
+                    p[c] += (s[c] - p[c]) * t;
                 }
+                row[di..di + 4].copy_from_slice(&px_to_srgb(p));
             }
         });
     } else {
@@ -1309,12 +1206,14 @@ pub(crate) fn burnish_sub(layer: &mut Layer, hf: &Field, hx0: usize, hy0: usize,
                 let (c0, c1, fx) = tx[ox + lx];
                 let (p00, p01, p10, p11) = (a_row[c0], a_row[c1], b_row[c0], b_row[c1]);
                 let di = (x0 + lx) * 4;
+                let mut p = px_to_linear(&row[di..di + 4]);
                 for c in 0..4 {
                     let top = p00[c] + (p01[c] - p00[c]) * fx;
                     let bot = p10[c] + (p11[c] - p10[c]) * fx;
                     let s = top + (bot - top) * fy;
-                    row[di + c] += (s - row[di + c]) * t;
+                    p[c] += (s - p[c]) * t;
                 }
+                row[di..di + 4].copy_from_slice(&px_to_srgb(p));
             }
         });
     }
@@ -1399,25 +1298,5 @@ mod tests {
         let c = n / 2;
         assert!(l.pixel(c - 6, c - 6)[0] > before[0] + 0.05);
         assert!(l.pixel(c + 6, c + 6)[0] < before[0] - 0.05);
-    }
-
-    #[test]
-    fn shadow_falls_away_from_the_light() {
-        // A wall along x = 20; light from the left, low.
-        let (w, h) = (64, 8);
-        let mut hp = vec![0.0f32; w * h];
-        for y in 0..h {
-            hp[y * w + 20] = 10.0;
-        }
-        let tan_e = 0.5;
-        let d = shadow_depth(&hp, w, h, -1.0, 0.0, tan_e);
-        // Right of the wall: shadowed out to 10 / 0.5 = 20 px.
-        assert!(d[4 * w + 30] > 0.0 && d[4 * w + 39] > 0.0);
-        assert!(d[4 * w + 42] < 0.0);
-        // Left of the wall (light side): lit.
-        assert!(d[4 * w + 10] < 0.0);
-        // Diagonal light from the top left also works.
-        let d = shadow_depth(&hp, w, h, -1.0, -0.3, tan_e);
-        assert!(d[4 * w + 30] > 0.0 && d[4 * w + 10] < 0.0);
     }
 }

@@ -21,7 +21,7 @@ use crate::light::{
     to_linear_sub, to_srgb_sub,
 };
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
-use doodla_core::{Field, Layer, par};
+use doodla_core::{Field, Layer, Rect, color, par};
 
 /// A soft-box light in the environment: a glowing strip seen in reflections.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,8 +48,16 @@ pub struct Environment {
     pub zenith: [f32; 3],
     /// Color at the horizon.
     pub horizon: [f32; 3],
-    /// Color below the horizon (seen by steep slopes).
+    /// Color just below the horizon (seen by steep slopes).
     pub ground: [f32; 3],
+    /// Color straight down; the ground fades to it away from the horizon.
+    pub nadir: [f32; 3],
+    /// Width of the step from sky to ground at the horizon (0.25 soft, 0.02 a crisp line).
+    pub horizon_soft: f32,
+    /// Brightness of a white glow just above the horizon (a bright distant sky).
+    pub glow: f32,
+    /// Width of that glow, in the same units as `horizon_soft`.
+    pub glow_width: f32,
     /// Up to four soft boxes; unused ones have zero intensity.
     pub strips: [Strip; 4],
 }
@@ -73,6 +81,9 @@ pub(crate) struct PreparedEnv {
     zenith: [f32; 3],
     horizon_delta: [f32; 3],
     ground: [f32; 3],
+    nadir_delta: [f32; 3],
+    glow: f32,
+    inv_glow: f32,
     rot_s: f32,
     rot_c: f32,
     sky_off: f32,
@@ -120,11 +131,14 @@ impl PreparedEnv {
                 env.horizon[2] - env.zenith[2],
             ],
             ground: env.ground,
+            nadir_delta: [env.nadir[0] - env.ground[0], env.nadir[1] - env.ground[1], env.nadir[2] - env.ground[2]],
+            glow: env.glow,
+            inv_glow: 1.0 / (env.glow_width + blur * 0.5).max(1e-3),
             rot_s: rot.0,
             rot_c: rot.1,
             sky_off: blur * 0.5,
             inv_sky: 1.0 / (1.0 + blur),
-            inv_gnd: 1.0 / (0.25 + blur),
+            inv_gnd: 1.0 / (env.horizon_soft + blur),
             n_strips,
             strips,
         }
@@ -139,12 +153,20 @@ impl PreparedEnv {
         let q = (px * px + py * py).sqrt();
         let t_sky = smooth((q.sqrt() - self.sky_off) * self.inv_sky);
         let t_gnd = smooth((q - 1.0) * self.inv_gnd);
+        let t_nadir = 1.0 - 1.0 / q.max(1.0);
         let mut room = [0.0f32; 3];
         for k in 0..3 {
             let sky = self.zenith[k] + self.horizon_delta[k] * t_sky;
-            room[k] = sky + (self.ground[k] - sky) * t_gnd;
+            let gnd = self.ground[k] + self.nadir_delta[k] * t_nadir;
+            room[k] = sky + (gnd - sky) * t_gnd;
         }
         let mut lights = 0.0;
+        if self.glow > 0.0 {
+            // Brightest at the horizon, fading up the sky and quickly into the ground.
+            let u = (1.0 - q) * self.inv_glow;
+            let u = if u < 0.0 { u * 4.0 } else { u };
+            lights += self.glow * (-u * u).exp();
+        }
         for st in &self.strips[..self.n_strips] {
             let u = px * st.ca + py * st.sa - st.offset;
             let v = -px * st.sa + py * st.ca;
@@ -167,9 +189,14 @@ impl Environment {
     /// Names of the built-in environments.
     pub const NAMES: [&'static str; 5] = ["studio", "softbox", "window", "dark", "sky"];
 
+    /// Names of the built-in environments that include an open horizon, for
+    /// mirror-like metals.
+    pub const WITH_HORIZON: [&'static str; 6] = ["horizon", "studio", "softbox", "window", "dark", "sky"];
+
     /// A built-in environment by name.
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "horizon" => HORIZON,
             "studio" => STUDIO,
             "softbox" => SOFTBOX,
             "window" => WINDOW,
@@ -201,12 +228,36 @@ fn smooth(x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// An open landscape seen in a mirror finish: deep blue sky paling to a bright
+/// line at a crisp horizon, dark ground below it that lightens toward the feet, and
+/// two soft boxes high up. Tilted so the horizon crosses a flat face, it gives the
+/// classic look of polished chrome lettering.
+pub const HORIZON: Environment = Environment {
+    zenith: [0.035, 0.075, 0.20],
+    horizon: [0.62, 0.72, 0.90],
+    ground: [0.022, 0.016, 0.012],
+    nadir: [0.30, 0.22, 0.15],
+    horizon_soft: 0.025,
+    glow: 1.1,
+    glow_width: 0.05,
+    strips: [
+        Strip { angle: std::f32::consts::FRAC_PI_2, offset: 0.0, width: 0.05, length: 0.35, intensity: 1.4 },
+        Strip { angle: 0.3, offset: 0.62, width: 0.03, length: 0.5, intensity: 1.2 },
+        NO_STRIP,
+        NO_STRIP,
+    ],
+};
+
 /// A photo studio: a key soft box across the middle, a thin rim strip, a far fill,
 /// in a dark room.
 pub const STUDIO: Environment = Environment {
     zenith: [0.035, 0.035, 0.038],
     horizon: [0.02, 0.02, 0.022],
     ground: [0.012, 0.012, 0.012],
+    nadir: [0.012, 0.012, 0.012],
+    horizon_soft: 0.25,
+    glow: 0.0,
+    glow_width: 0.1,
     strips: [
         Strip { angle: 0.5, offset: 0.07, width: 0.028, length: 0.9, intensity: 2.0 },
         Strip { angle: 0.5, offset: -0.17, width: 0.022, length: 1.0, intensity: 1.0 },
@@ -220,6 +271,10 @@ pub const SOFTBOX: Environment = Environment {
     zenith: [0.03, 0.03, 0.03],
     horizon: [0.015, 0.015, 0.015],
     ground: [0.008, 0.008, 0.008],
+    nadir: [0.008, 0.008, 0.008],
+    horizon_soft: 0.25,
+    glow: 0.0,
+    glow_width: 0.1,
     strips: [
         Strip { angle: 0.7, offset: 0.12, width: 0.07, length: 1.2, intensity: 1.5 },
         Strip { angle: 0.7, offset: -0.3, width: 0.08, length: 1.2, intensity: 0.12 },
@@ -233,6 +288,10 @@ pub const WINDOW: Environment = Environment {
     zenith: [0.04, 0.042, 0.048],
     horizon: [0.03, 0.03, 0.032],
     ground: [0.02, 0.018, 0.016],
+    nadir: [0.02, 0.018, 0.016],
+    horizon_soft: 0.25,
+    glow: 0.0,
+    glow_width: 0.1,
     strips: [
         Strip { angle: 0.0, offset: -0.1, width: 0.025, length: 0.1, intensity: 2.4 },
         Strip { angle: 0.0, offset: 0.03, width: 0.025, length: 0.1, intensity: 2.2 },
@@ -246,6 +305,10 @@ pub const DARK: Environment = Environment {
     zenith: [0.015, 0.015, 0.017],
     horizon: [0.008, 0.008, 0.008],
     ground: [0.004, 0.004, 0.004],
+    nadir: [0.004, 0.004, 0.004],
+    horizon_soft: 0.25,
+    glow: 0.0,
+    glow_width: 0.1,
     strips: [
         Strip { angle: 0.6, offset: 0.04, width: 0.02, length: 1.0, intensity: 2.6 },
         Strip { angle: 0.6, offset: 0.45, width: 0.04, length: 0.8, intensity: 0.8 },
@@ -260,6 +323,10 @@ pub const SKY: Environment = Environment {
     zenith: [0.10, 0.20, 0.55],
     horizon: [0.85, 0.88, 0.95],
     ground: [0.16, 0.12, 0.08],
+    nadir: [0.16, 0.12, 0.08],
+    horizon_soft: 0.25,
+    glow: 0.0,
+    glow_width: 0.1,
     strips: [
         Strip { angle: 1.2, offset: 0.16, width: 0.05, length: 1.0, intensity: 0.7 },
         NO_STRIP,
@@ -356,34 +423,257 @@ pub struct View {
 
 impl View {
     /// A view framing the covered area: centered on its bounding box, close enough
-    /// that a flat surface sweeps across the middle of the studio. Framing on the
-    /// shape rather than the canvas keeps a small stamp on a big sheet looking as
-    /// rich as a large one.
+    /// that a flat surface sweeps across the middle of the studio.
     pub fn framing(coverage: &[f32], w: usize, h: usize) -> Self {
-        Self::framing_sub(coverage, 0, 0, w, h, w, h)
-    }
-
-    fn framing_sub(cov: &[f32], ox: usize, oy: usize, bw: usize, bh: usize, full_w: usize, full_h: usize) -> Self {
         let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
-        for ly in 0..bh {
-            let row = &cov[ly * bw..(ly + 1) * bw];
+        for ly in 0..h {
+            let row = &coverage[ly * w..(ly + 1) * w];
             if let Some(a) = row.iter().position(|&c| c > 0.02) {
                 let b = row.iter().rposition(|&c| c > 0.02).unwrap_or(a);
-                x0 = x0.min(ox + a);
-                x1 = x1.max(ox + b);
-                y0 = y0.min(oy + ly);
-                y1 = y1.max(oy + ly);
+                x0 = x0.min(a);
+                x1 = x1.max(b);
+                y0 = y0.min(ly);
+                y1 = y1.max(ly);
             }
         }
         if x0 > x1 {
-            return Self {
-                center: (full_w as f32 * 0.5, full_h as f32 * 0.5),
-                distance: 1.25 * full_w.max(full_h) as f32,
-            };
+            return Self { center: (w as f32 * 0.5, h as f32 * 0.5), distance: 1.25 * w.max(h) as f32 };
         }
         let size = ((x1 - x0 + 1).max(y1 - y0 + 1) as f32).max(16.0);
         Self { center: ((x0 + x1 + 1) as f32 * 0.5, (y0 + y1 + 1) as f32 * 0.5), distance: 1.25 * size }
     }
+
+    /// A view of the whole document `canvas` (document units), in `layer`'s pixels:
+    /// above its middle, at a distance of 1.25 times its long side. It belongs to the
+    /// document, so a region render or another density sees the same reflections.
+    pub fn over(canvas: Rect, layer: &Layer) -> Self {
+        let d = layer.density;
+        let (ox, oy) = layer.origin;
+        let c = if canvas.w > 0.0 && canvas.h > 0.0 { canvas } else { layer.extent() };
+        Self {
+            center: (((c.x + c.w * 0.5 - ox) * d) as f32, ((c.y + c.h * 0.5 - oy) * d) as f32),
+            distance: (1.25 * c.w.max(c.h) * d) as f32,
+        }
+    }
+
+    /// A view above the document point `(x, y)` at `distance` document units.
+    pub fn at(x: f64, y: f64, distance: f64, layer: &Layer) -> Self {
+        let d = layer.density;
+        let (ox, oy) = layer.origin;
+        Self { center: (((x - ox) * d) as f32, ((y - oy) * d) as f32), distance: (distance * d).max(1.0) as f32 }
+    }
+}
+
+/// The geometry of one shaded pixel: what it faces and what it reflects.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Geo {
+    /// Unit normal.
+    pub n: [f32; 3],
+    /// Cosine between normal and view.
+    pub nv: f32,
+    /// Reflected view direction in the environment's frame (after any tilt).
+    pub r: [f32; 3],
+    /// Schlick's Fresnel weight `(1 - nv)^5`.
+    pub fres: f32,
+    /// Direction toward the light.
+    pub l: [f32; 3],
+    /// Length of `l` in the page plane.
+    pub lh: f32,
+}
+
+/// A [`Surface`] prepared for shading many pixels of one layer: the environment,
+/// light and camera constants, computed once. Every material shades through this.
+pub(crate) struct Shader<'a> {
+    pub surface: &'a Surface,
+    light: &'a Light,
+    lref: [f32; 3],
+    lcol: [f32; 3],
+    exp: f32,
+    bprep: BlinnPrep,
+    env: PreparedEnv,
+    coat: Option<PreparedEnv>,
+    amb: f32,
+    inv_ref_l: f32,
+    positioned: bool,
+    density: f64,
+    origin: (f64, f64),
+    view: View,
+    /// Sine and cosine of the environment's tilt toward the viewer.
+    tilt: (f32, f32),
+}
+
+/// Ambient share of a surface's diffuse light.
+const SURFACE_AMBIENT: f32 = 0.35;
+
+impl<'a> Shader<'a> {
+    pub fn new(layer: &Layer, light: &'a Light, surface: &'a Surface, view: &View, tilt: f32) -> Self {
+        let ext = layer.extent();
+        let lref = light.dir_at(ext.x + ext.w * 0.5, ext.y + ext.h * 0.5, 0.0);
+        let rough = surface.roughness.clamp(0.0, 1.0);
+        let exp = (2.0 / (rough * rough + 1e-4) - 2.0).clamp(6.0, 6000.0);
+        let rot = surface.sheen_angle.sin_cos();
+        let amb = SURFACE_AMBIENT;
+        let ref_l = (amb + (1.0 - amb) * lref[2].max(0.05)).max(1e-3);
+        Self {
+            surface,
+            light,
+            lref,
+            lcol: light.color.map(|c| c * light.intensity),
+            exp,
+            bprep: BlinnPrep::new(lref, exp),
+            env: PreparedEnv::new(&surface.env, rough, rot),
+            coat: (surface.clearcoat > 0.0)
+                .then(|| PreparedEnv::new(&surface.env, surface.coat_roughness.clamp(0.0, 1.0), rot)),
+            amb,
+            inv_ref_l: 1.0 / ref_l,
+            positioned: light.position.is_some(),
+            density: layer.density,
+            origin: layer.origin,
+            view: *view,
+            tilt: tilt.sin_cos(),
+        }
+    }
+
+    /// Geometry of pixel `(x, y)` of the layer with normal `n`.
+    #[inline]
+    pub fn geo(&self, x: usize, y: usize, n: [f32; 3]) -> Geo {
+        let (l, lh) = if self.positioned {
+            let px = self.origin.0 + (x as f64 + 0.5) / self.density;
+            let py = self.origin.1 + (y as f64 + 0.5) / self.density;
+            let l = self.light.dir_at(px, py, 0.0);
+            (l, l[0].hypot(l[1]))
+        } else {
+            (self.lref, self.lref[0].hypot(self.lref[1]))
+        };
+        let d = self.view.distance.max(1.0);
+        let vx = self.view.center.0 - (x as f32 + 0.5);
+        let vy = self.view.center.1 - (y as f32 + 0.5);
+        let vn = 1.0 / (vx * vx + vy * vy + d * d).sqrt();
+        let v = [vx * vn, vy * vn, d * vn];
+        let nv = (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]).max(1e-3);
+        let mut r = [2.0 * nv * n[0] - v[0], 2.0 * nv * n[1] - v[1], 2.0 * nv * n[2] - v[2]];
+        if self.tilt.0 != 0.0 {
+            // Tip the world back toward the viewer: what was straight up now lies
+            // toward the top of the page, and the horizon crosses flat faces.
+            let (st, ct) = self.tilt;
+            r = [r[0], r[1] * ct + r[2] * st, -r[1] * st + r[2] * ct];
+        }
+        let om = 1.0 - nv;
+        let om2 = om * om;
+        Geo { n, nv, r, fres: om2 * om2 * om, l, lh }
+    }
+
+    /// Fresnel reflectance of the surface's own `f0` at this geometry, with its iridescence.
+    #[inline]
+    pub fn fresnel(&self, g: &Geo, f0: [f32; 3]) -> [f32; 3] {
+        let mut f = [f0[0] + (1.0 - f0[0]) * g.fres, f0[1] + (1.0 - f0[1]) * g.fres, f0[2] + (1.0 - f0[2]) * g.fres];
+        let irid = self.surface.iridescence;
+        if irid > 0.0 {
+            let r = g.r;
+            let phase = 2.2 * (r[0] * 0.8 + r[1] * 0.45) + 3.0 * g.nv;
+            for (k, fk) in f.iter_mut().enumerate() {
+                let rb = 0.5 + 0.5 * (std::f32::consts::TAU * (phase + k as f32 / 3.0)).cos();
+                *fk *= 1.0 + irid * (1.7 * rb - 1.0);
+            }
+        }
+        f
+    }
+
+    /// The color of the surface (linear, straight alpha) at geometry `g`, lit by
+    /// `lit` and `open` (shadow and occlusion), with diffuse color `albedo` and
+    /// reflectance `f` (from [`Shader::fresnel`]). `bm` scales the reflection (brush
+    /// grain).
+    #[inline]
+    pub fn shade(&self, g: &Geo, lit: f32, open: f32, albedo: [f32; 3], f: [f32; 3], bm: f32) -> [f32; 3] {
+        let s = self.surface;
+        let n = g.n;
+        let l = g.l;
+        let env = self.env.radiance(g.r);
+        let shade = (0.55 + 0.45 * open) * (0.6 + 0.4 * lit);
+        let nl = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]).max(0.0);
+        let spec = if s.specular > 0.0 {
+            let b = if self.positioned { blinn(n, l, self.exp) } else { self.bprep.eval(n, nl) };
+            s.specular * b * lit
+        } else {
+            0.0
+        };
+        let edge = if s.edge > 0.0 {
+            let slope = 1.0 - n[2];
+            if slope > 0.01 {
+                let hl = (n[0] * l[0] + n[1] * l[1]).max(0.0) / ((n[0] * n[0] + n[1] * n[1]).sqrt() + 1e-6) * g.lh;
+                s.edge * smooth((slope - 0.01) * 5.0) * hl * lit
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let inv_ref_l = if self.positioned {
+            1.0 / (self.amb + (1.0 - self.amb) * l[2].max(0.05)).max(1e-3)
+        } else {
+            self.inv_ref_l
+        };
+        let diffuse_light = (self.amb * open + (1.0 - self.amb) * nl * lit) * inv_ref_l;
+        let coat = s.clearcoat * (0.04 + 0.96 * g.fres);
+        let coat_env = match &self.coat {
+            Some(cp) => {
+                let (room, lights) = cp.radiance_parts(g.r);
+                let lg = lights * COAT_GAIN;
+                [room[0] + lg, room[1] + lg, room[2] + lg]
+            }
+            None => [0.0; 3],
+        };
+        let env_s = s.env_strength * bm;
+        let e_lum = luminance(env) * env_s * shade;
+        let deepen_amt = 1.3 * (1.0 - (s.diffuse * 2.4).min(0.85));
+        let deepen = 1.0 + deepen_amt * (1.0 - smooth(e_lum * (1.0 / 0.45)));
+        let lcol = self.lcol;
+        let mut out = [0.0f32; 3];
+        for k in 0..3 {
+            let base = albedo[k] * s.diffuse * diffuse_light;
+            let fk = f[k].clamp(1e-4, 1.0).powf(deepen);
+            let refl = fk * env[k] * env_s * shade + f[k] * (spec * bm + edge) * lcol[k];
+            let mut c = base + refl;
+            if coat > 0.0 {
+                c = c * (1.0 - coat) + coat * (coat_env[k] * s.env_strength + spec * lcol[k]);
+            }
+            out[k] = shoulder(c);
+        }
+        out
+    }
+}
+
+/// Composites straight linear color `c` over premultiplied linear pixel `p` with
+/// coverage `cov`. The mix of an edge happens in encoded sRGB, as every compositor
+/// that later stacks doodla's output does. An opaque material (`opaque`) covers what
+/// is under it; a clear one (a varnish) colors the pixel without changing its alpha.
+#[inline]
+pub(crate) fn composite(p: &mut [f32], c: [f32; 3], cov: f32, opaque: bool) {
+    let a = p[3];
+    if cov >= 1.0 {
+        if opaque {
+            p[..3].copy_from_slice(&c);
+            p[3] = 1.0;
+        } else {
+            for k in 0..3 {
+                p[k] = c[k] * a;
+            }
+        }
+        return;
+    }
+    let inv_a = if a > 0.0 { 1.0 / a } else { 0.0 };
+    let a_out = if opaque { a + (1.0 - a) * cov } else { a };
+    if a_out <= 0.0 {
+        return;
+    }
+    for k in 0..3 {
+        let under = color::linear_to_srgb_fast((p[k] * inv_a).max(0.0));
+        let over = color::linear_to_srgb_fast(c[k].max(0.0));
+        // Premultiplied sRGB mix, then back to straight color and linear light.
+        let mixed = if opaque { (under * a * (1.0 - cov) + over * cov) / a_out } else { under + (over - under) * cov };
+        p[k] = color::srgb_to_linear_fast(mixed) * a_out;
+    }
+    p[3] = a_out;
 }
 
 /// Shades `surface` into `layer` (premultiplied **linear** light) wherever
@@ -417,127 +707,31 @@ fn shade_surface_sub(
     brush_mod: Option<&[f32]>,
 ) {
     let lw = layer.width;
-    let d = view.distance.max(1.0);
-    let (cx, cy) = view.center;
-    let ext = layer.extent();
-    let lref = light.dir_at(ext.x + ext.w * 0.5, ext.y + ext.h * 0.5, 0.0);
-    let lcol = light.color.map(|c| c * light.intensity);
-    let rough = surface.roughness.clamp(0.0, 1.0);
-    let exp = (2.0 / (rough * rough + 1e-4) - 2.0).clamp(6.0, 6000.0);
-    let bprep = BlinnPrep::new(lref, exp);
-    let rot = surface.sheen_angle.sin_cos();
-    let env_prep = PreparedEnv::new(&surface.env, rough, rot);
-    let coat_prep =
-        (surface.clearcoat > 0.0).then(|| PreparedEnv::new(&surface.env, surface.coat_roughness.clamp(0.0, 1.0), rot));
-    let amb = 0.35f32;
-    let ref_l = (amb + (1.0 - amb) * lref[2].max(0.05)).max(1e-3);
-    let inv_ref_l = 1.0 / ref_l;
-    let positioned = light.position.is_some();
-    let density = layer.density;
-    let origin = layer.origin;
-    let l_horiz = lref[0].hypot(lref[1]);
-    let has_irid = surface.iridescence > 0.0;
-    let has_spec = surface.specular > 0.0;
-    let has_edge = surface.edge > 0.0;
-
+    let shader = Shader::new(layer, light, surface, view, 0.0);
+    let opaque = surface.base.is_some();
     let slice = &mut layer.data[y0 * lw * 4..(y0 + bh) * lw * 4];
     par::rows_mut(slice, lw * 4, |ly, row| {
         let y = y0 + ly;
-        let vy = cy - (y as f32 + 0.5);
-        let mut l = lref;
-        let mut lh = l_horiz;
         for lx in 0..bw {
             let i = ly * bw + lx;
             let cov = coverage[i].clamp(0.0, 1.0);
-            if cov <= 0.0 {
+            if !(cov > 0.0) {
                 continue;
             }
             let x = x0 + lx;
-            if positioned {
-                let px = origin.0 + (x as f64 + 0.5) / density;
-                let py = origin.1 + (y as f64 + 0.5) / density;
-                l = light.dir_at(px, py, 0.0);
-                lh = l[0].hypot(l[1]);
-            }
-            let n = terms.normals[i];
-            let lit = terms.lit[i];
-            let open = terms.open[i];
             let p = &mut row[x * 4..x * 4 + 4];
-            // View vector toward the camera.
-            let vx = cx - (x as f32 + 0.5);
-            let vn = 1.0 / (vx * vx + vy * vy + d * d).sqrt();
-            let v = [vx * vn, vy * vn, d * vn];
-            let nv = (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]).max(1e-3);
-            let r = [2.0 * nv * n[0] - v[0], 2.0 * nv * n[1] - v[1], 2.0 * nv * n[2] - v[2]];
-            let one_minus_nv = 1.0 - nv;
-            let om2 = one_minus_nv * one_minus_nv;
-            let fres = om2 * om2 * one_minus_nv;
-            let mut f = [
-                surface.f0[0] + (1.0 - surface.f0[0]) * fres,
-                surface.f0[1] + (1.0 - surface.f0[1]) * fres,
-                surface.f0[2] + (1.0 - surface.f0[2]) * fres,
-            ];
-            if has_irid {
-                let phase = 2.2 * (r[0] * 0.8 + r[1] * 0.45) + 3.0 * nv;
-                for (k, fk) in f.iter_mut().enumerate() {
-                    let rb = 0.5 + 0.5 * (std::f32::consts::TAU * (phase + k as f32 / 3.0)).cos();
-                    *fk *= 1.0 + surface.iridescence * (1.7 * rb - 1.0);
+            let g = shader.geo(x, y, terms.normals[i]);
+            let f = shader.fresnel(&g, surface.f0);
+            let albedo = match surface.base {
+                Some(b) => b,
+                None => {
+                    let inv_a = 1.0 / p[3].max(1e-6);
+                    if p[3] > 0.0 { [p[0] * inv_a, p[1] * inv_a, p[2] * inv_a] } else { [0.0; 3] }
                 }
-            }
-            let env = env_prep.radiance(r);
-            let shade = (0.55 + 0.45 * open) * (0.6 + 0.4 * lit);
-            let nl = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]).max(0.0);
-            let spec = if has_spec {
-                let b = if positioned { blinn(n, l, exp) } else { bprep.eval(n, nl) };
-                surface.specular * b * lit
-            } else {
-                0.0
-            };
-            let edge = if has_edge {
-                let slope = 1.0 - n[2];
-                if slope > 0.01 {
-                    let hl = (n[0] * l[0] + n[1] * l[1]).max(0.0) / ((n[0] * n[0] + n[1] * n[1]).sqrt() + 1e-6) * lh;
-                    surface.edge * smooth((slope - 0.01) * 5.0) * hl * lit
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
-            let diffuse_light = (amb * open + (1.0 - amb) * nl * lit) * inv_ref_l;
-            let fc = 0.04 + 0.96 * fres;
-            let coat = surface.clearcoat * fc;
-            let coat_env = match &coat_prep {
-                Some(cp) => {
-                    let (room, lights) = cp.radiance_parts(r);
-                    let lg = lights * COAT_GAIN;
-                    [room[0] + lg, room[1] + lg, room[2] + lg]
-                }
-                None => [0.0; 3],
             };
             let bm = brush_mod.map_or(1.0, |b| 1.0 + 0.16 * b[i]);
-            let env_s = surface.env_strength * bm;
-            let e_lum = luminance(env) * env_s * shade;
-            let deepen_amt = 1.3 * (1.0 - (surface.diffuse * 2.4).min(0.85));
-            let deepen = 1.0 + deepen_amt * (1.0 - smooth(e_lum * (1.0 / 0.45)));
-            let a = p[3];
-            let inv_a = if surface.base.is_none() { 1.0 / a.max(1e-6) } else { 0.0 };
-            for k in 0..3 {
-                let albedo = match surface.base {
-                    Some(b) => b[k],
-                    None => p[k] * inv_a,
-                };
-                let base = albedo * surface.diffuse * diffuse_light;
-                let fk = f[k].clamp(1e-4, 1.0).powf(deepen);
-                let refl = fk * env[k] * env_s * shade + f[k] * (spec * bm + edge) * lcol[k];
-                let mut c = base + refl;
-                if coat > 0.0 {
-                    c = c * (1.0 - coat) + coat * (coat_env[k] * surface.env_strength + spec * lcol[k]);
-                }
-                let c = shoulder(c);
-                p[k] = p[k] * (1.0 - cov) + c * cov;
-            }
-            p[3] = a + (1.0 - a) * cov;
+            let c = shader.shade(&g, terms.lit[i], terms.open[i], albedo, f, bm);
+            composite(p, c, cov, opaque);
         }
     });
 }
@@ -559,6 +753,9 @@ pub struct Foil {
     pub seed: u64,
     /// Lighting of the sheet around the foil (the deboss shoulder and its shadow).
     pub paper: ReliefShading,
+    /// The whole document, in document units: the camera that sees the reflection
+    /// stands over it ([`View::over`]). An empty rectangle uses the layer's extent.
+    pub canvas: Rect,
 }
 
 /// Precomputed fBm simplex evaluator (avoids re-mixing octave seeds per pixel).
@@ -729,7 +926,7 @@ pub(crate) fn stamp_foil_with(
             held[ly * bw..(ly + 1) * bw].copy_from_slice(src);
         }
     }
-    let view = View::framing_sub(&held, x0, y0, bw, bh, w, h);
+    let view = View::over(foil.canvas, layer);
     let under = paper.map(|f| on_grid_cow(f, layer));
 
     // Imperfect adhesion: crisp small missing flakes at edges (leaving most of the
@@ -911,6 +1108,8 @@ pub struct Gloss {
     pub deepen: f32,
     /// Lighting of the raised edge.
     pub shading: ReliefShading,
+    /// The whole document (see [`Foil::canvas`]).
+    pub canvas: Rect,
 }
 
 /// Lays a clear raised gloss over `layer` in the shape of `coverage`.
@@ -981,7 +1180,7 @@ pub fn spot_gloss(layer: &mut Layer, coverage: &Field, gloss: &Gloss, light: &Li
         });
     }
     light::apply_terms_linear_sub(layer, x0, y0, &hf, &terms, light, &gloss.shading);
-    let view = View::framing_sub(&cov_sub, x0, y0, bw, bh, w, h);
+    let view = View::over(gloss.canvas, layer);
     shade_surface_sub(layer, x0, y0, bw, bh, &cov_sub, &terms, light, &gloss.surface, &view, None);
     to_srgb_sub(layer, x0, y0, bw, bh);
 }
