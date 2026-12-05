@@ -406,6 +406,20 @@ pub fn hue_weights(c: [f32; 3]) -> [f32; 6] {
     w
 }
 
+/// Largest blur radius a Field may ask for, in document units: the same limit the
+/// scalar radius has in the schema.
+pub const MAX_RADIUS: f64 = 1.0e5;
+
+/// Makes per-pixel radii safe to use: anything that is not a positive number becomes
+/// zero, and values past [`MAX_RADIUS`] (in pixels at `density`) are clamped, as the
+/// schema already does for a single number.
+pub fn sanitize_radii(r: &mut [f32], density: f64) {
+    let max = (MAX_RADIUS * density).min(f32::MAX as f64) as f32;
+    for v in r.iter_mut() {
+        *v = if *v > 0.0 { v.min(max) } else { 0.0 };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,19 +440,5 @@ mod tests {
         assert!((w[1] - 1.0).abs() < 1e-6);
         let w = hue_weights([0.5, 0.5, 0.5]);
         assert_eq!(w.iter().sum::<f32>(), 0.0);
-    }
-}
-
-/// Largest blur radius a Field may ask for, in document units: the same limit the
-/// scalar radius has in the schema.
-pub const MAX_RADIUS: f64 = 1.0e5;
-
-/// Makes per-pixel radii safe to use: anything that is not a positive number becomes
-/// zero, and values past [`MAX_RADIUS`] (in pixels at `density`) are clamped, as the
-/// schema already does for a single number.
-pub fn sanitize_radii(r: &mut [f32], density: f64) {
-    let max = (MAX_RADIUS * density).min(f32::MAX as f64) as f32;
-    for v in r.iter_mut() {
-        *v = if *v > 0.0 { v.min(max) } else { 0.0 };
     }
 }

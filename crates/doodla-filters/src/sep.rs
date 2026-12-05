@@ -71,7 +71,10 @@ impl Grid {
 /// Taps of a centered box reduction along one axis of `n` pixels: for every cell, `k`
 /// (source index, weight) pairs. Returns the cell count, the offset, the variance and
 /// the taps.
-fn axis_taps(n: usize, f: usize, edge: Edge) -> (usize, f32, f32, usize, Vec<(Option<usize>, f32)>) {
+/// Cells, offset, variance, taps per cell and the taps of one reduced axis.
+type AxisTaps = (usize, f32, f32, usize, Vec<(Option<usize>, f32)>);
+
+fn axis_taps(n: usize, f: usize, edge: Edge) -> AxisTaps {
     // One extra cell on each side lies wholly outside the image. With extended edges it
     // holds only edge pixels, so extending the reduced grid repeats the edge pixel
     // rather than an average of the pixels next to it; with either edge rule it gives
@@ -81,7 +84,7 @@ fn axis_taps(n: usize, f: usize, edge: Edge) -> (usize, f32, f32, usize, Vec<(Op
     let inv = 1.0 / f as f32;
     let box_var = ((f * f) as f32 - 1.0) / 12.0;
     let mut taps = Vec::new();
-    if pad % 2 == 0 {
+    if pad.is_multiple_of(2) {
         let o = (pad / 2) as isize;
         for j in 0..cells {
             let s = (j * f) as isize - o;
@@ -339,10 +342,16 @@ pub fn gauss_planes_into<const C: usize>(
         dst[..w * h * C].copy_from_slice(&src[..w * h * C]);
         return;
     }
+    // The centered reduction grid does not tile; the core kernel wraps at any size.
+    if edge == Edge::Wrap {
+        dst[..w * h * C].copy_from_slice(&src[..w * h * C]);
+        return core_blur::gaussian_planes::<C>(&mut dst[..w * h * C], w, h, sigma, sigma, edge);
+    }
     let f = reduce_factor(sigma, w, h);
     if f == 1 {
-        let hk = gauss_half_kernel(sigma as f64);
-        gauss_direct_into::<C>(src, dst, tmp, w, h, &hk, edge);
+        dst[..w * h * C].copy_from_slice(&src[..w * h * C]);
+        core_blur::gaussian_planes::<C>(&mut dst[..w * h * C], w, h, sigma, sigma, edge);
+        let _ = tmp;
         return;
     }
     let (mut small, g) = reduce_centered::<C>(src, w, h, f, edge);
@@ -382,14 +391,14 @@ pub fn gauss_planes_in_place<const C: usize>(
         return;
     }
     // The centered reduction grid does not tile; the core kernel wraps at any size.
+    // TODO(consolidate): move the centered reduction into the core kernel.
     if edge == Edge::Wrap {
         return core_blur::gaussian_planes::<C>(data, w, h, sigma, sigma, edge);
     }
     let f = reduce_factor(sigma, w, h);
     if f == 1 {
-        let hk = gauss_half_kernel(sigma as f64);
-        gauss_h::<C>(data, tmp, w, h, &hk, edge);
-        gauss_v::<C>(tmp, data, w, h, &hk, edge);
+        core_blur::gaussian_planes::<C>(&mut data[..w * h * C], w, h, sigma, sigma, edge);
+        let _ = tmp;
         return;
     }
     let (mut small, g) = reduce_centered::<C>(data, w, h, f, edge);

@@ -384,7 +384,7 @@ pub(crate) fn median4(src: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     let stride = w * 4;
     par::bands_mut(&mut out, stride, 16, |y0, band| {
         let mut fine = vec![0u32; NB];
-        let mut coarse = vec![0u32; COARSE_NB];
+        let mut coarse = [0u32; COARSE_NB];
         let mut row_offs = vec![0usize; half_u.len()];
         let mut seed_f = vec![vec![0u32; NB]; 4];
         let mut seed_c = vec![vec![0u32; COARSE_NB]; 4];
