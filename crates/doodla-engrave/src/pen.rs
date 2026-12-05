@@ -84,6 +84,7 @@ fn rand(seed: u64, a: u64, b: u64) -> f64 {
 fn hand_strokes(
     c: &Center,
     tone: &Tone,
+    soft: &Tone,
     tau: f64,
     d: f64,
     pen: f64,
@@ -102,8 +103,8 @@ fn hand_strokes(
     let on: Vec<bool> = (0..n)
         .map(|i| {
             let q = c.pts[i];
-            let edge = tau + jitter * 0.06 * noise1(seed ^ 0xed9e, stream, s[i] / (2.0 * d));
-            tone.at(q[0], q[1]) > edge
+            let edge = tau + jitter * 0.05 * noise1(seed ^ 0xed9e, stream, s[i] / (3.0 * d));
+            soft.at(q[0], q[1]) > edge
         })
         .collect();
     let mut i = 0;
@@ -139,8 +140,9 @@ fn hand_strokes(
             lift(&mut st, d * 0.6, d * 1.5);
             out.push(st);
         }
-        // A small gap before the next pull, sometimes none.
-        let gap = d * jitter * 0.8 * r(6);
+        // A small gap before the next pull, sometimes none; the hand closes up in the dark.
+        let q = c.pts[j];
+        let gap = d * jitter * 0.8 * r(6) * (1.0 - soft.at(q[0], q[1])).powi(2);
         let next_s = s[j] + gap;
         i = j + 1;
         while i < n && s[i] < next_s {
@@ -166,7 +168,7 @@ fn scribble(tone: &Tone, ext: Rect, angle: f64, d: f64, pen: f64, jitter: f64, s
         while x < total {
             let base = [a[0] + u[0] * x, a[1] + u[1] * x];
             let t = tone.at(base[0], base[1]);
-            let rad = d * (0.62 + 0.25 * jitter * noise1(seed, stream, x / (2.0 * d)));
+            let rad = d * (0.6 + 0.4 * jitter * noise1(seed, stream, x / (1.7 * d)));
             // Ink per loop ~ pen * 2 pi r; spread over the advance A and the row pitch d.
             let cover = t.max(1e-3);
             let adv = (pen * TAU * rad / (d * cover) * 0.8).clamp(0.12 * rad, 4.0 * rad);
@@ -179,9 +181,13 @@ fn scribble(tone: &Tone, ext: Rect, angle: f64, d: f64, pen: f64, jitter: f64, s
                 x += d * 0.5;
                 continue;
             }
-            let wob = jitter * 0.2 * d * noise1(seed ^ 0x51, stream, x / d);
+            // The hand drifts across the row and the loops lean and squash as it goes.
+            let wob = jitter * 0.45 * d * noise1(seed ^ 0x51, stream, x / (3.0 * d));
             let (cx, cy) = (base[0] + nrm[0] * wob, base[1] + nrm[1] * wob);
-            let (lx, ly) = (rad * phi.cos(), rad * 0.9 * phi.sin());
+            let squash = 0.8 + 0.2 * noise1(seed ^ 0x52, stream, x / (2.0 * d));
+            let lean = jitter * 0.6 * noise1(seed ^ 0x53, stream, x / (4.0 * d));
+            let (ex, ey) = (rad * phi.cos(), rad * squash * phi.sin());
+            let (lx, ly) = (ex * lean.cos() - ey * lean.sin(), ex * lean.sin() + ey * lean.cos());
             cur.pts.push([cx + u[0] * lx + nrm[0] * ly, cy + u[1] * lx + nrm[1] * ly]);
             cur.w.push(pen * (0.85 + 0.3 * smoothstep(0.2, 0.9, t)));
             // About five points per spacing of pen travel.
@@ -216,12 +222,14 @@ pub fn pen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let orient = if style == "contour" {
         Some(match Orient::from_value(p.get("flow"), "pen_ink: flow")? {
             Some(o) => o,
-            None => Orient::from_tone(&tone, doc_len(p, "smooth", 4.0 * d), angle),
+            None => Orient::from_tone(&tone, doc_len(p, "smooth", 8.0 * d), angle),
         })
     } else {
         None
     };
     tone.shape(p.f("gamma"), p.f("contrast"));
+    let mut soft = tone.clone();
+    soft.blur(0.9 * d);
     let groups: Vec<Vec<Stroke>> = if style == "scribble" {
         vec![scribble(&tone, ext, angle, d, pen, jitter, seed)]
     } else {
@@ -264,7 +272,7 @@ pub fn pen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             }
             let mut out = Vec::new();
             for (li, c) in lines.iter().enumerate() {
-                hand_strokes(c, &tone, *th, d, pen, jitter, set_seed, li as u64, &mut out);
+                hand_strokes(c, &tone, &soft, *th, d, pen, jitter, set_seed, li as u64, &mut out);
             }
             out
         });

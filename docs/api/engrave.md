@@ -24,7 +24,7 @@ layer.carve(source=None, color='#14110e', style='woodcut', spacing=None, lines='
 | `outline` | float | `0.6` | 0 to 1 | Strength of the black outlines left around the main shapes (0 none). |
 | `center` | any | `None` |  | (x, y) the rings or spiral turn around, in document units; default the middle of the layer. |
 | `flow` | any | `None` |  | A Flow (curl_flow, direction_flow, ...) or a Field of angles for the lines to follow instead of the picture's own form. |
-| `smooth` | length | `None` | 0 to 1e+07 | For form lines: how broadly they follow the picture's shapes, in document units (default 4 times the spacing). |
+| `smooth` | length | `None` | 0 to 1e+07 | For form lines: how broadly they follow the picture's shapes, in document units (default 3 times the spacing). |
 | `gamma` | float | `1.0` | 0.1 to 5 | Tone curve: above 1 leaves more white, below 1 more ink. |
 | `contrast` | float | `0.8` | -0.3 to 3 | Steepens the midtones toward solid ink and bare paper (0 leaves the tone as it is). |
 | `background` | color | `'white'` |  | Paper color the layer is filled with first, when there is no source (the picture is replaced). |
@@ -38,7 +38,7 @@ layer.carve(source=None, color='#14110e', style='woodcut', spacing=None, lines='
 *material*. Line engraving: lines that swell with darkness, parallel, in rings or following the form of the picture (banknote and certificate portraiture), with crossing layers in the shadows, dot-and-lozenge, and wavy lines.
 
 ```python
-layer.engrave(source=None, color='#14110e', spacing=None, lines='form', angle=-0.5235987755982989, layers=2, cross=1.0471975511965979, weight=1.0, dots=0.0, wave=0.0, wavelength=None, center=None, flow=None, smooth=None, gamma=1.0, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
+layer.engrave(source=None, color='#14110e', spacing=None, lines='form', angle=-0.5235987755982989, layers=2, cross=0.7853981633974483, weight=1.0, dots=0.0, wave=0.0, wavelength=None, center=None, flow=None, smooth=None, gamma=1.0, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -46,17 +46,17 @@ layer.engrave(source=None, color='#14110e', spacing=None, lines='form', angle=-0
 | `source` | any | `None` |  | What to draw: a Layer (a picture, read by its tone) or a Field of ink coverage 0..1. Default: the layer's own picture, which the line work replaces. |
 | `color` | color | `'#14110e'` |  | Ink color. |
 | `spacing` | length | `None` | 0.001 to 1e+07 | Distance between lines, in document units (default 1/24 inch). |
-| `lines` | `'form'` \| `'parallel'` \| `'concentric'` | `'form'` |  | form: lines wrap around the shapes of the picture; parallel: straight rules at angle; concentric: rings around center. |
+| `lines` | `'form'` \| `'across'` \| `'parallel'` \| `'concentric'` | `'form'` |  | form: lines run along the picture's light and dark contours, wrapping around shapes; across: lines cross those contours, like rings around a cylinder (reads well on faces); parallel: straight rules at angle; concentric: rings around center. |
 | `angle` | angle | `-0.5235987755982989` |  | Direction of parallel lines, and of form lines where the picture is flat, radians clockwise from the x axis. |
 | `layers` | int | `2` | 1 to 4 | Sets of lines: each extra set crosses the first and comes in as the tone deepens (cross-hatching). |
-| `cross` | angle | `1.0471975511965979` |  | Angle between the first set of lines and the crossing sets. |
+| `cross` | angle | `0.7853981633974483` |  | Angle between the first set of lines and the crossing sets. |
 | `weight` | float | `1.0` | 0.05 to 2 | Widest a line gets, as a fraction of the spacing; at 1 the darkest lines merge into solid ink. |
 | `dots` | float | `0.0` | 0 to 1 | Dots set between the lines in the midtones (dot-and-lozenge), 0 none to 1 full. |
 | `wave` | float | `0.0` | 0 to 4 | Wavy lines: amplitude of the wave as a fraction of the spacing. |
 | `wavelength` | length | `None` | 0.001 to 1e+07 | Length of one wave along the line (default 8 times the spacing). |
 | `center` | any | `None` |  | (x, y) the rings or spiral turn around, in document units; default the middle of the layer. |
 | `flow` | any | `None` |  | A Flow (curl_flow, direction_flow, ...) or a Field of angles for the lines to follow instead of the picture's own form. |
-| `smooth` | length | `None` | 0 to 1e+07 | For form lines: how broadly they follow the picture's shapes, in document units (default 4 times the spacing). |
+| `smooth` | length | `None` | 0 to 1e+07 | For form lines: how broadly they follow the picture's shapes, in document units (default 8 times the spacing). |
 | `gamma` | float | `1.0` | 0.1 to 5 | Tone curve: above 1 leaves more white, below 1 more ink. |
 | `contrast` | float | `0.0` | -0.3 to 3 | Steepens the midtones toward solid ink and bare paper (0 leaves the tone as it is). |
 | `background` | color | `'white'` |  | Paper color the layer is filled with first, when there is no source (the picture is replaced). |
@@ -156,7 +156,7 @@ layer.pen_ink(source=None, color='#14110e', style='crosshatch', spacing=None, an
 | `jitter` | float | `0.5` | 0 to 1 | How loose the hand is: 0 ruled, 1 sketchy. |
 | `outline` | float | `0.5` | 0 to 1 | Strength of the outlines drawn around the main shapes (0 none). |
 | `flow` | any | `None` |  | A Flow (curl_flow, direction_flow, ...) or a Field of angles for the lines to follow instead of the picture's own form. |
-| `smooth` | length | `None` | 0 to 1e+07 | For form lines: how broadly they follow the picture's shapes, in document units (default 4 times the spacing). |
+| `smooth` | length | `None` | 0 to 1e+07 | For form lines: how broadly they follow the picture's shapes, in document units (default 8 times the spacing). |
 | `gamma` | float | `1.0` | 0.1 to 5 | Tone curve: above 1 leaves more white, below 1 more ink. |
 | `contrast` | float | `0.0` | -0.3 to 3 | Steepens the midtones toward solid ink and bare paper (0 leaves the tone as it is). |
 | `background` | color | `'white'` |  | Paper color the layer is filled with first, when there is no source (the picture is replaced). |

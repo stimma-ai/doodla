@@ -18,6 +18,7 @@ PHOTOS = {"portrait": "pearl-earring", "landscape": "blue-marble"}
 
 STYLES = [
     ("engrave, form lines", "engrave", {}),
+    ("engrave, across the form", "engrave", dict(lines="across")),
     ("engrave, parallel, 3 layers", "engrave", dict(lines="parallel", layers=3, angle="-35deg")),
     ("engrave, dot-and-lozenge", "engrave", dict(lines="parallel", layers=2, dots=1.0, angle="-30deg")),
     ("engrave, wavy lines", "engrave", dict(lines="parallel", layers=1, wave=0.7, angle="0deg")),
@@ -75,20 +76,24 @@ def every_way():
         for label, op, kw in STYLES:
             cells.append(full(styled(name, op, kw)))
             labels.append(f"{kind}: {label}")
-    return grid(cells, labels, cols=7, cell=PX,
+    return grid(cells, labels, cols=5, cell=PX,
                 title="A portrait and a landscape photograph, every way (4 x 4 in cells)")
 
 
 def closeups():
     specs = [
-        ("engraved face, 5x", "engrave", {}, (0.36, 0.42, 0.8)),
-        ("dot-and-lozenge, 6x", "engrave", dict(lines="parallel", layers=2, dots=1.0, angle="-30deg"),
-         (0.33, 0.47, 0.65)),
-        ("cross-hatching, 5x", "pen_ink", {}, (0.36, 0.42, 0.8)),
-        ("stipple, 5x", "stipple", {}, (0.36, 0.42, 0.8)),
-        ("woodcut, 3x", "carve", {}, (0.38, 0.45, 1.3)),
-        ("one-line spiral, 5x", "line_screen", dict(layout="spiral"), (0.36, 0.42, 0.8)),
-        ("clouds, form lines, 5x", "engrave", {"_photo": "blue-marble"}, (0.42, 0.42, 0.8)),
+        ("engraved face, across the form, 3x", "engrave", dict(lines="across"), (0.4, 0.4, 1.35)),
+        ("dot-and-lozenge, 3x", "engrave", dict(lines="parallel", layers=2, dots=1.0, angle="-30deg"),
+         (0.4, 0.4, 1.35)),
+        ("cross-hatching, 3x", "pen_ink", {}, (0.4, 0.4, 1.35)),
+        ("stipple, 3x", "stipple", {}, (0.4, 0.4, 1.35)),
+        ("woodcut, 2x", "carve", {}, (0.42, 0.45, 2.0)),
+        ("one-line spiral, 3x", "line_screen", dict(layout="spiral"), (0.4, 0.4, 1.35)),
+        ("contour hatching, 3x", "pen_ink", dict(style="contour"), (0.4, 0.4, 1.35)),
+        ("linocut, 2x", "carve", dict(style="linocut"), (0.42, 0.45, 2.0)),
+        ("clouds, form lines, 3x", "engrave", {"_photo": "blue-marble"}, (0.45, 0.45, 1.35)),
+        ("clouds, scribble, 3x", "pen_ink", {"_photo": "blue-marble", "style": "scribble", "outline": 0.3},
+         (0.45, 0.45, 1.35)),
     ]
     cells, labels = [], []
     for label, op, kw, (cx, cy, inches) in specs:
@@ -96,7 +101,7 @@ def closeups():
         photo = kw.pop("_photo", "pearl-earring")
         cells.append(zoom(styled(photo, op, kw), cx, cy, inches))
         labels.append(label)
-    return grid(cells, labels, cols=7, cell=PX, title="Close-ups at high density: the same programs, rendered finer")
+    return grid(cells, labels, cols=5, cell=PX, title="Close-ups at high density: the same programs, rendered finer")
 
 
 # ---------------------------------------------------------------------------
@@ -108,69 +113,68 @@ NOTE_INK = "#1f3a2c"
 @dd.program(size=("7in", "3.2in"))
 def banknote(p, seed: int = 5):
     """A banknote vignette: an engraved portrait in an oval, guilloche rosettes and
-    a woven frame, a dot-and-lozenge tint behind it all, all in one green ink."""
+    a woven frame, a wavy-line tint behind it all, all in one green ink."""
     w, h = p.width, p.height
-    p.background("#eef0e2")
+    ground = "#eef0e2"
+    p.background(ground)
     # A pale tint of fine wavy lines over the whole field.
-    tint = dd.Field(np.full((8, 8), 0.12, np.float32), extent=(0.0, 0.0, w, h))
+    tint = dd.Field(np.full((8, 8), 0.14, np.float32), extent=(0.0, 0.0, w, h))
     p.engrave(tint, color="#9fb59a", lines="parallel", layers=1, wave=1.2, wavelength=w / 30, spacing=w / 260,
               angle=0.0)
     # Frame.
     p.guilloche(shape="frame", rect=(w * 0.02, h * 0.04, w * 0.96, h * 0.92), size=h * 0.075, count=18, waves=34,
                 twist=0.5, width=0.32, color=NOTE_INK)
-    # Rosettes left and right.
-    for cx in (w * 0.17, w * 0.83):
-        p.guilloche(center=(cx, h * 0.5), radius=h * 0.3, inner=0.38, count=30, waves=21, twist=0.4, width=0.26,
+    # Rosettes left and right, each with a plain ring for the figure.
+    for cx in (w * 0.165, w * 0.835):
+        p.guilloche(center=(cx, h * 0.5), radius=h * 0.29, inner=0.4, count=16, waves=18, twist=0.45, width=0.32,
                     color=NOTE_INK)
-        p.guilloche(center=(cx, h * 0.5), radius=h * 0.115, inner=0.0, count=16, waves=9, twist=0.0, width=0.22,
+        p.guilloche(center=(cx, h * 0.5), radius=h * 0.165, inner=0.72, count=10, waves=36, twist=0.0, width=0.25,
                     color=NOTE_INK)
     # The portrait in an oval with a soft vignette edge.
-    ox, oy, ow, oh = w * 0.5, h * 0.5, h * 0.66, h * 0.8
+    ox, oy, ow, oh = w * 0.5, h * 0.5, h * 0.47, h * 0.58
     face = p.create_graphics(w, h)
-    s = oh * 1.25
-    face.image(_photo("pearl-earring"), ox - s * 0.5, oy - s * 0.47, s, s)
+    s = oh * 1.75
+    face.image(_photo("pearl-earring"), ox - s * 0.4, oy - s * 0.43, s, s)
     oval = p.create_graphics(w, h)
     oval.no_stroke()
     oval.fill(0)
     oval.ellipse(ox, oy, ow, oh)
-    oval.blur(h * 0.02)
-    p.fill("#eef0e2")
+    oval.blur(h * 0.015)
+    p.fill(ground)
     p.no_stroke()
     p.ellipse(ox, oy, ow * 1.06, oh * 1.05)
-    p.engrave(face, color=NOTE_INK, spacing=h / 150, layers=2, dots=0.4, gamma=1.25, mask=oval)
+    p.engrave(face, color=NOTE_INK, spacing=h / 170, lines="across", smooth=h / 14, layers=2, dots=0.5, gamma=1.3,
+              mask=oval)
     p.no_fill()
     p.stroke(NOTE_INK)
     p.stroke_weight(0.9)
     p.ellipse(ox, oy, ow * 1.04, oh * 1.035)
     p.stroke_weight(0.4)
-    p.ellipse(ox, oy, ow * 1.07, oh * 1.065)
+    p.ellipse(ox, oy, ow * 1.075, oh * 1.065)
     # Lettering.
     p.no_stroke()
     p.fill(NOTE_INK)
     p.text_font("serif")
     p.text_weight(700)
     p.text_align("center", "center")
-    p.text_size(h * 0.085)
-    p.text("BANK OF DOODLA", w * 0.5, h * 0.105 + h * 0.03)
-    p.text_size(h * 0.06)
-    p.text("ONE HUNDRED", w * 0.5, h * 0.9 - h * 0.025)
-    p.text_size(h * 0.13)
-    for cx in (w * 0.17, w * 0.83):
-        p.fill("#eef0e2")
-        p.circle(cx, h * 0.5, h * 0.2)
-        p.fill(NOTE_INK)
-        p.text("100", cx, h * 0.5)
+    p.text_size(h * 0.068)
+    p.text("BANK OF DOODLA", w * 0.5, h * 0.155)
+    p.text_size(h * 0.05)
+    p.text("ONE HUNDRED", w * 0.5, h * 0.845)
+    p.text_size(h * 0.12)
+    for cx in (w * 0.165, w * 0.835):
+        p.text("100", cx, h * 0.49)
 
 
 def banknote_section():
     big = 1600
     cells = [dd.render(banknote, width=big, facts=False).layer,
-             dd.render(banknote, density=1100 / (1.6 * 72), region=(2.7 * 72, 0.55 * 72, 1.6 * 72, 1.6 * 72),
+             dd.render(banknote, density=1100 / (1.6 * 72), region=(2.7 * 72, 0.8 * 72, 1.6 * 72, 1.6 * 72),
                        facts=False).layer,
-             dd.render(banknote, density=1100 / (1.1 * 72), region=(0.4 * 72, 1.05 * 72, 1.1 * 72, 1.1 * 72),
+             dd.render(banknote, density=1100 / (1.1 * 72), region=(0.6 * 72, 1.05 * 72, 1.1 * 72, 1.1 * 72),
                        facts=False).layer]
     return grid(cells, ["banknote vignette: engraved portrait, guilloche rosettes and frame, wavy tint",
-                        "the portrait, 4x", "a rosette, 6x"], cols=3, cell=(1100, 1100 * 32 // 70 * 2),
+                        "the portrait, 4x", "a rosette, 6x"], cols=3, cell=(1060, 1060),
                 title="Banknote")
 
 
@@ -216,6 +220,7 @@ def form():
     specs = [
         ("the field (darkness)", None, {}),
         ("engrave, form lines", "engrave", dict(spacing="0.05in")),
+        ("engrave, across the form", "engrave", dict(spacing="0.05in", lines="across")),
         ("engrave, 3 layers", "engrave", dict(spacing="0.05in", layers=3)),
         ("engrave, concentric", "engrave", dict(spacing="0.05in", lines="concentric", layers=1,
                                                 center=(0.5 * 216, 0.52 * 216))),
@@ -239,7 +244,7 @@ def form():
         else:
             cells.append(dd.render(sphere_program(op, kw), width=PX, facts=False).layer)
         labels.append(label)
-    return grid(cells, labels, cols=9, cell=PX, title="A Field hatched to show form: a lit sphere and its shadow")
+    return grid(cells, labels, cols=5, cell=PX, title="A Field hatched to show form: a lit sphere and its shadow")
 
 
 def sheet():

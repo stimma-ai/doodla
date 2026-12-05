@@ -35,7 +35,7 @@ pub mod tone;
 use doodla_core::op::{Array, DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value};
 use doodla_core::{Color, Error, Layer, Rect, Result};
 use geom::{Pt, Stroke};
-use std::f64::consts::{FRAC_PI_3, FRAC_PI_4, FRAC_PI_6};
+use std::f64::consts::{FRAC_PI_4, FRAC_PI_6};
 use std::sync::Arc;
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
@@ -88,12 +88,13 @@ const fn flow() -> ParamSpec {
         "A Flow (curl_flow, direction_flow, ...) or a Field of angles for the lines to follow instead of the picture's own form.",
     )
 }
-const fn smooth() -> ParamSpec {
-    ParamSpec::length("smooth", 0.0)
-        .optional()
-        .range(0.0, 1e7)
-        .doc("For form lines: how broadly they follow the picture's shapes, in document units (default 4 times the spacing).")
+const fn smooth(doc: &'static str) -> ParamSpec {
+    ParamSpec::length("smooth", 0.0).optional().range(0.0, 1e7).doc(doc)
 }
+const SMOOTH8: &str =
+    "For form lines: how broadly they follow the picture's shapes, in document units (default 8 times the spacing).";
+const SMOOTH3: &str =
+    "For form lines: how broadly they follow the picture's shapes, in document units (default 3 times the spacing).";
 
 /// `engrave`.
 pub const ENGRAVE: OpSpec = OpSpec {
@@ -105,8 +106,8 @@ pub const ENGRAVE: OpSpec = OpSpec {
         source(),
         color(),
         spacing("Distance between lines, in document units (default 1/24 inch)."),
-        ParamSpec::choice("lines", &["form", "parallel", "concentric"], "form").doc(
-            "form: lines wrap around the shapes of the picture; parallel: straight rules at angle; concentric: rings around center.",
+        ParamSpec::choice("lines", &["form", "across", "parallel", "concentric"], "form").doc(
+            "form: lines run along the picture's light and dark contours, wrapping around shapes; across: lines cross those contours, like rings around a cylinder (reads well on faces); parallel: straight rules at angle; concentric: rings around center.",
         ),
         ParamSpec::angle("angle", -FRAC_PI_6).doc(
             "Direction of parallel lines, and of form lines where the picture is flat, radians clockwise from the x axis.",
@@ -115,7 +116,7 @@ pub const ENGRAVE: OpSpec = OpSpec {
             .range(1.0, 4.0)
             .sweep(1.0, 4.0)
             .doc("Sets of lines: each extra set crosses the first and comes in as the tone deepens (cross-hatching)."),
-        ParamSpec::angle("cross", FRAC_PI_3).doc("Angle between the first set of lines and the crossing sets."),
+        ParamSpec::angle("cross", FRAC_PI_4).doc("Angle between the first set of lines and the crossing sets."),
         ParamSpec::float("weight", 1.0)
             .range(0.05, 2.0)
             .sweep(0.3, 1.3)
@@ -134,7 +135,7 @@ pub const ENGRAVE: OpSpec = OpSpec {
             .doc("Length of one wave along the line (default 8 times the spacing)."),
         center(),
         flow(),
-        smooth(),
+        smooth(SMOOTH8),
         gamma(),
         contrast(0.0),
         background(),
@@ -168,7 +169,7 @@ pub const PEN_INK: OpSpec = OpSpec {
             .sweep(0.0, 1.0)
             .doc("Strength of the outlines drawn around the main shapes (0 none)."),
         flow(),
-        smooth(),
+        smooth(SMOOTH8),
         gamma(),
         contrast(0.0),
         background(),
@@ -231,7 +232,7 @@ pub const CARVE: OpSpec = OpSpec {
             .doc("Strength of the black outlines left around the main shapes (0 none)."),
         center(),
         flow(),
-        smooth(),
+        smooth(SMOOTH3),
         gamma(),
         contrast(0.8),
         background(),

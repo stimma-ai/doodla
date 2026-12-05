@@ -70,7 +70,13 @@ pub fn line_screen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     };
                     moved.push([pts[i][0] + ns[i][0] * o, pts[i][1] + ns[i][1] * o]);
                 }
-                strokes.push(Stroke::even(moved, thin));
+                // Displaced lines also swell a little in the dark, so the relief reads.
+                let w = if modulate == "displace" {
+                    t.iter().map(|x| thin * (0.6 + 1.2 * x)).collect()
+                } else {
+                    vec![thin; moved.len()]
+                };
+                strokes.push(Stroke { pts: moved, w });
             }
             _ => {
                 let w: Vec<f64> = t.iter().map(|&x| x.min(weight) * d).collect();

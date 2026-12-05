@@ -16,7 +16,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 /// Thresholds at which each set of lines comes in, by number of sets.
 const THRESHOLDS: [[f64; 4]; 4] =
-    [[0.0, 2.0, 2.0, 2.0], [0.0, 0.42, 2.0, 2.0], [0.0, 0.36, 0.6, 2.0], [0.0, 0.3, 0.5, 0.7]];
+    [[0.0, 2.0, 2.0, 2.0], [0.0, 0.5, 2.0, 2.0], [0.0, 0.45, 0.68, 2.0], [0.0, 0.4, 0.6, 0.78]];
 
 /// Width of each line set (as a fraction of the spacing) by tone.
 pub struct Widths {
@@ -139,7 +139,8 @@ fn line_kind(p: &Params, tone: &Tone, d: f64, angle: f64, ext: Rect, who: &str) 
     Ok(match mode {
         "parallel" => Lines::Parallel(angle),
         "concentric" => Lines::Rings(point_arg(p.get("center"), middle(ext), &format!("{who}: center"))?),
-        _ => Lines::Form(source_orient(p, tone, d, angle, 4.0, who)?),
+        "across" => Lines::Form(source_orient(p, tone, d, angle + FRAC_PI_2, 8.0, who)?.rotated(FRAC_PI_2)),
+        _ => Lines::Form(source_orient(p, tone, d, angle, 8.0, who)?),
     })
 }
 
@@ -158,6 +159,10 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let angle = p.angle("angle");
     let first = line_kind(p, &tone, d, angle, ext, "engrave")?;
     tone.shape(p.f("gamma"), p.f("contrast"));
+    // Crossing sets read a softer tone, so they come in as whole patches of long
+    // lines rather than flickering in and out along the way.
+    let mut soft = tone.clone();
+    soft.blur(1.2 * d);
     let cross = p.angle("cross");
     let offsets = [0.0, cross, -cross, FRAC_PI_2];
     let widths = Widths::new(sets, p.f("weight"));
@@ -176,7 +181,8 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let mut lines = centerlines(kind.as_ref().unwrap_or(&first), ext, d, seed.wrapping_add(k as u64));
         for c in &mut lines {
             apply_wave(c, wave, wave_len);
-            let w: Vec<f64> = c.pts.iter().map(|q| widths.at(tone.at(q[0], q[1]))[k] * d).collect();
+            let t = if k == 0 { &tone } else { &soft };
+            let w: Vec<f64> = c.pts.iter().map(|q| widths.at(t.at(q[0], q[1]))[k] * d).collect();
             split_runs(&c.pts, &w, min_w, &mut out);
         }
         out
@@ -190,7 +196,7 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         };
         for q in spots {
             let t = tone.at(q[0], q[1]);
-            let g = dots * smoothstep(0.06, 0.5, t) * (1.0 - smoothstep(0.75, 0.95, t));
+            let g = dots * smoothstep(0.06, 0.45, t) * (1.0 - smoothstep(0.55, 0.78, t));
             let dia = 0.62 * d * g.sqrt();
             if dia >= min_w {
                 dot_strokes.push(Stroke::dot(q[0], q[1], dia));
@@ -286,7 +292,7 @@ pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             // A hand-pushed gouge wanders.
             let ns = normals(&c.pts);
             for (i, q) in c.pts.iter_mut().enumerate() {
-                let o = rough * 0.22 * d * noise1(seed, stream, c.s[i] / (2.5 * d));
+                let o = rough * 0.4 * d * noise1(seed, stream, c.s[i] / (3.0 * d));
                 q[0] += ns[i][0] * o;
                 q[1] += ns[i][1] * o;
             }
@@ -296,7 +302,11 @@ pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             .iter()
             .zip(&c.s)
             .map(|(q, s)| {
-                let t = tone.at(q[0], q[1]);
+                let mut t = tone.at(q[0], q[1]);
+                if lino {
+                    // A linocut keeps its blacks and whites broad: cuts live in the midtones.
+                    t = smoothstep(0.18, 0.82, t);
+                }
                 let knife =
                     1.0 + rough * (if lino { 0.18 } else { 0.3 }) * noise1(seed ^ 0x5eed, stream, s / (0.9 * d));
                 (1.22 * t * knife).min(1.3) * d
