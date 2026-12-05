@@ -145,8 +145,9 @@ pub const VECTOR_TEXT: OpSpec = OpSpec {
     name: "vector_text",
     family: "glow",
     kind: OpKind::Constructor,
-    doc: "Lettering as single center-line strokes, the way a vector display or a neon sign draws letters. \
-          Returns a list of (N, 2) point arrays to pass to beam(), neon_tube() or light_trail().",
+    doc: "Lettering as single center-line strokes, the way a vector display or a neon sign draws letters \
+          (capitals, digits and common punctuation; lowercase is drawn as capitals). Returns a list of (N, 2) \
+          point arrays to pass to beam(), neon_tube() or light_trail().",
     params: &[
         ParamSpec::str("text", "").required().doc("The text; newlines start new lines."),
         ParamSpec::length("x", 0.0).range(-1e9, 1e9).doc("Left edge (or center or right edge, by align)."),

@@ -169,6 +169,31 @@ pub fn colors(v: &Value, who: &str) -> Result<Vec<doodla_core::Color>> {
     }
 }
 
+/// Reads `(x, y, w, h)` in document units; `None` when not given.
+pub fn rect(v: &Value, who: &str) -> Result<Option<[f64; 4]>> {
+    let nums: Vec<f64> = match v {
+        Value::None => return Ok(None),
+        Value::List(items) => items.iter().filter_map(Value::as_f64).collect(),
+        Value::Array(a) => a.data.iter().map(|&x| x as f64).collect(),
+        v => return Err(Error::type_(format!("{who} expects (x, y, width, height), got {}", v.type_name()))),
+    };
+    match nums.as_slice() {
+        [x, y, w, h] if *w > 0.0 && *h > 0.0 => Ok(Some([*x, *y, *w, *h])),
+        _ => Err(Error::value(format!("{who} expects (x, y, width, height) with a positive size"))),
+    }
+}
+
+/// A rectangle in pixels of `layer`: the given one, or the whole layer.
+pub fn rect_px(r: Option<[f64; 4]>, layer: &Layer) -> [f32; 4] {
+    match r {
+        Some([x, y, w, h]) => {
+            let d = layer.density;
+            [((x - layer.origin.0) * d) as f32, ((y - layer.origin.1) * d) as f32, (w * d) as f32, (h * d) as f32]
+        }
+        None => [0.0, 0.0, layer.width as f32, layer.height as f32],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,92 @@
+{
+  "family": "glow",
+  "ops": {
+    "beam": {
+      "kind": "material",
+      "ms": {
+        "1024": 68.75,
+        "2048": 244.61
+      },
+      "target_ms": 150.0
+    },
+    "laser_beams": {
+      "kind": "material",
+      "ms": {
+        "1024": 53.25,
+        "2048": 227.66
+      },
+      "target_ms": 150.0
+    },
+    "led_matrix": {
+      "kind": "material",
+      "ms": {
+        "1024": 70.23,
+        "2048": 249.06
+      },
+      "target_ms": 100.0
+    },
+    "light_trail": {
+      "kind": "material",
+      "ms": {
+        "1024": 47.36,
+        "2048": 159.98
+      },
+      "target_ms": 150.0
+    },
+    "neon_tube": {
+      "kind": "material",
+      "ms": {
+        "1024": 70.45,
+        "2048": 276.66
+      },
+      "target_ms": 150.0
+    },
+    "seven_segment": {
+      "kind": "material",
+      "ms": {
+        "1024": 49.81,
+        "2048": 173.84
+      },
+      "target_ms": 100.0
+    },
+    "tube_face": {
+      "kind": "filter",
+      "ms": {
+        "1024": 18.09,
+        "2048": 66.89
+      },
+      "target_ms": 30.0
+    },
+    "vector_text": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.67,
+        "2048": 0.66
+      },
+      "target_ms": 5.0
+    }
+  },
+  "programs": {
+    "scope": {
+      "kind": "program",
+      "ms": {
+        "1024": 71.07,
+        "2048": 333.38
+      },
+      "target_ms": 2000.0
+    },
+    "sign": {
+      "kind": "program",
+      "ms": {
+        "1024": 71.37,
+        "2048": 293.02
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}

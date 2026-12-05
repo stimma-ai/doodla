@@ -1,8 +1,14 @@
 //! The `glow` family: lines drawn in light.
 //!
-//! - [`beam`]: a spot traced along paths (vector displays, oscilloscopes, laser
-//!   projectors) with dwell, persistence, jitter and flicker; `light_trail` for
-//!   long-exposure light painting.
+//! - `beam`: a spot traced along paths (vector displays, oscilloscopes, laser
+//!   projectors) with dwell, persistence, jitter and flicker.
+//! - `light_trail`: long-exposure light painting.
+//! - `neon_tube`: bent glass tubes with a hot core, glass highlights, painted-out
+//!   crossovers, electrodes, clips and light spilled onto the wall.
+//! - `led_matrix` and `seven_segment`: LED displays.
+//! - `laser_beams`: beams fanning through haze.
+//! - `tube_face`: the glass face of a display tube over what is drawn.
+//! - `vector_text`: single-stroke lettering for all of the above.
 //!
 //! Every emitter deposits linear-light energy into a [`light::LightBuf`], spreads it
 //! with multi-scale glow, and exposes it onto the layer so bright cores saturate
@@ -12,14 +18,26 @@ pub mod beam;
 pub mod font;
 pub mod geom;
 pub mod input;
+pub mod laser;
+pub mod led;
 pub mod light;
 pub mod neon;
+pub mod screen;
 
 use doodla_core::op::Registry;
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
-    for op in [beam::BEAM, beam::LIGHT_TRAIL, font::VECTOR_TEXT, neon::NEON_TUBE] {
+    for op in [
+        beam::BEAM,
+        beam::LIGHT_TRAIL,
+        neon::NEON_TUBE,
+        led::LED_MATRIX,
+        led::SEVEN_SEGMENT,
+        laser::LASER_BEAMS,
+        screen::TUBE_FACE,
+        font::VECTOR_TEXT,
+    ] {
         reg.add(op);
     }
 }

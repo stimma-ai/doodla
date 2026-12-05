@@ -1,0 +1,212 @@
+//! Laser beams made visible by haze.
+//!
+//! A laser beam is invisible in clean air; what shows is light scattered by haze,
+//! so each beam's brightness follows the haze density along it, drifting with time.
+//! Beams fan out from a projector aperture, may be swept into a sheet of light, and
+//! leave a bright spot where they land.
+
+use crate::beam::{GLOW, SEED, T, WHITEN, finish, flicker_gain, frame, spot_sigma};
+use crate::geom::{P2, dist};
+use crate::input;
+use crate::light::{LightBuf, Prim, lin, scale3, splat};
+use doodla_core::Result;
+use doodla_core::noise::{Noise, NoiseKind};
+use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
+
+/// Laser beams through haze.
+pub const LASER_BEAMS: OpSpec = OpSpec {
+    name: "laser_beams",
+    family: "glow",
+    kind: OpKind::Material,
+    doc: "Laser beams fanning from a projector through haze: each beam shows only where haze scatters it, \
+          so it is uneven and drifts with t. sheet= sweeps the fan into planes of light; targets= aims beams \
+          at points, where they leave bright spots.",
+    params: &[
+        ParamSpec::length("x", 0.0).optional().range(-1e9, 1e9).doc("Projector x; default the layer's center."),
+        ParamSpec::length("y", 0.0).optional().range(-1e9, 1e9).doc("Projector y; default the bottom edge."),
+        ParamSpec::new("targets", ParamKind::Points, doodla_core::op::DefaultValue::None)
+            .doc("Points to aim at, one beam each; overrides the fan."),
+        ParamSpec::int("count", 9).range(1.0, 2000.0).sweep(1.0, 30.0).doc("Beams in the fan."),
+        ParamSpec::angle("angle", -std::f64::consts::FRAC_PI_2)
+            .range(-100.0, 100.0)
+            .doc("Direction of the fan's middle (radians; -pi/2 is up)."),
+        ParamSpec::angle("spread", 1.0).range(0.0, 6.3).sweep(0.0, 2.5).doc("Angle the fan covers."),
+        ParamSpec::length("length", 0.0)
+            .optional()
+            .range(0.0, 1e9)
+            .doc("Beam length; default far enough to leave the layer."),
+        ParamSpec::color("color", "#28ff4a").doc("Color of the light (532 nm green is the classic)."),
+        ParamSpec::length("width", 1.5).range(0.0, 1e5).sweep(0.5, 6.0).doc("Width of a beam at the projector."),
+        ParamSpec::float("divergence", 0.004).range(0.0, 0.2).doc("How much wider beams get per unit traveled."),
+        ParamSpec::float("intensity", 1.0).range(0.0, 100.0).sweep(0.2, 4.0).doc("Brightness."),
+        ParamSpec::float("haze", 0.6)
+            .range(0.0, 10.0)
+            .sweep(0.0, 1.5)
+            .doc("How much haze is in the air to show the beams."),
+        ParamSpec::length("haze_scale", 150.0).range(1e-3, 1e9).sweep(30.0, 400.0).doc("Size of the haze billows."),
+        ParamSpec::float("sheet", 0.0)
+            .range(0.0, 10.0)
+            .sweep(0.0, 1.0)
+            .doc("Planes of light swept between neighboring beams."),
+        ParamSpec::float("hit", 1.0)
+            .range(0.0, 50.0)
+            .sweep(0.0, 3.0)
+            .doc("Brightness of the spots where aimed beams land."),
+        ParamSpec::float("flicker", 0.0).range(0.0, 1.0).sweep(0.0, 1.0).doc("Beams blinking as the projector scans."),
+        T,
+        GLOW,
+        ParamSpec::length("glow_radius", 25.0).range(0.0, 1e6).sweep(4.0, 100.0).doc("Reach of the halo."),
+        WHITEN,
+        SEED,
+    ],
+    run: laser_beams,
+};
+
+fn laser_beams(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let seed = p.seed("seed");
+    let t = p.f("t");
+    let layer = ctx.layer()?;
+    let (w, h) = (layer.width, layer.height);
+    let d = layer.density;
+    let ext = layer.extent();
+    let sx = if p.is_set("x") { p.f("x") } else { ext.x + ext.w * 0.5 };
+    let sy = if p.is_set("y") { p.f("y") } else { ext.y + ext.h };
+    let src: P2 = [((sx - layer.origin.0) * d) as f32, ((sy - layer.origin.1) * d) as f32];
+    let far = ((w * w + h * h) as f32).sqrt() * 1.1;
+    let len = if p.is_set("length") { p.len("length") as f32 } else { far };
+    // Beam ends: aimed at targets, or spread across the fan.
+    let aimed = matches!(p.get("targets"), Value::Points(_));
+    let ends: Vec<P2> = match p.get("targets") {
+        Value::Points(pts) => {
+            let l = input::Line { pts: pts.clone(), level: None };
+            l.to_px(layer)
+        }
+        _ => {
+            let n = p.i("count").max(1) as usize;
+            let (a0, sp) = (p.angle("angle") as f32, p.angle("spread") as f32);
+            (0..n)
+                .map(|i| {
+                    let u = if n == 1 { 0.0 } else { i as f32 / (n - 1) as f32 - 0.5 };
+                    let a = a0 + sp * u;
+                    [src[0] + a.cos() * len, src[1] + a.sin() * len]
+                })
+                .collect()
+        }
+    };
+    let color = lin(p.color("color"));
+    let intensity = p.f("intensity") as f32;
+    let haze = p.f("haze") as f32;
+    let hs = p.len("haze_scale").max(1e-3);
+    let noise = Noise { seed: seed ^ 0x4A2E, period: [0; 3] };
+    let drift = t * 0.12;
+    // Haze density at a pixel: billows that drift slowly, never quite clear.
+    let density = |x: f32, y: f32| -> f32 {
+        let n = noise.fbm3(NoiseKind::Gradient, x as f64 / hs, y as f64 / hs, drift, 4.0, 0.55);
+        let n2 =
+            noise.fbm3(NoiseKind::Gradient, x as f64 / (hs * 0.3) + 31.0, y as f64 / (hs * 0.3), drift * 2.0, 3.0, 0.5);
+        let v = 0.5 + 0.9 * n + 0.25 * n2;
+        0.1 + haze * v.clamp(0.0, 2.0)
+    };
+    let w0 = p.len("width") as f32;
+    let div = p.f("divergence") as f32;
+    let f = frame(t);
+    let flick = p.f("flicker") as f32;
+    let k_scale = (2.0 * std::f32::consts::PI).sqrt();
+    let mut prims = Vec::new();
+    let step = (6.0f32).max(far / 300.0);
+    let beam = |end: P2, gain: f32, wmul: f32, prims: &mut Vec<Prim>| {
+        let l = dist(src, end);
+        let n = ((l / step).ceil() as usize).clamp(1, 2000);
+        for k in 0..n {
+            let (u0, u1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+            let a = [src[0] + (end[0] - src[0]) * u0, src[1] + (end[1] - src[1]) * u0];
+            let b = [src[0] + (end[0] - src[0]) * u1, src[1] + (end[1] - src[1]) * u1];
+            // Wider with distance; the same power over a wider beam.
+            let wpx = (w0 + div * l * (u0 + u1) * 0.5) * wmul;
+            let sig = spot_sigma(wpx).max(0.5);
+            let ea = density(a[0], a[1]) * intensity * gain;
+            let eb = density(b[0], b[1]) * intensity * gain;
+            // Peak height falls as the beam widens; energy per length stays.
+            let k = k_scale * spot_sigma(w0 * wmul).max(0.5);
+            prims.push(Prim::Seg { a, b, ca: scale3(color, ea * k), cb: scale3(color, eb * k), sigma: sig });
+        }
+    };
+    for (i, &e) in ends.iter().enumerate() {
+        let g = flicker_gain(seed, i as i64, f, flick);
+        beam(e, g, 1.0, &mut prims);
+    }
+    // Sheets: the scanned fan between neighbors, many faint beams close together.
+    let sheet = p.f("sheet") as f32;
+    if sheet > 0.0 && ends.len() > 1 {
+        let fill = 24;
+        for i in 0..ends.len() - 1 {
+            for k in 1..fill {
+                let u = k as f32 / fill as f32;
+                let e =
+                    [ends[i][0] + (ends[i + 1][0] - ends[i][0]) * u, ends[i][1] + (ends[i + 1][1] - ends[i][1]) * u];
+                beam(e, sheet * 0.12, 3.0, &mut prims);
+            }
+        }
+    }
+    // The aperture, and spots where aimed beams land.
+    let ksrc = k_scale * spot_sigma(w0).max(0.5);
+    prims.push(Prim::Dot {
+        c: src,
+        e: scale3(color, intensity * ksrc * w0 * 6.0 * (ends.len() as f32).sqrt()),
+        sigma: spot_sigma(w0 * 2.5).max(0.7),
+    });
+    if aimed {
+        let hit = p.f("hit") as f32;
+        for &e in &ends {
+            prims.push(Prim::Dot {
+                c: e,
+                e: scale3(color, hit * intensity * ksrc * w0 * 8.0),
+                sigma: spot_sigma(w0 * 2.0).max(0.7),
+            });
+        }
+    }
+    let mut buf = LightBuf::new(w, h);
+    splat(&mut buf, &prims);
+    // The haze itself glows faintly around the beams.
+    finish(layer, buf, p.f("glow") as f32, p.len("glow_radius") as f32, haze * 0.25, p.f("whiten") as f32);
+    Ok(Value::None)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::register;
+    use doodla_core::op::{Env, Registry, Target, Value};
+    use doodla_core::{Color, Layer};
+
+    #[test]
+    fn beams_rise_from_the_projector() {
+        let mut l = Layer::filled(200, 200, 1.0, Color::BLACK);
+        let mut reg = Registry::new();
+        register(&mut reg);
+        let args = vec![
+            ("count".to_string(), Value::Int(1)),
+            ("glow".to_string(), Value::Float(0.0)),
+            ("haze".to_string(), Value::Float(1.0)),
+        ];
+        reg.call("laser_beams", Target::Layer(&mut l), args, Env::default()).unwrap();
+        // Straight up from the bottom center.
+        assert!(l.pixel(100, 100)[1] > 0.3, "{:?}", l.pixel(100, 100));
+        assert!(l.pixel(40, 100)[1] < 0.1);
+    }
+
+    #[test]
+    fn aimed_beams_land_on_their_targets() {
+        let mut l = Layer::filled(200, 200, 1.0, Color::BLACK);
+        let mut reg = Registry::new();
+        register(&mut reg);
+        let args = vec![
+            ("x".to_string(), Value::Float(10.0)),
+            ("y".to_string(), Value::Float(100.0)),
+            ("targets".to_string(), Value::Points(vec![[180.0, 40.0]])),
+            ("glow".to_string(), Value::Float(0.0)),
+        ];
+        reg.call("laser_beams", Target::Layer(&mut l), args, Env::default()).unwrap();
+        assert!(l.pixel(180, 40)[1] > 0.5);
+        assert!(l.pixel(185, 30)[1] < l.pixel(180, 40)[1]);
+    }
+}

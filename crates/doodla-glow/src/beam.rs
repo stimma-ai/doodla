@@ -344,8 +344,8 @@ pub const BEAM: OpSpec = OpSpec {
         ParamSpec::bool("repeat", true).doc("Retrace forever (true), or draw once and fade (false)."),
         T,
         GLOW,
-        ParamSpec::length("glow_radius", 30.0).range(0.0, 1e6).sweep(4.0, 120.0).doc("Reach of the halo."),
-        ParamSpec::float("haze", 0.15)
+        ParamSpec::length("glow_radius", 40.0).range(0.0, 1e6).sweep(4.0, 120.0).doc("Reach of the halo."),
+        ParamSpec::float("haze", 0.2)
             .range(0.0, 10.0)
             .sweep(0.0, 1.0)
             .doc("Faint wide glow of light scattered in the glass."),
