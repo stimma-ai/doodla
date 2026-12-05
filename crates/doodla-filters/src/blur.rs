@@ -769,8 +769,14 @@ pub const SPIN_BLUR: OpSpec = OpSpec {
             .range(0.0, 6.3)
             .sweep(0.0, 0.8)
             .doc("Total arc each point sweeps, in radians (or '10deg')."),
-        ParamSpec::length("x", 0.0).optional().doc("Center x in document units (default: layer center)."),
-        ParamSpec::length("y", 0.0).optional().doc("Center y in document units (default: layer center)."),
+        ParamSpec::length("x", 0.0)
+            .optional()
+            .sweep(0.0, 1000.0)
+            .doc("Center x in document units (default: layer center)."),
+        ParamSpec::length("y", 0.0)
+            .optional()
+            .sweep(0.0, 1000.0)
+            .doc("Center y in document units (default: layer center)."),
         ParamSpec::bool("linear", true).doc("Blur in linear light."),
         ParamSpec::choice("edges", &EDGES, "auto").doc(EDGES_DOC),
     ],
@@ -868,8 +874,14 @@ pub const ZOOM_BLUR: OpSpec = OpSpec {
             .range(0.0, 4.0)
             .sweep(0.0, 0.5)
             .doc("Length of the streaks as a fraction of the distance from the center."),
-        ParamSpec::length("x", 0.0).optional().doc("Center x in document units (default: layer center)."),
-        ParamSpec::length("y", 0.0).optional().doc("Center y in document units (default: layer center)."),
+        ParamSpec::length("x", 0.0)
+            .optional()
+            .sweep(0.0, 1000.0)
+            .doc("Center x in document units (default: layer center)."),
+        ParamSpec::length("y", 0.0)
+            .optional()
+            .sweep(0.0, 1000.0)
+            .doc("Center y in document units (default: layer center)."),
         ParamSpec::bool("linear", true).doc("Blur in linear light."),
         ParamSpec::choice("edges", &EDGES, "auto").doc(EDGES_DOC),
     ],

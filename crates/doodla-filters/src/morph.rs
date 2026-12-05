@@ -28,6 +28,7 @@ pub const CONVOLVE: OpSpec = OpSpec {
             .doc("Odd-sized 2D list or array of weights, rows top to bottom (up to 63 x 63)."),
         ParamSpec::float("divisor", 0.0)
             .range(-1.0e6, 1.0e6)
+            .sweep(0.0, 4.0)
             .doc("Divides the weighted sum; 0 means the kernel's own sum (or 1 when that is 0)."),
         ParamSpec::float("bias", 0.0)
             .range(-1.0, 1.0)
