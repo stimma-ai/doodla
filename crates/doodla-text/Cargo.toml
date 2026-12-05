@@ -5,14 +5,40 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+fallback-fonts = []
+
 [dependencies]
 doodla-core.workspace = true
 doodla-vector = { path = "../doodla-vector" }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 harfrust = "0.16.2"
+hypher = { version = "0.1.8", default-features = false, features = [
+    "alloc",
+    "danish",
+    "dutch",
+    "english",
+    "finnish",
+    "french",
+    "german",
+    "greek",
+    "italian",
+    "latin",
+    "polish",
+    "portuguese",
+    "russian",
+    "spanish",
+    "swedish",
+    "turkish",
+] }
 read-fonts = "0.47.0"
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
 unicode-script = "0.5.9"
+
+[build-dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 
 [lints]
 workspace = true

@@ -10,6 +10,7 @@
 pub mod features;
 pub mod field;
 pub mod fonts;
+pub mod hyphen;
 pub mod layout;
 pub mod onpath;
 pub mod ops;

@@ -121,3 +121,95 @@ def test_stroke_only_text():
     x, y, w, h = r["ink"]
     assert d[int(y + h / 2), int(x + w / 2)] < 0.05
     assert d.max() > 0.5
+
+
+def test_justified_hyphenation_evens_narrow_measures():
+    body = (
+        "Typography is the craft of endowing human language with a durable visual form. "
+        "In a narrow column, long words like proportion or architecture leave wide gaps "
+        "without hyphenation and optimal-fit breaking."
+    )
+    auto = dd.text_layout(body, 0, 0, 190, size=16, font="EB Garamond", align="justify")
+    off = dd.text_layout(body, 0, 0, 190, size=16, font="EB Garamond", align="justify", hyphenate="off")
+    assert any(ln["hyphenated"] for ln in auto["lines"])
+    assert not any(ln["hyphenated"] for ln in off["lines"])
+    # Every interior justified line finishes flush on the right edge.
+    for i in range(len(auto["lines"]) - 1):
+        line_glyphs = [g for g in auto["glyphs"] if g["line"] == i]
+        last = line_glyphs[-1]
+        assert abs(last["x"] + last["advance"] - 190.0) < 0.1
+
+    def max_interior_space(lay):
+        last_line = len(lay["lines"]) - 1
+        return max(g["advance"] for g in lay["glyphs"] if g["line"] < last_line and g["text"] == " ")
+
+    assert max_interior_space(auto) < max_interior_space(off)
+
+    # Canvas text_hyphenate verb updates state cleanly.
+    c = dd.Canvas(200, 100)
+    assert c.text_hyphenate() == "auto"
+    c.text_hyphenate(False)
+    assert c.text_hyphenate() == "off"
+    c.text_hyphenate("on")
+    assert c.text_hyphenate() == "on"
+
+
+def test_distance_field_is_exact_from_outline():
+    like = dd.Layer(200, 120, density=1)
+    lay = dd.text_layout("I", 80, 100, size=100, font="Inter")
+    x0, y0, w, h = lay["ink"]
+    x1 = x0 + w
+    sd = dd.text_field("I", 80, 100, size=100, font="Inter", like=like, kind="distance").numpy()
+    # Along the horizontal midline of Inter's straight rectangular 'I', the exact signed
+    # distance near the left and right edges matches x0 - x and x - x1 to well under 0.05 px.
+    row = int(round(y0 + h / 2))
+    for px in range(int(x0) - 20, int(x0)):
+        cx = px + 0.5
+        assert abs(sd[row, px] - (x0 - cx)) < 0.05
+    for px in range(int(x1) + 1, int(x1) + 21):
+        cx = px + 0.5
+        assert abs(sd[row, px] - (cx - x1)) < 0.05
+    # Inside the stem, negative distance equals distance to the nearest vertical side.
+    for px in range(int(x0) + 1, int(x1)):
+        cx = px + 0.5
+        expected = -min(cx - x0, x1 - cx)
+        assert abs(sd[row, px] - expected) < 0.05
+
+
+def test_fit_optical_size_and_wide_tracking_ligatures():
+    fitted = dd.text_layout("Typography fits", 0, 0, 90, 40, size=200, font="Inter", fit="box")
+    direct = dd.text_layout("Typography fits", 0, 0, 90, 40, size=fitted["size"], font="Inter")
+    assert abs(fitted["lines"][0]["width"] - direct["lines"][0]["width"]) < 0.05
+
+    tight = dd.text_layout("office", size=24, font="EB Garamond", tracking=0)
+    wide = dd.text_layout("office", size=24, font="EB Garamond", tracking=200)
+    forced = dd.text_layout("office", size=24, font="EB Garamond", tracking=200, features="liga")
+    assert len(tight["glyphs"]) < 6
+    assert len(wide["glyphs"]) == 6
+    assert len(forced["glyphs"]) < 6
+
+
+def test_fallback_scripts_load_lazily_and_keep_punctuation_in_primary_font():
+    # Core families are bundled; fallback scripts load lazily on first use.
+    lay = dd.text_layout("price 120 ש״ח (about 32)", size=22, font="Inter")
+    by_text = {g["text"]: g["font"] for g in lay["glyphs"]}
+    assert by_text["("] == "Inter"
+    assert any(g["font"] == "Noto Sans Hebrew" for g in lay["glyphs"])
+
+    L = dd.Layer(240, 120, background="white")
+    L.text("مرحبا بالعالم", 220, 50, size=28, align="right")
+    L.text("नमस्ते दुनिया", 20, 100, size=28)
+    assert ink(L).max() > 0.5
+
+
+def test_text_on_path_warp_and_circle_diacritics():
+    P = dd.Layer(260, 140, background="white")
+    pts = [(x, 80 + 25 * np.sin(x / 35)) for x in np.linspace(15, 245, 160)]
+    P.text_on_path("bending letters", pts, size=28, font="Playfair Display", align="center", warp=True)
+    assert ink(P).max() > 0.5
+
+    C = dd.Layer(220, 220, background="white")
+    C.text_on_circle("CAFÉ RÉSUMÉ", 110, 110, 72, size=18, warp=True)
+    d = ink(C)
+    assert d[:65].max() > 0.5 and d[80:140, 80:140].max() < 0.05
+

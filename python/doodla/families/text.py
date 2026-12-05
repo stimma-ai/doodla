@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 from dataclasses import dataclass, field, replace
@@ -22,7 +23,7 @@ from typing import Any
 import numpy as np
 
 from .. import _native
-from .._ops import _wrap
+from .._ops import _wrap, camel
 
 _Layer = _native.Layer
 
@@ -33,6 +34,64 @@ NORMAL, ITALIC, BOLD, BOLDITALIC = "normal", "italic", "bold", "bolditalic"
 WORD, CHAR = "word", "char"
 
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc", ".otc")
+
+#: Optional fallback script fonts loaded lazily on demand when not compiled in.
+_FALLBACK_SCRIPTS: dict[str, tuple[str, str]] = {
+    "arabic": ("Noto Naskh Arabic", "notonaskharabic/NotoNaskhArabic[wght].ttf"),
+    "hebrew": ("Noto Sans Hebrew", "notosanshebrew/NotoSansHebrew[wdth,wght].ttf"),
+    "devanagari": ("Noto Sans Devanagari", "notosansdevanagari/NotoSansDevanagari[wdth,wght].ttf"),
+}
+_FALLBACK_CHECKED: set[str] = set()
+
+
+def _fallback_font_roots() -> list[Path]:
+    roots: list[Path] = []
+    env_dir = os.environ.get("DOODLA_FONT_DIR")
+    if env_dir:
+        roots.append(Path(env_dir).expanduser())
+    here = Path(__file__).resolve()
+    # Repo checkout: python/doodla/families/text.py -> parents[3]/assets/fonts
+    if len(here.parents) > 3:
+        roots.append(here.parents[3] / "assets" / "fonts")
+    roots.append(here.parent / "fonts")
+    return roots
+
+
+def _needed_fallback_scripts(text: Any = None, font: Any = None) -> set[str]:
+    if len(_FALLBACK_CHECKED) == len(_FALLBACK_SCRIPTS):
+        return set()
+    needed: set[str] = set()
+    if isinstance(font, str) and font:
+        low = font.lower()
+        for key in _FALLBACK_SCRIPTS:
+            if key not in _FALLBACK_CHECKED and key in low:
+                needed.add(key)
+    if isinstance(text, str) and not text.isascii():
+        need_ar = "arabic" not in _FALLBACK_CHECKED and "arabic" not in needed
+        need_he = "hebrew" not in _FALLBACK_CHECKED and "hebrew" not in needed
+        need_deva = "devanagari" not in _FALLBACK_CHECKED and "devanagari" not in needed
+        for ch in text:
+            o = ord(ch)
+            if o < 0x0590:
+                continue
+            if need_he and ((0x0590 <= o <= 0x05FF) or (0xFB1D <= o <= 0xFB4F)):
+                needed.add("hebrew")
+                need_he = False
+            elif need_ar and (
+                (0x0600 <= o <= 0x06FF)
+                or (0x0750 <= o <= 0x077F)
+                or (0x08A0 <= o <= 0x08FF)
+                or (0xFB50 <= o <= 0xFDFF)
+                or (0xFE70 <= o <= 0xFEFF)
+            ):
+                needed.add("arabic")
+                need_ar = False
+            elif need_deva and ((0x0900 <= o <= 0x097F) or (0xA8E0 <= o <= 0xA8FF)):
+                needed.add("devanagari")
+                need_deva = False
+            if not (need_ar or need_he or need_deva):
+                break
+    return needed
 
 
 @dataclass
@@ -47,6 +106,7 @@ class TextState:
     style: str = "normal"
     weight: float | None = None
     wrap: str = "word"
+    hyphenate: str = "auto"
     tracking: float = 0.0
     features: str = ""
     axes: dict = field(default_factory=dict)
@@ -57,7 +117,7 @@ class TextState:
         italic = self.style in ("italic", "bolditalic")
         weight = self.weight if self.weight is not None else (700.0 if self.style in ("bold", "bolditalic") else None)
         kw = dict(font=self.font, size=self.size, align=self.align, valign=self.valign, wrap=self.wrap,
-                  tracking=self.tracking, features=self.features, language=self.language,
+                  hyphenate=self.hyphenate, tracking=self.tracking, features=self.features, language=self.language,
                   style="italic" if italic else "normal")
         if weight is not None:
             kw["weight"] = weight
@@ -114,6 +174,70 @@ def _unwrap(v: Any) -> Any:
 
 def _install(ns: dict) -> None:
     register_font = ns["register_font"]
+    fonts_op = ns["fonts"]
+
+    def _ensure_fallbacks(text: Any = None, font: Any = None) -> None:
+        needed = _needed_fallback_scripts(text, font)
+        if not needed:
+            return
+        loaded_families = {f["family"] for f in fonts_op()}
+        roots = _fallback_font_roots()
+        for key in needed:
+            _FALLBACK_CHECKED.add(key)
+            family, rel = _FALLBACK_SCRIPTS[key]
+            if family in loaded_families:
+                continue
+            for root in roots:
+                p = root / rel
+                if p.is_file():
+                    try:
+                        register_font(np.frombuffer(p.read_bytes(), np.uint8))
+                    except (ValueError, OSError):
+                        pass
+                    break
+
+    def _wrap_text_fn(orig):
+        @functools.wraps(orig)
+        def wrapped(*args, **kwargs):
+            text_arg = args[0] if args else kwargs.get("text")
+            _ensure_fallbacks(text_arg, kwargs.get("font"))
+            return orig(*args, **kwargs)
+
+        return wrapped
+
+    def _wrap_layer_text_method(orig):
+        @functools.wraps(orig)
+        def wrapped(self, *args, **kwargs):
+            text_arg = args[0] if args else kwargs.get("text")
+            _ensure_fallbacks(text_arg, kwargs.get("font"))
+            return orig(self, *args, **kwargs)
+
+        return wrapped
+
+    for name in ("text", "text_on_path", "text_on_circle"):
+        wrapped_methods = {}
+        for n in {name, camel(name)}:
+            orig = getattr(_Layer, n)
+            wrapped_methods[n] = _wrap_layer_text_method(orig)
+        for n, fn in wrapped_methods.items():
+            setattr(_Layer, n, fn)
+
+    for name in ("text_layout", "text_paths", "text_field"):
+        for n in {name, camel(name)}:
+            if n in ns:
+                ns[n] = _wrap_text_fn(ns[n])
+
+    if "font" in ns:
+        orig_font = ns["font"]
+
+        @functools.wraps(orig_font)
+        def font_with_fallback(*args, **kwargs):
+            fam = args[0] if args else kwargs.get("family")
+            _ensure_fallbacks(None, fam)
+            return orig_font(*args, **kwargs)
+
+        ns["font"] = font_with_fallback
+
     text_layout_op = ns["text_layout"]
     text_paths_op = ns["text_paths"]
     text_field_op = ns["text_field"]
@@ -238,6 +362,18 @@ def _install(ns: dict) -> None:
         st.wrap = str(mode).lower()
         return self
 
+    def text_hyphenate(self, mode: str | bool | None = None):
+        """Sets hyphenation in wrapped boxes: 'auto' (justified text), 'on' or 'off',
+        or returns it."""
+        st = _state(self)
+        if mode is None:
+            return st.hyphenate
+        if isinstance(mode, bool):
+            st.hyphenate = "on" if mode else "off"
+        else:
+            st.hyphenate = str(mode).lower()
+        return self
+
     def text_tracking(self, tracking: float | None = None):
         """Sets letter spacing in thousandths of an em (100 = 0.1 em), or returns it."""
         st = _state(self)
@@ -338,7 +474,7 @@ def _install(ns: dict) -> None:
 
     def _one_line_kw(self, options: dict) -> dict:
         kw = _kw(self, options)
-        for k in ("align", "valign", "wrap", "leading"):
+        for k in ("align", "valign", "wrap", "leading", "hyphenate"):
             if k not in options:
                 kw.pop(k, None)
         paint = _paint(self)
@@ -368,6 +504,7 @@ def _install(ns: dict) -> None:
         "text_style": text_style,
         "text_weight": text_weight,
         "text_wrap": text_wrap,
+        "text_hyphenate": text_hyphenate,
         "text_tracking": text_tracking,
         "text_features": text_features,
         "text_axes": text_axes,
@@ -383,7 +520,6 @@ def _install(ns: dict) -> None:
         "text_on_circle": text_on_circle,
     }
     canvas = ns["Canvas"]
-    from .._ops import camel
 
     for name, fn in verbs.items():
         for n in {name, camel(name)}:

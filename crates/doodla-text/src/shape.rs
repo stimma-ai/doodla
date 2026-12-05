@@ -44,6 +44,8 @@ pub struct ShapeStyle {
     pub direction: BaseDirection,
     /// Optical size in points for faces with an `opsz` axis (set from the text size).
     pub optical_size: Option<f32>,
+    /// Disable standard Latin/Greek/Cyrillic ligatures (e.g. under wide tracking).
+    pub suppress_ligatures: bool,
 }
 
 impl ShapeStyle {
@@ -58,6 +60,7 @@ impl ShapeStyle {
             language: String::new(),
             direction: BaseDirection::Auto,
             optical_size: None,
+            suppress_ligatures: false,
         }
     }
 }
@@ -101,6 +104,10 @@ pub struct SRun {
     pub level: u8,
     /// Range in [`Shaped::glyphs`].
     pub glyphs: Range<usize>,
+    /// Font instance index used by this run.
+    pub inst: u16,
+    /// Resolved Unicode script of this run.
+    pub script: unicode_script::Script,
 }
 
 /// A paragraph: the text between line feeds.
@@ -129,6 +136,65 @@ pub struct Shaped {
     pub paragraphs: Vec<Paragraph>,
     /// The first font instance's metrics stand for the text's line metrics.
     pub primary: usize,
+    /// Language tag used when shaping (for hyphenation and fragment re-shaping).
+    pub language_tag: String,
+    /// Parsed HarfRust language.
+    pub language: Option<Language>,
+    /// Parsed OpenType features.
+    pub features: Vec<Feature>,
+    /// Whether standard ligatures were suppressed for non-joining scripts.
+    pub suppress_ligatures: bool,
+}
+
+impl Shaped {
+    /// Shapes a short text fragment (such as a hyphenated word piece) using the same
+    /// font instance, script, direction, language, and features as this shaped block.
+    /// Each glyph's cluster is offset by `base_cluster` and clamped to `max_cluster`.
+    pub fn shape_fragment(
+        &self,
+        fragment: &str,
+        inst_idx: usize,
+        rtl: bool,
+        script: unicode_script::Script,
+        base_cluster: u32,
+        max_cluster: u32,
+    ) -> Vec<SGlyph> {
+        let inst = &self.insts[inst_idx];
+        let mut buf = Buffer::new();
+        buf.push_str(fragment);
+        buf.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+        if let Ok(s) = Script::from_str(script.short_name()) {
+            buf.set_script(Some(s));
+        }
+        if let Some(l) = &self.language {
+            buf.set_language(Some(l.clone()));
+        }
+        buf.guess_segment_properties();
+        let shaper = ShaperFont::new(&inst.font);
+        let feats = effective_features(&self.features, self.suppress_ligatures, script);
+        if harfrust::shape(&shaper, &mut buf, ShapeOptions::new().features(&feats)).is_err() {
+            return Vec::new();
+        }
+        let em = inst.em;
+        buf.glyph_infos()
+            .iter()
+            .zip(buf.glyph_positions())
+            .map(|(info, pos)| SGlyph {
+                inst: inst_idx as u16,
+                gid: info.glyph_id,
+                cluster: (base_cluster + info.cluster).min(max_cluster),
+                adv: pos.x_advance as f32 * em,
+                dx: pos.x_offset as f32 * em,
+                dy: pos.y_offset as f32 * em,
+            })
+            .collect()
+    }
+
+    /// Advance of a hyphen (`'-'`) in ems for font instance `inst_idx`.
+    pub fn hyphen_advance(&self, inst_idx: usize) -> f32 {
+        let gs = self.shape_fragment("-", inst_idx, false, unicode_script::Script::Latin, 0, 0);
+        gs.iter().map(|g| g.adv).sum()
+    }
 }
 
 /// Characters that attach to the one before and must share its font.
@@ -140,6 +206,38 @@ fn is_attaching(c: char) -> bool {
 
 fn is_neutral_script(s: unicode_script::Script) -> bool {
     matches!(s, unicode_script::Script::Common | unicode_script::Script::Inherited | unicode_script::Script::Unknown)
+}
+
+/// Returns whether `script` uses discretionary Latin-style ligatures (`fi`, `fl`)
+/// that should be disabled when wide letter spacing is applied.
+fn is_non_joining_script(s: unicode_script::Script) -> bool {
+    matches!(
+        s,
+        unicode_script::Script::Latin
+            | unicode_script::Script::Greek
+            | unicode_script::Script::Cyrillic
+            | unicode_script::Script::Common
+            | unicode_script::Script::Inherited
+            | unicode_script::Script::Unknown
+    )
+}
+
+fn effective_features(
+    base: &[Feature],
+    suppress_ligatures: bool,
+    script: unicode_script::Script,
+) -> std::borrow::Cow<'_, [Feature]> {
+    if !suppress_ligatures || !is_non_joining_script(script) {
+        return std::borrow::Cow::Borrowed(base);
+    }
+    let mut out = base.to_vec();
+    if let Ok(f) = Feature::from_str("-liga") {
+        out.push(f);
+    }
+    if let Ok(f) = Feature::from_str("-clig") {
+        out.push(f);
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Shapes `text` with `style`, falling back to other bundled faces for characters
@@ -154,6 +252,10 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
         runs: Vec::new(),
         paragraphs: Vec::new(),
         primary: 0,
+        language_tag: style.language.clone(),
+        language: language.clone(),
+        features: features.clone(),
+        suppress_ligatures: style.suppress_ligatures,
     };
     let bk = book();
     let fallbacks = bk.fallbacks(style.italic);
@@ -171,6 +273,8 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
     }
     para_ranges.push(start..text.len());
 
+    const UNRESOLVED: i32 = i32::MIN;
+
     for pr in para_ranges {
         let ptext = &text[pr.clone()];
         let base = match style.direction {
@@ -184,19 +288,30 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
             None => matches!(style.direction, BaseDirection::Rtl),
         };
         let run_start = out.runs.len();
-        // Per character: (byte offset in paragraph, char, face index into fallbacks or -1 for primary, script).
         let chars: Vec<(usize, char)> = ptext.char_indices().collect();
         let mut face_of: Vec<i32> = Vec::with_capacity(chars.len());
         let mut script_of: Vec<unicode_script::Script> = Vec::with_capacity(chars.len());
+
+        let face_has = |fi: i32, c: char| -> bool {
+            if fi < 0 { style.face.has_char(c) } else { fallbacks[fi as usize].has_char(c) }
+        };
+
+        // Pass 1: assign strong characters and attaching marks; defer neutral punctuation/spaces.
         for (k, &(_, c)) in chars.iter().enumerate() {
-            let prev = if k > 0 { Some(face_of[k - 1]) } else { None };
-            let face_has =
-                |fi: i32| -> bool { if fi < 0 { style.face.has_char(c) } else { fallbacks[fi as usize].has_char(c) } };
+            let prev = if k > 0 && face_of[k - 1] != UNRESOLVED { Some(face_of[k - 1]) } else { None };
             let sc = c.script();
             let f = if c == '\t' || c.is_control() {
                 prev.unwrap_or(-1)
-            } else if let Some(p) = prev.filter(|&p| (is_attaching(c) || is_neutral_script(sc)) && face_has(p)) {
-                p
+            } else if is_attaching(c) {
+                if let Some(p) = prev.filter(|&p| face_has(p, c)) {
+                    p
+                } else if style.face.has_char(c) {
+                    -1
+                } else {
+                    fallbacks.iter().position(|f| f.has_char(c)).map(|i| i as i32).unwrap_or(-1)
+                }
+            } else if is_neutral_script(sc) {
+                UNRESOLVED
             } else if style.face.has_char(c) {
                 -1
             } else {
@@ -205,6 +320,44 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
             face_of.push(f);
             script_of.push(sc);
         }
+
+        // Pass 2: resolve neutral characters (spaces, brackets, digits, punctuation) so
+        // punctuation between a fallback run and primary text returns to the primary font,
+        // while spaces/punctuation inside a fallback-script run stay in that fallback font.
+        let mut prev_strong: Vec<Option<i32>> = vec![None; chars.len()];
+        let mut last_f = None;
+        for k in 0..chars.len() {
+            if face_of[k] != UNRESOLVED {
+                last_f = Some(face_of[k]);
+            }
+            prev_strong[k] = last_f;
+        }
+        let mut next_f = None;
+        for k in (0..chars.len()).rev() {
+            if face_of[k] != UNRESOLVED {
+                next_f = Some(face_of[k]);
+                continue;
+            }
+            let c = chars[k].1;
+            let pf = prev_strong[k];
+            let f = if style.face.has_char(c) {
+                // Only use a fallback font for a neutral char when surrounded by that same
+                // fallback font (or trailing a fallback run at the end of a paragraph).
+                match (pf, next_f) {
+                    (Some(fb), Some(nf)) if fb >= 0 && fb == nf && face_has(fb, c) => fb,
+                    (Some(fb), None) if fb >= 0 && face_has(fb, c) => fb,
+                    _ => -1,
+                }
+            } else if let Some(fb) = pf.filter(|&fb| fb >= 0 && face_has(fb, c)) {
+                fb
+            } else if let Some(fb) = next_f.filter(|&fb| fb >= 0 && face_has(fb, c)) {
+                fb
+            } else {
+                fallbacks.iter().position(|f| f.has_char(c)).map(|i| i as i32).unwrap_or(-1)
+            };
+            face_of[k] = f;
+        }
+
         // Resolve neutral scripts to a neighbor's.
         let mut last = None;
         for s in script_of.iter_mut() {
@@ -246,8 +399,15 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
             let range = (pr.start + b0)..(pr.start + end_b);
             let rtl_run = lvl.is_rtl();
             let g0 = out.glyphs.len();
-            shape_run(text, range.clone(), rtl_run, sc, language.as_ref(), &features, inst_idx, &mut out)?;
-            out.runs.push(SRun { text: range, level: lvl.number(), glyphs: g0..out.glyphs.len() });
+            let run_feats = effective_features(&features, style.suppress_ligatures, sc);
+            shape_run(text, range.clone(), rtl_run, sc, language.as_ref(), &run_feats, inst_idx, &mut out)?;
+            out.runs.push(SRun {
+                text: range,
+                level: lvl.number(),
+                glyphs: g0..out.glyphs.len(),
+                inst: inst_idx as u16,
+                script: sc,
+            });
             k = j;
         }
         out.paragraphs.push(Paragraph { text: pr, runs: run_start..out.runs.len(), rtl });
@@ -338,12 +498,22 @@ mod tests {
 
     #[test]
     fn falls_back_for_arabic_and_orders_rtl() {
+        crate::fonts::ensure_test_fallback_fonts();
         let s = shape("abc سلام", &style("Inter")).unwrap();
         assert!(s.insts.len() >= 2);
         let rtl_runs: Vec<_> = s.runs.iter().filter(|r| r.level % 2 == 1).collect();
         assert!(!rtl_runs.is_empty());
         assert_eq!(s.paragraphs.len(), 1);
         assert!(!s.paragraphs[0].rtl);
+    }
+
+    #[test]
+    fn punctuation_after_fallback_returns_to_primary_font() {
+        crate::fonts::ensure_test_fallback_fonts();
+        let s = shape("price 120 ש״ח (about 32)", &style("Inter")).unwrap();
+        let paren_byte = s.text.find('(').unwrap() as u32;
+        let g = s.glyphs.iter().find(|g| g.cluster == paren_byte).unwrap();
+        assert_eq!(s.insts[g.inst as usize].face.family, "Inter");
     }
 
     #[test]

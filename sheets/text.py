@@ -138,17 +138,35 @@ def variable_axes():
 
 def justified():
     L = card()
-    L.text("On the Page", 60, 70, size=34, font="EB Garamond", weight=500, fill=INK)
-    L.text("a justified measure, EB Garamond 17 on 24, oldstyle figures", 60, 96, size=14, font="EB Garamond", style="italic",
-           fill=MUTED)
-    L = hline(L, 60, 580, 118, 0.8, "#cfc6b8")
-    body = WORDS + "In 1923 the shop set 2,450 pages by hand. " + WORDS
-    L.text(body, 60, 138, 520, 470, size=17, font="EB Garamond", leading=24, align="justify",
-           features="onum")
-    lay = dd.text_layout(body, 60, 138, 520, 470, size=17, font="EB Garamond", leading=24, align="justify",
-                         glyphs=False)
+    L.text("On the Page", 60, 68, size=34, font="EB Garamond", weight=500, fill=INK)
+    L.text("justified optimal-fit breaking and hyphenation, EB Garamond, oldstyle figures", 60, 94, size=13.5,
+           font="EB Garamond", style="italic", fill=MUTED)
+    L = hline(L, 60, 580, 114, 0.8, "#cfc6b8")
+    body = WORDS + "In 1923 the shop set 2,450 pages by hand."
+    L.text(body, 60, 132, 520, 145, size=16.5, font="EB Garamond", leading=23, align="justify", features="onum")
+    lay = dd.text_layout(body, 60, 132, 520, 145, size=16.5, font="EB Garamond", leading=23, align="justify",
+                         features="onum", glyphs=False)
     for x in (60, 580):
-        L = paint(L, _vline_cov(L, x, 130, lay["bounds"][1] + lay["bounds"][3]), "#d06a4e")
+        L = paint(L, _vline_cov(L, x, 126, lay["bounds"][1] + lay["bounds"][3] + 2), "#d06a4e")
+    y_col = 294
+    L = hline(L, 60, 580, y_col - 16, 0.6, "#ded7ca")
+    col1 = (
+        "In a narrow column the eye notices every river of white space. Without hyphenation, long words "
+        "like typography, proportion, or architecture leave gaping holes on the line above them. Pattern "
+        "hyphenation and optimal-fit breaking distribute the slack across the entire paragraph."
+    )
+    col2 = (
+        "Even color comes from restraint: subtle word-space shrinking where a line nearly fits, avoiding "
+        "consecutive hyphenated endings, and keeping punctuation balanced against the margins. The result "
+        "reads quietly at any measure, from a wide folio to a pocket two-column edition."
+    )
+    for cx, txt in ((60, col1), (336, col2)):
+        L.text(txt, cx, y_col, 244, 300, size=15.5, font="EB Garamond", leading=21.5, align="justify",
+               features="onum")
+        cl = dd.text_layout(txt, cx, y_col, 244, 300, size=15.5, font="EB Garamond", leading=21.5, align="justify",
+                            features="onum", glyphs=False)
+        for x in (cx, cx + 244):
+            L = paint(L, _vline_cov(L, x, y_col - 4, cl["bounds"][1] + cl["bounds"][3] + 2), "#d06a4e")
     return L
 
 

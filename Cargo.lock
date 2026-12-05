@@ -246,7 +246,9 @@ version = "0.1.0"
 dependencies = [
  "doodla-core",
  "doodla-vector",
+ "flate2",
  "harfrust",
+ "hypher",
  "read-fonts",
  "unicode-bidi",
  "unicode-linebreak",
@@ -329,6 +331,12 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+
+[[package]]
+name = "hypher"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
 
 [[package]]
 name = "jpeg-encoder"

@@ -82,11 +82,14 @@ impl Face {
         Ok(Self::from_font(font, bundled))
     }
 
-    /// Builds a face from static bytes (the bundled fonts).
-    fn from_static(data: &'static [u8], bundled: bool) -> Result<Face> {
-        let font = HrFont::new(harfrust::font::Blob::from(data), 0)
-            .ok_or_else(|| Error::runtime("a bundled font failed to parse"))?;
-        Ok(Self::from_font(font, bundled))
+    /// Builds a face from build-time deflate-compressed static bytes.
+    fn from_deflated(data: &'static [u8], bundled: bool) -> Result<Face> {
+        use flate2::read::DeflateDecoder;
+        use std::io::Read;
+        let mut dec = DeflateDecoder::new(data);
+        let mut raw = Vec::with_capacity(data.len() * 2);
+        dec.read_to_end(&mut raw).map_err(|e| Error::runtime(format!("a bundled font failed to decompress: {e}")))?;
+        Self::from_bytes(Arc::new(raw), 0, bundled)
     }
 
     fn from_font(font: HrFont, bundled: bool) -> Face {
@@ -209,32 +212,37 @@ pub fn tag_from_str(s: &str) -> Option<Tag> {
     Some(Tag::new(&t))
 }
 
-/// One bundled font file.
+/// One bundled font file (deflate-compressed by `build.rs`).
 struct Bundled {
     data: &'static [u8],
 }
 
 macro_rules! bundled {
-    ($path:literal) => {
-        Bundled { data: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/", $path)) }
+    ($name:literal) => {
+        Bundled { data: include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".ttf.deflate")) }
     };
 }
 
-/// The bundled fonts, in fallback order after the requested face.
-fn bundled_files() -> [Bundled; 12] {
-    [
-        bundled!("inter/Inter[opsz,wght].ttf"),
-        bundled!("inter/Inter-Italic[opsz,wght].ttf"),
-        bundled!("ebgaramond/EBGaramond[wght].ttf"),
-        bundled!("ebgaramond/EBGaramond-Italic[wght].ttf"),
-        bundled!("playfairdisplay/PlayfairDisplay[wght].ttf"),
-        bundled!("playfairdisplay/PlayfairDisplay-Italic[wght].ttf"),
-        bundled!("greatvibes/GreatVibes-Regular.ttf"),
-        bundled!("jetbrainsmono/JetBrainsMono[wght].ttf"),
-        bundled!("jetbrainsmono/JetBrainsMono-Italic[wght].ttf"),
-        bundled!("notonaskharabic/NotoNaskhArabic[wght].ttf"),
-        bundled!("notosanshebrew/NotoSansHebrew[wdth,wght].ttf"),
-        bundled!("notosansdevanagari/NotoSansDevanagari[wdth,wght].ttf"),
+/// The bundled fonts: always the five core families; the three Noto fallback
+/// script fonts are included when the `fallback-fonts` feature is enabled
+/// (otherwise frontends load them lazily on demand).
+fn bundled_files() -> Vec<Bundled> {
+    vec![
+        bundled!("inter_roman"),
+        bundled!("inter_italic"),
+        bundled!("ebgaramond_roman"),
+        bundled!("ebgaramond_italic"),
+        bundled!("playfair_roman"),
+        bundled!("playfair_italic"),
+        bundled!("greatvibes_regular"),
+        bundled!("jetbrainsmono_roman"),
+        bundled!("jetbrainsmono_italic"),
+        #[cfg(feature = "fallback-fonts")]
+        bundled!("noto_arabic"),
+        #[cfg(feature = "fallback-fonts")]
+        bundled!("noto_hebrew"),
+        #[cfg(feature = "fallback-fonts")]
+        bundled!("noto_devanagari"),
     ]
 }
 
@@ -269,7 +277,7 @@ pub fn book() -> &'static FontBook {
     BOOK.get_or_init(|| {
         let mut faces = Vec::new();
         for b in bundled_files() {
-            if let Ok(mut f) = Face::from_static(b.data, true) {
+            if let Ok(mut f) = Face::from_deflated(b.data, true) {
                 f.id = faces.len();
                 faces.push(Arc::new(f));
             }
@@ -444,6 +452,28 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Registers the optional Noto fallback script fonts from `assets/fonts/` during
+/// unit tests when built without the `fallback-fonts` feature.
+#[cfg(test)]
+pub(crate) fn ensure_test_fallback_fonts() {
+    #[cfg(not(feature = "fallback-fonts"))]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+            for rel in [
+                "notonaskharabic/NotoNaskhArabic[wght].ttf",
+                "notosanshebrew/NotoSansHebrew[wdth,wght].ttf",
+                "notosansdevanagari/NotoSansDevanagari[wdth,wght].ttf",
+            ] {
+                if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                    let _ = book().register(bytes);
+                }
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,7 +481,11 @@ mod tests {
     #[test]
     fn bundled_fonts_load_and_match() {
         let b = book();
-        assert!(b.faces().len() >= 12);
+        let bundled_count = b.faces().iter().filter(|f| f.bundled).count();
+        #[cfg(feature = "fallback-fonts")]
+        assert_eq!(bundled_count, 12);
+        #[cfg(not(feature = "fallback-fonts"))]
+        assert_eq!(bundled_count, 9);
         let fams = b.families();
         for f in ["Inter", "EB Garamond", "Playfair Display", "Great Vibes", "JetBrains Mono"] {
             assert!(fams.iter().any(|x| x == f), "missing {f}: {fams:?}");
