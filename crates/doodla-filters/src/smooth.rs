@@ -1204,6 +1204,19 @@ fn denoise(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
             }
         });
     }
+    // Keep a little of the removed fine noise: fully cleaned skin and sky read as
+    // waxy, and a trace of fine texture hides the faint blotches no denoiser removes.
+    let keep = 0.14 * (1.0 - 0.4 * s.min(1.0));
+    let src = &layer.data;
+    par::chunks_mut(&mut out, 4 * 4096, |ci, ch| {
+        let base = ci * 4 * 4096;
+        for (k, px) in ch.chunks_exact_mut(4).enumerate() {
+            for c in 0..3 {
+                let o = base + k * 4 + c;
+                px[c] += (src[o] - px[c]) * keep;
+            }
+        }
+    });
     layer.data = out;
     Ok(Value::None)
 }

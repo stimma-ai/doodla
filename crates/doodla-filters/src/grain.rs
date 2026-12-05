@@ -83,24 +83,33 @@ fn grain_plane(w: usize, h: usize, seed: u64, stream: i64, size_px: f32) -> Vec<
         });
         return d;
     }
-    // Two scales give the clumped look of real silver grain.
+    // Grains at the given size, a crisp finer share (single small grains) and only a
+    // faint coarser share (clumps): real emulsion reads as sand, not as mottle.
     let sigma = 0.5 * size_px;
     let mut a = vec![0.0f32; n];
     let mut b = vec![0.0f32; n];
+    let mut c = vec![0.0f32; n];
     let mut tmp = vec![0.0f32; n];
     crate::sep::gauss_planes_into::<1>(&d, &mut a, &mut tmp, w, h, sigma, Edge::Wrap);
-    crate::sep::gauss_planes_into::<1>(&d, &mut b, &mut tmp, w, h, sigma * 2.2, Edge::Wrap);
+    crate::sep::gauss_planes_into::<1>(&d, &mut b, &mut tmp, w, h, sigma * 2.0, Edge::Wrap);
+    let fine = sigma * 0.45;
+    if fine > 0.3 {
+        crate::sep::gauss_planes_into::<1>(&d, &mut c, &mut tmp, w, h, fine, Edge::Wrap);
+    } else {
+        c.copy_from_slice(&d);
+    }
 
     let inv_rms = |buf: &[f32]| -> f32 {
         let ss = par::sum_f64(buf.len(), |i| (buf[i] as f64) * (buf[i] as f64));
         (1.0 / (ss / buf.len() as f64).sqrt().max(1e-12)) as f32
     };
     let ka = 0.85 * inv_rms(&a);
-    let kb = 0.55 * inv_rms(&b);
+    let kb = 0.22 * inv_rms(&b);
+    let kc = 0.45 * inv_rms(&c);
     par::bands_mut(&mut d, w, 16, |y0, band| {
         let base = y0 * w;
         for (i, dst) in band.iter_mut().enumerate() {
-            *dst = a[base + i] * ka + b[base + i] * kb;
+            *dst = a[base + i] * ka + b[base + i] * kb + c[base + i] * kc;
         }
     });
     let k1 = inv_rms(&d);
