@@ -112,16 +112,7 @@ def save_layer(layer: Layer, path: str | os.PathLike, bits: int = 8, dither: boo
     if ext == ".png":
         layer.save(str(path), bits=bits, dither=dither)
     elif ext in (".jpg", ".jpeg"):
-        try:
-            layer.save(str(path), quality=quality, background=background)
-        except TypeError:
-            # Older extension without JPEG export: flatten and encode with Pillow.
-            from PIL import Image as PILImage
-
-            flat = Layer(layer.extent[2], layer.extent[3], density=layer.density, background=background)
-            _native.composite(flat, layer)
-            a = flat.numpy()[..., :3]
-            PILImage.fromarray((np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)).save(path, quality=quality)
+        layer.save(str(path), quality=quality, dither=dither, background=background)
     else:
         raise ValueError(f"save() writes .png or .jpg files, not '{path.name}'")
     return path

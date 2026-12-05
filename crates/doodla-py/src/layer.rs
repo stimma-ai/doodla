@@ -1,7 +1,7 @@
 //! The `Layer` and `Field` Python classes.
 
 use crate::convert::{as_f32_array, to_pyerr};
-use doodla_core::image::{self, PngOptions};
+use doodla_core::image::{self, JpegOptions, PngOptions};
 use doodla_core::op::to_color;
 use doodla_core::{Field, Layer, Rect};
 use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
@@ -19,7 +19,7 @@ pub struct PyLayer {
 fn save_png(layer: &Layer, path: &str, bits: u8, dither: bool) -> PyResult<()> {
     let lower = path.to_ascii_lowercase();
     if !lower.ends_with(".png") {
-        return Err(PyValueError::new_err(format!("save() writes PNG files; '{path}' does not end in .png")));
+        return Err(PyValueError::new_err(format!("save() writes .png or .jpg files; '{path}' is neither")));
     }
     let bytes = image::encode_png(layer, PngOptions { bits, dither }).map_err(to_pyerr)?;
     std::fs::write(path, bytes)?;
@@ -101,11 +101,32 @@ impl PyLayer {
         Ok(PyArray1::from_vec(py, data).reshape([l.height, l.width, 4])?.into_any())
     }
 
-    /// Writes a PNG: `bits` 8 (dithered by default) or 16.
-    #[pyo3(signature = (path, bits = 8, dither = true))]
-    fn save(&self, py: Python<'_>, path: std::path::PathBuf, bits: u8, dither: bool) -> PyResult<()> {
+    /// Writes a PNG (`bits` 8, blue-noise dithered unless `dither` is false, or 16)
+    /// or, for `.jpg`/`.jpeg`, a JPEG at `quality` flattened onto `background`.
+    #[pyo3(signature = (path, bits = 8, dither = true, quality = 92, background = None))]
+    fn save(
+        &self,
+        py: Python<'_>,
+        path: std::path::PathBuf,
+        bits: u8,
+        dither: bool,
+        quality: u8,
+        background: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
         let layer = self.inner.clone();
         let path = path.to_string_lossy().into_owned();
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            let mut opts = JpegOptions { quality, dither, ..Default::default() };
+            if let Some(bg) = background {
+                opts.background = to_color(&crate::convert::to_value(bg)?).map_err(to_pyerr)?;
+            }
+            return py.detach(move || {
+                let bytes = image::encode_jpeg(&layer, opts).map_err(to_pyerr)?;
+                std::fs::write(&path, bytes)?;
+                Ok(())
+            });
+        }
         py.detach(move || save_png(&layer, &path, bits, dither))
     }
 
