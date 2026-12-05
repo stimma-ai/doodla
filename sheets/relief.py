@@ -361,18 +361,18 @@ def foils(px):
     cells, labels = [], []
     for col, name, stock, tone in (
         ("#1f4fb8", "blue", "cotton_rag", "#f3efe6"),
-        ("#b81f2e", "red", "cardstock", "#f6f5f1"),
+        ("#b81f2e", "red", "laid", None),
         ("#1f7a4c", "green", "kraft", None),
         ("#121212", "black", "cotton_rag", "#f3efe6"),
         ("#f4f2ee", "white", "cardstock", "#1f3554"),
-        ("#7a2a8a", "violet", "cardstock", "#e8e2d4"),
+        ("#7a2a8a", "violet", "cotton_rag", "#e8e2d4"),
     ):
         lay = sheet_of(stock, 2.4, 2.4, px, tone, seed=60)
         call("foil", lay, shape=seal(lay, "C"), color=col, inch=INCH, **tooth(lay))
         cells.append(lay)
         labels.append(f"{name} foil")
     for fin in ("mirror", "bright", "satin", "matte"):
-        lay = sheet_of("cardstock", 2.4, 2.4, px, "#20302b", seed=61)
+        lay = sheet_of("cotton_rag", 2.4, 2.4, px, "#20302b", seed=61)
         call("foil", lay, shape=seal(lay, "F"), finish=fin, inch=INCH, **tooth(lay))
         cells.append(lay)
         labels.append(f"gold, {fin}")

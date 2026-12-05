@@ -14,12 +14,14 @@
 //! matte foil, spot gloss, and later chrome or glossy plastic, differ only in their
 //! numbers.
 
-use crate::distance::signed_distance_px;
-use crate::height::Profile;
-use crate::light::{self, Light, ReliefShading, ReliefTerms, blinn, luminance};
-use doodla_core::blur::{self, Edge};
+use crate::distance::signed_distance_bounded_px;
+use crate::height::{HeightSpec, Profile, heights_from_px, heights_on_bounded, spec_margin_px};
+use crate::light::{
+    self, BlinnPrep, Light, ReliefShading, ReliefTerms, blinn, fast_blur_1ch, luminance, on_grid_cow, sub_extent,
+    to_linear_sub, to_srgb_sub,
+};
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
-use doodla_core::{Field, Layer, color, par};
+use doodla_core::{Field, Layer, par};
 
 /// A soft-box light in the environment: a glowing strip seen in reflections.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +54,115 @@ pub struct Environment {
     pub strips: [Strip; 4],
 }
 
+/// Precomputed per-strip constants for fast per-pixel evaluation.
+#[derive(Clone, Copy, Default)]
+struct PreparedStrip {
+    sa: f32,
+    ca: f32,
+    offset: f32,
+    length: f32,
+    inv_2we2: f32,
+    gain: f32,
+    soft: f32,
+    inv_2soft: f32,
+}
+
+/// Precomputed environment constants for a fixed roughness and rotation.
+#[derive(Clone, Copy)]
+pub(crate) struct PreparedEnv {
+    zenith: [f32; 3],
+    horizon_delta: [f32; 3],
+    ground: [f32; 3],
+    rot_s: f32,
+    rot_c: f32,
+    sky_off: f32,
+    inv_sky: f32,
+    inv_gnd: f32,
+    n_strips: usize,
+    strips: [PreparedStrip; 4],
+}
+
+impl PreparedEnv {
+    pub(crate) fn new(env: &Environment, roughness: f32, rot: (f32, f32)) -> Self {
+        let blur = roughness * 0.6;
+        let rb = roughness * 0.45;
+        let mut strips = [PreparedStrip::default(); 4];
+        let mut n_strips = 0;
+        let soft = 0.06 + rb * 1.5;
+        let inv_2soft = 1.0 / (2.0 * soft);
+        let rough_t = smooth((roughness - 0.10) * 5.0);
+        let gain_exp = 1.0 - 0.38 * rough_t;
+        for st in &env.strips {
+            if st.intensity <= 0.0 {
+                continue;
+            }
+            let (sa, ca) = st.angle.sin_cos();
+            let we2 = st.width * st.width + rb * rb;
+            let ratio = st.width / we2.sqrt();
+            let gain = if rough_t > 0.0 { st.intensity * ratio.powf(gain_exp) } else { st.intensity * ratio };
+            strips[n_strips] = PreparedStrip {
+                sa,
+                ca,
+                offset: st.offset,
+                length: st.length,
+                inv_2we2: 0.5 / we2,
+                gain,
+                soft,
+                inv_2soft,
+            };
+            n_strips += 1;
+        }
+        Self {
+            zenith: env.zenith,
+            horizon_delta: [
+                env.horizon[0] - env.zenith[0],
+                env.horizon[1] - env.zenith[1],
+                env.horizon[2] - env.zenith[2],
+            ],
+            ground: env.ground,
+            rot_s: rot.0,
+            rot_c: rot.1,
+            sky_off: blur * 0.5,
+            inv_sky: 1.0 / (1.0 + blur),
+            inv_gnd: 1.0 / (0.25 + blur),
+            n_strips,
+            strips,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn radiance_parts(&self, r: [f32; 3]) -> ([f32; 3], f32) {
+        let inv = 1.0 / (1.0 + r[2].max(-0.95));
+        let (qx, qy) = (r[0] * inv, r[1] * inv);
+        let px = qx * self.rot_c - qy * self.rot_s;
+        let py = qx * self.rot_s + qy * self.rot_c;
+        let q = (px * px + py * py).sqrt();
+        let t_sky = smooth((q.sqrt() - self.sky_off) * self.inv_sky);
+        let t_gnd = smooth((q - 1.0) * self.inv_gnd);
+        let mut room = [0.0f32; 3];
+        for k in 0..3 {
+            let sky = self.zenith[k] + self.horizon_delta[k] * t_sky;
+            room[k] = sky + (self.ground[k] - sky) * t_gnd;
+        }
+        let mut lights = 0.0;
+        for st in &self.strips[..self.n_strips] {
+            let u = px * st.ca + py * st.sa - st.offset;
+            let v = -px * st.sa + py * st.ca;
+            let g = (-u * u * st.inv_2we2).exp();
+            let win = smooth((v + st.length + st.soft) * st.inv_2soft)
+                * (1.0 - smooth((v - st.length + st.soft) * st.inv_2soft));
+            lights += st.gain * g * win;
+        }
+        (room, lights)
+    }
+
+    #[inline]
+    pub(crate) fn radiance(&self, r: [f32; 3]) -> [f32; 3] {
+        let (room, lights) = self.radiance_parts(r);
+        [room[0] + lights, room[1] + lights, room[2] + lights]
+    }
+}
+
 impl Environment {
     /// Names of the built-in environments.
     pub const NAMES: [&'static str; 5] = ["studio", "softbox", "window", "dark", "sky"];
@@ -72,8 +183,7 @@ impl Environment {
     /// `rot` is the sine and cosine of an extra rotation of the studio.
     #[inline]
     pub fn radiance(&self, r: [f32; 3], roughness: f32, rot: (f32, f32)) -> [f32; 3] {
-        let (room, lights) = self.radiance_parts(r, roughness, rot);
-        [room[0] + lights, room[1] + lights, room[2] + lights]
+        PreparedEnv::new(self, roughness, rot).radiance(r)
     }
 
     /// [`Environment::radiance`] split into the room (the sky-to-floor gradient) and
@@ -81,39 +191,7 @@ impl Environment {
     /// percent, so in it the room all but disappears while the lights still show.
     #[inline]
     pub fn radiance_parts(&self, r: [f32; 3], roughness: f32, rot: (f32, f32)) -> ([f32; 3], f32) {
-        let inv = 1.0 / (1.0 + r[2].max(-0.95));
-        let (qx, qy) = (r[0] * inv, r[1] * inv);
-        let (s, c) = rot;
-        let px = qx * c - qy * s;
-        let py = qx * s + qy * c;
-        let q = (px * px + py * py).sqrt();
-        let blur = roughness * 0.6;
-        // The sky gradient runs on the square root of the distance from the zenith, so
-        // the narrow range of directions a flat stamp reflects still spans part of it.
-        let t_sky = smooth((q.sqrt() - blur * 0.5) / (1.0 + blur));
-        let t_gnd = smooth((q - 1.0) / (0.25 + blur));
-        let mut room = [0.0f32; 3];
-        for k in 0..3 {
-            let sky = self.zenith[k] + (self.horizon[k] - self.zenith[k]) * t_sky;
-            room[k] = sky + (self.ground[k] - sky) * t_gnd;
-        }
-        let rb = roughness * 0.45;
-        let mut lights = 0.0;
-        for st in &self.strips {
-            if st.intensity <= 0.0 {
-                continue;
-            }
-            let (sa, ca) = st.angle.sin_cos();
-            let u = px * ca + py * sa - st.offset;
-            let v = -px * sa + py * ca;
-            let we2 = st.width * st.width + rb * rb;
-            let g = (-u * u / (2.0 * we2)).exp() * st.width / we2.sqrt();
-            let soft = 0.06 + rb * 1.5;
-            let win =
-                smooth((v + st.length + soft) / (2.0 * soft)) * (1.0 - smooth((v - st.length + soft) / (2.0 * soft)));
-            lights += st.intensity * g * win;
-        }
-        (room, lights)
+        PreparedEnv::new(self, roughness, rot).radiance_parts(r)
     }
 }
 
@@ -253,7 +331,7 @@ pub const METAL_NAMES: [&str; 6] = ["gold", "silver", "rose_gold", "copper", "br
 
 /// Built-in finishes: name, roughness, diffuse share, texture multiplier.
 pub const FINISHES: [(&str, f32, f32, f32); 4] =
-    [("mirror", 0.015, 0.0, 0.4), ("bright", 0.07, 0.0, 1.0), ("satin", 0.2, 0.05, 1.3), ("matte", 0.38, 0.15, 1.8)];
+    [("mirror", 0.015, 0.0, 0.4), ("bright", 0.07, 0.0, 1.0), ("satin", 0.15, 0.06, 1.35), ("matte", 0.24, 0.36, 2.2)];
 
 /// Names of [`FINISHES`].
 pub const FINISH_NAMES: [&str; 4] = ["mirror", "bright", "satin", "matte"];
@@ -282,19 +360,26 @@ impl View {
     /// shape rather than the canvas keeps a small stamp on a big sheet looking as
     /// rich as a large one.
     pub fn framing(coverage: &[f32], w: usize, h: usize) -> Self {
+        Self::framing_sub(coverage, 0, 0, w, h, w, h)
+    }
+
+    fn framing_sub(cov: &[f32], ox: usize, oy: usize, bw: usize, bh: usize, full_w: usize, full_h: usize) -> Self {
         let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
-        for y in 0..h {
-            let row = &coverage[y * w..(y + 1) * w];
+        for ly in 0..bh {
+            let row = &cov[ly * bw..(ly + 1) * bw];
             if let Some(a) = row.iter().position(|&c| c > 0.02) {
                 let b = row.iter().rposition(|&c| c > 0.02).unwrap_or(a);
-                x0 = x0.min(a);
-                x1 = x1.max(b);
-                y0 = y0.min(y);
-                y1 = y1.max(y);
+                x0 = x0.min(ox + a);
+                x1 = x1.max(ox + b);
+                y0 = y0.min(oy + ly);
+                y1 = y1.max(oy + ly);
             }
         }
         if x0 > x1 {
-            return Self { center: (w as f32 * 0.5, h as f32 * 0.5), distance: 1.25 * w.max(h) as f32 };
+            return Self {
+                center: (full_w as f32 * 0.5, full_h as f32 * 0.5),
+                distance: 1.25 * full_w.max(full_h) as f32,
+            };
         }
         let size = ((x1 - x0 + 1).max(y1 - y0 + 1) as f32).max(16.0);
         Self { center: ((x0 + x1 + 1) as f32 * 0.5, (y0 + y1 + 1) as f32 * 0.5), distance: 1.25 * size }
@@ -312,7 +397,26 @@ pub fn shade_surface(
     surface: &Surface,
     view: &View,
 ) {
-    let w = layer.width;
+    let (w, h) = (layer.width, layer.height);
+    shade_surface_sub(layer, 0, 0, w, h, coverage, terms, light, surface, view, None);
+}
+
+/// Shades `surface` into a sub-rectangle `(x0..x0+bw, y0..y0+bh)` of `layer` (linear light).
+#[allow(clippy::too_many_arguments)]
+fn shade_surface_sub(
+    layer: &mut Layer,
+    x0: usize,
+    y0: usize,
+    bw: usize,
+    bh: usize,
+    coverage: &[f32],
+    terms: &ReliefTerms,
+    light: &Light,
+    surface: &Surface,
+    view: &View,
+    brush_mod: Option<&[f32]>,
+) {
+    let lw = layer.width;
     let d = view.distance.max(1.0);
     let (cx, cy) = view.center;
     let ext = layer.extent();
@@ -320,79 +424,116 @@ pub fn shade_surface(
     let lcol = light.color.map(|c| c * light.intensity);
     let rough = surface.roughness.clamp(0.0, 1.0);
     let exp = (2.0 / (rough * rough + 1e-4) - 2.0).clamp(6.0, 6000.0);
+    let bprep = BlinnPrep::new(lref, exp);
     let rot = surface.sheen_angle.sin_cos();
+    let env_prep = PreparedEnv::new(&surface.env, rough, rot);
+    let coat_prep =
+        (surface.clearcoat > 0.0).then(|| PreparedEnv::new(&surface.env, surface.coat_roughness.clamp(0.0, 1.0), rot));
     let amb = 0.35f32;
     let ref_l = (amb + (1.0 - amb) * lref[2].max(0.05)).max(1e-3);
+    let inv_ref_l = 1.0 / ref_l;
     let positioned = light.position.is_some();
     let density = layer.density;
     let origin = layer.origin;
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+    let l_horiz = lref[0].hypot(lref[1]);
+    let has_irid = surface.iridescence > 0.0;
+    let has_spec = surface.specular > 0.0;
+    let has_edge = surface.edge > 0.0;
+
+    let slice = &mut layer.data[y0 * lw * 4..(y0 + bh) * lw * 4];
+    par::rows_mut(slice, lw * 4, |ly, row| {
+        let y = y0 + ly;
+        let vy = cy - (y as f32 + 0.5);
         let mut l = lref;
-        for x in 0..w {
-            let i = y * w + x;
+        let mut lh = l_horiz;
+        for lx in 0..bw {
+            let i = ly * bw + lx;
             let cov = coverage[i].clamp(0.0, 1.0);
             if cov <= 0.0 {
                 continue;
             }
+            let x = x0 + lx;
             if positioned {
                 let px = origin.0 + (x as f64 + 0.5) / density;
                 let py = origin.1 + (y as f64 + 0.5) / density;
                 l = light.dir_at(px, py, 0.0);
+                lh = l[0].hypot(l[1]);
             }
             let n = terms.normals[i];
             let lit = terms.lit[i];
             let open = terms.open[i];
             let p = &mut row[x * 4..x * 4 + 4];
             // View vector toward the camera.
-            let (vx, vy, vz) = (cx - (x as f32 + 0.5), cy - (y as f32 + 0.5), d);
-            let vn = 1.0 / (vx * vx + vy * vy + vz * vz).sqrt();
-            let v = [vx * vn, vy * vn, vz * vn];
+            let vx = cx - (x as f32 + 0.5);
+            let vn = 1.0 / (vx * vx + vy * vy + d * d).sqrt();
+            let v = [vx * vn, vy * vn, d * vn];
             let nv = (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]).max(1e-3);
             let r = [2.0 * nv * n[0] - v[0], 2.0 * nv * n[1] - v[1], 2.0 * nv * n[2] - v[2]];
-            let fres = (1.0 - nv).powi(5);
-            let mut f = [0.0f32; 3];
-            for k in 0..3 {
-                f[k] = surface.f0[k] + (1.0 - surface.f0[k]) * fres;
-            }
-            if surface.iridescence > 0.0 {
+            let one_minus_nv = 1.0 - nv;
+            let om2 = one_minus_nv * one_minus_nv;
+            let fres = om2 * om2 * one_minus_nv;
+            let mut f = [
+                surface.f0[0] + (1.0 - surface.f0[0]) * fres,
+                surface.f0[1] + (1.0 - surface.f0[1]) * fres,
+                surface.f0[2] + (1.0 - surface.f0[2]) * fres,
+            ];
+            if has_irid {
                 let phase = 2.2 * (r[0] * 0.8 + r[1] * 0.45) + 3.0 * nv;
                 for (k, fk) in f.iter_mut().enumerate() {
                     let rb = 0.5 + 0.5 * (std::f32::consts::TAU * (phase + k as f32 / 3.0)).cos();
                     *fk *= 1.0 + surface.iridescence * (1.7 * rb - 1.0);
                 }
             }
-            let env = surface.env.radiance(r, rough, rot);
+            let env = env_prep.radiance(r);
             let shade = (0.55 + 0.45 * open) * (0.6 + 0.4 * lit);
             let nl = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]).max(0.0);
-            let spec = surface.specular * blinn(n, l, exp) * lit;
-            let slope = 1.0 - n[2];
-            let hl = (n[0] * l[0] + n[1] * l[1]).max(0.0) / (n[0].hypot(n[1]) + 1e-6) * (l[0].hypot(l[1]));
-            let edge = surface.edge * smooth((slope - 0.01) / 0.2) * hl * lit;
-            let diffuse_light = (amb * open + (1.0 - amb) * nl * lit) / ref_l;
+            let spec = if has_spec {
+                let b = if positioned { blinn(n, l, exp) } else { bprep.eval(n, nl) };
+                surface.specular * b * lit
+            } else {
+                0.0
+            };
+            let edge = if has_edge {
+                let slope = 1.0 - n[2];
+                if slope > 0.01 {
+                    let hl = (n[0] * l[0] + n[1] * l[1]).max(0.0) / ((n[0] * n[0] + n[1] * n[1]).sqrt() + 1e-6) * lh;
+                    surface.edge * smooth((slope - 0.01) * 5.0) * hl * lit
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let diffuse_light = (amb * open + (1.0 - amb) * nl * lit) * inv_ref_l;
             let fc = 0.04 + 0.96 * fres;
             let coat = surface.clearcoat * fc;
-            // Soft boxes are far brighter than paper white: a 4 % clear reflection
-            // of one still reads close to white, so the coat sees the studio boosted.
-            let coat_env = if surface.clearcoat > 0.0 {
-                let (room, lights) = surface.env.radiance_parts(r, surface.coat_roughness.clamp(0.0, 1.0), rot);
-                room.map(|c| c + lights * COAT_GAIN)
-            } else {
-                [0.0; 3]
+            let coat_env = match &coat_prep {
+                Some(cp) => {
+                    let (room, lights) = cp.radiance_parts(r);
+                    let lg = lights * COAT_GAIN;
+                    [room[0] + lg, room[1] + lg, room[2] + lg]
+                }
+                None => [0.0; 3],
             };
-            // Dim reflections in a colored metal look more saturated (light that
-            // bounces between micro facets is tinted twice), so gold darks read as
-            // amber-brown instead of gray-tan.
-            let e_lum = luminance(env) * surface.env_strength * shade;
-            let deepen = 1.0 + 1.3 * (1.0 - smooth(e_lum / 0.45));
+            let bm = brush_mod.map_or(1.0, |b| 1.0 + 0.16 * b[i]);
+            let env_s = surface.env_strength * bm;
+            let e_lum = luminance(env) * env_s * shade;
+            let deepen_amt = 1.3 * (1.0 - (surface.diffuse * 2.4).min(0.85));
+            let deepen = 1.0 + deepen_amt * (1.0 - smooth(e_lum * (1.0 / 0.45)));
             let a = p[3];
+            let inv_a = if surface.base.is_none() { 1.0 / a.max(1e-6) } else { 0.0 };
             for k in 0..3 {
-                let under = p[k] / a.max(1e-6);
-                let albedo = surface.base.map_or(under, |b| b[k]);
+                let albedo = match surface.base {
+                    Some(b) => b[k],
+                    None => p[k] * inv_a,
+                };
                 let base = albedo * surface.diffuse * diffuse_light;
                 let fk = f[k].clamp(1e-4, 1.0).powf(deepen);
-                let refl = fk * env[k] * surface.env_strength * shade + f[k] * (spec + edge) * lcol[k];
+                let refl = fk * env[k] * env_s * shade + f[k] * (spec * bm + edge) * lcol[k];
                 let mut c = base + refl;
-                c = c * (1.0 - coat) + coat * (coat_env[k] * surface.env_strength + spec * lcol[k]);
+                if coat > 0.0 {
+                    c = c * (1.0 - coat) + coat * (coat_env[k] * surface.env_strength + spec * lcol[k]);
+                }
                 let c = shoulder(c);
                 p[k] = p[k] * (1.0 - cov) + c * cov;
             }
@@ -420,26 +561,80 @@ pub struct Foil {
     pub paper: ReliefShading,
 }
 
-/// Fine fractal noise in -1..1 for every pixel at feature size `cell` (document
-/// units), faded out where the feature drops below about two pixels.
-fn noise_field(layer: &Layer, seed: u64, cell: f64, max_oct: f32) -> (Vec<f32>, f32) {
-    let (w, h) = (layer.width, layer.height);
-    let cell_px = cell * layer.density;
-    let fade = smooth(((cell_px - 1.0) / 2.0) as f32);
-    let mut out = vec![0.0f32; w * h];
-    if fade <= 0.0 {
-        return (out, 0.0);
+/// Precomputed fBm simplex evaluator (avoids re-mixing octave seeds per pixel).
+struct FastFbm {
+    octs: Vec<(Noise, f32, f64)>,
+    inv_norm: f32,
+    inv_cell: f64,
+    fade: f32,
+}
+
+impl FastFbm {
+    fn new(seed: u64, cell: f64, density: f64, max_oct: f32) -> Self {
+        Self::build(seed, cell, density, max_oct, 1.0, 2.0)
     }
-    let oct = octaves_for(cell_px, max_oct);
-    let n = Noise::new(seed);
-    let inv = 1.0 / cell;
-    par::rows_mut(&mut out, w, |y, row| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let (dx, dy) = layer.pixel_center(x, y);
-            *o = n.fbm2(NoiseKind::Simplex, dx * inv, dy * inv, oct, 0.5);
+
+    /// Variant with a tighter Nyquist fade so fine flakes and brush grain stay crisp
+    /// at medium display densities while still fading cleanly before aliasing.
+    fn new_crisp(seed: u64, cell: f64, density: f64, max_oct: f32) -> Self {
+        Self::build(seed, cell, density, max_oct, 0.55, 1.1)
+    }
+
+    fn build(seed: u64, cell: f64, density: f64, max_oct: f32, fade_lo: f64, fade_span: f64) -> Self {
+        let cell_px = cell * density;
+        let fade = smooth(((cell_px - fade_lo) / fade_span) as f32);
+        if fade <= 0.0 {
+            return Self { octs: Vec::new(), inv_norm: 0.0, inv_cell: 1.0 / cell, fade: 0.0 };
         }
-    });
-    (out, fade)
+        let octaves = octaves_for(cell_px, max_oct).max(1.0);
+        let full = octaves.floor() as u32;
+        let frac = octaves - full as f32;
+        let mut octs = Vec::with_capacity(full as usize + 1);
+        let mut norm = 0.0f32;
+        let mut amp = 1.0f32;
+        let mut freq = 1.0f64;
+        for o in 0..=full {
+            let w = if o < full { 1.0 } else { frac };
+            if w <= 0.0 {
+                break;
+            }
+            let s = doodla_core::rng::mix64(seed ^ (o as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            octs.push((Noise::new(s), w * amp, freq));
+            norm += w * amp;
+            amp *= 0.5;
+            freq *= 2.0;
+        }
+        Self { octs, inv_norm: if norm > 0.0 { 1.0 / norm } else { 0.0 }, inv_cell: 1.0 / cell, fade }
+    }
+
+    #[inline]
+    fn sample(&self, dx: f64, dy: f64) -> f32 {
+        if self.fade <= 0.0 {
+            return 0.0;
+        }
+        let x = dx * self.inv_cell;
+        let y = dy * self.inv_cell;
+        let mut sum = 0.0f32;
+        for &(n, w, freq) in &self.octs {
+            sum += w * n.sample2(NoiseKind::Simplex, x * freq, y * freq);
+        }
+        sum * self.inv_norm * self.fade
+    }
+
+    /// Samples rotated and stretched along `(ca, sa)` by `along_scale` (e.g. 0.12 for 8:1 brushed streaks).
+    #[inline]
+    fn sample_aniso(&self, dx: f64, dy: f64, ca: f64, sa: f64, along_scale: f64) -> f32 {
+        if self.fade <= 0.0 {
+            return 0.0;
+        }
+        let u = (dx * ca + dy * sa) * self.inv_cell * along_scale;
+        let v = (-dx * sa + dy * ca) * self.inv_cell;
+        let mut sum = 0.0f32;
+        for &(n, w, freq) in &self.octs {
+            sum += w * n.sample2(NoiseKind::Simplex, u * freq, v * freq);
+        }
+        sum * self.inv_norm * self.fade
+    }
 }
 
 /// How deep the tooth of a sheet shows through foil stamped on it, in millimeters
@@ -447,71 +642,260 @@ fn noise_field(layer: &Layer, seed: u64, cell: f64, max_oct: f32) -> (Vec<f32>, 
 /// what makes foil on rough stock glitter.
 const PAPER_TOOTH_MM: f32 = 0.012;
 
+/// Estimates the pixel padding needed around a relief's edge for shadows and AO.
+pub(crate) fn lighting_margin_px(
+    depth_doc: f64,
+    density: f64,
+    light: &Light,
+    ext: doodla_core::Rect,
+    s: &ReliefShading,
+) -> f32 {
+    let l = light.dir_at(ext.x + ext.w * 0.5, ext.y + ext.h * 0.5, 0.0);
+    let horiz = (l[0] * l[0] + l[1] * l[1]).sqrt();
+    let tan_e = if horiz > 1e-4 && l[2] > 0.0 { l[2] / horiz } else { 1.0 };
+    let depth_px = (depth_doc.abs() * density * s.strength as f64) as f32;
+    let shadow_reach = if s.shadow > 0.0 {
+        (depth_px / tan_e.max(0.05)).min(256.0) + (s.shadow_softness * density) as f32 * 2.0
+    } else {
+        0.0
+    };
+    let ao_reach = if s.occlusion > 0.0 { (s.occlusion_radius * density) as f32 * 10.5 } else { 0.0 };
+    shadow_reach.max(ao_reach) + 4.0
+}
+
 /// Stamps foil onto `layer` in the shape of `coverage` (0..1, any grid).
 ///
 /// `paper` is the sheet's surface height (0 valleys to 1 peaks, as the paper
 /// material returns it); when given, the foil follows the sheet's own tooth.
 pub fn stamp_foil(layer: &mut Layer, coverage: &Field, foil: &Foil, light: &Light, paper: Option<&Field>) {
+    // Infer subtle brush and paper-tooth pickup for direct Rust API callers.
+    let r = foil.surface.roughness;
+    let brush = if r > 0.12 && r < 0.25 { 1.0 } else { 0.0 };
+    let tooth_boost = if r >= 0.25 {
+        2.0
+    } else if r > 0.12 {
+        1.15
+    } else {
+        1.0
+    };
+    stamp_foil_with(layer, coverage, foil, light, paper, brush, tooth_boost);
+}
+
+/// Internal foil stamping with explicit satin brush strength and paper-tooth pickup multiplier.
+pub(crate) fn stamp_foil_with(
+    layer: &mut Layer,
+    coverage: &Field,
+    foil: &Foil,
+    light: &Light,
+    paper: Option<&Field>,
+    brush: f32,
+    tooth_boost: f32,
+) {
     let (w, h) = (layer.width, layer.height);
     let density = layer.density;
-    let cov = coverage.on_grid_of(layer);
-    let sd = signed_distance_px(&cov.data, w, h);
+    let cov = on_grid_cow(coverage, layer);
     let mm_px = (foil.mm * density) as f32;
+    let die_w = (0.22 * mm_px).max(0.75);
+    let spread = 0.1 * mm_px;
+    let wear_band = if foil.wear > 0.0 { (0.60 * mm_px).max(1.0) } else { 0.0 };
+    let light_pad = lighting_margin_px(foil.deboss, density, light, layer.extent(), &foil.paper);
+    let margin = (die_w + spread).max(wear_band) + light_pad + 3.0;
 
-    // Where the foil actually holds.
-    let mut held = cov.data.clone();
+    let bd = signed_distance_bounded_px(&cov.data, w, h, margin);
+    let full_window = bd.empty || bd.exterior_inside || light.position.is_some();
+    if bd.empty && !bd.exterior_inside {
+        return;
+    }
+
+    let (x0, y0, bw, bh, sd_buf): (usize, usize, usize, usize, Vec<f32>) = if full_window {
+        let sd = if bd.empty {
+            let far = (w + h) as f32;
+            vec![if bd.exterior_inside { far } else { -far }; w * h]
+        } else {
+            crate::distance::signed_distance_px(&cov.data, w, h)
+        };
+        (0, 0, w, h, sd)
+    } else {
+        (bd.x0, bd.y0, bd.bw, bd.bh, bd.data)
+    };
+
+    // Extract coverage for the active window.
+    let mut held = vec![0.0f32; bw * bh];
+    if bw == w && bh == h && x0 == 0 && y0 == 0 {
+        held.copy_from_slice(&cov.data);
+    } else {
+        for ly in 0..bh {
+            let src = &cov.data[(y0 + ly) * w + x0..(y0 + ly) * w + x0 + bw];
+            held[ly * bw..(ly + 1) * bw].copy_from_slice(src);
+        }
+    }
+    let view = View::framing_sub(&held, x0, y0, bw, bh, w, h);
+    let under = paper.map(|f| on_grid_cow(f, layer));
+
+    // Imperfect adhesion: crisp small missing flakes at edges (leaving most of the
+    // edge clean at moderate wear) and discrete pinholes, both biased toward the
+    // paper's high grain so the debossed paper shows through underneath.
     if foil.wear > 0.0 {
-        let (n1, f1) = noise_field(layer, foil.seed ^ 0x51, 0.35 * foil.mm, 3.0);
-        let (n2, f2) = noise_field(layer, foil.seed ^ 0xa7, 0.09 * foil.mm, 2.0);
+        // Normalize the paper's height field over the stamped area so wear locks onto
+        // high grain on every stock (fine kraft fibers, laid ribs, deep cotton rag).
+        let (u_mean, u_std) = if let Some(u) = &under {
+            let stats: Vec<(f64, f64, usize)> = par::map(bh, |ly| {
+                let y = y0 + ly;
+                let h_row = &held[ly * bw..(ly + 1) * bw];
+                let u_row = &u.data[y * w + x0..y * w + x0 + bw];
+                let (mut s, mut s2, mut n) = (0.0f64, 0.0f64, 0usize);
+                for lx in 0..bw {
+                    if h_row[lx] > 0.2 {
+                        let v = u_row[lx] as f64;
+                        s += v;
+                        s2 += v * v;
+                        n += 1;
+                    }
+                }
+                (s, s2, n)
+            });
+            let (mut s, mut s2, mut n) = (0.0, 0.0, 0usize);
+            for (a, b, c) in stats {
+                s += a;
+                s2 += b;
+                n += c;
+            }
+            if n > 0 {
+                let m = s / n as f64;
+                let var = (s2 / n as f64 - m * m).max(0.0);
+                (m as f32, (var.sqrt() as f32).max(0.03))
+            } else {
+                (0.5, 0.15)
+            }
+        } else {
+            (0.5, 0.15)
+        };
+        let min_px = |px: f64| px / density.max(1e-6);
+        let n_patch = FastFbm::new_crisp(foil.seed ^ 0x51, (1.25 * foil.mm).max(min_px(6.0)), density, 2.0);
+        let n_flake = FastFbm::new_crisp(foil.seed ^ 0x9d, (0.46 * foil.mm).max(min_px(2.6)), density, 2.0);
+        let n_pin1 = FastFbm::new_crisp(foil.seed ^ 0xa7, (0.42 * foil.mm).max(min_px(2.4)), density, 2.0);
+        let n_pin2 = FastFbm::new_crisp(foil.seed ^ 0xe3, (0.26 * foil.mm).max(min_px(1.7)), density, 1.0);
+        let n_grain = under
+            .is_none()
+            .then(|| FastFbm::new_crisp(foil.seed ^ 0x3b, (0.48 * foil.mm).max(min_px(2.5)), density, 2.0));
         let wear = foil.wear.clamp(0.0, 1.0);
-        let band = (0.45 * mm_px).max(1.0);
-        par::rows_mut(&mut held, w, |y, row| {
-            for (x, a) in row.iter_mut().enumerate() {
-                let i = y * w + x;
-                let e = sd[i] / band;
-                let thr = wear * (0.55 + 0.45 * n1[i] * f1);
-                let keep = smooth((e - thr + 0.12) / 0.24);
-                let u = 0.5 + 0.5 * n2[i] * f2;
-                let pin = smooth((u - (1.0 - 0.16 * wear)) / 0.04);
-                *a *= keep * (1.0 - pin);
+        let inv_mm_px = 1.0 / mm_px.max(1e-3);
+        let inv_decay = 1.0 / (0.20 + 0.55 * wear);
+        let edge_thr = 0.87 - 0.50 * wear;
+        let pin_thr = 0.86 - 0.40 * wear;
+        let inv_2std = 1.0 / (1.8 * u_std);
+        let u_lo = u_mean + 0.10 * u_std;
+        let inv_d = 1.0 / density;
+        let ox = layer.origin.0;
+        let oy = layer.origin.1;
+        par::rows_mut(&mut held, bw, |ly, row| {
+            let y = y0 + ly;
+            let dy = oy + (y as f64 + 0.5) * inv_d;
+            let sd_row = &sd_buf[ly * bw..(ly + 1) * bw];
+            let ym1 = y.saturating_sub(1);
+            let yp1 = (y + 1).min(h - 1);
+            let u_rows = under.as_ref().map(|u| {
+                (&u.data[ym1 * w..(ym1 + 1) * w], &u.data[y * w..(y + 1) * w], &u.data[yp1 * w..(yp1 + 1) * w])
+            });
+            for (lx, a) in row.iter_mut().enumerate() {
+                if *a <= 0.0 {
+                    continue;
+                }
+                let x = x0 + lx;
+                let dx = ox + (x as f64 + 0.5) * inv_d;
+                let grain = match u_rows {
+                    Some((r0, r1, r2)) => {
+                        let xm1 = x.saturating_sub(1);
+                        let xp1 = (x + 1).min(w - 1);
+                        let u_avg =
+                            (r0[xm1] + r0[x] + r0[xp1] + r1[xm1] + 2.0 * r1[x] + r1[xp1] + r2[xm1] + r2[x] + r2[xp1])
+                                * 0.1;
+                        smooth((u_avg - u_lo) * inv_2std)
+                    }
+                    None => smooth((0.5 + 0.9 * n_grain.as_ref().unwrap().sample(dx, dy) - 0.45) * 2.2),
+                };
+                let np = n_patch.sample(dx, dy);
+                let patch = (0.5 + 0.95 * np).clamp(0.0, 1.0);
+                // Edge flakes: discrete localized chips near the boundary, concentrated on high paper grain.
+                let sd_mm = (sd_row[lx] * inv_mm_px).max(0.0);
+                let edge_w = (-sd_mm * inv_decay).exp();
+                let edge_miss = if edge_w > 0.05 {
+                    let f = (0.5 + 0.95 * (0.52 * np + 0.48 * n_flake.sample(dx, dy))).clamp(0.0, 1.0);
+                    smooth((edge_w * (0.76 * f + 0.42 * grain) - edge_thr) * 18.0)
+                } else {
+                    0.0
+                };
+                // Interior pinholes & grain-crest flakes: crisp small voids clustered in weak patches over high grain.
+                let p_raw = (0.5 + 1.0 * (0.76 * n_pin1.sample(dx, dy) + 0.24 * n_pin2.sample(dx, dy))).clamp(0.0, 1.0);
+                let pin_score = p_raw * p_raw.sqrt() * (0.54 + 0.46 * patch) * (0.56 + 0.72 * grain);
+                let pin_miss = smooth((pin_score - pin_thr) * 20.0);
+                *a *= (1.0 - edge_miss) * (1.0 - pin_miss);
             }
         });
     }
 
-    // Height: the die's dent (reaching a little past the foil edge) plus texture.
+    // Height: the die's dent (reaching a little past the foil edge) plus texture on held foil.
     let tex = foil.texture.max(0.0);
-    let (t1, g1) = if tex > 0.0 { noise_field(layer, foil.seed ^ 0x13, 0.9 * foil.mm, 3.0) } else { (Vec::new(), 0.0) };
-    let (t2, g2) =
-        if tex > 0.0 { noise_field(layer, foil.seed ^ 0x29, 0.16 * foil.mm, 2.0) } else { (Vec::new(), 0.0) };
-    let die_w = (0.22 * mm_px).max(0.75);
-    let spread = 0.1 * mm_px;
+    let t1 = (tex > 0.0).then(|| FastFbm::new(foil.seed ^ 0x13, 0.9 * foil.mm, density, 3.0));
+    let t2 = (tex > 0.0).then(|| FastFbm::new(foil.seed ^ 0x29, 0.16 * foil.mm, density, 2.0));
+    let b_noise =
+        (brush > 0.0 && tex > 0.0).then(|| FastFbm::new_crisp(foil.seed ^ 0x77, 0.14 * foil.mm, density, 2.0));
+    let (bsa, bca) = ((foil.surface.sheen_angle + 0.55) as f64).sin_cos();
     let depth = foil.deboss as f32;
-    let a1 = tex * g1 * 0.008 * 0.9 * foil.mm as f32;
-    let a2 = tex * g2 * 0.007 * 0.16 * foil.mm as f32;
-    let under = paper.map(|f| f.on_grid_of(layer));
-    let a3 = tex * PAPER_TOOTH_MM * foil.mm as f32;
-    let mut hf = Field::new(w, h, layer.extent());
-    par::rows_mut(&mut hf.data, w, |y, row| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let i = y * w + x;
-            let mut v = -depth * Profile::Flat.eval((sd[i] + spread) / die_w);
-            if tex > 0.0 {
-                v += held[i] * (a1 * t1[i] + a2 * t2[i]);
-                if let Some(u) = &under {
-                    v += a3 * (u.data[i] - 0.5);
+    let a1 = tex * 0.008 * 0.9 * foil.mm as f32;
+    let a2 = tex * 0.007 * 0.16 * foil.mm as f32;
+    let a_brush = brush * tex.min(1.5) * 0.016 * foil.mm as f32;
+    let a3 = tex * tooth_boost * PAPER_TOOTH_MM * foil.mm as f32;
+    let inv_die_w = 1.0 / die_w;
+    let inv_d = 1.0 / density;
+    let ox = layer.origin.0;
+    let oy = layer.origin.1;
+
+    let mut hf = Field::new(bw, bh, sub_extent(layer, x0, y0, bw, bh));
+    let mut brush_buf = (b_noise.is_some()).then(|| vec![0.0f32; bw * bh]);
+    par::rows_mut(&mut hf.data, bw, |ly, row| {
+        let y = y0 + ly;
+        let dy = oy + (y as f64 + 0.5) * inv_d;
+        let sd_row = &sd_buf[ly * bw..(ly + 1) * bw];
+        let h_row = &held[ly * bw..(ly + 1) * bw];
+        let u_row = under.as_ref().map(|u| &u.data[y * w + x0..y * w + x0 + bw]);
+        for lx in 0..bw {
+            let mut v = -depth * Profile::Flat.eval((sd_row[lx] + spread) * inv_die_w);
+            let hval = h_row[lx];
+            if tex > 0.0 && hval > 0.0 {
+                let dx = ox + ((x0 + lx) as f64 + 0.5) * inv_d;
+                let mut tv = a1 * t1.as_ref().unwrap().sample(dx, dy) + a2 * t2.as_ref().unwrap().sample(dx, dy);
+                if let Some(bn) = &b_noise {
+                    tv += a_brush * bn.sample_aniso(dx, dy, bca, bsa, 0.08);
                 }
+                if let Some(ur) = u_row {
+                    tv += a3 * (ur[lx] - 0.5);
+                }
+                v += hval * tv;
             }
-            *o = v;
+            row[lx] = v;
         }
     });
-    blur::gaussian_field(&mut hf, 0.5, 0.5, Edge::Extend);
+    if let (Some(bn), Some(bb)) = (&b_noise, &mut brush_buf) {
+        par::rows_mut(bb, bw, |ly, row| {
+            let y = y0 + ly;
+            let dy = oy + (y as f64 + 0.5) * inv_d;
+            let h_row = &held[ly * bw..(ly + 1) * bw];
+            for lx in 0..bw {
+                if h_row[lx] > 0.0 {
+                    let dx = ox + ((x0 + lx) as f64 + 0.5) * inv_d;
+                    row[lx] = (bn.sample_aniso(dx, dy, bca, bsa, 0.08) * 1.8).clamp(-1.0, 1.0);
+                }
+            }
+        });
+    }
+    fast_blur_1ch(&mut hf.data, bw, bh, 0.5);
 
     let terms = light::terms_on_grid(&hf, density, light, &foil.paper);
-    color::to_linear_premul(&mut layer.data);
-    light::apply_terms_linear(layer, &hf, &terms, light, &foil.paper);
-    let view = View::framing(&cov.data, w, h);
-    shade_surface(layer, &held, &terms, light, &foil.surface, &view);
-    color::to_srgb_premul(&mut layer.data);
+    to_linear_sub(layer, x0, y0, bw, bh);
+    light::apply_terms_linear_sub(layer, x0, y0, &hf, &terms, light, &foil.paper);
+    shade_surface_sub(layer, x0, y0, bw, bh, &held, &terms, light, &foil.surface, &view, brush_buf.as_deref());
+    to_srgb_sub(layer, x0, y0, bw, bh);
 }
 
 /// How a clear spot gloss is laid. Lengths are in document units.
@@ -533,40 +917,73 @@ pub struct Gloss {
 pub fn spot_gloss(layer: &mut Layer, coverage: &Field, gloss: &Gloss, light: &Light) {
     let (w, h) = (layer.width, layer.height);
     let density = layer.density;
-    let cov = coverage.on_grid_of(layer);
-    let sd = signed_distance_px(&cov.data, w, h);
-    let spec = crate::height::HeightSpec {
+    let cov = on_grid_cow(coverage, layer);
+    let spec = HeightSpec {
         profile: Profile::Round,
         width: gloss.edge_width,
         depth: gloss.thickness,
         soften: 0.0,
         offset: 0.0,
     };
-    let hf = crate::height::heights_from_px(&sd, &cov, density as f32, &spec);
+    let h_margin = spec_margin_px(&spec, density as f32);
+    let l_margin = lighting_margin_px(gloss.thickness, density, light, layer.extent(), &gloss.shading);
+    let bd = signed_distance_bounded_px(&cov.data, w, h, h_margin.max(l_margin));
+    let full_window = bd.empty || bd.exterior_inside || light.position.is_some();
+    if bd.empty && !bd.exterior_inside {
+        return;
+    }
+
+    let (x0, y0, bw, bh, hf, cov_sub): (usize, usize, usize, usize, Field, Vec<f32>) = if full_window {
+        let sd = if bd.empty {
+            let far = (w + h) as f32;
+            vec![if bd.exterior_inside { far } else { -far }; w * h]
+        } else {
+            crate::distance::signed_distance_px(&cov.data, w, h)
+        };
+        let hf = heights_from_px(&sd, &cov, density as f32, &spec);
+        (0, 0, w, h, hf, cov.data.clone())
+    } else {
+        let hf = heights_on_bounded(&bd, layer, &spec);
+        let mut sub = vec![0.0f32; bd.bw * bd.bh];
+        for ly in 0..bd.bh {
+            sub[ly * bd.bw..(ly + 1) * bd.bw]
+                .copy_from_slice(&cov.data[(bd.y0 + ly) * w + bd.x0..(bd.y0 + ly) * w + bd.x0 + bd.bw]);
+        }
+        (bd.x0, bd.y0, bd.bw, bd.bh, hf, sub)
+    };
+
     let terms = light::terms_on_grid(&hf, density, light, &gloss.shading);
-    color::to_linear_premul(&mut layer.data);
+    to_linear_sub(layer, x0, y0, bw, bh);
     // The wet look: colors under the coat deepen and saturate slightly.
     let deepen = gloss.deepen.clamp(0.0, 1.0);
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let c = cov.data[y * w + x].clamp(0.0, 1.0) * deepen;
-            if c <= 0.0 {
-                continue;
+    if deepen > 0.0 {
+        let lw = layer.width;
+        let slice = &mut layer.data[y0 * lw * 4..(y0 + bh) * lw * 4];
+        par::rows_mut(slice, lw * 4, |ly, row| {
+            let crow = &cov_sub[ly * bw..(ly + 1) * bw];
+            for lx in 0..bw {
+                let c = crow[lx].clamp(0.0, 1.0) * deepen;
+                if c <= 0.0 {
+                    continue;
+                }
+                let p = &mut row[(x0 + lx) * 4..(x0 + lx) * 4 + 4];
+                let a = p[3].max(1e-6);
+                let inv_a = 1.0 / a;
+                let r = p[0] * inv_a;
+                let g = p[1] * inv_a;
+                let b = p[2] * inv_a;
+                let lum = luminance([r, g, b]);
+                for (k, v) in [r, g, b].into_iter().enumerate() {
+                    let deep = v * (0.6 + 0.4 * v) + (v - lum) * 0.25;
+                    p[k] = (v + (deep.max(0.0) - v) * c) * a;
+                }
             }
-            let p = &mut row[x * 4..x * 4 + 4];
-            let a = p[3].max(1e-6);
-            let lum = luminance([p[0] / a, p[1] / a, p[2] / a]);
-            for k in 0..3 {
-                let v = p[k] / a;
-                let deep = v * (0.6 + 0.4 * v) + (v - lum) * 0.25;
-                p[k] = (v + (deep.max(0.0) - v) * c) * a;
-            }
-        }
-    });
-    light::apply_terms_linear(layer, &hf, &terms, light, &gloss.shading);
-    let view = View::framing(&cov.data, w, h);
-    shade_surface(layer, &cov.data, &terms, light, &gloss.surface, &view);
-    color::to_srgb_premul(&mut layer.data);
+        });
+    }
+    light::apply_terms_linear_sub(layer, x0, y0, &hf, &terms, light, &gloss.shading);
+    let view = View::framing_sub(&cov_sub, x0, y0, bw, bh, w, h);
+    shade_surface_sub(layer, x0, y0, bw, bh, &cov_sub, &terms, light, &gloss.surface, &view, None);
+    to_srgb_sub(layer, x0, y0, bw, bh);
 }
 
 #[cfg(test)]

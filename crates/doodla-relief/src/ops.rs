@@ -7,6 +7,7 @@ use crate::surface::{self, Environment, FINISH_NAMES, FINISHES, Foil, Gloss, MET
 use doodla_core::color::srgb_to_linear;
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value};
 use doodla_core::{Color, Error, Field, Layer, Result};
+use std::borrow::Cow;
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
@@ -77,14 +78,22 @@ fn read_light(p: &Params, ctx: &OpCtx) -> Result<Light> {
 }
 
 /// The shape as coverage 0..1 on `layer`'s grid.
-fn coverage_on(v: &Value, layer: &Layer, source: &str) -> Result<Field> {
+fn coverage_on<'a>(v: &'a Value, layer: &Layer, source: &str) -> Result<Cow<'a, Field>> {
     match v {
-        Value::Layer(l) => Ok(Field::from_alpha(l).on_grid_of(layer)),
+        Value::Layer(l) => {
+            let f = Field::from_alpha(l);
+            if f.width == layer.width && f.height == layer.height && f.extent == layer.extent() {
+                Ok(Cow::Owned(f))
+            } else {
+                Ok(Cow::Owned(f.on_grid_of(layer)))
+            }
+        }
         Value::Field(f) => {
-            let g = f.on_grid_of(layer);
+            let g = crate::light::on_grid_cow(f, layer);
             if is_distance(f, source) {
                 let d = layer.density as f32;
-                Ok(Field { data: g.data.iter().map(|s| (0.5 - s * d).clamp(0.0, 1.0)).collect(), ..g })
+                let data = g.data.iter().map(|s| (0.5 - s * d).clamp(0.0, 1.0)).collect();
+                Ok(Cow::Owned(Field::from_data(g.width, g.height, g.extent, data)))
             } else {
                 Ok(g)
             }
@@ -311,11 +320,55 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
     let source = p.s("source").to_string();
     let layer = ctx.layer()?;
     let cov = coverage_on(&shape, layer, &source)?;
-    let hf = height::height_from_coverage(&cov, &spec);
-    if burnish > 0.0 {
-        crate::light::burnish(layer, &hf, spec.depth as f32, burnish, (0.5 * mm * layer.density) as f32);
+    let density = layer.density as f32;
+    let ext = layer.extent();
+    let ldir = light.dir_at(ext.x + ext.w * 0.5, ext.y + ext.h * 0.5, 0.0);
+    let horiz = (ldir[0] * ldir[0] + ldir[1] * ldir[1]).sqrt();
+    let tan_e = if horiz > 1e-4 { (ldir[2] / horiz).max(0.05) } else { 1.0 };
+    let depth_px = (spec.depth.abs() as f32) * density * s.strength;
+    let shadow_pad = if s.shadow > 0.0 {
+        (depth_px / tan_e).min(layer.width.max(layer.height) as f32) + (s.shadow_softness as f32 * density * 2.5)
+    } else {
+        0.0
+    };
+    let ao_pad = if s.occlusion > 0.0 { s.occlusion_radius as f32 * density * 9.0 } else { 0.0 };
+    let margin = height::spec_margin_px(&spec, density) + shadow_pad.max(ao_pad) + 2.0;
+    let bd = crate::distance::signed_distance_bounded_px(&cov.data, layer.width, layer.height, margin);
+    if bd.empty && !bd.exterior_inside {
+        return Ok(Value::None);
     }
-    shade_relief(layer, &hf, &light, &s);
+    if !bd.exterior_inside && light.position.is_none() && (bd.bw < layer.width || bd.bh < layer.height) {
+        let (hf, thin) = height::heights_adaptive_on_bounded(&bd, layer, &spec);
+        if burnish > 0.0 {
+            crate::light::burnish_sub(
+                layer,
+                &hf,
+                bd.x0,
+                bd.y0,
+                spec.depth as f32,
+                burnish,
+                (0.5 * mm * layer.density) as f32,
+            );
+        }
+        crate::light::shade_press_sub(layer, bd.x0, bd.y0, &hf, &thin, &light, &s);
+    } else {
+        let (hf, thin) = if bd.empty {
+            let ext_val = if bd.exterior_inside && spec.profile != Profile::Ridge { spec.depth as f32 } else { 0.0 };
+            (
+                Field::from_data(layer.width, layer.height, ext, vec![ext_val; layer.width * layer.height]),
+                vec![0.0; layer.width * layer.height],
+            )
+        } else if bd.bw == layer.width && bd.bh == layer.height {
+            height::heights_from_px_adaptive(&bd.data, &cov, density, &spec)
+        } else {
+            let sd = crate::distance::signed_distance_px(&cov.data, layer.width, layer.height);
+            height::heights_from_px_adaptive(&sd, &cov, density, &spec)
+        };
+        if burnish > 0.0 {
+            crate::light::burnish(layer, &hf, spec.depth as f32, burnish, (0.5 * mm * layer.density) as f32);
+        }
+        crate::light::shade_press(layer, &hf, &thin, &light, &s);
+    }
     Ok(Value::None)
 }
 
@@ -362,23 +415,51 @@ pub const FOIL: OpSpec = OpSpec {
 fn foil_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mm = mm(ctx);
     let light = read_light(p, ctx)?;
-    let (_, rough, diffuse, tex_gain) = FINISHES.iter().copied().find(|f| f.0 == p.s("finish")).unwrap_or(FINISHES[1]);
+    let finish_name = p.s("finish");
+    let (_, rough, mut diffuse, tex_gain) =
+        FINISHES.iter().copied().find(|f| f.0 == finish_name).unwrap_or(FINISHES[1]);
     let metal = METALS.iter().find(|m| m.0 == p.s("metal")).map(|m| m.1).unwrap_or(METALS[0].1);
-    let (f0, clearcoat) = if p.is_set("color") {
-        // Dyed lacquer over aluminum: the reflection takes the color, a clear top coat stays white.
+
+    let (brush, tooth_boost, mut env_strength, mut specular, base_gain) = match finish_name {
+        "satin" => (1.0f32, 1.15f32, 0.96f32, 0.36f32, 0.50f32),
+        "matte" => (0.0, 3.2, 0.62, 0.20, 0.46),
+        _ => (0.0, 1.0, 1.0, 0.25, 0.50),
+    };
+
+    let (f0, base, clearcoat) = if p.is_set("color") {
         let c = lin(p.color("color"));
-        ([c[0] * 0.92 + 0.02, c[1] * 0.92 + 0.02, c[2] * 0.92 + 0.02], 0.5)
+        let lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let cmax = c[0].max(c[1]).max(c[2]);
+        let cmin = c[0].min(c[1]).min(c[2]);
+        let sat = (cmax - cmin) / cmax.max(1e-4);
+        if sat < 0.15 && lum > 0.45 {
+            // Opaque light pigment foil (e.g. white foil): solid satin/glossy pigment with a clear sheen.
+            diffuse = diffuse.max(0.72);
+            specular = specular.max(0.35);
+            ([c[0] * 0.22, c[1] * 0.22, c[2] * 0.22], Some(c), 0.65)
+        } else if cmax < 0.04 {
+            // Glossy black pigment foil: deep dark lacquer with crisp studio reflection.
+            diffuse = diffuse.max(0.16);
+            specular = specular.max(0.40);
+            ([0.035, 0.035, 0.04], Some(c), 0.85)
+        } else {
+            // Dyed lacquer over aluminum: luminous tinted reflection with rich color even off the strip.
+            let f0 = [c[0].powf(0.65) * 0.94 + 0.025, c[1].powf(0.65) * 0.94 + 0.025, c[2].powf(0.65) * 0.94 + 0.025];
+            diffuse = 0.15 + diffuse * 0.75;
+            env_strength *= 1.22;
+            (f0, Some([c[0] * 0.50, c[1] * 0.50, c[2] * 0.50]), 0.30)
+        }
     } else {
-        (metal, 0.0)
+        (metal, Some(metal.map(|c| c * base_gain)), 0.0)
     };
     let surface = Surface {
         f0,
-        base: Some(f0.map(|c| c * 0.5)),
+        base,
         diffuse,
         roughness: rough,
         env: Environment::named(p.s("environment")).unwrap_or(surface::STUDIO),
-        env_strength: 1.0,
-        specular: 0.25,
+        env_strength,
+        specular,
         clearcoat,
         coat_roughness: 0.03 + rough * 0.5,
         edge: p.f("edge") as f32,
@@ -408,7 +489,7 @@ fn foil_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let paper = p.field("paper").cloned();
     let layer = ctx.layer()?;
     let cov = coverage_on(&shape, layer, &source)?;
-    surface::stamp_foil(layer, &cov, &foil, &light, paper.as_deref());
+    surface::stamp_foil_with(layer, &cov, &foil, &light, paper.as_deref(), brush, tooth_boost);
     Ok(Value::None)
 }
 
