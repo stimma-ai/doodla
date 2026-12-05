@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 doodla-core.workspace = true
+doodla-effects = { path = "../doodla-effects" }
 
 [lints]
 workspace = true

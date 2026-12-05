@@ -168,6 +168,7 @@ name = "doodla-imagekit"
 version = "0.1.0"
 dependencies = [
  "doodla-core",
+ "doodla-effects",
 ]
 
 [[package]]

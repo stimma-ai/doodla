@@ -1,0 +1,99 @@
+{
+  "family": "imagekit",
+  "ops": {
+    "collage": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 32.19,
+        "2048": 137.0
+      },
+      "target_ms": 150.0
+    },
+    "frame": {
+      "kind": "filter",
+      "ms": {
+        "1024": 15.1,
+        "2048": 66.47
+      },
+      "target_ms": 150.0
+    },
+    "palette": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.87,
+        "2048": 1.16
+      },
+      "target_ms": 30.0
+    },
+    "paper_clip": {
+      "kind": "filter",
+      "ms": {
+        "1024": 1.85,
+        "2048": 3.64
+      },
+      "target_ms": 30.0
+    },
+    "paste": {
+      "kind": "filter",
+      "ms": {
+        "1024": 12.54,
+        "2048": 39.68
+      },
+      "target_ms": 150.0
+    },
+    "photo_corners": {
+      "kind": "filter",
+      "ms": {
+        "1024": 3.78,
+        "2048": 5.4
+      },
+      "target_ms": 30.0
+    },
+    "push_pin": {
+      "kind": "filter",
+      "ms": {
+        "1024": 1.97,
+        "2048": 2.87
+      },
+      "target_ms": 30.0
+    },
+    "shadow": {
+      "kind": "filter",
+      "ms": {
+        "1024": 6.39,
+        "2048": 28.0
+      },
+      "target_ms": 150.0
+    },
+    "sticker": {
+      "kind": "filter",
+      "ms": {
+        "1024": 26.48,
+        "2048": 124.09
+      },
+      "target_ms": 50.0
+    },
+    "tape": {
+      "kind": "filter",
+      "ms": {
+        "1024": 5.39,
+        "2048": 13.09
+      },
+      "target_ms": 30.0
+    },
+    "trim": {
+      "kind": "filter",
+      "ms": {
+        "1024": 15.09,
+        "2048": 60.23
+      },
+      "target_ms": 80.0
+    }
+  },
+  "programs": {},
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 32
+}
