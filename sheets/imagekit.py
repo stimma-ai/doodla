@@ -724,6 +724,7 @@ ARGS = {
     "paper_clip": {"x": 200.0, "y": 60.0, "angle": "80deg"},
     "push_pin": {"x": 500.0, "y": 90.0},
     "paste": {"x": 500.0, "y": 500.0, "scale": 0.6, "angle": "6deg", "shadow": "lifted"},
+    "place_photo": {"x": 500.0, "y": 500.0, "width": 600.0, "fix": "tape"},
     "collage": {"images": [inputs.photo("pearl-earring", 512), inputs.photo("blue-marble", 512), inputs.scene(512),
                            inputs.photo("pearl-earring", 512)]},
 }
@@ -734,6 +735,7 @@ INPUTS = {
     "shadow": "pearl-earring",
     "palette": "pearl-earring",
     "paste": "pearl-earring",
+    "place_photo": "pearl-earring",
 }
 TARGETS = {
     "sticker": 50.0,
@@ -742,6 +744,7 @@ TARGETS = {
     "frame": 150.0,
     "shadow": 150.0,
     "paste": 150.0,
+    "place_photo": 150.0,
     "collage": 150.0,
 }
 

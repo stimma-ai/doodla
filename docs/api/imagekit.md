@@ -2,36 +2,38 @@
 
 # imagekit
 
-[`collage`](#collage) [`frame`](#frame) [`palette`](#palette) [`paper_clip`](#paper_clip) [`paste`](#paste) [`photo_corners`](#photo_corners) [`push_pin`](#push_pin) [`shadow`](#shadow) [`sticker`](#sticker) [`tape`](#tape) [`trim`](#trim)
+[`collage`](#collage) [`frame`](#frame) [`palette`](#palette) [`paper_clip`](#paper_clip) [`paste`](#paste) [`photo_corners`](#photo_corners) [`place_photo`](#place_photo) [`push_pin`](#push_pin) [`shadow`](#shadow) [`sticker`](#sticker) [`tape`](#tape) [`trim`](#trim)
 
 ### `collage`
 
-*constructor*. Lays pictures out on a new layer: scatter (loose overlapping pile), stack (squared-up pile), grid (jittered contact sheet) or fan (spread like a hand of cards). Seeded rotation, offsets and sizes; the page is sized to fit unless size= or like= gives one.
+*constructor*. Lays pictures out on a new layer: scatter (loose overlapping pile), stack (squared-up pile), grid (jittered contact sheet), fan (spread like a hand of cards) or scrapbook (prints, instant photos and torn scraps, taped, cornered and pinned). Seeded rotation, offsets and sizes. The page is centered on like= when given, on the document inside a program, and otherwise sized to fit the pictures and their shadows. Example: `p.paper('kraft'); p.paste(dd.collage(photos, layout='scrapbook'))`.
 
 ```python
-dd.collage(images, layout='scatter', size=None, gap=None, columns=0, rotation=None, jitter=0.3, overlap=0.25, shadow='drop', background='transparent', seed=None)
+dd.collage(images, layout='scatter', size=None, gap=None, columns=0, rotation=None, jitter=0.3, overlap=0.25, shadow='auto', background='transparent', like=None, linear=True, seed=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `images` | any | required |  | A list of Layers, drawn in order (the last on top). |
-| `layout` | `'scatter'` \| `'stack'` \| `'grid'` \| `'fan'` | `'scatter'` |  | scatter, stack, grid or fan. |
+| `layout` | `'scatter'` \| `'stack'` \| `'grid'` \| `'fan'` \| `'scrapbook'` | `'scatter'` |  | scatter, stack, grid, fan, or scrapbook (each picture made a print, instant photo or torn scrap and held down with tape, corners or a pin). |
 | `size` | length | `None` | 0 to 1e+06 | Longer side of each picture in document units. Default: the first picture's longer side. |
 | `gap` | length | `None` | 0 to 1e+06 | Space between grid cells. Default: size / 8. |
 | `columns` | int | `0` | 0 to 1000 | Grid columns; 0 picks a near-square grid. |
 | `rotation` | angle | `None` | 0 to 3.14159 | Largest tilt (for fan: the step between pictures). Default depends on the layout. |
 | `jitter` | float | `0.3` | 0 to 1 | How loose the layout is, 0..1. |
 | `overlap` | float | `0.25` | 0 to 0.9 | How much scattered pictures overlap. |
-| `shadow` | `'none'` \| `'drop'` \| `'contact'` \| `'lifted'` | `'drop'` |  | Shadow under each picture: none, drop, contact or lifted. |
+| `shadow` | `'auto'` \| `'none'` \| `'drop'` \| `'contact'` \| `'lifted'` | `'auto'` |  | Shadow under each picture: auto (lifted for scrapbook, drop otherwise), none, drop, contact or lifted. |
 | `background` | color | `'transparent'` |  | Page color. |
+| `like` | layer | `None` |  | A Layer whose size, position and density the page takes. |
+| `linear` | bool | `True` |  | Resample in linear light (true), so fine detail keeps its brightness. |
 | `seed` | seed | `None` |  |  |
 
 ### `frame`
 
-*filter*. Frames the picture: instant (instant-film border, wide at the bottom), print (white-border photo print, slightly aged), film (35mm strip with sprocket holes), slide (35mm slide mount), stamp (postage stamp perforations) or mat (a mat board and molding with an inner shadow). The layer grows to the framed size.
+*filter*. Frames the picture: instant (instant-film border, wide at the bottom), print (white-border photo print, slightly aged), film (35mm strip with sprocket holes), slide (35mm slide mount), stamp (postage stamp perforations) or mat (a mat board and molding with an inner shadow). The layer grows to the framed size. caption= writes on the bottom border by hand, in pen. Example: `photo.frame(style='instant', caption="summer '24")`.
 
 ```python
-layer.frame(style='instant', size=None, color=None, age=None, seed=None, *, mask=None, amount=1.0)
+layer.frame(style='instant', size=None, color=None, age=None, caption='', caption_color='#2b3d8f', caption_font='script', seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -40,13 +42,16 @@ layer.frame(style='instant', size=None, color=None, age=None, seed=None, *, mask
 | `size` | length | `None` | 0 to 100000 | Main border width in document units (film: the strip above the picture; mat: the mat board). Default scales with the picture. |
 | `color` | color | `None` |  | Main frame color: border, film base, mount or molding. Default depends on the style. |
 | `age` | float | `None` | 0 to 1 | Yellowing, foxing and fading, 0..1. Default 0.35 for print, 0 otherwise. |
+| `caption` | str | `''` |  | Words handwritten in pen on the bottom border (instant film has the most room). |
+| `caption_color` | color | `'#2b3d8f'` |  | Ink color of the caption: ballpoint blue by default. |
+| `caption_font` | any | `'script'` |  | Font of the caption: a script face by default; any family name or Font works. |
 | `seed` | seed | `None` |  |  |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 ### `palette`
 
-*constructor*. The dominant colors of a picture, clustered in OKLab. Returns a dict: 'colors' (hex strings, most common first), 'weights' (share of the picture), and the roles 'lightest', 'darkest' and 'accent' (the color that stands out most from the picture's overall cast). Every entry is usable as a color argument: duotone(dark=pal['darkest'], light=pal['lightest']), match_color(palette=pal['colors']).
+*constructor*. The dominant colors of a picture, clustered in OKLab. Returns a dict: 'colors' (hex strings, most common first), 'weights' (share of the picture), and the roles 'lightest', 'darkest' and 'accent' (the color that stands out most from the picture's overall cast). Every entry is a color argument, so other elements can match the picture. Examples, with `pal = dd.palette(photo)`: type in its accent, `p.fill(pal['accent']); p.text('Hello', 40, 80)`; a background from its own colors, `p.background(p.linear_gradient(0, 0, 0, p.height, [pal['lightest'], pal['colors'][1]]))`; another picture graded to it, `other.match_color(palette=pal['colors'])`; a duotone in its colors, `photo.duotone(dark=pal['darkest'], light=pal['lightest'])`.
 
 ```python
 dd.palette(image, n=5)
@@ -82,7 +87,7 @@ Also available as `paperClip`.
 *filter*. Draws another picture onto this layer, centered at (x, y) or where it already sits in the document, rotated and scaled, with an optional shadow. The layer keeps its size.
 
 ```python
-layer.paste(image, x=None, y=None, width=None, scale=1.0, angle=0.0, shadow='none', shadow_color='black', *, mask=None, amount=1.0)
+layer.paste(image, x=None, y=None, width=None, scale=1.0, angle=0.0, shadow='none', shadow_color='black', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -95,6 +100,7 @@ layer.paste(image, x=None, y=None, width=None, scale=1.0, angle=0.0, shadow='non
 | `angle` | angle | `0.0` |  | Rotation, clockwise. |
 | `shadow` | `'none'` \| `'drop'` \| `'contact'` \| `'lifted'` | `'none'` |  | none, drop, contact or lifted. |
 | `shadow_color` | color | `'black'` |  | Shadow color. |
+| `linear` | bool | `True` |  | Resample in linear light (true), so fine detail keeps its brightness. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -121,6 +127,30 @@ layer.photo_corners(x, y, width, height, angle=0.0, size=None, color='#1d1b1a', 
 
 Also available as `photoCorners`.
 
+### `place_photo`
+
+*filter*. Lays a photo on this layer the way a print lies on a desk: turned a little (seeded), with the shadow of a print whose corners lift off the surface, and optionally held down with tape, photo corners, a push pin or a paper clip. Examples: `p.place_photo(photo, x=300, y=200)`; tape it to the page with `p.place_photo(photo, x=300, y=200, fix='tape')`.
+
+```python
+layer.place_photo(image, x=None, y=None, width=None, angle=None, shadow='auto', fix='none', linear=True, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `image` | layer | required |  | The photo (frame or trim it first for a print, instant photo or torn scrap). |
+| `x` | length | `None` |  | Center of the photo, in document units. Default: where the photo already sits in the document. |
+| `y` | length | `None` |  | Center of the photo, in document units. Default: where the photo already sits in the document. |
+| `width` | length | `None` | 0 to 1e+06 | Width on the page in document units. Default: the photo's own width. |
+| `angle` | angle | `None` |  | Rotation, clockwise. Default: a seeded 1.5 to 5 degrees either way. |
+| `shadow` | `'auto'` \| `'none'` \| `'drop'` \| `'contact'` \| `'lifted'` | `'auto'` |  | auto (contact when held by photo corners, lifted otherwise), none, drop, contact or lifted. |
+| `fix` | `'none'` \| `'tape'` \| `'tapes'` \| `'corners'` \| `'pin'` \| `'clip'` | `'none'` |  | What holds it down: none, tape (a strip across the top), tapes (one over each top corner), corners, pin or clip. |
+| `linear` | bool | `True` |  | Resample in linear light (true), so fine detail keeps its brightness. |
+| `seed` | seed | `None` |  |  |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `placePhoto`.
+
 ### `push_pin`
 
 *filter*. Draws a glossy plastic push pin stuck in at (x, y), seen from above, with the long shadow of its head and needle.
@@ -142,7 +172,7 @@ Also available as `pushPin`.
 
 ### `shadow`
 
-*filter*. Puts a shadow under the picture: drop, contact (tight and dark where it meets the surface), long (flat-design extrusion) or lifted (a print whose corners curl up off a desk). The layer grows if the shadow needs room.
+*filter*. Puts a shadow under the picture: drop, contact (tight and dark where it meets the surface), long (flat-design extrusion) or lifted (a print whose corners curl up off a desk). The layer grows if the shadow needs room. To lay a photo on a desk, tilted with a lifted shadow, in one call, use `p.place_photo(photo)`.
 
 ```python
 layer.shadow(style='drop', angle=None, distance=None, blur=None, opacity=None, color='black', *, mask=None, amount=1.0)
@@ -161,7 +191,7 @@ layer.shadow(style='drop', angle=None, distance=None, blur=None, opacity=None, c
 
 ### `sticker`
 
-*filter*. Turns the picture into a die-cut sticker: a border that follows its outline with smooth, rounded contours, a soft shadow, and optionally a glossy sheen and a peeling corner. Works best on a cutout with transparency around it. The layer grows if the border needs room.
+*filter*. Turns the picture into a die-cut sticker: a border that follows its outline with smooth, rounded contours, a soft shadow, and optionally a glossy sheen and a peeling corner. Works best on a cutout with transparency around it. The layer grows if the border needs room. Example: `photo.sticker()`, or a rounded, glossy one peeling at a corner: `photo.trim(style='rounded').sticker(gloss=0.6, peel=0.2)`.
 
 ```python
 layer.sticker(border=None, color='white', smooth=None, shadow=0.6, gloss=0.0, peel=0.0, corner='bottom_right', seed=None, *, mask=None, amount=1.0)
@@ -182,7 +212,7 @@ layer.sticker(border=None, color='white', smooth=None, shadow=0.6, gloss=0.0, pe
 
 ### `tape`
 
-*filter*. Sticks a strip of tape onto the layer, centered at (x, y): masking (creped, cream), washi (translucent printed paper) or clear (glossy). It has torn ends, a few wrinkles and a faint shadow, and what is under it shows through.
+*filter*. Sticks a strip of tape onto the layer, centered at (x, y): masking (creped, cream), washi (translucent printed paper) or clear (glossy). It has torn ends, a few wrinkles and a faint shadow, and what is under it shows through. To tape a photo to the page in one call, use `p.place_photo(photo, fix='tape')`.
 
 ```python
 layer.tape(x, y, length=None, width=None, angle=0.0, style='masking', color=None, pattern='plain', seed=None, *, mask=None, amount=1.0)

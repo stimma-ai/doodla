@@ -135,11 +135,21 @@ pub fn draw_tape(
         let tilt = sl.abs() * if sl > 0.0 { v + hw } else { hw - v };
         amp * (0.4 * zig * tooth_h + 1.0 * n + 0.18 * fringe) + tilt
     };
+    // The ends cut in at most this far (plus the clear tape's frosted zone), so the
+    // costly end profile is only evaluated near them; elsewhere the ends are farther
+    // than any coverage or glint can see.
+    let end_zone = amp * 1.6 + 0.15 * width + 0.14 * width + 3.0;
+    let end_dist = move |u: f32, v: f32| -> f32 {
+        if u.abs() < hl - end_zone {
+            return hl - u.abs();
+        }
+        (hl - end_off(v, 1.0) - u).min(u + hl - end_off(v, -1.0))
+    };
     let shape = move |x: f32, y: f32| -> (f32, f32, f32) {
         let (dx, dy) = (x - cx, y - cy);
         let u = dx * ca + dy * sa;
         let v = -dx * sa + dy * ca;
-        let sd = (hw - v.abs()).min(hl - end_off(v, 1.0) - u).min(u + hl - end_off(v, -1.0));
+        let sd = (hw - v.abs()).min(end_dist(u, v));
         (sd, u, v)
     };
     let hx = hl * ca.abs() + hw * sa.abs() + 6.0;
@@ -206,7 +216,7 @@ pub fn draw_tape(
             let rim_lo = on_long * (0.14 * (-side_facing).max(0.0));
 
             // Serrated torn ends catch crisp specular light on the cut teeth + faint frosted scatter.
-            let end_dist = (hl - end_off(v, 1.0) - u).min(u + hl - end_off(v, -1.0));
+            let end_dist = end_dist(u, v);
             let end_rim = smoothstep(2.4, 0.0, end_dist);
             let end_frost = smoothstep(0.14 * width, 0.0, end_dist) * 0.08;
             let end_glint = 0.32 * end_rim + end_frost;
