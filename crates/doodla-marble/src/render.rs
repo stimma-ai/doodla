@@ -3,14 +3,15 @@
 //! density pooling and fine granular pigment speckle, then laid onto the paper.
 //!
 //! Antialiasing: one sample at every pixel center finds which ink each pixel holds;
-//! pixels whose neighbors hold different inks are resampled with a fixed set of
-//! subpixel offsets and averaged. No simulation grid is involved, so the result is
-//! sharp at any density.
+//! pixels whose neighbors hold different inks, or whose neighbors trace back far
+//! apart on the bath (where combing can draw a thread thinner than a pixel), get
+//! eight more samples at fixed subpixel offsets, averaged with the center. No
+//! simulation grid is involved, so the result is sharp at any density.
 
-use crate::bath::{Bath, DropGrid, GROUND, Hit, Step, Wide, fast_sin, fast_sin_cos};
+use crate::bath::{Bath, Drop, GROUND, Hit, Step, Wide, fast_exp_neg, fast_sin, fast_sin_cos, trace_drops_compact};
+use doodla_core::Layer;
 use doodla_core::op::Scalar;
 use doodla_core::par;
-use doodla_core::{Layer, Rect};
 use std::f32::consts::TAU;
 
 /// How the inks look once on paper.
@@ -30,25 +31,6 @@ pub struct Look {
     /// Optional paper color (straight RGBA) placed beneath transparent pixels of
     /// the layer before ink transfer, leaving any already-opaque layer untouched.
     pub paper: Option<[f32; 4]>,
-}
-
-/// Where a render sits and how it may compute its pixels.
-#[derive(Clone, Copy, Debug)]
-pub struct Frame {
-    /// The whole document. A region render passes it so that every choice that
-    /// depends on the document (the drop cache lattice, when to use it) is the
-    /// same as in the full render and the region gets exactly the same pixels.
-    /// `None` means the layer is the whole document.
-    pub canvas: Option<Rect>,
-    /// Use the drop cache and neighbor reuse. `false` traces every sample exactly
-    /// through every step: slower, and the reference the fast path is tested against.
-    pub accel: bool,
-}
-
-impl Default for Frame {
-    fn default() -> Self {
-        Frame { canvas: None, accel: true }
-    }
 }
 
 /// Points traced together: eight vectors of eight, independent chains the CPU
@@ -74,6 +56,10 @@ const SUB: [[f32; 2]; NSUB] = {
     out
 };
 
+/// The two subsamples, nearly opposite across the pixel, that probe a stretched
+/// pixel for a thread of another ink.
+const PROBES: [usize; 2] = [2, 5];
+
 /// Per-pixel result of the first pass.
 #[derive(Clone, Copy, Default)]
 struct Px {
@@ -81,9 +67,10 @@ struct Px {
     key: u32,
     /// Premultiplied color of the center sample.
     c: [f32; 4],
-    /// The drop the center landed in, and its mottle there.
+    /// The drop the center landed in, where in it, and its mottle there.
     step: u32,
     sub: u32,
+    q: [f32; 2],
     mottle: f32,
 }
 
@@ -224,104 +211,203 @@ impl Shader<'_> {
     }
 }
 
+/// `exp(x)` for `|x| < 88`, from the fast `exp(-x)`.
+#[inline(always)]
+fn fast_exp(x: f32) -> f32 {
+    let e = fast_exp_neg(x.abs());
+    if x < 0.0 { e } else { 1.0 / e }
+}
+
 /// Smooth band coordinate shift and optical density factor for rocking the sheet
-/// onto the bath (Spanish wave). Overlapping undulating bands produce soft moire-like
-/// light/dark shading and a subtle ripple, never a hard seam.
-#[inline]
-fn rock(bath: &Bath, p: [f32; 2]) -> ([f32; 2], f32) {
-    let mut p = p;
-    let mut boost = 1.0f32;
+/// onto the bath (Spanish wave), on `N` points at once. Overlapping undulating bands
+/// produce soft moire-like light/dark shading and a subtle ripple, never a hard seam.
+#[inline(always)]
+fn rock_n<const N: usize>(bath: &Bath, xs: &mut [f32; N], ys: &mut [f32; N], boost: &mut [f32; N]) {
     for r in &bath.rocks {
         let t = [-r.n[1], r.n[0]];
-        let s = p[0] * r.n[0] + p[1] * r.n[1];
-        let q = p[0] * t[0] + p[1] * t[1];
         let u_len = if r.undulate > 0.0 { r.undulate } else { r.spacing * 4.5 };
-        // Gentle organic bow along each band so the wave undulates across the sheet.
-        let bow = 0.24 * fast_sin(TAU * q / u_len) + 0.11 * fast_sin(TAU * q / (u_len * 0.57) + 1.3);
-        let ph = TAU * (s / r.spacing + bow);
-        let (s1, c1) = fast_sin_cos(ph);
-        let (_, c2) = fast_sin_cos(2.0 * ph - 0.35);
-        // A slightly angled overlapping harmonic yields the soft moire-like breathing
-        // of real rocked paper.
-        let ph2 = TAU * ((s * 0.89 + q * 0.14) / (r.spacing * 1.18) - 0.18 * fast_sin(TAU * q / (u_len * 1.35) + 0.7));
-        let (sb, cb) = fast_sin_cos(ph2);
-        let (_, c_env) = fast_sin_cos(TAU * (s * 0.16 - q * 0.11) / u_len);
-        let env = 0.78 + 0.22 * c_env;
-        let ridge = (0.54 * c1 + 0.15 * c2 + 0.31 * cb) * env;
-        // Positive multiplicative density modulation (Beer-Lambert exponent).
-        boost *= (r.strength * 1.18 * ridge).exp();
-        // Slight smooth displacement along and across the rocking front.
-        let slip_n = r.strength * r.spacing * (0.075 * s1 + 0.035 * sb);
-        let slip_t = r.strength * r.spacing * 0.035 * c1 * fast_sin(TAU * q / u_len);
-        p = [p[0] - slip_n * r.n[0] + slip_t * t[0], p[1] - slip_n * r.n[1] + slip_t * t[1]];
-    }
-    (p, boost)
-}
-
-/// Reusable per-worker buffers for Pass 1 miss batching.
-struct Pass1Scratch {
-    miss_pts: Vec<[f32; 2]>,
-    miss_meta: Vec<(usize, f32)>,
-    miss_hits: Vec<Hit>,
-}
-
-impl Pass1Scratch {
-    fn new(w: usize) -> Self {
-        Self {
-            miss_pts: Vec::with_capacity(w / 4),
-            miss_meta: Vec::with_capacity(w / 4),
-            miss_hits: Vec::with_capacity(w / 4),
+        let (inv_u, inv_u57, inv_u135) = (TAU / u_len, TAU / (u_len * 0.57), TAU / (u_len * 1.35));
+        let (inv_sp, inv_sp2) = (1.0 / r.spacing, 1.0 / (r.spacing * 1.18));
+        let (k_env, k_boost) = (TAU / u_len, r.strength * 1.18);
+        let (slip_a, slip_b) = (r.strength * r.spacing, r.strength * r.spacing * 0.035);
+        for l in 0..N {
+            let (px, py) = (xs[l], ys[l]);
+            let s = px * r.n[0] + py * r.n[1];
+            let q = px * t[0] + py * t[1];
+            // Gentle organic bow along each band so the wave undulates across the sheet.
+            let bow = 0.24 * fast_sin(q * inv_u) + 0.11 * fast_sin(q * inv_u57 + 1.3);
+            let ph = TAU * (s * inv_sp + bow);
+            let (s1, c1) = fast_sin_cos(ph);
+            let (_, c2) = fast_sin_cos(2.0 * ph - 0.35);
+            // A slightly angled overlapping harmonic yields the soft moire-like
+            // breathing of real rocked paper.
+            let ph2 = TAU * ((s * 0.89 + q * 0.14) * inv_sp2 - 0.18 * fast_sin(q * inv_u135 + 0.7));
+            let (sb, cb) = fast_sin_cos(ph2);
+            let (_, c_env) = fast_sin_cos((s * 0.16 - q * 0.11) * k_env);
+            let env = 0.78 + 0.22 * c_env;
+            let ridge = (0.54 * c1 + 0.15 * c2 + 0.31 * cb) * env;
+            // Positive multiplicative density modulation (Beer-Lambert exponent).
+            boost[l] *= fast_exp(k_boost * ridge);
+            // Slight smooth displacement along and across the rocking front.
+            let slip_n = slip_a * (0.075 * s1 + 0.035 * sb);
+            let slip_t = slip_b * c1 * fast_sin(q * inv_u);
+            xs[l] = px - slip_n * r.n[0] + slip_t * t[0];
+            ys[l] = py - slip_n * r.n[1] + slip_t * t[1];
         }
     }
 }
 
-/// Reusable per-worker buffers for Pass 2 antialiasing (avoids per-row heap churn).
-struct RowScratch {
-    color: Vec<[f32; 4]>,
+/// Where one sample of the finished pattern came from, and the rocking density there.
+#[derive(Clone, Copy)]
+struct Sample {
+    hit: Hit,
+    rock: f32,
+}
+
+const NO_HIT: Hit = Hit { step: GROUND, sub: 0, q: [0.0, 0.0] };
+const NO_SAMPLE: Sample = Sample { hit: NO_HIT, rock: 1.0 };
+
+/// Memory for one strip of rows of per-pixel working data; taller images are
+/// rendered strip by strip with the same result.
+const STRIP_BYTES: usize = 128 << 20;
+
+/// Traces samples back through a bath in two stages: rocking and the steps after the
+/// leading run of drops, then those drops with the batched drop tracer. Every path
+/// does the same arithmetic as [`Bath::trace`], so each sample lands exactly where a
+/// single-point trace puts it, whatever batch it was traced in.
+struct Sampler<'a> {
+    bath: &'a Bath,
+    drop_end: usize,
+    /// Steps follow the leading drops.
+    tail: bool,
+    /// Those steps hold no drops or rings.
+    pure_warps: bool,
+    has_rocks: bool,
+    /// The leading drops, oldest first.
+    prefix: Vec<Drop>,
+    wide: Wide,
+}
+
+/// Per-worker buffers.
+#[derive(Default)]
+struct Scratch {
+    pts: Vec<[f32; 2]>,
+    samples: Vec<Sample>,
     edges: Vec<usize>,
-    mixed: Vec<(usize, [f32; 4])>,
-    todo: Vec<usize>,
-    sub_hits: Vec<Hit>,
-    sub_boost: Vec<f32>,
-    exact_slots: Vec<usize>,
-    exact_pts: Vec<[f32; 2]>,
-    exact_base: Vec<f32>,
+    suspects: Vec<usize>,
+    promoted: Vec<usize>,
+    rest: Vec<Sample>,
+    full: Vec<Sample>,
+    color: Vec<[f32; 4]>,
     miss_slots: Vec<usize>,
     miss_pts: Vec<[f32; 2]>,
     miss_hits: Vec<Hit>,
 }
 
-impl RowScratch {
-    fn new(w: usize) -> Self {
-        let cap = w / 4;
-        Self {
-            color: Vec::with_capacity(w),
-            edges: Vec::with_capacity(cap),
-            mixed: Vec::with_capacity(cap),
-            todo: Vec::with_capacity(cap),
-            sub_hits: Vec::with_capacity(cap * 4),
-            sub_boost: Vec::with_capacity(cap * 4),
-            exact_slots: Vec::with_capacity(cap),
-            exact_pts: Vec::with_capacity(cap),
-            exact_base: Vec::with_capacity(cap),
-            miss_slots: Vec::with_capacity(cap * 2),
-            miss_pts: Vec::with_capacity(cap * 2),
-            miss_hits: Vec::with_capacity(cap * 2),
+impl Sampler<'_> {
+    /// Stage one: rocking and the steps after the leading drops. A sample still on the
+    /// ground afterwards holds its position before those steps in `hit.q`.
+    fn tail(&self, pts: &[[f32; 2]], out: &mut [Sample]) {
+        for (chunk, o) in pts.chunks(BATCH).zip(out.chunks_mut(BATCH)) {
+            let m = chunk.len();
+            let mut xs: [f32; BATCH] = std::array::from_fn(|l| chunk[l.min(m - 1)][0]);
+            let mut ys: [f32; BATCH] = std::array::from_fn(|l| chunk[l.min(m - 1)][1]);
+            let mut rb = [1.0f32; BATCH];
+            if self.has_rocks {
+                rock_n(self.bath, &mut xs, &mut ys, &mut rb);
+            }
+            if self.tail && !self.pure_warps {
+                let hits = self.bath.trace_tail_lanes(xs, ys, self.drop_end, self.wide);
+                for l in 0..m {
+                    o[l] = Sample { hit: hits[l], rock: rb[l] };
+                }
+                continue;
+            }
+            if self.tail {
+                self.bath.trace_warps_in_place(&mut xs, &mut ys, self.drop_end, self.wide);
+            }
+            for l in 0..m {
+                o[l] = Sample { hit: Hit { step: GROUND, sub: 0, q: [xs[l], ys[l]] }, rock: rb[l] };
+            }
+        }
+    }
+
+    /// Stage two: resolves samples still on the ground through the leading drops.
+    fn finish(&self, s: &mut [Sample], sc: &mut Scratch) {
+        if self.prefix.is_empty() {
+            return;
+        }
+        sc.miss_slots.clear();
+        sc.miss_pts.clear();
+        for (i, smp) in s.iter_mut().enumerate() {
+            if smp.hit.step != GROUND {
+                continue;
+            }
+            sc.miss_slots.push(i);
+            sc.miss_pts.push(smp.hit.q);
+        }
+        if sc.miss_pts.is_empty() {
+            return;
+        }
+        sc.miss_hits.clear();
+        sc.miss_hits.resize(sc.miss_pts.len(), NO_HIT);
+        trace_drops_compact(&self.prefix, &sc.miss_pts, &mut sc.miss_hits, self.wide);
+        for (k, &i) in sc.miss_slots.iter().enumerate() {
+            s[i].hit = sc.miss_hits[k];
         }
     }
 }
 
-/// Renders `bath` onto `layer` (over what is already there), as the whole document.
-pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
-    render_in(layer, bath, look, &Frame::default());
+/// Most sub-pixel drops followed forward to their place; beyond this the renderer
+/// relies on its usual edge tests alone.
+const MAX_TINY: usize = 4096;
+
+/// A mask (empty when there is nothing to mark) of pixels that may hold a drop
+/// smaller than a pixel, found by applying every later step to each such drop's
+/// center. `origin` is the layer's top-left in document pixels.
+fn tiny_drops(bath: &Bath, density: f64, origin: (f64, f64), w: usize, h: usize) -> Vec<u8> {
+    let small = 1.5 / density as f32;
+    let tiny: Vec<usize> =
+        (0..bath.steps.len()).filter(|&i| matches!(&bath.steps[i], Step::Drop(d) if d.r < small)).collect();
+    if tiny.is_empty() || tiny.len() > MAX_TINY {
+        return Vec::new();
+    }
+    // Rocking slips the sheet a little at transfer; widen the mark by that much.
+    let slip: f32 = bath.rocks.iter().map(|r| r.strength * r.spacing * 0.15).sum();
+    let mut mask = vec![0u8; w * h];
+    for i in tiny {
+        let Step::Drop(d) = &bath.steps[i] else { continue };
+        let mut p = d.c;
+        for s in &bath.steps[i + 1..] {
+            p = s.apply(p);
+        }
+        let (cx, cy) = (p[0] as f64 * density - origin.0, p[1] as f64 * density - origin.1);
+        let rad = (d.r + slip) as f64 * density + 1.5;
+        if !(cx.is_finite() && cy.is_finite()) {
+            continue;
+        }
+        let x0 = (cx - rad - 0.5).floor().max(0.0) as usize;
+        let y0 = (cy - rad - 0.5).floor().max(0.0) as usize;
+        let x1 = ((cx + rad - 0.5).ceil().max(-1.0) + 1.0).min(w as f64) as usize;
+        let y1 = ((cy + rad - 0.5).ceil().max(-1.0) + 1.0).min(h as f64) as usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
+                if dx * dx + dy * dy <= rad * rad {
+                    mask[y * w + x] = 1;
+                }
+            }
+        }
+    }
+    mask
 }
 
-/// Renders `bath` onto `layer` (over what is already there) within `frame`.
+/// Renders `bath` onto `layer` (over what is already there).
 ///
 /// Every sample position is computed from its pixel's index on the document's own
 /// pixel grid, so a layer covering part of the document (a region render) gets
 /// exactly the pixels a full render has there.
-pub fn render_in(layer: &mut Layer, bath: &Bath, look: &Look, frame: &Frame) {
+pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
     let w = layer.width;
     let h = layer.height;
     if w == 0 || h == 0 {
@@ -342,7 +428,6 @@ pub fn render_in(layer: &mut Layer, bath: &Bath, look: &Look, frame: &Frame) {
     // Document position of the sample at offset `o` from the center of pixel x (or y).
     let sx = move |x: usize, o: f32| -> f32 { ((gx0 + x as i64) as f32 + (0.5 + o) + fx) * inv };
     let sy = move |y: usize, o: f32| -> f32 { ((gy0 + y as i64) as f32 + (0.5 + o) + fy) * inv };
-    let canvas = frame.canvas.filter(|c| c.w > 0.0 && c.h > 0.0).unwrap_or_else(|| layer.extent());
     let tooth = look.tooth.constant().map(|v| v as f32);
     let absorb = look.absorbency.constant().map(|v| v as f32);
     let tooth_grid = if tooth.is_none() { look.tooth.on_grid_of(layer) } else { Vec::new() };
@@ -351,361 +436,35 @@ pub fn render_in(layer: &mut Layer, bath: &Bath, look: &Look, frame: &Frame) {
         let b = absorb.unwrap_or_else(|| absorb_grid[y * w + x]).clamp(0.0, 1.0);
         0.8 + 0.4 * b
     };
-    let has_rocks = !bath.rocks.is_empty();
-    let wide = Wide::detect();
+
     let drop_end = bath.drop_prefix_len();
-    let has_tail = drop_end < bath.steps.len() || has_rocks;
-    let pure_warps = bath.tail_is_pure_warps(drop_end);
-    // Whether to use the drop cache depends only on the bath and the whole document.
-    let canvas_px = (canvas.w * density) * (canvas.h * density);
-    let mut use_grid = frame.accel && drop_end >= 48 && canvas_px >= 4096.0;
-    let cell = DropGrid::cell_size(bath, drop_end, canvas.w.max(canvas.h) as f32, canvas.w.max(canvas.h) * density);
-    // Whether shading reads the position inside a drop (pooling or veins).
-    let need_q = look.variation > 0.0
-        || look.veins > 0.0
-        || bath.steps[..drop_end].iter().any(|s| matches!(s, Step::Drop(d) if d.veins > 0.0));
-    let flat_grid = if use_grid && !has_tail {
-        // Pure stone / drop-only bath: pre-comb coordinates equal document coords.
-        let bounds = [sx(0, -0.5), sx(w - 1, 0.5), sy(0, -0.5), sy(h - 1, 0.5)];
-        let g = DropGrid::build(bath, drop_end, bounds, cell, need_q, look.veins, wide);
-        use_grid = g.is_some();
-        g
-    } else {
-        None
+    let has_rocks = !bath.rocks.is_empty();
+    let tail = drop_end < bath.steps.len();
+    let sampler = Sampler {
+        bath,
+        drop_end,
+        tail,
+        pure_warps: bath.tail_is_pure_warps(drop_end),
+        has_rocks,
+        prefix: bath.steps[..drop_end]
+            .iter()
+            .map(|s| match s {
+                Step::Drop(d) => *d,
+                _ => unreachable!("the prefix holds only drops"),
+            })
+            .collect(),
+        wide: Wide::detect(),
     };
+    // Where combing stretches the bath, a thread of ink can be thinner than a pixel
+    // and slip between pixel centers: pixels whose neighbors' centers trace back
+    // farther apart than this are antialiased as if on an edge.
+    let warped = tail || has_rocks;
+    let stretch2 = (1.5 * inv) * (1.5 * inv);
 
-    // Pass 1: pixel centers. When a bath starts with many drops, trace only the
-    // post-drop combing/swirls first, build a deterministic 3-level spatial cache
-    // over the pre-comb plane, and resolve both Pass 1 and Pass 2 subsamples through
-    // O(1) solid lookups + batched AVX-512/AVX2 live-lane-compacted boundary misses.
-    let mut first = vec![Px::default(); w * h];
-
-    let drop_grid: Option<DropGrid> = if use_grid {
-        if let Some(grid) = flat_grid {
-            let grid_ref = &grid;
-            par::rows_mut_init(
-                &mut first,
-                w,
-                || Pass1Scratch::new(w),
-                |sc, y, row| {
-                    sc.miss_pts.clear();
-                    sc.miss_meta.clear();
-                    let py = sy(y, 0.0);
-                    for x in 0..w {
-                        let px = sx(x, 0.0);
-                        let b = boost_at(x, y);
-                        if let Some(hit) = grid_ref.lookup(px, py) {
-                            let m = shader.mottle(&hit);
-                            row[x] = Px {
-                                key: shader.key(&hit),
-                                c: shader.shade(&hit, b * m),
-                                step: hit.step,
-                                sub: hit.sub,
-                                mottle: m,
-                            };
-                        } else {
-                            sc.miss_pts.push([px, py]);
-                            sc.miss_meta.push((x, b));
-                        }
-                    }
-                    if !sc.miss_pts.is_empty() {
-                        sc.miss_hits.resize(sc.miss_pts.len(), Hit { step: GROUND, sub: 0, q: [0.0, 0.0] });
-                        grid_ref.trace_misses(&sc.miss_pts, &mut sc.miss_hits, wide);
-                        for (i, &(x, b)) in sc.miss_meta.iter().enumerate() {
-                            let hit = sc.miss_hits[i];
-                            let m = shader.mottle(&hit);
-                            row[x] = Px {
-                                key: shader.key(&hit),
-                                c: shader.shade(&hit, b * m),
-                                step: hit.step,
-                                sub: hit.sub,
-                                mottle: m,
-                            };
-                        }
-                    }
-                },
-            );
-            Some(grid)
-        } else if pure_warps && !has_rocks {
-            // Fast path for all combed/swirled baths without post-comb drops or rocking:
-            // trace warps directly into `pre_xy` in a single pass with zero `first` writes
-            // or `pre_ok` tracking.
-            let mut pre_xy = vec![[0.0f32; 2]; w * h];
-            par::rows_mut(&mut pre_xy, w, |y, row| {
-                let row_y = sy(y, 0.0);
-                for x0 in (0..w).step_by(BATCH) {
-                    let mut xs = std::array::from_fn(|l| sx((x0 + l).min(w - 1), 0.0));
-                    let mut ys = [row_y; BATCH];
-                    bath.trace_warps_in_place(&mut xs, &mut ys, drop_end, wide);
-                    for l in 0..BATCH.min(w - x0) {
-                        row[x0 + l] = [xs[l], ys[l]];
-                    }
-                }
-            });
-            let pre_xy_ref = &pre_xy;
-            let row_boxes = par::map(h, |y| {
-                let mut b = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
-                for p in &pre_xy_ref[y * w..(y + 1) * w] {
-                    b[0] = b[0].min(p[0]);
-                    b[1] = b[1].max(p[0]);
-                    b[2] = b[2].min(p[1]);
-                    b[3] = b[3].max(p[1]);
-                }
-                b
-            });
-            let mut bounds = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
-            for b in row_boxes {
-                bounds[0] = bounds[0].min(b[0]);
-                bounds[1] = bounds[1].max(b[1]);
-                bounds[2] = bounds[2].min(b[2]);
-                bounds[3] = bounds[3].max(b[3]);
-            }
-            let grid = if bounds[0] <= bounds[1] && bounds[2] <= bounds[3] {
-                DropGrid::build(bath, drop_end, bounds, cell, need_q, look.veins, wide)
-            } else {
-                None
-            };
-            let grid_ref = grid.as_ref();
-            par::rows_mut_init(
-                &mut first,
-                w,
-                || Pass1Scratch::new(w),
-                |sc, y, row| {
-                    sc.miss_pts.clear();
-                    sc.miss_meta.clear();
-                    let row_off = y * w;
-                    for (x, px) in row.iter_mut().enumerate() {
-                        let p = pre_xy_ref[row_off + x];
-                        let boost = boost_at(x, y);
-                        if let Some(g) = grid_ref {
-                            if let Some(hit) = g.lookup(p[0], p[1]) {
-                                let m = shader.mottle(&hit);
-                                *px = Px {
-                                    key: shader.key(&hit),
-                                    c: shader.shade(&hit, boost * m),
-                                    step: hit.step,
-                                    sub: hit.sub,
-                                    mottle: m,
-                                };
-                            } else {
-                                sc.miss_pts.push(p);
-                                sc.miss_meta.push((x, boost));
-                            }
-                        } else {
-                            let hit = Hit { step: GROUND, sub: 0, q: p };
-                            let m = shader.mottle(&hit);
-                            *px = Px {
-                                key: shader.key(&hit),
-                                c: shader.shade(&hit, boost * m),
-                                step: hit.step,
-                                sub: hit.sub,
-                                mottle: m,
-                            };
-                        }
-                    }
-                    if let Some(g) = grid_ref
-                        && !sc.miss_pts.is_empty()
-                    {
-                        sc.miss_hits.resize(sc.miss_pts.len(), Hit { step: GROUND, sub: 0, q: [0.0, 0.0] });
-                        g.trace_misses(&sc.miss_pts, &mut sc.miss_hits, wide);
-                        for (i, &(x, boost)) in sc.miss_meta.iter().enumerate() {
-                            let hit = sc.miss_hits[i];
-                            let m = shader.mottle(&hit);
-                            row[x] = Px {
-                                key: shader.key(&hit),
-                                c: shader.shade(&hit, boost * m),
-                                step: hit.step,
-                                sub: hit.sub,
-                                mottle: m,
-                            };
-                        }
-                    }
-                },
-            );
-            grid
-        } else {
-            // Phase 1a: trace rock + steps[drop_end..] in 64-lane batches, stashing
-            // pre-comb coordinates in `first` first so we also keep them for Pass 2
-            // Neighbor Jacobian Reuse.
-            par::rows_mut(&mut first, w, |y, row| {
-                let row_y = sy(y, 0.0);
-                for x0 in (0..w).step_by(BATCH) {
-                    let xi: [usize; BATCH] = std::array::from_fn(|l| (x0 + l).min(w - 1));
-                    let mut xs = std::array::from_fn(|l| sx(xi[l], 0.0));
-                    let mut ys = [row_y; BATCH];
-                    let mut rboost = [1.0f32; BATCH];
-                    if has_rocks {
-                        for l in 0..BATCH {
-                            let (p, b) = rock(bath, [xs[l], ys[l]]);
-                            xs[l] = p[0];
-                            ys[l] = p[1];
-                            rboost[l] = b;
-                        }
-                    }
-                    if pure_warps {
-                        if drop_end < bath.steps.len() {
-                            bath.trace_warps_in_place(&mut xs, &mut ys, drop_end, wide);
-                        }
-                        for l in 0..BATCH.min(w - x0) {
-                            let boost = boost_at(x0 + l, y) * rboost[l];
-                            row[x0 + l] =
-                                Px { key: 0, c: [xs[l], ys[l], boost, rboost[l]], step: GROUND, sub: 0, mottle: 1.0 };
-                        }
-                    } else {
-                        let hits = bath.trace_tail_lanes(xs, ys, drop_end, wide);
-                        for l in 0..BATCH.min(w - x0) {
-                            let hit = hits[l];
-                            let boost = boost_at(x0 + l, y) * rboost[l];
-                            row[x0 + l] = Px {
-                                key: 0,
-                                c: [hit.q[0], hit.q[1], boost, rboost[l]],
-                                step: hit.step,
-                                sub: hit.sub,
-                                mottle: 1.0,
-                            };
-                        }
-                    }
-                }
-            });
-
-            let first_ref = &first;
-            let row_boxes = par::map(h, |y| {
-                let mut b = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
-                for px in &first_ref[y * w..(y + 1) * w] {
-                    if px.step == GROUND {
-                        b[0] = b[0].min(px.c[0]);
-                        b[1] = b[1].max(px.c[0]);
-                        b[2] = b[2].min(px.c[1]);
-                        b[3] = b[3].max(px.c[1]);
-                    }
-                }
-                b
-            });
-            let mut bounds = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
-            for b in row_boxes {
-                bounds[0] = bounds[0].min(b[0]);
-                bounds[1] = bounds[1].max(b[1]);
-                bounds[2] = bounds[2].min(b[2]);
-                bounds[3] = bounds[3].max(b[3]);
-            }
-            let grid = if bounds[0] <= bounds[1] && bounds[2] <= bounds[3] {
-                DropGrid::build(bath, drop_end, bounds, cell, need_q, look.veins, wide)
-            } else {
-                None
-            };
-
-            // Phase 1c: resolve every pixel center against the drop grid (O(1) solid +
-            // batched AVX-512/AVX2 misses) and shade.
-            let grid_ref = grid.as_ref();
-            par::rows_mut_init(
-                &mut first,
-                w,
-                || Pass1Scratch::new(w),
-                |sc, _y, row| {
-                    sc.miss_pts.clear();
-                    sc.miss_meta.clear();
-                    for (x, px) in row.iter_mut().enumerate() {
-                        let boost = px.c[2];
-                        if px.step == GROUND {
-                            if let Some(g) = grid_ref {
-                                if let Some(hit) = g.lookup(px.c[0], px.c[1]) {
-                                    let m = shader.mottle(&hit);
-                                    *px = Px {
-                                        key: shader.key(&hit),
-                                        c: shader.shade(&hit, boost * m),
-                                        step: hit.step,
-                                        sub: hit.sub,
-                                        mottle: m,
-                                    };
-                                } else {
-                                    sc.miss_pts.push([px.c[0], px.c[1]]);
-                                    sc.miss_meta.push((x, boost));
-                                }
-                            } else {
-                                let hit = Hit { step: GROUND, sub: 0, q: [px.c[0], px.c[1]] };
-                                let m = shader.mottle(&hit);
-                                *px = Px {
-                                    key: shader.key(&hit),
-                                    c: shader.shade(&hit, boost * m),
-                                    step: hit.step,
-                                    sub: hit.sub,
-                                    mottle: m,
-                                };
-                            }
-                        } else {
-                            let hit = Hit { step: px.step, sub: px.sub, q: [px.c[0], px.c[1]] };
-                            let m = shader.mottle(&hit);
-                            *px = Px {
-                                key: shader.key(&hit),
-                                c: shader.shade(&hit, boost * m),
-                                step: hit.step,
-                                sub: hit.sub,
-                                mottle: m,
-                            };
-                        }
-                    }
-                    if let Some(g) = grid_ref
-                        && !sc.miss_pts.is_empty()
-                    {
-                        sc.miss_hits.resize(sc.miss_pts.len(), Hit { step: GROUND, sub: 0, q: [0.0, 0.0] });
-                        g.trace_misses(&sc.miss_pts, &mut sc.miss_hits, wide);
-                        for (i, &(x, boost)) in sc.miss_meta.iter().enumerate() {
-                            let hit = sc.miss_hits[i];
-                            let m = shader.mottle(&hit);
-                            row[x] = Px {
-                                key: shader.key(&hit),
-                                c: shader.shade(&hit, boost * m),
-                                step: hit.step,
-                                sub: hit.sub,
-                                mottle: m,
-                            };
-                        }
-                    }
-                },
-            );
-            grid
-        }
-    } else {
-        par::rows_mut(&mut first, w, |y, row| {
-            let row_y = sy(y, 0.0);
-            for x0 in (0..w).step_by(BATCH) {
-                let xi: [usize; BATCH] = std::array::from_fn(|l| (x0 + l).min(w - 1));
-                let mut xs = std::array::from_fn(|l| sx(xi[l], 0.0));
-                let mut ys = [row_y; BATCH];
-                let mut boost: [f32; BATCH] = std::array::from_fn(|l| boost_at(xi[l], y));
-                if has_rocks {
-                    for l in 0..BATCH {
-                        let (p, b) = rock(bath, [xs[l], ys[l]]);
-                        xs[l] = p[0];
-                        ys[l] = p[1];
-                        boost[l] *= b;
-                    }
-                }
-                let hits = bath.trace_lanes(xs, ys, wide);
-                for l in 0..BATCH.min(w - x0) {
-                    let hit = &hits[l];
-                    let m = shader.mottle(hit);
-                    row[x0 + l] = Px {
-                        key: shader.key(hit),
-                        c: shader.shade(hit, boost[l] * m),
-                        step: hit.step,
-                        sub: hit.sub,
-                        mottle: m,
-                    };
-                }
-            }
-        });
-        None
-    };
-
-    // Pass 2: resample pixels on an ink boundary, apply fine isotropic granular
-    // pigment speckle, and composite onto the paper.
+    // Pass 2 constants.
     let opacity = look.opacity.clamp(0.0, 1.0);
     let paper_pre =
         look.paper.and_then(|pp| (pp[3] > 0.0).then_some([pp[0] * pp[3], pp[1] * pp[3], pp[2] * pp[3], pp[3]]));
-    let first = &first;
-    let grid_ref = drop_grid.as_ref();
-
     // Two fine isotropic pigment-speckle scales (~1/135 in and ~1/270 in), smoothly
     // faded out as their cells shrink toward a pixel so previews match finals.
     let sp_seed1 = seed_lo ^ 0x6772_6169;
@@ -717,233 +476,183 @@ pub fn render_in(layer: &mut Layer, bath: &Bath, look: &Look, frame: &Frame) {
     let sp_amp1 = 0.28 * look.variation * fade1;
     let sp_amp2 = 0.17 * look.variation * fade2;
     let has_speckle = sp_amp1 > 0.0 || sp_amp2 > 0.0;
+    let n_avg = 1.0 / (NSUB as f32 + 1.0);
 
-    const HALF: usize = NSUB / 2;
-    const PER: usize = BATCH / HALF;
-    par::rows_mut_init(
-        &mut layer.data,
-        w * 4,
-        || RowScratch::new(w),
-        |scratch, y, row| {
-            let key = |x: usize, y: usize| first[y * w + x].key;
-            scratch.color.clear();
-            scratch.edges.clear();
-            scratch.mixed.clear();
-            let row_off = y * w;
+    // Drops smaller than a pixel can fall between every pixel center. Follow each
+    // one forward to where it ends up and antialias the pixels around it in full.
+    let forced = tiny_drops(bath, density, (bx, by), w, h);
+
+    let per_row = w * (std::mem::size_of::<Px>() + std::mem::size_of::<Sample>());
+    let strip = (STRIP_BYTES / per_row.max(1)).clamp(16, h.max(16));
+    for y0 in (0..h).step_by(strip) {
+        let y1 = (y0 + strip).min(h);
+        // One row of apron above and below for the neighbor tests.
+        let ya = y0.saturating_sub(1);
+        let yb = (y1 + 1).min(h);
+        let n = yb - ya;
+
+        // Pass 1a: rocking and the steps after the leading drops, for every center.
+        let mut centers = vec![NO_SAMPLE; w * n];
+        par::rows_mut_init(&mut centers, w, Vec::new, |pts, yl, row| {
+            let py = sy(ya + yl, 0.0);
+            pts.clear();
+            pts.extend((0..w).map(|x| [sx(x, 0.0), py]));
+            sampler.tail(pts, row);
+        });
+
+        // Pass 1b: the leading drops, and shading, for every center.
+        let mut first = vec![Px::default(); w * n];
+        let centers = &centers;
+        par::rows_mut_init(&mut first, w, Scratch::default, |sc, yl, row| {
+            let y = ya + yl;
+            let mut samples = std::mem::take(&mut sc.samples);
+            samples.clear();
+            samples.extend_from_slice(&centers[yl * w..(yl + 1) * w]);
+            sampler.finish(&mut samples, sc);
+            for (x, (px, s)) in row.iter_mut().zip(&samples).enumerate() {
+                let m = shader.mottle(&s.hit);
+                *px = Px {
+                    key: shader.key(&s.hit),
+                    c: shader.shade(&s.hit, boost_at(x, y) * s.rock * m),
+                    step: s.hit.step,
+                    sub: s.hit.sub,
+                    q: s.hit.q,
+                    mottle: m,
+                };
+            }
+            sc.samples = samples;
+        });
+
+        // Pass 2: antialias pixels on an ink boundary (or where a thread could hide
+        // between centers) with eight more samples each, add the pigment speckle and
+        // lay the ink onto the paper.
+        let first = &first;
+        let forced = &forced;
+        par::rows_mut_init(&mut layer.data[y0 * w * 4..y1 * w * 4], w * 4, Scratch::default, |sc, yr, row| {
+            let y = y0 + yr;
+            let yl = y - ya;
+            let at = |yl: usize, x: usize| &first[yl * w + x];
+            let far =
+                |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) > stretch2;
+            // Whether the bath is stretched between two neighboring centers: compared
+            // where both landed when that is the same drop (or the bare ground), else
+            // where both were before the combing.
+            let stretched = |(ya, xa): (usize, usize), (yb, xb): (usize, usize)| {
+                let (a, b) = (at(ya, xa), at(yb, xb));
+                if a.step == b.step && a.sub == b.sub {
+                    return far(a.q, b.q);
+                }
+                let (pa, pb) = (&centers[ya * w + xa].hit, &centers[yb * w + xb].hit);
+                warped && pa.step == GROUND && pb.step == GROUND && far(pa.q, pb.q)
+            };
+            sc.edges.clear();
+            sc.suspects.clear();
+            sc.color.clear();
             for x in 0..w {
-                scratch.color.push(first[row_off + x].c);
-                let k = first[row_off + x].key;
-                if (x > 0 && key(x - 1, y) != k)
-                    || (x + 1 < w && key(x + 1, y) != k)
-                    || (y > 0 && key(x, y - 1) != k)
-                    || (y + 1 < h && key(x, y + 1) != k)
+                let k = at(yl, x).key;
+                sc.color.push(at(yl, x).c);
+                let edge = (x > 0 && at(yl, x - 1).key != k)
+                    || (x + 1 < w && at(yl, x + 1).key != k)
+                    || (y > 0 && at(yl - 1, x).key != k)
+                    || (y + 1 < h && at(yl + 1, x).key != k)
+                    || forced.get(y * w + x).is_some_and(|f| *f != 0);
+                if edge {
+                    sc.edges.push(x);
+                } else if (x > 0 && stretched((yl, x), (yl, x - 1)))
+                    || (x + 1 < w && stretched((yl, x), (yl, x + 1)))
+                    || (y > 0 && stretched((yl, x), (yl - 1, x)))
+                    || (y + 1 < h && stretched((yl, x), (yl + 1, x)))
                 {
-                    scratch.edges.push(x);
+                    sc.suspects.push(x);
                 }
             }
-            // Four subsamples first; four more only where they disagree with the center.
-            for stage in 0..2 {
-                scratch.todo.clear();
-                if stage == 0 {
-                    scratch.todo.extend_from_slice(&scratch.edges);
-                } else {
-                    scratch.todo.extend(scratch.mixed.iter().map(|m| m.0));
+            if !(sc.edges.is_empty() && sc.suspects.is_empty()) {
+                let mut pts = std::mem::take(&mut sc.pts);
+                let mut samples = std::mem::take(&mut sc.samples);
+                // Edge pixels take all eight subsamples; stretched pixels first take
+                // two probes across the pixel, and the rest only if a probe finds
+                // another ink.
+                pts.clear();
+                for &x in &sc.edges {
+                    for off in SUB {
+                        pts.push([sx(x, off[0]), sy(y, off[1])]);
+                    }
                 }
-                if scratch.todo.is_empty() {
-                    continue;
+                for &x in &sc.suspects {
+                    for i in PROBES {
+                        pts.push([sx(x, SUB[i][0]), sy(y, SUB[i][1])]);
+                    }
                 }
-                if let Some(grid) = grid_ref {
-                    let n_sub = scratch.todo.len() * HALF;
-                    scratch.sub_hits.resize(n_sub, Hit { step: GROUND, sub: 0, q: [0.0, 0.0] });
-                    scratch.sub_boost.resize(n_sub, 1.0);
-                    scratch.exact_slots.clear();
-                    scratch.exact_pts.clear();
-                    scratch.exact_base.clear();
-                    scratch.miss_slots.clear();
-                    scratch.miss_pts.clear();
-
-                    if !has_tail {
-                        // Drop-only bath: look up all subsamples directly in `DropGrid`.
-                        for (ti, &x) in scratch.todo.iter().enumerate() {
-                            let b = boost_at(x, y);
-                            for s in 0..HALF {
-                                let slot = ti * HALF + s;
-                                let off = SUB[stage * HALF + s];
-                                let qx = sx(x, off[0]);
-                                let qy = sy(y, off[1]);
-                                scratch.sub_boost[slot] = b;
-                                if let Some(hit) = grid.lookup(qx, qy) {
-                                    scratch.sub_hits[slot] = hit;
-                                } else {
-                                    scratch.miss_slots.push(slot);
-                                    scratch.miss_pts.push([qx, qy]);
-                                }
-                            }
-                        }
-                    } else {
-                        // Combed/rocked bath: trace every edge subsample exactly through
-                        // the steps after the drops, then look it up in the drop cache.
-                        for &x in scratch.todo.iter() {
-                            let b = boost_at(x, y);
-                            for s in 0..HALF {
-                                let slot = scratch.exact_slots.len();
-                                let off = SUB[stage * HALF + s];
-                                scratch.exact_slots.push(slot);
-                                scratch.exact_pts.push([sx(x, off[0]), sy(y, off[1])]);
-                                scratch.exact_base.push(b);
-                            }
-                        }
-
-                        // Exact tail trace only for non-smooth edge subsamples, in 64-lane SIMD batches.
-                        let n_exact = scratch.exact_slots.len();
-                        for start in (0..n_exact).step_by(BATCH) {
-                            let m = (n_exact - start).min(BATCH);
-                            let mut xs: [f32; BATCH] =
-                                std::array::from_fn(|l| scratch.exact_pts[start + l.min(m - 1)][0]);
-                            let mut ys: [f32; BATCH] =
-                                std::array::from_fn(|l| scratch.exact_pts[start + l.min(m - 1)][1]);
-                            let mut boost: [f32; BATCH] =
-                                std::array::from_fn(|l| scratch.exact_base[start + l.min(m - 1)]);
-                            if has_rocks {
-                                for l in 0..m {
-                                    let (p, rb) = rock(bath, [xs[l], ys[l]]);
-                                    xs[l] = p[0];
-                                    ys[l] = p[1];
-                                    boost[l] *= rb;
-                                }
-                            }
-                            if pure_warps {
-                                if drop_end < bath.steps.len() {
-                                    bath.trace_warps_in_place(&mut xs, &mut ys, drop_end, wide);
-                                }
-                                for l in 0..m {
-                                    let slot = scratch.exact_slots[start + l];
-                                    scratch.sub_boost[slot] = boost[l];
-                                    if let Some(gh) = grid.lookup(xs[l], ys[l]) {
-                                        scratch.sub_hits[slot] = gh;
-                                    } else {
-                                        scratch.miss_slots.push(slot);
-                                        scratch.miss_pts.push([xs[l], ys[l]]);
-                                    }
-                                }
-                            } else {
-                                let hits = if drop_end < bath.steps.len() {
-                                    bath.trace_tail_lanes(xs, ys, drop_end, wide)
-                                } else {
-                                    std::array::from_fn(|l| Hit { step: GROUND, sub: 0, q: [xs[l], ys[l]] })
-                                };
-                                for l in 0..m {
-                                    let slot = scratch.exact_slots[start + l];
-                                    scratch.sub_boost[slot] = boost[l];
-                                    let hit = hits[l];
-                                    if hit.step == GROUND {
-                                        if let Some(gh) = grid.lookup(hit.q[0], hit.q[1]) {
-                                            scratch.sub_hits[slot] = gh;
-                                        } else {
-                                            scratch.miss_slots.push(slot);
-                                            scratch.miss_pts.push(hit.q);
-                                        }
-                                    } else {
-                                        scratch.sub_hits[slot] = hit;
-                                    }
-                                }
+                samples.clear();
+                samples.resize(pts.len(), NO_SAMPLE);
+                sampler.tail(&pts, &mut samples);
+                sampler.finish(&mut samples, sc);
+                let ne = sc.edges.len() * NSUB;
+                sc.promoted.clear();
+                for (j, &x) in sc.suspects.iter().enumerate() {
+                    let k = at(yl, x).key;
+                    let probes = &samples[ne + j * PROBES.len()..ne + (j + 1) * PROBES.len()];
+                    if probes.iter().any(|s| shader.key(&s.hit) != k) {
+                        sc.promoted.push(j);
+                    }
+                }
+                // The remaining subsamples of the promoted pixels, then all of their
+                // nine samples in the order of SUB.
+                let mut rest = std::mem::take(&mut sc.rest);
+                rest.clear();
+                if !sc.promoted.is_empty() {
+                    for &j in &sc.promoted {
+                        let x = sc.suspects[j];
+                        for (i, off) in SUB.iter().enumerate() {
+                            if !PROBES.contains(&i) {
+                                pts.push([sx(x, off[0]), sy(y, off[1])]);
                             }
                         }
                     }
-
-                    // Batch-resolve all DropGrid boundary misses for the row/stage via SIMD.
-                    if !scratch.miss_pts.is_empty() {
-                        scratch.miss_hits.resize(scratch.miss_pts.len(), Hit { step: GROUND, sub: 0, q: [0.0, 0.0] });
-                        grid.trace_misses(&scratch.miss_pts, &mut scratch.miss_hits, wide);
-                        for (i, &slot) in scratch.miss_slots.iter().enumerate() {
-                            scratch.sub_hits[slot] = scratch.miss_hits[i];
-                        }
-                    }
-
-                    // Accumulate subsample shading per pixel.
-                    for (ti, &x) in scratch.todo.iter().enumerate() {
-                        let me = first[row_off + x];
-                        let reuse_me = !has_rocks && (me.key & 0x8000_0000) != 0;
-                        let mut acc = if stage == 0 { me.c } else { scratch.mixed[ti].1 };
-                        let mut differs = false;
-                        for s in 0..HALF {
-                            let slot = ti * HALF + s;
-                            let h = &scratch.sub_hits[slot];
-                            let same = h.step == me.step && h.sub == me.sub;
-                            let sh = if same && reuse_me {
-                                me.c
-                            } else {
-                                if !same {
-                                    differs |= shader.key(h) != me.key;
-                                }
-                                let m = if same { me.mottle } else { shader.mottle(h) };
-                                shader.shade(h, scratch.sub_boost[slot] * m)
-                            };
-                            for k in 0..4 {
-                                acc[k] += sh[k];
-                            }
-                        }
-                        if stage == 0 {
-                            if differs {
-                                scratch.mixed.push((x, acc));
-                            }
+                    let start = ne + sc.suspects.len() * PROBES.len();
+                    rest.resize(pts.len() - start, NO_SAMPLE);
+                    sampler.tail(&pts[start..], &mut rest);
+                    sampler.finish(&mut rest, sc);
+                }
+                let mut full = std::mem::take(&mut sc.full);
+                let blend = |x: usize, subs: &[Sample]| {
+                    let me = at(yl, x);
+                    let reuse_me = !has_rocks && (me.key & 0x8000_0000) != 0;
+                    let b = boost_at(x, y);
+                    let mut acc = me.c;
+                    for s in subs {
+                        let hh = &s.hit;
+                        let same = hh.step == me.step && hh.sub == me.sub;
+                        let c = if same && reuse_me {
+                            me.c
                         } else {
-                            let n = 1.0 / (NSUB as f32 + 1.0);
-                            scratch.color[x] = [acc[0] * n, acc[1] * n, acc[2] * n, acc[3] * n];
+                            let m = if same { me.mottle } else { shader.mottle(hh) };
+                            shader.shade(hh, b * s.rock * m)
+                        };
+                        for k in 0..4 {
+                            acc[k] += c[k];
                         }
                     }
-                } else {
-                    // Direct batched path (no DropGrid: small canvases or ring-only baths).
-                    for (gi, group) in scratch.todo.chunks(PER).enumerate() {
-                        let px = |l: usize| group[(l / HALF).min(group.len() - 1)];
-                        let off = |l: usize| SUB[stage * HALF + l % HALF];
-                        let mut xs: [f32; BATCH] = std::array::from_fn(|l| sx(px(l), off(l)[0]));
-                        let mut ys: [f32; BATCH] = std::array::from_fn(|l| sy(y, off(l)[1]));
-                        let mut b: [f32; BATCH] = std::array::from_fn(|l| boost_at(px(l), y));
-                        if has_rocks {
-                            for l in 0..BATCH {
-                                let (p, rb) = rock(bath, [xs[l], ys[l]]);
-                                xs[l] = p[0];
-                                ys[l] = p[1];
-                                b[l] *= rb;
-                            }
-                        }
-                        let hits = bath.trace_lanes(xs, ys, wide);
-                        for (g, &x) in group.iter().enumerate() {
-                            let me = first[row_off + x];
-                            let reuse_me = !has_rocks && (me.key & 0x8000_0000) != 0;
-                            let mut acc = if stage == 0 { me.c } else { scratch.mixed[gi * PER + g].1 };
-                            let mut differs = false;
-                            for l in g * HALF..(g + 1) * HALF {
-                                let h = &hits[l];
-                                let same = h.step == me.step && h.sub == me.sub;
-                                let s = if same && reuse_me {
-                                    me.c
-                                } else {
-                                    if !same {
-                                        differs |= shader.key(h) != me.key;
-                                    }
-                                    // Within the center's own drop the radial pooling barely changes.
-                                    let m = if same { me.mottle } else { shader.mottle(h) };
-                                    shader.shade(h, b[l] * m)
-                                };
-                                for k in 0..4 {
-                                    acc[k] += s[k];
-                                }
-                            }
-                            if stage == 0 {
-                                if differs {
-                                    scratch.mixed.push((x, acc));
-                                }
-                            } else {
-                                let n = 1.0 / (NSUB as f32 + 1.0);
-                                scratch.color[x] = [acc[0] * n, acc[1] * n, acc[2] * n, acc[3] * n];
-                            }
-                        }
-                    }
+                    acc.map(|v| v * n_avg)
+                };
+                for (i, &x) in sc.edges.iter().enumerate() {
+                    sc.color[x] = blend(x, &samples[i * NSUB..(i + 1) * NSUB]);
                 }
+                let per_rest = NSUB - PROBES.len();
+                for (r, &j) in sc.promoted.iter().enumerate() {
+                    let x = sc.suspects[j];
+                    full.clear();
+                    full.extend_from_slice(&samples[ne + j * PROBES.len()..ne + (j + 1) * PROBES.len()]);
+                    full.extend_from_slice(&rest[r * per_rest..(r + 1) * per_rest]);
+                    sc.color[x] = blend(x, &full);
+                }
+                sc.full = full;
+                sc.rest = rest;
+                sc.pts = pts;
+                sc.samples = samples;
             }
             let py = sy(y, 0.0);
+            let row_off = y * w;
             for x in 0..w {
                 let p = &mut row[x * 4..x * 4 + 4];
                 if let Some(pp) = paper_pre {
@@ -954,7 +663,7 @@ pub fn render_in(layer: &mut Layer, bath: &Bath, look: &Look, frame: &Frame) {
                         }
                     }
                 }
-                let mut c = scratch.color[x];
+                let mut c = sc.color[x];
                 if c[3] <= 0.0 {
                     continue;
                 }
@@ -993,6 +702,6 @@ pub fn render_in(layer: &mut Layer, bath: &Bath, look: &Look, frame: &Frame) {
                     p[i] = c[i] * film + p[i] * keep;
                 }
             }
-        },
-    );
+        });
+    }
 }

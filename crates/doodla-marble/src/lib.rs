@@ -875,9 +875,8 @@ fn marble(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         absorbency: p.scalar("absorbency"),
         paper,
     };
-    let frame = render::Frame { canvas: document(ctx), accel: true };
     let layer = ctx.layer()?;
-    render::render_in(layer, &bath, &look, &frame);
+    render::render(layer, &bath, &look);
     Ok(Value::None)
 }
 

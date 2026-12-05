@@ -275,38 +275,112 @@ fn look(variation: f32, veins: f32) -> render::Look {
     }
 }
 
-/// The drop cache and every batch shortcut against plain exact tracing of every
-/// sample. Inks never change. Where shading reads the position inside a drop (ink
-/// pooling, veins) the cache interpolates it, which moves a channel by far less
-/// than one 8-bit step; without pooling or veins the pixels are bit-identical.
+/// Every batched path the renderer traces samples with (skipping steps a whole batch
+/// is out of reach of, the pure-warp tracer, the compacting drop kernels on every
+/// SIMD width) against the plain single-point trace, bit for bit, on random baths.
+/// Since a pixel is a function of its samples alone, no shortcut changes a pixel.
 #[test]
-fn fast_renderer_matches_exact_tracing() {
-    let mut worst = 0.0f32;
+fn batched_tracing_matches_single_points_bit_for_bit() {
+    use bath::{BATCH_TEST as N, GROUND, Hit, Wide};
+    use doodla_core::rng::rng;
+    let same = |a: &Hit, b: &Hit| a.step == b.step && a.sub == b.sub && a.q.map(f32::to_bits) == b.q.map(f32::to_bits);
     for seed in 0..24u64 {
-        let mut b = random_bath(seed, 300.0);
-        let plain = seed % 4 == 1;
-        if plain {
-            for s in &mut b.steps {
-                if let bath::Step::Drop(d) = s {
-                    d.veins = 0.0;
+        let b = random_bath(seed, 300.0);
+        let drop_end = b.drop_prefix_len();
+        let prefix: Vec<bath::Drop> = b.steps[..drop_end]
+            .iter()
+            .map(|s| match s {
+                bath::Step::Drop(d) => *d,
+                _ => unreachable!(),
+            })
+            .collect();
+        let mut g = rng(seed, 7);
+        for batch in 0..60 {
+            // Alternately a run of neighboring pixels and points scattered widely.
+            let (x0, y0) = (g.f32() * 300.0, g.f32() * 300.0);
+            let pts: Vec<[f32; 2]> = (0..N)
+                .map(|l| {
+                    if batch % 2 == 0 {
+                        [x0 + l as f32 * 0.37, y0]
+                    } else {
+                        [g.f32() * 360.0 - 30.0, g.f32() * 360.0 - 30.0]
+                    }
+                })
+                .collect();
+            let want: Vec<Hit> = pts.iter().map(|p| b.trace(p[0], p[1])).collect();
+            for wide in [Wide::off(), Wide::detect()] {
+                let xs: [f32; N] = std::array::from_fn(|l| pts[l][0]);
+                let ys: [f32; N] = std::array::from_fn(|l| pts[l][1]);
+                let mut tail = b.trace_tail_lanes(xs, ys, drop_end, wide);
+                if drop_end < b.steps.len() && b.tail_is_pure_warps(drop_end) {
+                    let (mut wx, mut wy) = (xs, ys);
+                    b.trace_warps_in_place(&mut wx, &mut wy, drop_end, wide);
+                    for l in 0..N {
+                        assert!(same(&tail[l], &Hit { step: GROUND, sub: 0, q: [wx[l], wy[l]] }), "seed {seed}");
+                    }
+                }
+                let ground: Vec<usize> = (0..N).filter(|&l| tail[l].step == GROUND).collect();
+                let gpts: Vec<[f32; 2]> = ground.iter().map(|&l| tail[l].q).collect();
+                let mut ghits = vec![Hit { step: GROUND, sub: 0, q: [0.0; 2] }; gpts.len()];
+                bath::trace_drops_compact(&prefix, &gpts, &mut ghits, wide);
+                for (k, &l) in ground.iter().enumerate() {
+                    tail[l] = ghits[k];
+                }
+                let full = b.trace_lanes(xs, ys, wide);
+                for l in 0..N {
+                    assert!(same(&tail[l], &want[l]), "seed {seed} batch {batch}: {:?} vs {:?}", tail[l], want[l]);
+                    assert!(same(&full[l], &want[l]), "seed {seed} batch {batch}: {:?} vs {:?}", full[l], want[l]);
                 }
             }
         }
-        let lk = if plain {
-            look(0.0, 0.0)
-        } else {
-            look(if seed % 2 == 0 { 0.25 } else { 0.0 }, if seed % 3 == 0 { 0.6 } else { 0.0 })
-        };
-        let px = 96 + (seed as usize % 3) * 40;
-        let mut fast = Layer::with_doc_size(300.0, 300.0, px as f64 / 300.0);
-        let mut slow = fast.clone();
-        render::render_in(&mut fast, &b, &lk, &render::Frame { canvas: None, accel: true });
-        render::render_in(&mut slow, &b, &lk, &render::Frame { canvas: None, accel: false });
-        let err = fast.data.iter().zip(&slow.data).map(|(a, c)| (a - c).abs()).fold(0.0f32, f32::max);
-        if plain {
-            assert!(err == 0.0, "seed {seed}: plain inks differ by {err}");
-        }
-        worst = worst.max(err);
     }
-    assert!(worst < 1e-3, "worst difference {worst}");
+}
+
+fn one_ink_bath(color: &str) -> bath::Bath {
+    bath::Bath::new(vec![(Color::parse(color).unwrap(), 1.0)], None, 1, 100.0)
+}
+
+fn alpha(l: &Layer) -> Vec<f32> {
+    l.data.chunks_exact(4).map(|p| p[3]).collect()
+}
+
+#[test]
+fn a_drop_smaller_than_a_pixel_still_shows() {
+    // Radius 0.4 at a pixel corner: no pixel center lands in it.
+    let mut b = one_ink_bath("black");
+    b.drop(1.0, 1.0, 0.4, 0, 0.0);
+    let mut l = Layer::with_doc_size(2.0, 2.0, 1.0);
+    render::render(&mut l, &b, &look(0.0, 0.0));
+    let a = alpha(&l);
+    let mean = a.iter().sum::<f32>() / 4.0;
+    // Its area is 0.126 of the four pixels.
+    assert!((mean - 0.126).abs() < 0.06, "{a:?}");
+}
+
+#[test]
+fn edge_pixels_take_every_subsample() {
+    // The first pixel's center and first four subsamples are inside the drop, a
+    // later one is not: its coverage is 8/9, not 1.
+    let mut b = one_ink_bath("white");
+    b.drop(0.1, 0.1, 0.8, 0, 0.0);
+    let mut l = Layer::with_doc_size(2.0, 1.0, 1.0);
+    render::render(&mut l, &b, &look(0.0, 0.0));
+    let a = alpha(&l);
+    assert!(a[0] < 0.95 && a[0] > 0.7, "{a:?}");
+}
+
+#[test]
+fn a_combed_thread_thinner_than_a_pixel_has_no_gaps() {
+    // One drop drawn out by a tine into a thread about a quarter pixel wide.
+    let mut b = one_ink_bath("black");
+    b.drop(20.0, 32.3, 4.0, 0, 0.0);
+    b.comb(0.0, 0.0, [0.0, 32.3], 90.0, 1.5, 0.0, 0.0, 0.0);
+    let mut l = Layer::with_doc_size(128.0, 64.0, 1.0);
+    render::render(&mut l, &b, &look(0.0, 0.0));
+    let a = alpha(&l);
+    // It tapers to nothing at its far end; along its body every column holds ink.
+    let cols: Vec<f32> = (40..80).map(|x| (0..64).map(|y| a[y * 128 + x]).sum()).collect();
+    let mean = cols.iter().sum::<f32>() / cols.len() as f32;
+    let min = cols.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(mean > 0.3 && min > 0.1, "mean {mean}, min {min}: {cols:?}");
 }
