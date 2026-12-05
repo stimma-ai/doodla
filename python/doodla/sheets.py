@@ -349,6 +349,8 @@ def input_for(op: str, px: int, module: ModuleType | None = None, doc: float = i
         s = spec(op)
         geometric = any(p["required"] and p["name"] in ("points", "path", "shape", "art") for p in s["params"])
         name = "paper" if geometric and s["kind"] in ("filter", "material") else "scene"
+    if callable(name):  # a family's own input: name(px, doc) -> Layer
+        return name(px, doc)
     if name in ("scene", "shapes", "gradients", "paper"):
         return getattr(inputs, name)(px, doc)
     return inputs.photo(name, px, doc)

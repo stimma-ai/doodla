@@ -68,6 +68,35 @@ TARGETS = {
 SKIP_SWEEP = ["vector_text"]
 
 
+def _night(px: int, doc: float) -> dd.Layer:
+    """A near-black ground: light only shows against the dark."""
+    return ground((0.012, 0.014, 0.016), px=px, w=doc, h=doc)
+
+
+def _wall(px: int, doc: float) -> dd.Layer:
+    return bricks(px=px, w=doc, h=doc)
+
+
+def _screen(px: int, doc: float) -> dd.Layer:
+    """A trace on a dark tube, for the glass to go over."""
+    lay = _night(px, doc)
+    s = np.linspace(0, 2 * np.pi, 900)
+    lay.beam(np.stack([doc * (0.5 + 0.33 * np.sin(3 * s + np.pi / 2)), doc * (0.5 + 0.25 * np.sin(2 * s))], 1),
+             color="#7dffb0", width=3)
+    return lay
+
+
+INPUTS = {
+    "beam": _night,
+    "light_trail": _night,
+    "laser_beams": _night,
+    "led_matrix": _night,
+    "seven_segment": _night,
+    "neon_tube": _wall,
+    "tube_face": _screen,
+}
+
+
 @dd.program(size=(1000, 1000))
 def scope(p, t: float = 0.0, ratio: float = 1.5):
     """An oscilloscope showing a Lissajous figure."""

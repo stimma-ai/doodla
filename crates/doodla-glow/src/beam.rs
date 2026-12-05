@@ -20,8 +20,10 @@ pub(crate) const POINTS: ParamSpec = ParamSpec::new("points", ParamKind::Any, do
         "The paths in document units: an (N, 2) array of x, y, a list of them, a Path, or letter outlines \
          from text_paths() or vector_text(). A third column sets brightness per point.",
     );
-pub(crate) const T: ParamSpec =
-    ParamSpec::float("t", 0.0).range(-1e9, 1e9).doc("Time in seconds; drives persistence, flicker and jitter.");
+pub(crate) const T: ParamSpec = ParamSpec::float("t", 0.0)
+    .range(-1e9, 1e9)
+    .sweep(0.0, 1.0)
+    .doc("Time in seconds; drives persistence, flicker and jitter.");
 pub(crate) const GLOW: ParamSpec =
     ParamSpec::float("glow", 1.0).range(0.0, 20.0).sweep(0.0, 3.0).doc("Strength of the halo around bright light.");
 pub(crate) const WHITEN: ParamSpec = ParamSpec::float("whiten", 0.6)
@@ -337,9 +339,11 @@ pub const BEAM: OpSpec = OpSpec {
         FLICKER,
         ParamSpec::float("period", 0.0)
             .range(0.0, 1e6)
+            .sweep(0.0, 2.0)
             .doc("Seconds to trace every path once. 0 is a steady, fully refreshed picture."),
         ParamSpec::float("persistence", 0.3)
             .range(0.0, 1e6)
+            .sweep(0.05, 1.0)
             .doc("Seconds for the phosphor to fade (to about a third)."),
         ParamSpec::bool("repeat", true).doc("Retrace forever (true), or draw once and fade (false)."),
         T,
