@@ -65,6 +65,89 @@ impl Flow {
     }
 }
 
+/// Fast bilinear sampler for a [`Flow`] (precomputed inverse extents, single index calc for x and y).
+pub(crate) struct FlowSampler<'a> {
+    x: &'a [f32],
+    y: &'a [f32],
+    w: usize,
+    max_x: isize,
+    max_y: isize,
+    ex: f64,
+    ey: f64,
+    kx: f64,
+    ky: f64,
+}
+
+impl<'a> FlowSampler<'a> {
+    #[inline]
+    pub(crate) fn new(flow: &'a Flow) -> Self {
+        let f = &flow.x;
+        Self {
+            x: &flow.x.data,
+            y: &flow.y.data,
+            w: f.width,
+            max_x: (f.width as isize - 1).max(0),
+            max_y: (f.height as isize - 1).max(0),
+            ex: f.extent.x,
+            ey: f.extent.y,
+            kx: f.width as f64 / f.extent.w,
+            ky: f.height as f64 / f.extent.h,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn at(&self, px: f64, py: f64) -> (f64, f64) {
+        let gx = (px - self.ex) * self.kx - 0.5;
+        let gy = (py - self.ey) * self.ky - 0.5;
+        let x0 = gx.floor();
+        let y0 = gy.floor();
+        let tx = (gx - x0) as f32;
+        let ty = (gy - y0) as f32;
+        let i = x0 as isize;
+        let j = y0 as isize;
+        let i0 = i.clamp(0, self.max_x) as usize;
+        let i1 = (i + 1).clamp(0, self.max_x) as usize;
+        let j0 = j.clamp(0, self.max_y) as usize;
+        let j1 = (j + 1).clamp(0, self.max_y) as usize;
+        let r0 = j0 * self.w;
+        let r1 = j1 * self.w;
+        let (k00, k10, k01, k11) = (r0 + i0, r0 + i1, r1 + i0, r1 + i1);
+        let vx0 = self.x[k00] + (self.x[k10] - self.x[k00]) * tx;
+        let vx1 = self.x[k01] + (self.x[k11] - self.x[k01]) * tx;
+        let vx = vx0 + (vx1 - vx0) * ty;
+        let vy0 = self.y[k00] + (self.y[k10] - self.y[k00]) * tx;
+        let vy1 = self.y[k01] + (self.y[k11] - self.y[k01]) * tx;
+        let vy = vy0 + (vy1 - vy0) * ty;
+        (vx as f64, vy as f64)
+    }
+
+    #[inline(always)]
+    pub(crate) fn at_f32(&self, px: f32, py: f32) -> (f32, f32) {
+        let gx = (px - self.ex as f32) * self.kx as f32 - 0.5;
+        let gy = (py - self.ey as f32) * self.ky as f32 - 0.5;
+        let x0 = gx.floor();
+        let y0 = gy.floor();
+        let tx = gx - x0;
+        let ty = gy - y0;
+        let i = x0 as isize;
+        let j = y0 as isize;
+        let i0 = i.clamp(0, self.max_x) as usize;
+        let i1 = (i + 1).clamp(0, self.max_x) as usize;
+        let j0 = j.clamp(0, self.max_y) as usize;
+        let j1 = (j + 1).clamp(0, self.max_y) as usize;
+        let r0 = j0 * self.w;
+        let r1 = j1 * self.w;
+        let (k00, k10, k01, k11) = (r0 + i0, r0 + i1, r1 + i0, r1 + i1);
+        let vx0 = self.x[k00] + (self.x[k10] - self.x[k00]) * tx;
+        let vx1 = self.x[k01] + (self.x[k11] - self.x[k01]) * tx;
+        let vx = vx0 + (vx1 - vx0) * ty;
+        let vy0 = self.y[k00] + (self.y[k10] - self.y[k00]) * tx;
+        let vy1 = self.y[k01] + (self.y[k11] - self.y[k01]) * tx;
+        let vy = vy0 + (vy1 - vy0) * ty;
+        (vx, vy)
+    }
+}
+
 /// Central-difference gradient of a field, in value per document unit.
 pub fn gradient(f: &Field) -> (Field, Field) {
     let (w, h) = (f.width, f.height);
@@ -72,17 +155,25 @@ pub fn gradient(f: &Field) -> (Field, Field) {
     let mut gx = Field::new(w, h, f.extent);
     let mut gy = Field::new(w, h, f.extent);
     doodla_core::par::rows_mut(&mut gx.data, w, |y, row| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let (a, b) = (x.saturating_sub(1), (x + 1).min(w - 1));
-            let span = (b - a).max(1) as f32;
-            *o = (f.data[y * w + b] - f.data[y * w + a]) / span * kx;
+        let base = y * w;
+        if w == 1 {
+            row[0] = 0.0;
+            return;
         }
+        row[0] = (f.data[base + 1] - f.data[base]) * kx;
+        let half_kx = 0.5 * kx;
+        for x in 1..w - 1 {
+            row[x] = (f.data[base + x + 1] - f.data[base + x - 1]) * half_kx;
+        }
+        row[w - 1] = (f.data[base + w - 1] - f.data[base + w - 2]) * kx;
     });
     doodla_core::par::rows_mut(&mut gy.data, w, |y, row| {
         let (a, b) = (y.saturating_sub(1), (y + 1).min(h - 1));
-        let span = (b - a).max(1) as f32;
-        for (x, o) in row.iter_mut().enumerate() {
-            *o = (f.data[b * w + x] - f.data[a * w + x]) / span * ky;
+        let scale = ky / (b - a).max(1) as f32;
+        let ra = &f.data[a * w..a * w + w];
+        let rb = &f.data[b * w..b * w + w];
+        for x in 0..w {
+            row[x] = (rb[x] - ra[x]) * scale;
         }
     });
     (gx, gy)
@@ -127,23 +218,42 @@ fn curl_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // Document positions in cells, so regions match the whole; tiled flows repeat over
     // the extent.
     let (u0, v0) = if tile { (0.0, 0.0) } else { (ext.x / scale, ext.y / scale) };
+    let (du, dv) = (cx / w as f64, cy / h as f64);
     doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
-        let v = v0 + (y as f64 + 0.5) / h as f64 * cy;
+        let v = v0 + (y as f64 + 0.5) * dv;
         let mut cache = crate::generate::NoiseCache::default();
         for (x, o) in row.iter_mut().enumerate() {
-            *o = fr.at_cached(u0 + (x as f64 + 0.5) / w as f64 * cx, v, z, &mut cache);
+            *o = fr.at_cached(u0 + (x as f64 + 0.5) * du, v, z, &mut cache);
         }
     });
-    let (gx, gy) = gradient(&psi);
-    // Curl of the potential: (d/dy, -d/dx).
-    let mut fx = gy;
-    let mut fy = gx;
-    fy.data.iter_mut().for_each(|v| *v = -*v);
-    // The potential's slope averages about 0.6 per cell (measured over octave counts),
-    // so this gives typical length 1 independent of where or how much is rendered.
+    // Curl of the potential: (d/dy, -d/dx), scaled so typical length is 1.
+    // The potential's slope averages about 0.6 per cell (measured over octave counts).
     let k = (scale / 0.6) as f32;
-    fx.data.iter_mut().for_each(|v| *v *= k);
-    fy.data.iter_mut().for_each(|v| *v *= k);
+    let (kx, ky) = (psi.density_x() as f32 * (-k), psi.density_y() as f32 * k);
+    let mut fx = Field::new(w, h, ext);
+    let mut fy = Field::new(w, h, ext);
+    doodla_core::par::rows_mut(&mut fx.data, w, |y, row| {
+        let (a, b) = (y.saturating_sub(1), (y + 1).min(h - 1));
+        let sc = ky / (b - a).max(1) as f32;
+        let ra = &psi.data[a * w..a * w + w];
+        let rb = &psi.data[b * w..b * w + w];
+        for x in 0..w {
+            row[x] = (rb[x] - ra[x]) * sc;
+        }
+    });
+    doodla_core::par::rows_mut(&mut fy.data, w, |y, row| {
+        let base = y * w;
+        if w == 1 {
+            row[0] = 0.0;
+            return;
+        }
+        row[0] = (psi.data[base + 1] - psi.data[base]) * kx;
+        let half_kx = 0.5 * kx;
+        for x in 1..w - 1 {
+            row[x] = (psi.data[base + x + 1] - psi.data[base + x - 1]) * half_kx;
+        }
+        row[w - 1] = (psi.data[base + w - 1] - psi.data[base + w - 2]) * kx;
+    });
     Ok(Flow { x: Arc::new(fx), y: Arc::new(fy) }.into_value())
 }
 
@@ -162,8 +272,8 @@ pub const DIRECTION_FLOW: OpSpec = OpSpec {
         let v = p.f("speed");
         let mut x = ctx.new_field();
         let mut y = ctx.new_field();
-        x.data.iter_mut().for_each(|o| *o = (c * v) as f32);
-        y.data.iter_mut().for_each(|o| *o = (s * v) as f32);
+        x.data.fill((c * v) as f32);
+        y.data.fill((s * v) as f32);
         Ok(Flow { x: Arc::new(x), y: Arc::new(y) }.into_value())
     },
 };
@@ -303,7 +413,12 @@ pub const FLOW_MAGNITUDE: OpSpec = OpSpec {
     run: |ctx, _| {
         let a = this(ctx)?;
         let mut m = (*a.x).clone();
-        m.data.iter_mut().zip(&a.y.data).for_each(|(x, y)| *x = (*x * *x + *y * *y).sqrt());
+        let w = m.width;
+        doodla_core::par::rows_zip_mut(&mut m.data, w, &a.y.data, w, |_, xs, ys| {
+            for (x, &y) in xs.iter_mut().zip(ys) {
+                *x = (*x * *x + y * y).sqrt();
+            }
+        });
         Ok(field_value(m))
     },
 };
@@ -318,7 +433,12 @@ pub const FLOW_ANGLE: OpSpec = OpSpec {
     run: |ctx, _| {
         let a = this(ctx)?;
         let mut m = (*a.x).clone();
-        m.data.iter_mut().zip(&a.y.data).for_each(|(x, y)| *x = y.atan2(*x));
+        let w = m.width;
+        doodla_core::par::rows_zip_mut(&mut m.data, w, &a.y.data, w, |_, xs, ys| {
+            for (x, &y) in xs.iter_mut().zip(ys) {
+                *x = y.atan2(*x);
+            }
+        });
         Ok(field_value(m))
     },
 };
@@ -383,10 +503,13 @@ pub const FLOW_TRACE: OpSpec = OpSpec {
 
 /// One RK2 step of length `h` along the normalized flow; `None` where the flow stalls.
 #[inline]
-fn advance(flow: &Flow, p: [f64; 2], h: f64) -> Option<[f64; 2]> {
+fn advance(flow: &FlowSampler<'_>, p: [f64; 2], h: f64) -> Option<[f64; 2]> {
     let unit = |v: (f64, f64)| {
-        let l = (v.0 * v.0 + v.1 * v.1).sqrt();
-        (l > 1e-9).then(|| (v.0 / l, v.1 / l))
+        let l2 = v.0 * v.0 + v.1 * v.1;
+        (l2 > 1e-18).then(|| {
+            let inv = 1.0 / l2.sqrt();
+            (v.0 * inv, v.1 * inv)
+        })
     };
     let a = unit(flow.at(p[0], p[1]))?;
     let b = unit(flow.at(p[0] + a.0 * h * 0.5, p[1] + a.1 * h * 0.5))?;
@@ -395,6 +518,7 @@ fn advance(flow: &Flow, p: [f64; 2], h: f64) -> Option<[f64; 2]> {
 
 fn trace_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let flow = this(ctx)?;
+    let sampler = FlowSampler::new(&flow);
     let starts: Vec<[f64; 2]> = parse_lines(p.get("points"), "flow.trace: points")?.concat();
     let (len, step, both) = (p.f("length"), p.f("step"), p.b("both_ways"));
     let n = (len / step).ceil().max(1.0) as usize;
@@ -405,7 +529,7 @@ fn trace_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let mut pts = Vec::with_capacity(count + 1);
             let mut q = starts[i];
             for _ in 0..count {
-                match advance(&flow, q, step * dir) {
+                match advance(&sampler, q, step * dir) {
                     Some(nq) if inside(nq) => {
                         pts.push(nq);
                         q = nq;
@@ -430,43 +554,74 @@ fn trace_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     Ok(lines_value(&lines))
 }
 
-/// A uniform grid of points for neighbor queries.
-struct Hash {
-    cell: f64,
+/// Flat linked-list uniform grid of points for fast neighbor queries (zero per-cell heap allocs).
+struct FlatGrid {
+    inv_cell: f64,
     x0: f64,
     y0: f64,
     nx: usize,
     ny: usize,
-    cells: Vec<Vec<[f64; 2]>>,
+    heads: Vec<u32>,
+    pts: Vec<[f64; 2]>,
+    next: Vec<u32>,
 }
 
-impl Hash {
-    fn new(x0: f64, y0: f64, w: f64, h: f64, cell: f64) -> Hash {
+impl FlatGrid {
+    fn new(x0: f64, y0: f64, w: f64, h: f64, cell: f64) -> Self {
         let nx = ((w / cell).ceil() as usize).clamp(1, 4096);
         let ny = ((h / cell).ceil() as usize).clamp(1, 4096);
         let cell = (w / nx as f64).max(h / ny as f64);
-        Hash { cell, x0, y0, nx, ny, cells: vec![Vec::new(); nx * ny] }
+        Self {
+            inv_cell: 1.0 / cell,
+            x0,
+            y0,
+            nx,
+            ny,
+            heads: vec![u32::MAX; nx * ny],
+            pts: Vec::with_capacity(4096),
+            next: Vec::with_capacity(4096),
+        }
     }
+
+    #[inline]
     fn idx(&self, p: [f64; 2]) -> (isize, isize) {
-        (((p[0] - self.x0) / self.cell).floor() as isize, ((p[1] - self.y0) / self.cell).floor() as isize)
+        (((p[0] - self.x0) * self.inv_cell).floor() as isize, ((p[1] - self.y0) * self.inv_cell).floor() as isize)
     }
+
+    #[inline]
     fn insert(&mut self, p: [f64; 2]) {
         let (i, j) = self.idx(p);
         let i = i.clamp(0, self.nx as isize - 1) as usize;
         let j = j.clamp(0, self.ny as isize - 1) as usize;
-        self.cells[j * self.nx + i].push(p);
+        let cell = j * self.nx + i;
+        let id = self.pts.len() as u32;
+        self.pts.push(p);
+        self.next.push(self.heads[cell]);
+        self.heads[cell] = id;
     }
+
     /// Whether any point lies within `r` of `p`.
+    #[inline]
     fn near(&self, p: [f64; 2], r: f64) -> bool {
         let (ci, cj) = self.idx(p);
-        let k = (r / self.cell).ceil() as isize;
+        let k = (r * self.inv_cell).ceil() as isize;
         let r2 = r * r;
-        for j in (cj - k).max(0)..=(cj + k).min(self.ny as isize - 1) {
-            for i in (ci - k).max(0)..=(ci + k).min(self.nx as isize - 1) {
-                for q in &self.cells[j as usize * self.nx + i as usize] {
-                    if (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) < r2 {
+        let j0 = (cj - k).max(0) as usize;
+        let j1 = (cj + k).min(self.ny as isize - 1) as usize;
+        let i0 = (ci - k).max(0) as usize;
+        let i1 = (ci + k).min(self.nx as isize - 1) as usize;
+        for j in j0..=j1 {
+            let row = j * self.nx;
+            for i in i0..=i1 {
+                let mut id = self.heads[row + i];
+                while id != u32::MAX {
+                    let q = self.pts[id as usize];
+                    let dx = q[0] - p[0];
+                    let dy = q[1] - p[1];
+                    if dx * dx + dy * dy < r2 {
                         return true;
                     }
+                    id = self.next[id as usize];
                 }
             }
         }
@@ -474,29 +629,102 @@ impl Hash {
     }
 }
 
-/// A hash of points keyed by cell, for one line's own points.
-struct SparseHash {
-    cell: f64,
-    cells: std::collections::HashMap<(i64, i64), Vec<[f64; 2]>>,
+/// Generation-stamped flat spatial grid with O(1) clear, reused across half-streamlines.
+struct StampedGrid {
+    inv_cell: f64,
+    x0: f64,
+    y0: f64,
+    nx: usize,
+    ny: usize,
+    epoch: u32,
+    stamp: Vec<u32>,
+    heads: Vec<u32>,
+    pts: Vec<[f64; 2]>,
+    next: Vec<u32>,
 }
 
-impl SparseHash {
-    fn key(&self, p: [f64; 2]) -> (i64, i64) {
-        ((p[0] / self.cell).floor() as i64, (p[1] / self.cell).floor() as i64)
+impl StampedGrid {
+    fn new(x0: f64, y0: f64, w: f64, h: f64, cell: f64) -> Self {
+        let nx = ((w / cell).ceil() as usize).clamp(1, 4096);
+        let ny = ((h / cell).ceil() as usize).clamp(1, 4096);
+        let cell = (w / nx as f64).max(h / ny as f64);
+        Self {
+            inv_cell: 1.0 / cell,
+            x0,
+            y0,
+            nx,
+            ny,
+            epoch: 1,
+            stamp: vec![0; nx * ny],
+            heads: vec![u32::MAX; nx * ny],
+            pts: Vec::with_capacity(256),
+            next: Vec::with_capacity(256),
+        }
     }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.pts.clear();
+        self.next.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.stamp.fill(0);
+            self.epoch = 1;
+        }
+    }
+
+    #[inline]
+    fn idx(&self, p: [f64; 2]) -> (isize, isize) {
+        (((p[0] - self.x0) * self.inv_cell).floor() as isize, ((p[1] - self.y0) * self.inv_cell).floor() as isize)
+    }
+
+    #[inline]
     fn insert(&mut self, p: [f64; 2]) {
-        let k = self.key(p);
-        self.cells.entry(k).or_default().push(p);
+        let (i, j) = self.idx(p);
+        let i = i.clamp(0, self.nx as isize - 1) as usize;
+        let j = j.clamp(0, self.ny as isize - 1) as usize;
+        let cell = j * self.nx + i;
+        let prev = if self.stamp[cell] == self.epoch {
+            self.heads[cell]
+        } else {
+            self.stamp[cell] = self.epoch;
+            u32::MAX
+        };
+        let id = self.pts.len() as u32;
+        self.pts.push(p);
+        self.next.push(prev);
+        self.heads[cell] = id;
     }
+
+    #[inline]
     fn near(&self, p: [f64; 2], r: f64) -> bool {
-        let (ci, cj) = self.key(p);
-        let k = (r / self.cell).ceil() as i64;
-        for j in cj - k..=cj + k {
-            for i in ci - k..=ci + k {
-                if let Some(v) = self.cells.get(&(i, j)) {
-                    if v.iter().any(|q| (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) < r * r) {
+        if self.pts.is_empty() {
+            return false;
+        }
+        let (ci, cj) = self.idx(p);
+        let k = (r * self.inv_cell).ceil() as isize;
+        let r2 = r * r;
+        let j0 = (cj - k).max(0) as usize;
+        let j1 = (cj + k).min(self.ny as isize - 1) as usize;
+        let i0 = (ci - k).max(0) as usize;
+        let i1 = (ci + k).min(self.nx as isize - 1) as usize;
+        let g = self.epoch;
+        for j in j0..=j1 {
+            let row = j * self.nx;
+            for i in i0..=i1 {
+                let cell = row + i;
+                if self.stamp[cell] != g {
+                    continue;
+                }
+                let mut id = self.heads[cell];
+                while id != u32::MAX {
+                    let q = self.pts[id as usize];
+                    let dx = q[0] - p[0];
+                    let dy = q[1] - p[1];
+                    if dx * dx + dy * dy < r2 {
                         return true;
                     }
+                    id = self.next[id as usize];
                 }
             }
         }
@@ -506,6 +734,7 @@ impl SparseHash {
 
 fn streamlines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let flow = this(ctx)?;
+    let sampler = FlowSampler::new(&flow);
     let spacing = p.scalar("spacing");
     let (smin, smax) = spacing.bounds();
     let smin = smin.max(1e-3);
@@ -525,58 +754,12 @@ fn streamlines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             && q[1] <= region.y + region.h
             && mask.as_ref().is_none_or(|m| m.sample(q[0], q[1]) > 0.5)
     };
-    let mut grid = Hash::new(region.x, region.y, region.w, region.h, smin.max(region.w.max(region.h) / 4096.0));
+    let cell = smin.max(region.w.max(region.h) / 4096.0);
+    let mut grid = FlatGrid::new(region.x, region.y, region.w, region.h, cell);
+    let mut own = StampedGrid::new(region.x, region.y, region.w, region.h, cell);
+    let mut recent: std::collections::VecDeque<[f64; 2]> = std::collections::VecDeque::with_capacity(64);
     let mut lines: Vec<Line> = Vec::new();
     let mut total = 0usize;
-
-    // Traces one line from a seed in both directions.
-    let trace = |seed: [f64; 2], grid: &Hash| -> Line {
-        let mut halves: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
-        let mut length = 0.0;
-        for (side, dir) in [1.0f64, -1.0].into_iter().enumerate() {
-            let mut own = SparseHash { cell: smin, cells: std::collections::HashMap::new() };
-            let mut recent: std::collections::VecDeque<[f64; 2]> = std::collections::VecDeque::new();
-            let mut q = seed;
-            loop {
-                if length >= max_len {
-                    break;
-                }
-                let local = sp_at(q);
-                let h = (base_step * local / smin).min(local / 2.0);
-                let Some(nq) = advance(&flow, q, h * dir) else { break };
-                if !allowed(nq) {
-                    break;
-                }
-                let dtest = sep * sp_at(nq);
-                if grid.near(nq, dtest) {
-                    break;
-                }
-                // Closing on itself: compare with this half's points older than a few steps.
-                if own.near(nq, dtest) {
-                    break;
-                }
-                halves[side].push(nq);
-                length += h;
-                recent.push_back(nq);
-                // Points become collision obstacles once they are well behind the head.
-                let lag = ((2.0 * dtest / h).ceil() as usize).max(2);
-                while recent.len() > lag {
-                    if let Some(old) = recent.pop_front() {
-                        own.insert(old);
-                    }
-                }
-                q = nq;
-                if halves[side].len() > 200_000 {
-                    break;
-                }
-            }
-        }
-        let [fwd, back] = halves;
-        let mut line: Line = back.into_iter().rev().collect();
-        line.push(seed);
-        line.extend(fwd);
-        line
-    };
 
     let mut queue: std::collections::VecDeque<[f64; 2]> = std::collections::VecDeque::new();
     // Fallback seeds: a jittered grid at the largest spacing, in a seeded random order.
@@ -586,6 +769,7 @@ fn streamlines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let s = smax;
         let nx = ((region.w / s).ceil() as usize).clamp(1, 2048);
         let ny = ((region.h / s).ceil() as usize).clamp(1, 2048);
+        fallback.reserve(nx * ny);
         for j in 0..ny {
             for i in 0..nx {
                 fallback.push([
@@ -600,6 +784,7 @@ fn streamlines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
     }
     let mut fb = 0usize;
+    let inv_smin = 1.0 / smin;
     loop {
         let seed = if let Some(s) = queue.pop_front() {
             s
@@ -612,7 +797,50 @@ fn streamlines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         if !allowed(seed) || grid.near(seed, sp_at(seed) * 0.999) {
             continue;
         }
-        let line = trace(seed, &grid);
+        let mut halves: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
+        let mut length = 0.0;
+        for (side, dir) in [1.0f64, -1.0].into_iter().enumerate() {
+            own.clear();
+            recent.clear();
+            let mut q = seed;
+            let mut local = sp_at(q);
+            loop {
+                if length >= max_len {
+                    break;
+                }
+                let h = (base_step * local * inv_smin).min(local * 0.5);
+                let Some(nq) = advance(&sampler, q, h * dir) else { break };
+                if !allowed(nq) {
+                    break;
+                }
+                let next_local = sp_at(nq);
+                let dtest = sep * next_local;
+                if grid.near(nq, dtest) || own.near(nq, dtest) {
+                    break;
+                }
+                halves[side].push(nq);
+                length += h;
+                recent.push_back(nq);
+                // Points become collision obstacles once they are well behind the head.
+                let lag = ((2.0 * dtest / h).ceil() as usize).max(2);
+                while recent.len() > lag {
+                    if let Some(old) = recent.pop_front() {
+                        own.insert(old);
+                    }
+                }
+                q = nq;
+                local = next_local;
+                if halves[side].len() > 200_000 {
+                    break;
+                }
+            }
+        }
+        let [fwd, back] = halves;
+        let mut line: Line = Vec::with_capacity(back.len() + 1 + fwd.len());
+        line.extend(back.into_iter().rev());
+        line.push(seed);
+        line.extend(fwd);
+
         let len: f64 =
             line.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum();
         if len < min_len || line.len() < 2 {

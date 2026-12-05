@@ -6,7 +6,7 @@
 use crate::util::{field_value, smoothstep};
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
-use doodla_core::rng::{hash2, mix64, unit_f32};
+use doodla_core::rng::{hash2, hash3, mix64, unit_f32};
 use doodla_core::{Error, Field, Result};
 
 /// Fractal noise.
@@ -109,6 +109,99 @@ const GRAD2: [[f32; 2]; 8] = [
     [-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2],
 ];
 
+// TODO(consolidate): move tiled 3D simplex into doodla_core::noise::Noise::simplex3.
+const GRAD3: [[f32; 3]; 16] = [
+    [1.0, 1.0, 0.0],
+    [-1.0, 1.0, 0.0],
+    [1.0, -1.0, 0.0],
+    [-1.0, -1.0, 0.0],
+    [1.0, 0.0, 1.0],
+    [-1.0, 0.0, 1.0],
+    [1.0, 0.0, -1.0],
+    [-1.0, 0.0, -1.0],
+    [0.0, 1.0, 1.0],
+    [0.0, -1.0, 1.0],
+    [0.0, 1.0, -1.0],
+    [0.0, -1.0, -1.0],
+    [1.0, 1.0, 0.0],
+    [-1.0, 1.0, 0.0],
+    [0.0, -1.0, 1.0],
+    [0.0, -1.0, -1.0],
+];
+
+/// 3D simplex noise that tiles seamlessly in x and y over `n.period[0]` and `n.period[1]`.
+///
+/// In unskewed 3D simplex space `U(a) = a - (a1+a2+a3)/6 * (1,1,1)`, the lattice vectors
+/// `p = (1, -1, 0)` (length sqrt(2)) and `q = (1, 1, -2)` (length sqrt(6)) are orthogonal
+/// to each other and to `(1, 1, 1)` (the z axis). Scaling x onto whole steps of `p` and y
+/// onto whole steps of `q`, then reducing lattice corners modulo `m*p` and `ny*q`, gives
+/// exact x/y periodicity while remaining isotropic in all three axes.
+// TODO(consolidate): move into doodla_core::noise::Noise::simplex3.
+fn simplex3_tiled(n: &Noise, x: f64, y: f64, z: f64) -> f32 {
+    const F3: f64 = 1.0 / 3.0;
+    const G3: f32 = 1.0 / 6.0;
+    const SQRT2: f64 = std::f64::consts::SQRT_2;
+    const SQRT6: f64 = 2.449_489_742_783_178;
+    const INV_SQRT2: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    const INV_SQRT6: f64 = 0.408_248_290_463_863_1;
+    const INV_SQRT3: f64 = 0.577_350_269_189_625_7;
+
+    let (px, py) = (n.period[0], n.period[1]);
+    let m = ((px as f64) / SQRT2).round().max(1.0);
+    let ny = ((py as f64) / SQRT6).round().max(1.0);
+    let u = x * (m * SQRT2 / px as f64);
+    let v = y * (ny * SQRT6 / py as f64);
+    let w = z;
+
+    let rx = u * INV_SQRT2 + v * INV_SQRT6 + w * INV_SQRT3;
+    let ry = -u * INV_SQRT2 + v * INV_SQRT6 + w * INV_SQRT3;
+    let rz = -2.0 * v * INV_SQRT6 + w * INV_SQRT3;
+
+    let s = (rx + ry + rz) * F3;
+    let (i, j, k) = ((rx + s).floor(), (ry + s).floor(), (rz + s).floor());
+    let t = (i + j + k) * G3 as f64;
+    let x0 = (rx - (i - t)) as f32;
+    let y0 = (ry - (j - t)) as f32;
+    let z0 = (rz - (k - t)) as f32;
+    let (o1, o2) = if x0 >= y0 {
+        if y0 >= z0 {
+            ([1, 0, 0], [1, 1, 0])
+        } else if x0 >= z0 {
+            ([1, 0, 0], [1, 0, 1])
+        } else {
+            ([0, 0, 1], [1, 0, 1])
+        }
+    } else if y0 < z0 {
+        ([0, 0, 1], [0, 1, 1])
+    } else if x0 < z0 {
+        ([0, 1, 0], [0, 1, 1])
+    } else {
+        ([0, 1, 0], [1, 1, 0])
+    };
+    let (i, j, k) = (i as i64, j as i64, k as i64);
+    let (mi, nyi) = (m as i64, ny as i64);
+    let key = |a: i64, b: i64, c: i64| {
+        let d = c.div_euclid(2 * nyi);
+        let (a1, b1, c1) = (a + nyi * d, b + nyi * d, c - 2 * nyi * d);
+        let q = a1.div_euclid(mi);
+        hash3(n.seed, a1 - mi * q, b1 + mi * q, c1)
+    };
+    let corner = |o: [i64; 3], g: f32| {
+        let dx = x0 - o[0] as f32 + g;
+        let dy = y0 - o[1] as f32 + g;
+        let dz = z0 - o[2] as f32 + g;
+        let t = 0.6 - dx * dx - dy * dy - dz * dz;
+        if t <= 0.0 {
+            return 0.0;
+        }
+        let gr = GRAD3[(key(i + o[0], j + o[1], k + o[2]) >> 60) as usize];
+        let t2 = t * t;
+        t2 * t2 * (gr[0] * dx + gr[1] * dy + gr[2] * dz)
+    };
+    let val = corner([0, 0, 0], 0.0) + corner(o1, G3) + corner(o2, 2.0 * G3) + corner([1, 1, 1], 3.0 * G3);
+    val * 32.0
+}
+
 #[inline]
 fn fade(t: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
@@ -206,6 +299,9 @@ impl Fractal {
                 (None, NoiseKind::Gradient) => lattice2(n, false, px, py, &mut cache.c[k]),
                 (None, NoiseKind::Value) => lattice2(n, true, px, py, &mut cache.c[k]),
                 (None, kind) => n.sample2(kind, px, py),
+                (Some(z), NoiseKind::Simplex) if n.period[0] > 0 && n.period[1] > 0 => {
+                    simplex3_tiled(n, px, py, z * freq)
+                }
                 (Some(z), kind) => n.sample3(kind, px, py, z * freq),
             };
             let v = match self.style {
@@ -356,11 +452,24 @@ impl CellPoints {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellMeasure {
+    Edge,
+    Center,
+    Id,
+    Crackle,
+}
+
 fn cells_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut field = ctx.new_field();
     let ext = field.extent;
     let scale = p.f("scale");
-    let measure = p.s("measure").to_string();
+    let measure = match p.s("measure") {
+        "center" => CellMeasure::Center,
+        "id" => CellMeasure::Id,
+        "crackle" => CellMeasure::Crackle,
+        _ => CellMeasure::Edge,
+    };
     let (mut cx, mut cy) = (ext.w / scale, ext.h / scale);
     let tile = p.b("tile");
     if tile {
@@ -378,59 +487,99 @@ fn cells_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (u0, v0) = if tile { (0.0, 0.0) } else { (ext.x / scale, ext.y / scale) };
     // Antialiasing width for the sharp measures, in cells (one pixel).
     let px_cells = sx.max(sy) as f32;
+    let jitter = pts.jitter as f32;
+    let rel_point = move |ci: i64, cj: i64, di: i32, dj: i32| -> [f32; 2] {
+        let (a, b) = pts.key(ci, cj);
+        let h = hash2(pts.seed, a, b);
+        let jx = unit_f32(h) - 0.5;
+        let jy = unit_f32(h.rotate_left(24)) - 0.5;
+        [di as f32 + 0.5 + jitter * jx, dj as f32 + 0.5 + jitter * jy]
+    };
     doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
         let v = v0 + (y as f64 + 0.5) * sy;
         let j = v.floor() as i64;
-        // The 5 x 5 block of feature points around this row's cells, refreshed per cell.
+        let fy = (v - j as f64) as f32;
+        // 5 x 5 block of feature points in coordinates relative to cell (i, j).
         let mut cached_i = i64::MIN;
-        let mut block = [[0.0f64; 2]; 25];
+        let mut block = [[0.0f32; 2]; 25];
+        // Precomputed normalized bisectors (nx, ny, c) for the active winning site k1,
+        // where distance to the bisector is c - (fx * nx + fy * ny).
+        let mut bis_k1 = usize::MAX;
+        let mut bis_n = 0usize;
+        let mut bis = [[0.0f32; 3]; 24];
         for (x, out) in row.iter_mut().enumerate() {
             let u = u0 + (x as f64 + 0.5) * sx;
             let i = u.floor() as i64;
+            let fx = (u - i as f64) as f32;
             if i != cached_i {
-                for dj in 0..5 {
-                    for di in 0..5 {
-                        block[dj * 5 + di] = pts.point(i + di as i64 - 2, j + dj as i64 - 2);
+                if cached_i != i64::MIN && i == cached_i + 1 {
+                    for dj in 0..5usize {
+                        let base = dj * 5;
+                        for di in 0..4usize {
+                            let q = block[base + di + 1];
+                            block[base + di] = [q[0] - 1.0, q[1]];
+                        }
+                        block[base + 4] = rel_point(i + 2, j + dj as i64 - 2, 2, dj as i32 - 2);
+                    }
+                } else {
+                    for dj in 0..5usize {
+                        for di in 0..5usize {
+                            block[dj * 5 + di] =
+                                rel_point(i + di as i64 - 2, j + dj as i64 - 2, di as i32 - 2, dj as i32 - 2);
+                        }
                     }
                 }
                 cached_i = i;
+                bis_k1 = usize::MAX;
             }
-            // Nearest and second-nearest.
-            let (mut d1, mut k1) = (f64::MAX, 12usize);
+            let (mut d1, mut k1) = (f32::MAX, 12usize);
             for (k, q) in block.iter().enumerate() {
-                let d = (q[0] - u).powi(2) + (q[1] - v).powi(2);
+                let dx = q[0] - fx;
+                let dy = q[1] - fy;
+                let d = dx * dx + dy * dy;
                 if d < d1 {
                     d1 = d;
                     k1 = k;
                 }
             }
-            *out = match measure.as_str() {
-                "center" => ((d1.sqrt() / 0.75) as f32).min(1.0),
-                "id" => pts.id(i + (k1 % 5) as i64 - 2, j + (k1 / 5) as i64 - 2),
-                "crackle" | "edge" => {
-                    // Exact distance to the cell border: nearest bisector with any other point.
-                    let a = block[k1];
-                    let mut e = f64::MAX;
-                    for (k, b) in block.iter().enumerate() {
-                        if k == k1 {
-                            continue;
+            *out = match measure {
+                CellMeasure::Center => (d1.sqrt() * (1.0 / 0.75)).min(1.0),
+                CellMeasure::Id => pts.id(i + (k1 % 5) as i64 - 2, j + (k1 / 5) as i64 - 2),
+                CellMeasure::Crackle | CellMeasure::Edge => {
+                    if k1 != bis_k1 {
+                        let a = block[k1];
+                        let mut n = 0;
+                        for (k, b) in block.iter().enumerate() {
+                            if k == k1 {
+                                continue;
+                            }
+                            let nx = b[0] - a[0];
+                            let ny = b[1] - a[1];
+                            let len = (nx * nx + ny * ny).sqrt();
+                            if len < 1e-6 {
+                                continue;
+                            }
+                            let inv = 1.0 / len;
+                            let ux = nx * inv;
+                            let uy = ny * inv;
+                            let mx = (a[0] + b[0]) * 0.5;
+                            let my = (a[1] + b[1]) * 0.5;
+                            bis[n] = [ux, uy, mx * ux + my * uy];
+                            n += 1;
                         }
-                        let (nx, ny) = (b[0] - a[0], b[1] - a[1]);
-                        let len = (nx * nx + ny * ny).sqrt();
-                        if len < 1e-12 {
-                            continue;
-                        }
-                        let (mx, my) = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
-                        e = e.min(((mx - u) * nx + (my - v) * ny) / len);
+                        bis_n = n;
+                        bis_k1 = k1;
                     }
-                    if measure == "crackle" {
-                        // Thin seams of even width, antialiased to the pixel.
-                        smoothstep(0.0, 0.05 + px_cells, e as f32)
+                    let mut e = f32::MAX;
+                    for plane in &bis[..bis_n] {
+                        e = e.min(plane[2] - (fx * plane[0] + fy * plane[1]));
+                    }
+                    if measure == CellMeasure::Crackle {
+                        smoothstep(0.0, 0.05 + px_cells, e)
                     } else {
-                        ((e * 2.0) as f32).clamp(0.0, 1.0)
+                        (e * 2.0).clamp(0.0, 1.0)
                     }
                 }
-                _ => 0.0,
             };
         }
     });
@@ -618,7 +767,7 @@ pub const FIELD_FROM_LAYER: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "A field from one channel of a layer (an image or a drawing): luminance, lightness, alpha, red, green or blue, on the layer's grid.",
     params: &[
-        ParamSpec::layer("layer").required().doc("The layer to read."),
+        ParamSpec::layer("layer").doc("The layer to read (or call it as layer.field())."),
         ParamSpec::choice("channel", &["luminance", "lightness", "alpha", "red", "green", "blue"], "luminance").doc(
             "luminance (physical brightness), lightness (perceived, even steps), alpha, or one color channel. Transparent areas read as 0.",
         ),
@@ -626,8 +775,12 @@ pub const FIELD_FROM_LAYER: OpSpec = OpSpec {
     run: field_from_layer_op,
 };
 
-fn field_from_layer_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let layer = p.layer("layer").ok_or_else(|| Error::type_("field_from_layer needs layer="))?;
+fn field_from_layer_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let layer = p
+        .layer("layer")
+        .map(|l| l.as_ref())
+        .or_else(|| ctx.target.as_deref())
+        .ok_or_else(|| Error::type_("field_from_layer needs layer="))?;
     let mut f = Field::like_layer(layer);
     let ch = p.s("channel").to_string();
     let w = layer.width;
@@ -644,7 +797,8 @@ fn field_from_layer_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     if a <= 1e-6 {
                         0.0
                     } else {
-                        let lin = |v: f32| doodla_core::color::srgb_to_linear((v / a).clamp(0.0, 1.0));
+                        let inv_a = 1.0 / a;
+                        let lin = |v: f32| doodla_core::color::srgb_to_linear_fast((v * inv_a).clamp(0.0, 1.0));
                         doodla_core::color::linear_to_oklab(lin(px[0]), lin(px[1]), lin(px[2])).l * a
                     }
                 }
@@ -652,7 +806,8 @@ fn field_from_layer_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     if a <= 1e-6 {
                         0.0
                     } else {
-                        crate::facts::relative_luminance([px[0] / a, px[1] / a, px[2] / a]) as f32 * a
+                        let inv_a = 1.0 / a;
+                        crate::facts::relative_luminance_fast([px[0] * inv_a, px[1] * inv_a, px[2] * inv_a]) as f32 * a
                     }
                 }
             };
@@ -664,6 +819,8 @@ fn field_from_layer_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use doodla_core::op::{Env, Registry, Target};
+    use doodla_core::{Color, Layer, Rect};
 
     #[test]
     fn cached_lattice_matches_core_noise() {
@@ -675,5 +832,72 @@ mod tests {
                 assert!((lattice2(&n, true, x, y, &mut c.c[1]) - n.value2(x, y)).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn tiled_3d_simplex_repeats_exactly_and_is_seamless() {
+        let n = Noise::tiled(11, 5, 4, 0);
+        for k in 0..50 {
+            let x = k as f64 * 0.13 - 1.5;
+            let y = k as f64 * 0.19 - 0.7;
+            let z = 0.42 + (k % 5) as f64 * 0.3;
+            let a = simplex3_tiled(&n, x, y, z);
+            let bx = simplex3_tiled(&n, x + 5.0, y, z);
+            let by = simplex3_tiled(&n, x, y + 4.0, z);
+            assert!((a - bx).abs() < 1e-5, "x wrap mismatch: {a} vs {bx}");
+            assert!((a - by).abs() < 1e-5, "y wrap mismatch: {a} vs {by}");
+        }
+        let mut reg = Registry::new();
+        crate::register(&mut reg);
+        let env = Env { density: 1.0, extent: Rect::new(0.0, 0.0, 128.0, 128.0), seed: 5, ..Default::default() };
+        let Value::Field(f) = reg
+            .call(
+                "noise",
+                Target::None,
+                vec![
+                    ("scale".into(), Value::Float(32.0)),
+                    ("kind".into(), Value::Str("simplex".into())),
+                    ("z".into(), Value::Float(0.75)),
+                    ("tile".into(), Value::Bool(true)),
+                ],
+                env,
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        let err = crate::facts::seam_error_field(&f);
+        assert!(err < 1.5, "3D simplex tile seam_error={err}");
+        // Moving z changes the slice smoothly while staying seamless.
+        let Value::Field(f2) = reg
+            .call(
+                "noise",
+                Target::None,
+                vec![
+                    ("scale".into(), Value::Float(32.0)),
+                    ("kind".into(), Value::Str("simplex".into())),
+                    ("z".into(), Value::Float(1.25)),
+                    ("tile".into(), Value::Bool(true)),
+                ],
+                env,
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(f.data.iter().zip(&f2.data).any(|(a, b)| (a - b).abs() > 0.05));
+    }
+
+    #[test]
+    fn field_from_layer_works_on_target_layer() {
+        let mut l = Layer::filled(16, 16, 1.0, Color::rgb(0.5, 0.5, 0.5));
+        let mut reg = Registry::new();
+        crate::register(&mut reg);
+        let Value::Field(f) = reg.call("field_from_layer", Target::Layer(&mut l), vec![], Default::default()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((f.width, f.height), (16, 16));
+        assert!(f.data[0] > 0.15 && f.data[0] < 0.3);
     }
 }

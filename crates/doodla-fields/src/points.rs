@@ -4,9 +4,9 @@
 //! and the radius of the disc it owns, so `for x, y, r in pts: p.circle(x, y, 2 * r)`
 //! draws them without overlaps.
 
-use crate::distance::edt;
+use crate::distance::edt_dist;
 use crate::util::{Line, lines_value, parse_lines, parse_rect, rows_value};
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value};
+use doodla_core::op::{Array, DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value};
 use doodla_core::rng::rng;
 use doodla_core::{Error, Field, Rect, Result};
 
@@ -148,39 +148,76 @@ fn scatter_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         _ => {
             let (lo, _) = spacing.bounds();
             check(region.w * region.h / (lo.max(1e-6) * lo.max(1e-6)) * 1.2)?;
-            out = poisson(region, &spacing, &dens, seed);
+            out = poisson(region, &spacing, density.as_deref(), seed);
         }
     }
     Ok(rows_value(&out))
 }
 
+/// One scale level of the multi-scale Poisson grid.
+/// All points stored in level `L` have spacing `sp >= smin * 2^L`, so at most one point
+/// can occupy any cell of size `(smin * 2^L) / sqrt(2)`.
+struct PoissonLevel {
+    inv_cell: f64,
+    nx: usize,
+    ny: usize,
+    grid: Vec<u32>,
+    widest: f64,
+}
+
+impl PoissonLevel {
+    fn new(region: Rect, cell: f64) -> Self {
+        let nx = ((region.w / cell).ceil() as usize).max(1);
+        let ny = ((region.h / cell).ceil() as usize).max(1);
+        Self { inv_cell: 1.0 / cell, nx, ny, grid: vec![u32::MAX; nx * ny], widest: 0.0 }
+    }
+
+    #[inline]
+    fn cell_of(&self, rx: f64, ry: f64) -> (usize, usize) {
+        (((rx * self.inv_cell) as usize).min(self.nx - 1), ((ry * self.inv_cell) as usize).min(self.ny - 1))
+    }
+}
+
 /// Poisson-disk sampling with a local spacing (Bridson's method, variable radius).
 /// Two points with spacings `sa` and `sb` keep at least `(sa + sb) / 2` apart.
-fn poisson(region: Rect, spacing: &Scalar, dens: &dyn Fn(f64, f64) -> f64, seed: u64) -> Vec<[f64; 3]> {
+fn poisson(region: Rect, spacing: &Scalar, density: Option<&Field>, seed: u64) -> Vec<[f64; 3]> {
     const FLOOR: f64 = 0.02;
     let (smin, smax) = spacing.bounds();
     let smin = smin.max(1e-6);
     let smax = smax.max(smin);
-    // Local spacing grows as density drops; never more than 1/sqrt(FLOOR) times wider.
-    let local = |x: f64, y: f64| -> Option<f64> {
-        let d = dens(x, y);
-        (d >= FLOOR).then(|| spacing.at(x, y).clamp(smin, smax) / d.sqrt())
-    };
-    let cell = smin / std::f64::consts::SQRT_2;
-    let nx = ((region.w / cell).ceil() as usize).max(1);
-    let ny = ((region.h / cell).ceil() as usize).max(1);
+    let max_possible = if density.is_some() { smax / FLOOR.sqrt() } else { smax };
+    let constant = density.is_none() && (smax - smin) <= 1e-12;
+    let cell0 = smin / std::f64::consts::SQRT_2;
+    let nx0 = ((region.w / cell0).ceil() as usize).max(1);
+    let ny0 = ((region.h / cell0).ceil() as usize).max(1);
+
+    let mut levels = Vec::new();
+    let mut lv_cell = cell0;
+    let mut lv_sp = smin;
+    loop {
+        levels.push(PoissonLevel::new(region, lv_cell));
+        if constant || lv_sp * 2.0 > max_possible || levels.len() >= 8 {
+            break;
+        }
+        lv_cell *= 2.0;
+        lv_sp *= 2.0;
+    }
+
     let mut s = Poisson {
         region,
-        cell,
-        nx,
-        ny,
-        grid: vec![u32::MAX; nx * ny],
+        smin,
+        inv_smin: 1.0 / smin,
+        constant,
+        base_occ: vec![false; nx0 * ny0],
+        nx0,
+        ny0,
+        inv_cell0: 1.0 / cell0,
+        levels,
         pts: Vec::new(),
         active: Vec::new(),
-        widest: 0.0,
     };
     let mut r = rng(seed, 0xb1d5);
-    let mut order: Vec<usize> = (0..nx * ny).collect();
+    let mut order: Vec<usize> = (0..nx0 * ny0).collect();
     for i in (1..order.len()).rev() {
         let k = r.below(i as u64 + 1) as usize;
         order.swap(i, k);
@@ -195,11 +232,23 @@ fn poisson(region: Rect, spacing: &Scalar, dens: &dyn Fn(f64, f64) -> f64, seed:
             for _ in 0..24 {
                 let ang = r.f64() * std::f64::consts::TAU;
                 let rad = sa * (1.0 + r.f64());
-                let (x, y) = (a[0] + rad * ang.cos(), a[1] + rad * ang.sin());
+                let (sn, cs) = ang.sin_cos();
+                let (x, y) = (a[0] + rad * cs, a[1] + rad * sn);
                 if !s.contains(x, y) {
                     continue;
                 }
-                let Some(sp) = local(x, y) else { continue };
+                let sp = if constant {
+                    smin
+                } else {
+                    let d = match density {
+                        Some(f) => f.sample(x, y).clamp(0.0, 1.0) as f64,
+                        None => 1.0,
+                    };
+                    if d < FLOOR {
+                        continue;
+                    }
+                    spacing.at(x, y).clamp(smin, smax) / d.sqrt()
+                };
                 if s.try_add(x, y, sp) {
                     placed = true;
                     break;
@@ -214,18 +263,29 @@ fn poisson(region: Rect, spacing: &Scalar, dens: &dyn Fn(f64, f64) -> f64, seed:
         while cursor < order.len() {
             let c = order[cursor];
             cursor += 1;
-            if s.grid[c] != u32::MAX {
+            if s.base_occ[c] {
                 continue;
             }
-            let (x, y) = (region.x + ((c % nx) as f64 + r.f64()) * cell, region.y + ((c / nx) as f64 + r.f64()) * cell);
+            let (x, y) =
+                (region.x + ((c % nx0) as f64 + r.f64()) * cell0, region.y + ((c / nx0) as f64 + r.f64()) * cell0);
             if !s.contains(x, y) {
                 continue;
             }
-            if let Some(sp) = local(x, y) {
-                if s.try_add(x, y, sp) {
-                    restarted = true;
-                    break;
+            let sp = if constant {
+                smin
+            } else {
+                let d = match density {
+                    Some(f) => f.sample(x, y).clamp(0.0, 1.0) as f64,
+                    None => 1.0,
+                };
+                if d < FLOOR {
+                    continue;
                 }
+                spacing.at(x, y).clamp(smin, smax) / d.sqrt()
+            };
+            if s.try_add(x, y, sp) {
+                restarted = true;
+                break;
             }
         }
         if !restarted {
@@ -237,51 +297,120 @@ fn poisson(region: Rect, spacing: &Scalar, dens: &dyn Fn(f64, f64) -> f64, seed:
 
 struct Poisson {
     region: Rect,
-    cell: f64,
-    nx: usize,
-    ny: usize,
-    grid: Vec<u32>,
+    smin: f64,
+    inv_smin: f64,
+    constant: bool,
+    base_occ: Vec<bool>,
+    nx0: usize,
+    ny0: usize,
+    inv_cell0: f64,
+    levels: Vec<PoissonLevel>,
     pts: Vec<[f64; 3]>,
     active: Vec<usize>,
-    widest: f64,
 }
 
 impl Poisson {
+    #[inline]
     fn contains(&self, x: f64, y: f64) -> bool {
         let r = self.region;
         x >= r.x && y >= r.y && x <= r.x + r.w && y <= r.y + r.h
     }
 
-    fn cell_of(&self, x: f64, y: f64) -> (usize, usize) {
-        (
-            (((x - self.region.x) / self.cell) as usize).min(self.nx - 1),
-            (((y - self.region.y) / self.cell) as usize).min(self.ny - 1),
-        )
+    #[inline]
+    fn level_for(&self, sp: f64) -> usize {
+        if self.levels.len() == 1 {
+            return 0;
+        }
+        let ratio = (sp * self.inv_smin).max(1.0);
+        // Fast floor(log2(ratio)) using IEEE-754 exponent bits.
+        let exp = ((ratio.to_bits() >> 52) & 0x7ff) as isize - 1023;
+        exp.clamp(0, self.levels.len() as isize - 1) as usize
     }
 
     /// Adds the point if it keeps its distance from every other; returns whether it did.
+    #[inline]
     fn try_add(&mut self, x: f64, y: f64, sp: f64) -> bool {
-        let (ci, cj) = self.cell_of(x, y);
-        if self.grid[cj * self.nx + ci] != u32::MAX {
+        let rx = x - self.region.x;
+        let ry = y - self.region.y;
+        let bi = ((rx * self.inv_cell0) as usize).min(self.nx0 - 1);
+        let bj = ((ry * self.inv_cell0) as usize).min(self.ny0 - 1);
+        let bcell = bj * self.nx0 + bi;
+        if self.base_occ[bcell] {
             return false;
         }
-        let reach = ((sp + self.widest) / 2.0 / self.cell).ceil() as isize;
-        for j in (cj as isize - reach).max(0)..=(cj as isize + reach).min(self.ny as isize - 1) {
-            for i in (ci as isize - reach).max(0)..=(ci as isize + reach).min(self.nx as isize - 1) {
-                let id = self.grid[j as usize * self.nx + i as usize];
-                if id != u32::MAX {
-                    let q = self.pts[id as usize];
-                    let need = (sp + q[2] * 2.0) / 2.0;
-                    if (q[0] - x).powi(2) + (q[1] - y).powi(2) < need * need {
-                        return false;
+        if self.constant {
+            let lv = &self.levels[0];
+            let s2 = self.smin * self.smin;
+            let ci = bi as isize;
+            let cj = bj as isize;
+            let j0 = (cj - 2).max(0);
+            let j1 = (cj + 2).min(lv.ny as isize - 1);
+            let i0 = (ci - 2).max(0);
+            let i1 = (ci + 2).min(lv.nx as isize - 1);
+            for j in j0..=j1 {
+                let row = j as usize * lv.nx;
+                let dj2 = (j - cj).abs() == 2;
+                for i in i0..=i1 {
+                    if dj2 && (i - ci).abs() == 2 {
+                        continue;
+                    }
+                    let id = lv.grid[row + i as usize];
+                    if id != u32::MAX {
+                        let q = self.pts[id as usize];
+                        let dx = q[0] - x;
+                        let dy = q[1] - y;
+                        if dx * dx + dy * dy < s2 {
+                            return false;
+                        }
+                    }
+                }
+            }
+            self.base_occ[bcell] = true;
+            let pid = self.pts.len();
+            self.levels[0].grid[bcell] = pid as u32;
+            self.levels[0].widest = self.smin;
+            self.active.push(pid);
+            self.pts.push([x, y, sp * 0.5]);
+            return true;
+        }
+
+        for lv in &self.levels {
+            if lv.widest == 0.0 {
+                continue;
+            }
+            let (ci, cj) = lv.cell_of(rx, ry);
+            let reach = ((sp + lv.widest) * 0.5 * lv.inv_cell).ceil() as isize;
+            let j0 = (cj as isize - reach).max(0) as usize;
+            let j1 = (cj as isize + reach).min(lv.ny as isize - 1) as usize;
+            let i0 = (ci as isize - reach).max(0) as usize;
+            let i1 = (ci as isize + reach).min(lv.nx as isize - 1) as usize;
+            for j in j0..=j1 {
+                let row = j * lv.nx;
+                for i in i0..=i1 {
+                    let id = lv.grid[row + i];
+                    if id != u32::MAX {
+                        let q = self.pts[id as usize];
+                        let need = sp * 0.5 + q[2];
+                        let dx = q[0] - x;
+                        let dy = q[1] - y;
+                        if dx * dx + dy * dy < need * need {
+                            return false;
+                        }
                     }
                 }
             }
         }
-        self.grid[cj * self.nx + ci] = self.pts.len() as u32;
-        self.active.push(self.pts.len());
-        self.pts.push([x, y, sp / 2.0]);
-        self.widest = self.widest.max(sp);
+        let l = self.level_for(sp);
+        let lv = &mut self.levels[l];
+        let (ci, cj) = lv.cell_of(rx, ry);
+        let pid = self.pts.len();
+        lv.grid[cj * lv.nx + ci] = pid as u32;
+        if sp > lv.widest {
+            lv.widest = sp;
+        }
+        self.base_occ[bcell] = true;
+        self.active.push(pid);
+        self.pts.push([x, y, sp * 0.5]);
         true
     }
 }
@@ -333,23 +462,39 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let cell = (rmin / 2.0).max(region.w.max(region.h) / 1024.0);
         let (w, h) = ((region.w / cell).ceil().max(1.0) as usize, (region.h / cell).ceil().max(1.0) as usize);
         let mut f = Field::new(w, h, region);
-        let outside: Vec<bool> = (0..w * h)
-            .map(|i| {
-                let (x, y) = crate::util::sample_pos(&f, i % w, i / w);
-                m.sample(x, y) <= 0.5
-            })
-            .collect();
-        let (d2, _) = edt(&outside, w, h);
-        f.data = d2.iter().zip(&outside).map(|(d, o)| if *o { -1.0 } else { (d.sqrt() - 0.5) * cell as f32 }).collect();
+        let dx_px = region.w / w as f64;
+        let dy_px = region.h / h as f64;
+        let rows: Vec<Vec<bool>> = doodla_core::par::map(h, |y| {
+            let py = region.y + (y as f64 + 0.5) * dy_px;
+            let mut row = vec![false; w];
+            for (x, o) in row.iter_mut().enumerate() {
+                *o = m.sample(region.x + (x as f64 + 0.5) * dx_px, py) <= 0.5;
+            }
+            row
+        });
+        let outside: Vec<bool> = rows.concat();
+        let d2 = edt_dist(&outside, w, h);
+        let cell_f = cell as f32;
+        doodla_core::par::rows_mut(&mut f.data, w, |y, row| {
+            let base = y * w;
+            for x in 0..w {
+                row[x] = if outside[base + x] { -1.0 } else { (d2[base + x].sqrt() - 0.5) * cell_f };
+            }
+        });
         f
     });
-    // Circles are registered in every hash cell their disc touches.
-    let cell = (2.0 * rmin + pad).max(region.w.max(region.h) / 2048.0);
+    // Circles are registered in every hash cell their disc touches, using a flat linked list.
+    let cell = (2.0 * rmin + pad)
+        .max((rmin * rmax).sqrt() + pad)
+        .max(region.w.max(region.h) / 2048.0);
+    let inv_cell = 1.0 / cell;
     let nx = ((region.w / cell).ceil() as usize).max(1);
     let ny = ((region.h / cell).ceil() as usize).max(1);
-    let mut cells: Vec<Vec<u32>> = vec![Vec::new(); nx * ny];
+    let mut heads: Vec<u32> = vec![u32::MAX; nx * ny];
+    let mut node_id: Vec<u32> = Vec::with_capacity(attempts / 4);
+    let mut node_next: Vec<u32> = Vec::with_capacity(attempts / 4);
     let mut circles: Vec<[f64; 3]> = Vec::new();
-    let ci = |v: f64, o: f64, n: usize| (((v - o) / cell).floor() as isize).clamp(0, n as isize - 1);
+    let ci = |v: f64, o: f64, n: usize| (((v - o) * inv_cell).floor() as isize).clamp(0, n as isize - 1);
     // Candidates with their target radius, largest targets first so a size field's
     // big circles claim their space before small ones crowd it.
     let cands: Vec<(f64, f64, f64)> = (0..attempts)
@@ -365,17 +510,19 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // With a size field: first the candidates sorted by target, accepted only when they
     // reach most of their target size; then the same candidates in random order fill
     // the gaps with whatever fits.
-    let mut order: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(cands.len() * 2);
+    let mut order: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(if size.is_some() { cands.len() * 2 } else { cands.len() });
     if size.is_some() {
         let mut sorted = cands.clone();
-        sorted.sort_by(|a, b| b.2.total_cmp(&a.2));
+        sorted.sort_unstable_by(|a, b| b.2.total_cmp(&a.2));
         order.extend(sorted.into_iter().map(|(x, y, t)| (x, y, t, (0.6 * t).max(rmin))));
     }
     order.extend(cands.into_iter().map(|(x, y, t)| (x, y, t, rmin)));
+    let rx1 = region.x + region.w;
+    let ry1 = region.y + region.h;
     for (x, y, target, floor) in order {
         let mut best = target;
         if inside {
-            best = best.min(x - region.x).min(y - region.y).min(region.x + region.w - x).min(region.y + region.h - y);
+            best = best.min(x - region.x).min(y - region.y).min(rx1 - x).min(ry1 - y);
         }
         if let Some(md) = &mask_dist {
             let d = md.sample(x, y) as f64;
@@ -391,32 +538,77 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
         // Ring search outward while a closer circle could still exist.
         let (cx, cy) = (ci(x, region.x, nx), ci(y, region.y, ny));
-        let mut k: isize = 0;
-        loop {
-            if (k - 1).max(0) as f64 * cell > best + pad {
+        let floor_pad = floor + pad;
+        let check_cell = |cell_idx: usize, best: &mut f64| -> bool {
+            let mut n = heads[cell_idx];
+            while n != u32::MAX {
+                let c = circles[node_id[n as usize] as usize];
+                let dx = c[0] - x;
+                let dy = c[1] - y;
+                let d2 = dx * dx + dy * dy;
+                let rej = floor_pad + c[2];
+                if d2 < rej * rej {
+                    *best = -1.0;
+                    return true;
+                }
+                let limit = *best + c[2] + pad;
+                if d2 < limit * limit {
+                    let d = d2.sqrt() - c[2] - pad;
+                    if d < *best {
+                        *best = d;
+                    }
+                }
+                n = node_next[n as usize];
+            }
+            false
+        };
+        if check_cell(cy as usize * nx + cx as usize, &mut best) {
+            continue;
+        }
+        let mut k: isize = 1;
+        'ring: loop {
+            if (k - 1) as f64 * cell > best + pad {
                 break;
             }
-            for j in (cy - k).max(0)..=(cy + k).min(ny as isize - 1) {
-                let edge_row = j == cy - k || j == cy + k;
-                let step = if edge_row || k == 0 { 1 } else { 2 * k as usize };
-                let mut i = (cx - k).max(0);
-                while i <= (cx + k).min(nx as isize - 1) {
-                    for &id in &cells[j as usize * nx + i as usize] {
-                        let c = circles[id as usize];
-                        let d = ((c[0] - x).powi(2) + (c[1] - y).powi(2)).sqrt() - c[2] - pad;
-                        if d < best {
-                            best = d;
-                        }
-                    }
-                    if !edge_row && i == cx - k && step > 1 {
-                        i = cx + k;
-                    } else {
-                        i += 1;
+            let top = cy - k;
+            let bot = cy + k;
+            let left = cx - k;
+            let right = cx + k;
+            let i_lo = left.max(0) as usize;
+            let i_hi = right.min(nx as isize - 1) as usize;
+            if top >= 0 {
+                let row = top as usize * nx;
+                for i in i_lo..=i_hi {
+                    if check_cell(row + i, &mut best) {
+                        break 'ring;
                     }
                 }
             }
-            if best < floor {
-                break;
+            if bot < ny as isize {
+                let row = bot as usize * nx;
+                for i in i_lo..=i_hi {
+                    if check_cell(row + i, &mut best) {
+                        break 'ring;
+                    }
+                }
+            }
+            let j_lo = (top + 1).max(0) as usize;
+            let j_hi = (bot - 1).min(ny as isize - 1) as usize;
+            if left >= 0 {
+                let col = left as usize;
+                for j in j_lo..=j_hi {
+                    if check_cell(j * nx + col, &mut best) {
+                        break 'ring;
+                    }
+                }
+            }
+            if right < nx as isize {
+                let col = right as usize;
+                for j in j_lo..=j_hi {
+                    if check_cell(j * nx + col, &mut best) {
+                        break 'ring;
+                    }
+                }
             }
             k += 1;
         }
@@ -429,8 +621,13 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let (x0, x1) = (ci(x - rad, region.x, nx), ci(x + rad, region.x, nx));
         let (y0, y1) = (ci(y - rad, region.y, ny), ci(y + rad, region.y, ny));
         for j in y0..=y1 {
+            let row = j as usize * nx;
             for i in x0..=x1 {
-                cells[j as usize * nx + i as usize].push(id);
+                let cell_idx = row + i as usize;
+                let nid = node_id.len() as u32;
+                node_id.push(id);
+                node_next.push(heads[cell_idx]);
+                heads[cell_idx] = nid;
             }
         }
     }
@@ -471,7 +668,7 @@ fn neighbors(pts: &[[f64; 2]]) -> Vec<Vec<usize>> {
     let n = pts.len();
     let dp: Vec<delaunator::Point> = pts.iter().map(|p| delaunator::Point { x: p[0], y: p[1] }).collect();
     let t = delaunator::triangulate(&dp);
-    let mut nb: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut nb: Vec<Vec<usize>> = (0..n).map(|_| Vec::with_capacity(8)).collect();
     if t.triangles.is_empty() {
         for (i, v) in nb.iter_mut().enumerate() {
             *v = (0..n).filter(|&j| j != i).collect();
@@ -479,11 +676,13 @@ fn neighbors(pts: &[[f64; 2]]) -> Vec<Vec<usize>> {
         return nb;
     }
     for tri in t.triangles.chunks_exact(3) {
-        for k in 0..3 {
-            let (a, b) = (tri[k], tri[(k + 1) % 3]);
-            nb[a].push(b);
-            nb[b].push(a);
-        }
+        let (a, b, c) = (tri[0], tri[1], tri[2]);
+        nb[a].push(b);
+        nb[a].push(c);
+        nb[b].push(a);
+        nb[b].push(c);
+        nb[c].push(a);
+        nb[c].push(b);
     }
     for v in &mut nb {
         v.sort_unstable();
@@ -492,49 +691,72 @@ fn neighbors(pts: &[[f64; 2]]) -> Vec<Vec<usize>> {
     nb
 }
 
-/// Keeps the part of `poly` where `(q - m) . d <= 0`.
-fn clip(poly: &[[f64; 2]], m: [f64; 2], d: [f64; 2]) -> Vec<[f64; 2]> {
-    let side = |q: [f64; 2]| (q[0] - m[0]) * d[0] + (q[1] - m[1]) * d[1];
-    let mut out = Vec::with_capacity(poly.len() + 1);
-    for k in 0..poly.len() {
-        let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
-        let (sa, sb) = (side(a), side(b));
-        if sa <= 0.0 {
-            out.push(a);
-        }
+/// Keeps the part of `poly` where `(q - m) . d <= 0`, writing into `out`.
+#[inline]
+fn clip_into(poly: &[[f64; 2]], m: [f64; 2], d: [f64; 2], out: &mut Vec<[f64; 2]>) {
+    out.clear();
+    let n = poly.len();
+    if n == 0 {
+        return;
+    }
+    let mut a = poly[n - 1];
+    let mut sa = (a[0] - m[0]) * d[0] + (a[1] - m[1]) * d[1];
+    for &b in poly {
+        let sb = (b[0] - m[0]) * d[0] + (b[1] - m[1]) * d[1];
         if (sa <= 0.0) != (sb <= 0.0) {
             let t = sa / (sa - sb);
             out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
         }
+        if sb <= 0.0 {
+            out.push(b);
+        }
+        a = b;
+        sa = sb;
     }
-    out
 }
 
 /// Voronoi cells of `pts` clipped to `region`, one polygon per point.
 pub fn voronoi_cells(pts: &[[f64; 2]], region: Rect) -> Vec<Line> {
     let nb = neighbors(pts);
-    let rect = vec![
+    let rect = [
         [region.x, region.y],
         [region.x + region.w, region.y],
         [region.x + region.w, region.y + region.h],
         [region.x, region.y + region.h],
     ];
-    doodla_core::par::map(pts.len(), |i| {
-        let mut poly = rect.clone();
-        let a = pts[i];
-        for &j in &nb[i] {
-            let b = pts[j];
-            let d = [b[0] - a[0], b[1] - a[1]];
-            if d[0] == 0.0 && d[1] == 0.0 {
-                continue;
+    let n = pts.len();
+    let chunk = (n / 32).max(16);
+    let n_chunks = n.div_ceil(chunk);
+    let parts: Vec<Vec<Line>> = doodla_core::par::map(n_chunks, |c| {
+        let i0 = c * chunk;
+        let i1 = (i0 + chunk).min(n);
+        let mut out = Vec::with_capacity(i1 - i0);
+        let mut scratch: Vec<[f64; 2]> = Vec::with_capacity(16);
+        for i in i0..i1 {
+            let mut poly = Vec::with_capacity(12);
+            poly.extend_from_slice(&rect);
+            let a = pts[i];
+            for &j in &nb[i] {
+                let b = pts[j];
+                let d = [b[0] - a[0], b[1] - a[1]];
+                if d[0] == 0.0 && d[1] == 0.0 {
+                    continue;
+                }
+                clip_into(&poly, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], d, &mut scratch);
+                std::mem::swap(&mut poly, &mut scratch);
+                if poly.is_empty() {
+                    break;
+                }
             }
-            poly = clip(&poly, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], d);
-            if poly.is_empty() {
-                break;
-            }
+            out.push(poly);
         }
-        poly
-    })
+        out
+    });
+    let mut all = Vec::with_capacity(n);
+    for p in parts {
+        all.extend(p);
+    }
+    all
 }
 
 fn centroid(poly: &[[f64; 2]]) -> Option<[f64; 2]> {
@@ -578,8 +800,15 @@ pub const DELAUNAY: OpSpec = OpSpec {
         let pts = parse_points(p.get("points"), "delaunay: points")?;
         let dp: Vec<delaunator::Point> = pts.iter().map(|p| delaunator::Point { x: p[0], y: p[1] }).collect();
         let t = delaunator::triangulate(&dp);
-        let tris: Vec<Line> = t.triangles.chunks_exact(3).map(|c| vec![pts[c[0]], pts[c[1]], pts[c[2]]]).collect();
-        Ok(lines_value(&tris))
+        let mut tris = Vec::with_capacity(t.triangles.len() / 3);
+        for c in t.triangles.chunks_exact(3) {
+            let (p0, p1, p2) = (pts[c[0]], pts[c[1]], pts[c[2]]);
+            tris.push(Value::Array(Array {
+                shape: vec![3, 2],
+                data: vec![p0[0] as f32, p0[1] as f32, p1[0] as f32, p1[1] as f32, p2[0] as f32, p2[1] as f32],
+            }));
+        }
+        Ok(Value::List(tris))
     },
 };
 

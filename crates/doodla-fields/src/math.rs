@@ -467,23 +467,51 @@ fn warp_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let a = field_in(p)?;
     let Value::Object(o) = p.get("flow") else { return Err(Error::type_("field_warp: flow must be a Flow")) };
     let flow = Flow::from_object(o)?;
+    let sampler = crate::flow::FlowSampler::new(&flow);
     let ds = p.scalar("distance");
     let dist = operand(&ds, &a);
     let steps = p.i("steps").max(1) as usize;
+    let inv_steps = 1.0f32 / steps as f32;
     let mut out = Field::new(a.width, a.height, a.extent);
-    let w = a.width;
+    let (w, h) = (a.width, a.height);
+    let ext = a.extent;
+    let (ex, ey) = (ext.x as f32, ext.y as f32);
+    let (dx_px, dy_px) = ((ext.w / w as f64) as f32, (ext.h / h as f64) as f32);
+    let (kx, ky) = ((w as f64 / ext.w) as f32, (h as f64 / ext.h) as f32);
+    let (max_x, max_y) = ((w as isize - 1).max(0), (h as isize - 1).max(0));
+    let src = &a.data;
     doodla_core::par::rows_mut(&mut out.data, w, |y, row| {
+        let base = y * w;
+        let py0 = ey + (y as f32 + 0.5) * dy_px;
         for (x, o) in row.iter_mut().enumerate() {
-            let (mut px, mut py) = crate::util::sample_pos(&a, x, y);
-            let h = dist.at(y * w + x) as f64 / steps as f64;
+            let mut px = ex + (x as f32 + 0.5) * dx_px;
+            let mut py = py0;
+            let h_step = dist.at(base + x) * inv_steps;
+            let half_h = h_step * 0.5;
             // Trace upstream with midpoint steps.
             for _ in 0..steps {
-                let (vx, vy) = flow.at(px, py);
-                let (mx, my) = flow.at(px - vx * h * 0.5, py - vy * h * 0.5);
-                px -= mx * h;
-                py -= my * h;
+                let (vx, vy) = sampler.at_f32(px, py);
+                let (mx, my) = sampler.at_f32(px - vx * half_h, py - vy * half_h);
+                px -= mx * h_step;
+                py -= my * h_step;
             }
-            *o = a.sample(px, py);
+            let gx = (px - ex) * kx - 0.5;
+            let gy = (py - ey) * ky - 0.5;
+            let x0 = gx.floor();
+            let y0 = gy.floor();
+            let tx = gx - x0;
+            let ty = gy - y0;
+            let i = x0 as isize;
+            let j = y0 as isize;
+            let i0 = i.clamp(0, max_x) as usize;
+            let i1 = (i + 1).clamp(0, max_x) as usize;
+            let j0 = j.clamp(0, max_y) as usize;
+            let j1 = (j + 1).clamp(0, max_y) as usize;
+            let r0 = j0 * w;
+            let r1 = j1 * w;
+            let va = src[r0 + i0] + (src[r0 + i1] - src[r0 + i0]) * tx;
+            let vb = src[r1 + i0] + (src[r1 + i1] - src[r1 + i0]) * tx;
+            *o = va + (vb - va) * ty;
         }
     });
     Ok(field_value(out))
@@ -502,10 +530,14 @@ pub const SLOPE: OpSpec = OpSpec {
     run: |_, p| {
         let a = field_in(p)?;
         let k = p.f("scale") as f32;
-        let (gx, gy) = crate::flow::gradient(&a);
-        let mut out = gx.clone();
-        out.data.iter_mut().zip(&gy.data).for_each(|(x, y)| *x = (*x * *x + *y * *y).sqrt() * k);
-        Ok(field_value(out))
+        let (mut gx, gy) = crate::flow::gradient(&a);
+        let w = gx.width;
+        doodla_core::par::rows_zip_mut(&mut gx.data, w, &gy.data, w, |_, xs, ys| {
+            for (x, &y) in xs.iter_mut().zip(ys) {
+                *x = (*x * *x + y * y).sqrt() * k;
+            }
+        });
+        Ok(field_value(gx))
     },
 };
 

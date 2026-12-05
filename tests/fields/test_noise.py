@@ -27,3 +27,12 @@ def test_noise_needs_a_grid():
 def test_noise_drives_a_blur():
     layer = dd.Layer(64, 64, background="#336699")
     layer.blur(radius=1, mask=dd.noise(scale=20, like=layer))
+
+
+def test_tiled_3d_simplex_is_seamless_and_varies_with_z():
+    a = dd.noise(scale=32, kind="simplex", z=0.4, tile=True, size=(128, 128), seed=5)
+    b = dd.noise(scale=32, kind="simplex", z=1.1, tile=True, size=(128, 128), seed=5)
+    assert a.seam_error() < 1.5
+    assert b.seam_error() < 1.5
+    assert np.abs(a.numpy() - b.numpy()).mean() > 0.05
+

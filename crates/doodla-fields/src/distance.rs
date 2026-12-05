@@ -29,31 +29,59 @@ pub const DISTANCE: OpSpec = OpSpec {
 };
 
 const INF: f32 = 1e20;
+const STRIP: usize = 64;
+
+struct Strip {
+    sw: usize,
+    g: Vec<f32>,
+    r: Vec<u32>,
+}
+
+struct EnvScratch {
+    f: Vec<f32>,
+    d: Vec<f32>,
+    q: Vec<u32>,
+    v: Vec<(u32, f32, f32)>,
+    z: Vec<f32>,
+}
+
+impl EnvScratch {
+    fn new(w: usize) -> Self {
+        Self {
+            f: vec![0.0; w],
+            d: vec![0.0; w],
+            q: vec![0; w],
+            v: Vec::with_capacity(w),
+            z: Vec::with_capacity(w + 1),
+        }
+    }
+}
 
 /// The 1D lower envelope of parabolas `f(q) + (x - q)^2` for one row, with the argmin.
-fn envelope(f: &[f32], out_d: &mut [f32], out_q: &mut [u32], v: &mut Vec<usize>, z: &mut Vec<f32>) {
+fn envelope(f: &[f32], out_d: &mut [f32], out_q: &mut [u32], v: &mut Vec<(u32, f32, f32)>, z: &mut Vec<f32>) {
     let n = f.len();
     v.clear();
     z.clear();
-    for q in 0..n {
-        if f[q] >= INF {
+    for (q, &fv) in f.iter().enumerate() {
+        if fv >= INF {
             continue;
         }
-        let fq = f[q] + (q * q) as f32;
+        let qf = q as f32;
+        let fq = fv + qf * qf;
         loop {
             match v.last() {
                 None => {
-                    v.push(q);
+                    v.push((q as u32, fq, fv));
                     z.push(f32::NEG_INFINITY);
                     break;
                 }
-                Some(&p) => {
-                    let s = (fq - (f[p] + (p * p) as f32)) / (2.0 * (q as f32 - p as f32));
+                Some(&(p, fp, _)) => {
+                    let s = (fq - fp) / (2.0 * (qf - p as f32));
                     if s <= *z.last().unwrap_or(&f32::NEG_INFINITY) {
                         v.pop();
                         z.pop();
                     } else {
-                        v.push(q);
+                        v.push((q as u32, fq, fv));
                         z.push(s);
                         break;
                     }
@@ -62,143 +90,369 @@ fn envelope(f: &[f32], out_d: &mut [f32], out_q: &mut [u32], v: &mut Vec<usize>,
         }
     }
     if v.is_empty() {
-        out_d.iter_mut().for_each(|d| *d = INF);
-        out_q.iter_mut().for_each(|q| *q = u32::MAX);
+        out_d.fill(INF);
+        out_q.fill(u32::MAX);
         return;
     }
-    let mut k = 0;
+    let len = v.len();
+    let mut k = 0usize;
     for x in 0..n {
-        while k + 1 < v.len() && z[k + 1] < x as f32 {
+        let xf = x as f32;
+        while k + 1 < len && z[k + 1] < xf {
             k += 1;
         }
-        let q = v[k];
-        let dx = x as f32 - q as f32;
-        out_d[x] = dx * dx + f[q];
-        out_q[x] = q as u32;
+        let (q, _, fv) = v[k];
+        let dx = xf - q as f32;
+        out_d[x] = dx * dx + fv;
+        out_q[x] = q;
     }
+}
+
+/// Column pass over 64-column strips so every read and write is contiguous in L1 cache.
+fn column_strips(site: &[bool], w: usize, h: usize) -> Vec<Strip> {
+    let n_strips = w.div_ceil(STRIP);
+    doodla_core::par::map(n_strips, |s| {
+        let x0 = s * STRIP;
+        let sw = (w - x0).min(STRIP);
+        let mut g = vec![INF; sw * h];
+        let mut r = vec![u32::MAX; sw * h];
+        let mut last = [-1i32; STRIP];
+        for y in 0..h {
+            let src = &site[y * w + x0..y * w + x0 + sw];
+            let grow = &mut g[y * sw..y * sw + sw];
+            let rrow = &mut r[y * sw..y * sw + sw];
+            let yi = y as i32;
+            for dx in 0..sw {
+                if src[dx] {
+                    last[dx] = yi;
+                    grow[dx] = 0.0;
+                    rrow[dx] = y as u32;
+                } else if last[dx] >= 0 {
+                    let dy = (yi - last[dx]) as f32;
+                    grow[dx] = dy * dy;
+                    rrow[dx] = last[dx] as u32;
+                }
+            }
+        }
+        let mut next = [i32::MAX; STRIP];
+        for y in (0..h).rev() {
+            let src = &site[y * w + x0..y * w + x0 + sw];
+            let grow = &mut g[y * sw..y * sw + sw];
+            let rrow = &mut r[y * sw..y * sw + sw];
+            let yi = y as i32;
+            for dx in 0..sw {
+                if src[dx] {
+                    next[dx] = yi;
+                } else if next[dx] != i32::MAX {
+                    let dy = (next[dx] - yi) as f32;
+                    let d = dy * dy;
+                    if d < grow[dx] {
+                        grow[dx] = d;
+                        rrow[dx] = next[dx] as u32;
+                    }
+                }
+            }
+        }
+        Strip { sw, g, r }
+    })
+}
+
+#[inline]
+fn gather_row(strips: &[Strip], y: usize, out: &mut [f32]) {
+    let mut x = 0;
+    for st in strips {
+        let sw = st.sw;
+        out[x..x + sw].copy_from_slice(&st.g[y * sw..y * sw + sw]);
+        x += sw;
+    }
+}
+
+#[inline]
+fn strip_site_idx(strips: &[Strip], y: usize, qx: u32, w: usize) -> u32 {
+    let s = (qx as usize) / STRIP;
+    let dx = (qx as usize) % STRIP;
+    let st = &strips[s];
+    st.r[y * st.sw + dx] * w as u32 + qx
+}
+
+/// Squared distance (pixels) to the nearest site, without site indices.
+pub(crate) fn edt_dist(site: &[bool], w: usize, h: usize) -> Vec<f32> {
+    let strips = column_strips(site, w, h);
+    let mut d2 = vec![0.0f32; w * h];
+    doodla_core::par::rows_mut_init(
+        &mut d2,
+        w,
+        || EnvScratch::new(w),
+        |sc, y, row| {
+            gather_row(&strips, y, &mut sc.f);
+            envelope(&sc.f, row, &mut sc.q, &mut sc.v, &mut sc.z);
+        },
+    );
+    d2
+}
+
+/// Nearest site index for every pixel, without squared distances.
+fn edt_nearest(site: &[bool], w: usize, h: usize) -> Vec<u32> {
+    let strips = column_strips(site, w, h);
+    let mut idx = vec![u32::MAX; w * h];
+    doodla_core::par::rows_mut_init(
+        &mut idx,
+        w,
+        || EnvScratch::new(w),
+        |sc, y, row| {
+            gather_row(&strips, y, &mut sc.f);
+            envelope(&sc.f, &mut sc.d, &mut sc.q, &mut sc.v, &mut sc.z);
+            for (o, &qx) in row.iter_mut().zip(&sc.q) {
+                *o = if qx == u32::MAX { u32::MAX } else { strip_site_idx(&strips, y, qx, w) };
+            }
+        },
+    );
+    idx
 }
 
 /// Squared distance (pixels) to the nearest site and that site's index, for every pixel.
 pub fn edt(site: &[bool], w: usize, h: usize) -> (Vec<f32>, Vec<u32>) {
-    // Columns: distance to the nearest site in the same column (column-major output).
-    let mut cg = vec![INF; w * h];
-    let mut cr = vec![u32::MAX; w * h];
-    {
-        let cols: Vec<(Vec<f32>, Vec<u32>)> = doodla_core::par::map(w, |x| {
-            let mut g = vec![INF; h];
-            let mut r = vec![u32::MAX; h];
-            let mut last: Option<usize> = None;
-            for y in 0..h {
-                if site[y * w + x] {
-                    last = Some(y);
-                }
-                if let Some(l) = last {
-                    g[y] = ((y - l) * (y - l)) as f32;
-                    r[y] = l as u32;
-                }
+    let strips = column_strips(site, w, h);
+    let band_rows = (h / 32).max(16);
+    let n_bands = h.div_ceil(band_rows);
+    let bands: Vec<(Vec<f32>, Vec<u32>)> = doodla_core::par::map(n_bands, |b| {
+        let y0 = b * band_rows;
+        let y1 = (y0 + band_rows).min(h);
+        let bh = y1 - y0;
+        let mut bd = vec![0.0f32; bh * w];
+        let mut bi = vec![u32::MAX; bh * w];
+        let mut sc = EnvScratch::new(w);
+        for ly in 0..bh {
+            let y = y0 + ly;
+            gather_row(&strips, y, &mut sc.f);
+            let drow = &mut bd[ly * w..(ly + 1) * w];
+            let irow = &mut bi[ly * w..(ly + 1) * w];
+            envelope(&sc.f, drow, &mut sc.q, &mut sc.v, &mut sc.z);
+            for (o, &qx) in irow.iter_mut().zip(&sc.q) {
+                *o = if qx == u32::MAX { u32::MAX } else { strip_site_idx(&strips, y, qx, w) };
             }
-            let mut next: Option<usize> = None;
-            for y in (0..h).rev() {
-                if site[y * w + x] {
-                    next = Some(y);
-                }
-                if let Some(nx) = next {
-                    let d = ((nx - y) * (nx - y)) as f32;
-                    if d < g[y] {
-                        g[y] = d;
-                        r[y] = nx as u32;
-                    }
-                }
-            }
-            (g, r)
-        });
-        for (x, (g, r)) in cols.into_iter().enumerate() {
-            cg[x * h..(x + 1) * h].copy_from_slice(&g);
-            cr[x * h..(x + 1) * h].copy_from_slice(&r);
         }
-    }
-    // Rows: lower envelope across columns.
-    let rows: Vec<(Vec<f32>, Vec<u32>)> = doodla_core::par::map(h, |y| {
-        let f: Vec<f32> = (0..w).map(|x| cg[x * h + y]).collect();
-        let mut d = vec![0.0; w];
-        let mut q = vec![0u32; w];
-        let (mut v, mut z) = (Vec::with_capacity(w), Vec::with_capacity(w + 1));
-        envelope(&f, &mut d, &mut q, &mut v, &mut z);
-        let idx: Vec<u32> = q
-            .iter()
-            .map(|&qx| if qx == u32::MAX { u32::MAX } else { cr[qx as usize * h + y] * w as u32 + qx })
-            .collect();
-        (d, idx)
+        (bd, bi)
     });
     let mut d2 = Vec::with_capacity(w * h);
     let mut idx = Vec::with_capacity(w * h);
-    for (d, i) in rows {
-        d2.extend(d);
-        idx.extend(i);
+    for (bd, bi) in bands {
+        d2.extend_from_slice(&bd);
+        idx.extend_from_slice(&bi);
     }
     (d2, idx)
 }
 
-/// Coverage (0..1) of the source on the target grid.
-fn coverage_on(field: &Field, src: &Value, threshold: f32) -> Result<Vec<f32>> {
-    let (w, h) = (field.width, field.height);
-    let grid = |sample: &(dyn Fn(f64, f64) -> f32 + Sync)| -> Vec<f32> {
-        let mut out = vec![0.0f32; w * h];
-        doodla_core::par::rows_mut(&mut out, w, |y, row| {
-            for (x, o) in row.iter_mut().enumerate() {
-                let (dx, dy) = crate::util::sample_pos(field, x, y);
-                *o = sample(dx, dy);
-            }
-        });
-        out
-    };
-    match src {
-        Value::Layer(l) => {
-            let same = l.width == w && l.height == h && l.extent() == field.extent;
-            if same {
-                Ok(l.data.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect())
-            } else {
-                let a = Field::from_alpha(l);
-                Ok(grid(&|x, y| a.sample(x, y).clamp(0.0, 1.0)))
-            }
+/// Coverage source evaluated directly without an intermediate buffer when grids match.
+enum CovSrc<'a> {
+    LayerAlpha(&'a [f32]),
+    Slice(&'a [f32]),
+}
+
+impl CovSrc<'_> {
+    #[inline]
+    fn at(&self, i: usize) -> f32 {
+        match self {
+            CovSrc::LayerAlpha(data) => data[i * 4 + 3].clamp(0.0, 1.0),
+            CovSrc::Slice(cov) => cov[i],
         }
-        Value::Field(f) => {
-            let inside = |v: f32| if v > threshold { 1.0 } else { 0.0 };
-            let same = f.width == w && f.height == h && f.extent == field.extent;
-            if same {
-                Ok(f.data.iter().map(|&v| inside(v)).collect())
-            } else {
-                Ok(grid(&|x, y| inside(f.sample(x, y))))
-            }
-        }
-        _ => Err(Error::type_("distance: source must be a Layer, a Field or polylines")),
     }
 }
 
+/// Fused column pass + row envelope writing signed/unsigned distance directly into `out`,
+/// scaled by `scale` (e.g. `1 / density` for document units).
+fn from_coverage_into(cov: CovSrc<'_>, w: usize, h: usize, signed: bool, scale: f32, out: &mut [f32]) {
+    let n_strips = w.div_ceil(STRIP);
+    let inf_dist = INF.sqrt() * scale;
+    let strips: Vec<(Strip, Option<Strip>)> = doodla_core::par::map(n_strips, |s| {
+        let x0 = s * STRIP;
+        let sw = (w - x0).min(STRIP);
+        let mut g_in = vec![INF; sw * h];
+        let mut r_in = vec![u32::MAX; sw * h];
+        let mut g_out = if signed { vec![INF; sw * h] } else { Vec::new() };
+        let mut r_out = if signed { vec![u32::MAX; sw * h] } else { Vec::new() };
+        let mut last_in = [-1i32; STRIP];
+        let mut last_out = [-1i32; STRIP];
+        for y in 0..h {
+            let base = y * w + x0;
+            let row_off = y * sw;
+            let yi = y as i32;
+            if signed {
+                for dx in 0..sw {
+                    if cov.at(base + dx) >= 0.5 {
+                        last_in[dx] = yi;
+                        g_in[row_off + dx] = 0.0;
+                        r_in[row_off + dx] = y as u32;
+                        if last_out[dx] >= 0 {
+                            let dy = (yi - last_out[dx]) as f32;
+                            g_out[row_off + dx] = dy * dy;
+                            r_out[row_off + dx] = last_out[dx] as u32;
+                        }
+                    } else {
+                        last_out[dx] = yi;
+                        g_out[row_off + dx] = 0.0;
+                        r_out[row_off + dx] = y as u32;
+                        if last_in[dx] >= 0 {
+                            let dy = (yi - last_in[dx]) as f32;
+                            g_in[row_off + dx] = dy * dy;
+                            r_in[row_off + dx] = last_in[dx] as u32;
+                        }
+                    }
+                }
+            } else {
+                for dx in 0..sw {
+                    if cov.at(base + dx) >= 0.5 {
+                        last_in[dx] = yi;
+                        g_in[row_off + dx] = 0.0;
+                        r_in[row_off + dx] = y as u32;
+                    } else if last_in[dx] >= 0 {
+                        let dy = (yi - last_in[dx]) as f32;
+                        g_in[row_off + dx] = dy * dy;
+                        r_in[row_off + dx] = last_in[dx] as u32;
+                    }
+                }
+            }
+        }
+        let mut next_in = [i32::MAX; STRIP];
+        let mut next_out = [i32::MAX; STRIP];
+        for y in (0..h).rev() {
+            let base = y * w + x0;
+            let row_off = y * sw;
+            let yi = y as i32;
+            if signed {
+                for dx in 0..sw {
+                    if cov.at(base + dx) >= 0.5 {
+                        next_in[dx] = yi;
+                        if next_out[dx] != i32::MAX {
+                            let dy = (next_out[dx] - yi) as f32;
+                            let d = dy * dy;
+                            if d < g_out[row_off + dx] {
+                                g_out[row_off + dx] = d;
+                                r_out[row_off + dx] = next_out[dx] as u32;
+                            }
+                        }
+                    } else {
+                        next_out[dx] = yi;
+                        if next_in[dx] != i32::MAX {
+                            let dy = (next_in[dx] - yi) as f32;
+                            let d = dy * dy;
+                            if d < g_in[row_off + dx] {
+                                g_in[row_off + dx] = d;
+                                r_in[row_off + dx] = next_in[dx] as u32;
+                            }
+                        }
+                    }
+                }
+            } else {
+                for dx in 0..sw {
+                    if cov.at(base + dx) >= 0.5 {
+                        next_in[dx] = yi;
+                    } else if next_in[dx] != i32::MAX {
+                        let dy = (next_in[dx] - yi) as f32;
+                        let d = dy * dy;
+                        if d < g_in[row_off + dx] {
+                            g_in[row_off + dx] = d;
+                            r_in[row_off + dx] = next_in[dx] as u32;
+                        }
+                    }
+                }
+            }
+        }
+        (
+            Strip { sw, g: g_in, r: r_in },
+            signed.then_some(Strip { sw, g: g_out, r: r_out }),
+        )
+    });
+
+    doodla_core::par::rows_mut_init(
+        out,
+        w,
+        || EnvScratch::new(w),
+        |sc, y, row| {
+            let base = y * w;
+            let mut has_in = false;
+            let mut has_out = false;
+            for x in 0..w {
+                if cov.at(base + x) >= 0.5 {
+                    has_in = true;
+                } else {
+                    has_out = true;
+                }
+                if has_in && has_out {
+                    break;
+                }
+            }
+            if has_out {
+                let mut x = 0;
+                for (st, _) in &strips {
+                    let sw = st.sw;
+                    sc.f[x..x + sw].copy_from_slice(&st.g[y * sw..y * sw + sw]);
+                    x += sw;
+                }
+                envelope(&sc.f, &mut sc.d, &mut sc.q, &mut sc.v, &mut sc.z);
+                for x in 0..w {
+                    if cov.at(base + x) < 0.5 {
+                        let qx = sc.q[x];
+                        row[x] = if qx == u32::MAX {
+                            inf_dist
+                        } else {
+                            let s = (qx as usize) / STRIP;
+                            let dx = (qx as usize) % STRIP;
+                            let st = &strips[s].0;
+                            let site_i = st.r[y * st.sw + dx] as usize * w + qx as usize;
+                            (sc.d[x].sqrt() - (cov.at(site_i) - 0.5)).max(0.0) * scale
+                        };
+                    } else if !signed {
+                        row[x] = 0.0;
+                    }
+                }
+            } else if !signed {
+                row.fill(0.0);
+            }
+            if signed && has_in {
+                let mut x = 0;
+                for (_, st_opt) in &strips {
+                    let st = st_opt.as_ref().unwrap();
+                    let sw = st.sw;
+                    sc.f[x..x + sw].copy_from_slice(&st.g[y * sw..y * sw + sw]);
+                    x += sw;
+                }
+                envelope(&sc.f, &mut sc.d, &mut sc.q, &mut sc.v, &mut sc.z);
+                for x in 0..w {
+                    if cov.at(base + x) >= 0.5 {
+                        let qx = sc.q[x];
+                        row[x] = if qx == u32::MAX {
+                            -inf_dist
+                        } else {
+                            let s = (qx as usize) / STRIP;
+                            let dx = (qx as usize) % STRIP;
+                            let st = strips[s].1.as_ref().unwrap();
+                            let site_i = st.r[y * st.sw + dx] as usize * w + qx as usize;
+                            -(sc.d[x].sqrt() - (0.5 - cov.at(site_i))).max(0.0) * scale
+                        };
+                    }
+                }
+            }
+        },
+    );
+}
+
 /// Signed distance in pixels from coverage: negative inside (coverage at least 0.5).
+#[cfg(test)]
 fn from_coverage(cov: &[f32], w: usize, h: usize, signed: bool) -> Vec<f32> {
-    let inside: Vec<bool> = cov.iter().map(|&a| a >= 0.5).collect();
-    let (dout, iout) = edt(&inside, w, h);
-    let need_in = signed;
-    let (din, iin) = if need_in {
-        let outside: Vec<bool> = inside.iter().map(|&b| !b).collect();
-        edt(&outside, w, h)
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    let mut out = vec![0.0f32; w * h];
+    from_coverage_into(CovSrc::Slice(cov), w, h, signed, 1.0, &mut out);
+    out
+}
+
+/// Resamples coverage (0..1) of a source onto a field grid when grids differ.
+fn resample_coverage(field: &Field, sample: &(dyn Fn(f64, f64) -> f32 + Sync)) -> Vec<f32> {
+    let (w, h) = (field.width, field.height);
     let mut out = vec![0.0f32; w * h];
     doodla_core::par::rows_mut(&mut out, w, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
-            let i = y * w + x;
-            if !inside[i] {
-                let s = iout[i];
-                *o = if s == u32::MAX { INF.sqrt() } else { (dout[i].sqrt() - (cov[s as usize] - 0.5)).max(0.0) };
-            } else if need_in {
-                let s = iin[i];
-                *o = if s == u32::MAX { -INF.sqrt() } else { -(din[i].sqrt() - (0.5 - cov[s as usize])).max(0.0) };
-            } else {
-                *o = 0.0;
-            }
+            let (dx, dy) = crate::util::sample_pos(field, x, y);
+            *o = sample(dx, dy);
         }
     });
     out
@@ -274,11 +528,11 @@ fn from_lines(lines: &[Line], closed: &[bool], w: usize, h: usize, signed: bool)
     }
     let mut out = vec![0.0f32; w * h];
     if segs.is_empty() {
-        out.iter_mut().for_each(|v| *v = INF.sqrt());
+        out.fill(INF.sqrt());
         return out;
     }
     let any_site = site.iter().any(|&b| b);
-    let (_, near) = if any_site { edt(&site, w, h) } else { (Vec::new(), Vec::new()) };
+    let near = if any_site { edt_nearest(&site, w, h) } else { Vec::new() };
     doodla_core::par::rows_mut(&mut out, w, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
             let p = [x as f64 + 0.5, y as f64 + 0.5];
@@ -349,11 +603,31 @@ fn distance_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (w, h) = (field.width, field.height);
     let signed = p.b("signed");
     let src = p.get("source");
-    let px_to_doc = 1.0 / field.density_x();
-    let d = match src {
-        Value::Layer(_) | Value::Field(_) => {
-            let cov = coverage_on(&field, src, p.f("threshold") as f32)?;
-            from_coverage(&cov, w, h, signed)
+    let px_to_doc = (1.0 / field.density_x()) as f32;
+    match src {
+        Value::Layer(l) => {
+            if l.width == w && l.height == h && l.extent() == field.extent {
+                from_coverage_into(CovSrc::LayerAlpha(&l.data), w, h, signed, px_to_doc, &mut field.data);
+            } else {
+                let a = Field::from_alpha(l);
+                let cov = resample_coverage(&field, &|x, y| a.sample(x, y).clamp(0.0, 1.0));
+                from_coverage_into(CovSrc::Slice(&cov), w, h, signed, px_to_doc, &mut field.data);
+            }
+        }
+        Value::Field(f) => {
+            let threshold = p.f("threshold") as f32;
+            let cov = if f.width == w && f.height == h && f.extent == field.extent {
+                let mut c = vec![0.0f32; w * h];
+                doodla_core::par::rows_zip_mut(&mut c, w, &f.data, w, |_, o, s| {
+                    for (o, &v) in o.iter_mut().zip(s) {
+                        *o = if v > threshold { 1.0 } else { 0.0 };
+                    }
+                });
+                c
+            } else {
+                resample_coverage(&field, &|x, y| if f.sample(x, y) > threshold { 1.0 } else { 0.0 })
+            };
+            from_coverage_into(CovSrc::Slice(&cov), w, h, signed, px_to_doc, &mut field.data);
         }
         Value::None => return Err(Error::type_("distance needs source=")),
         v => {
@@ -366,19 +640,29 @@ fn distance_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let (ex, ey, kx, ky) = (field.extent.x, field.extent.y, field.density_x(), field.density_y());
             let px: Vec<Line> =
                 lines.iter().map(|l| l.iter().map(|q| [(q[0] - ex) * kx, (q[1] - ey) * ky]).collect()).collect();
-            from_lines(&px, &closed, w, h, signed)
+            let mut d = from_lines(&px, &closed, w, h, signed);
+            doodla_core::par::rows_mut(&mut d, w, |_, row| {
+                for v in row {
+                    *v *= px_to_doc;
+                }
+            });
+            field.data = d;
         }
-    };
-    field.data = d.into_iter().map(|v| v * px_to_doc as f32).collect();
+    }
     Ok(field_value(field))
 }
 
 /// Distance in document units from a layer's alpha (exposed for other families).
 pub fn layer_distance(layer: &Layer, signed: bool) -> Field {
-    let cov: Vec<f32> = layer.data.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
-    let d = from_coverage(&cov, layer.width, layer.height, signed);
     let mut f = Field::like_layer(layer);
-    f.data = d.into_iter().map(|v| v / layer.density as f32).collect();
+    from_coverage_into(
+        CovSrc::LayerAlpha(&layer.data),
+        layer.width,
+        layer.height,
+        signed,
+        (1.0 / layer.density) as f32,
+        &mut f.data,
+    );
     f
 }
 

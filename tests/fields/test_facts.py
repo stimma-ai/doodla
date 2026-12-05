@@ -51,6 +51,26 @@ def test_contrast_between_regions():
     assert r["ratio"] == 21.0
 
 
+def test_contrast_large_region_percentiles():
+    # Exercises the >32768-pixel histogram path and verifies it matches the exact sort path.
+    ink = np.zeros((256, 256, 4), np.float32)
+    ink[:, :] = (0, 0, 0, 1)
+    back = np.ones((256, 256, 4), np.float32)
+    # 12.5% of pixels on mid-gray background (lower contrast), 87.5% on white (21:1).
+    back[:32, :, :3] = 0.45
+    big = dd.Layer.from_numpy(ink).contrast(behind=dd.Layer.from_numpy(back))
+
+    ink_s = np.zeros((64, 64, 4), np.float32)
+    ink_s[:, :] = (0, 0, 0, 1)
+    back_s = np.ones((64, 64, 4), np.float32)
+    back_s[:8, :, :3] = 0.45
+    small = dd.Layer.from_numpy(ink_s).contrast(behind=dd.Layer.from_numpy(back_s))
+
+    assert abs(big["ratio"] - small["ratio"]) < 0.02
+    assert abs(big["worst"] - small["worst"]) < 0.05
+    assert big["passes"] == small["passes"] == "AA large text"
+
+
 def test_seam_error():
     x = np.linspace(0, 2 * np.pi, 64, endpoint=False)
     smooth = dd.Field(np.tile(np.sin(x), (64, 1)))
