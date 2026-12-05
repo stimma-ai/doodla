@@ -182,7 +182,7 @@ pub const SMOKE: OpSpec = OpSpec {
           p.smoke(sources=p.text_paths(\"FIRE\", 500, 700), t=t)  # smoke rising off letters\n\
           p.smoke(sources=dd.smoke_ring(500, 800, 60, radius_y=18, roll=1, start=0), t=t)  # a smoke ring\n\
           p.smoke(sources=[(430, 760)], kind=\"billows\", t=t, backlight=2)  # chimney smoke, lit from behind\n\
-          for i in range(48): dd.render(prog, t=i / 24, width=512).save(f\"frame_{i:03d}.png\")  # 2 s at 24 fps",
+          To animate a sequence, render the program in a loop with advancing t= (e.g. t=i / 24 for 24 fps).",
     params: &[
         ParamSpec::new("sources", ParamKind::Any, DefaultValue::Required).doc(
             "Where smoke comes from: an (x, y) point, a Field or Layer (emits where it is filled), a source made \

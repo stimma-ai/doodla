@@ -27,9 +27,9 @@ def pads(monkeypatch, prog, region, density):
     seen = []
     run = mod._run
 
-    def spy(prog, values, d, pad):
+    def spy(prog, values, d, pad, *args, **kwargs):
         seen.append(pad)
-        return run(prog, values, d, pad)
+        return run(prog, values, d, pad, *args, **kwargs)
 
     monkeypatch.setattr(mod, "_run", spy)
     dd.render(prog, density=density, region=region, facts=False)

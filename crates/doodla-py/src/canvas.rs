@@ -1762,6 +1762,11 @@ impl PyCanvas {
         PyCanvas::with(&mut slf, |st, l| st.end_clip(l)).map_err(to_pyerr)
     }
 
+    /// Whether a clip is currently being recorded between `begin_clip()` and `end_clip()`.
+    fn _recording_clip(slf: PyRef<'_, Self>) -> bool {
+        slf.st().recording_clip()
+    }
+
     /// Clips later drawing to a Path (outside it with `invert`).
     #[pyo3(signature = (path, invert = false))]
     fn clip_path(mut slf: PyRefMut<'_, Self>, path: &Bound<'_, PyPath>, invert: bool) -> PyResult<()> {

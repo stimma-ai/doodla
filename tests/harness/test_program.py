@@ -67,7 +67,7 @@ def test_layers_facts_and_warnings():
     img = dd.render(card, width=200)
     assert list(img.layers) == ["glow", "paper"]
     assert "glow" in img.facts["layers"]
-    assert "layer 'paper' drew nothing" in img.warnings
+    assert any("layer 'paper' drew nothing" in w for w in img.warnings)
     assert img.timings["total_ms"] > 0
     only = dd.render(card, width=200, only="glow")
     assert only.size == img.size

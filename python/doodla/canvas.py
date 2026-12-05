@@ -773,6 +773,25 @@ def _after_install() -> None:
         **options: Any,
     ):
         s = str(text_val)
+        if self._recording_clip():
+            layout_opts = {
+                k: v for k, v in options.items()
+                if k not in ("fill", "stroke", "stroke_weight", "stroke_join", "stroke_behind", "mask", "amount")
+            }
+            paths = self.text_paths(s, x, y, width, height, **layout_opts)
+            clip_p = Path()
+            any_pts = False
+            for g in paths["glyphs"]:
+                for c in g["contours"]:
+                    if len(c) >= 3:
+                        clip_p.move_to(float(c[0][0]), float(c[0][1]))
+                        for pt in c[1:]:
+                            clip_p.line_to(float(pt[0]), float(pt[1]))
+                        clip_p.close()
+                        any_pts = True
+            if any_pts:
+                self.draw_path(clip_p)
+            return self
         if not _needs_rich(self, options):
             out = orig_text(self, text_val, x, y, width, height, **options)
         else:

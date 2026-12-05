@@ -82,7 +82,7 @@ p.smoke(sources=dd.smoke_ring(500, 640, 120, radius_y=20), kind="steam", t=t)  #
 p.smoke(sources=p.text_paths("FIRE", 500, 700), t=t)  # smoke rising off letters
 p.smoke(sources=dd.smoke_ring(500, 800, 60, radius_y=18, roll=1, start=0), t=t)  # a smoke ring
 p.smoke(sources=[(430, 760)], kind="billows", t=t, backlight=2)  # chimney smoke, lit from behind
-for i in range(48): dd.render(prog, t=i / 24, width=512).save(f"frame_{i:03d}.png")  # 2 s at 24 fps
+To animate a sequence, render the program in a loop with advancing t= (e.g. t=i / 24 for 24 fps).
 
 ```python
 layer.smoke(sources, kind='wisps', t=0.0, rise=None, wind=0.0, turbulence=None, scale=None, detail=None, laminar=None, spread=None, life=None, size=None, puff=None, texture=None, color=None, opacity=None, light=-2.3, light_color='#fff4e4', ambient='#7a828f', shadow=None, backlight=0.0, backlight_x=None, backlight_y=None, backlight_color='#ffd59a', obstacle=None, seed=None, linear=True, *, mask=None, amount=1.0)

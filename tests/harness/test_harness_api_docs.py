@@ -148,4 +148,4 @@ def test_flip_dot_uses_standard_angle_units():
     f = dd.Field(np.eye(4, dtype=np.float32), extent=(0, 0, 64, 64))
     a = dd.Layer(64, 64, background="black").flip_dot(f, pitch=16, angle="45deg", seed=1)
     b = dd.Layer(64, 64, background="black").flip_dot(f, pitch=16, angle=np.pi / 4, seed=1)
-    np.testing.assert_array_equal(a.to_numpy(), b.to_numpy())
+    np.testing.assert_array_equal(a.numpy(), b.numpy())

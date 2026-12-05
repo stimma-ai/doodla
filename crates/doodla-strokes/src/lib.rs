@@ -675,7 +675,7 @@ const WET: ParamSpec = ParamSpec::bool("wet", false).doc(
     "Paint into wet paper: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to \
          4 mm (0.15 inch) past the shape whatever its size, so a petal under 1 cm is mostly bloom and shapes \
          closer than about 8 mm run together. For crisp small shapes over a soft ground, lay a wet underpainting \
-         first and the shapes dry on top: p.wash(ground, wet=True); p.wash(petal).",
+         first and the shapes dry on top: p.wash(dd.Path.circle(500, 500, 180), wet=True); p.wash(dd.Path.circle(500, 500, 40)).",
 );
 
 /// Watercolor strokes.
