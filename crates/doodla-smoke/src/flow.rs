@@ -61,7 +61,8 @@ pub struct VortexRing {
     pub ry0: f32,
     /// Rolling and radial expansion strength.
     pub roll: f32,
-    /// First emission center time, seconds (used directly when `period <= 0`).
+    /// Emission center time, seconds relative to the image time (for periodic rings,
+    /// any one of them).
     pub t_emit: f32,
     /// Repeat period for continuous periodic rings (0 for a single puff/ring).
     pub period: f32,
@@ -69,15 +70,18 @@ pub struct VortexRing {
     pub max_age: f32,
 }
 
+/// Seconds over which a ring's flow builds up after it is launched.
+const RING_RAMP: f32 = 0.15;
+
 impl VortexRing {
-    /// Adds this vortex ring's velocity at `(x, y)` at time `tau` onto `(vx, vy)`.
+    /// Adds this vortex ring's velocity at `(x, y)` at time `tau` (relative to the
+    /// image time) onto `(vx, vy)`.
     #[inline]
     fn add_at(&self, tau: f32, x: f32, y: f32, cell_h: f32, vx: &mut f32, vy: &mut f32) {
         if self.period > 0.0 {
-            // Up to two most recent periodic rings can be active within max_age.
+            // Every periodic ring still younger than `max_age`.
             let n_latest = ((tau - self.t_emit) / self.period).floor();
-            let mut k = 0;
-            while k < 3 {
+            for k in 0..64 {
                 let te = self.t_emit + (n_latest - k as f32) * self.period;
                 let age = tau - te;
                 if age > self.max_age {
@@ -86,7 +90,6 @@ impl VortexRing {
                 if age >= 0.0 {
                     self.add_instance(age, x, y, cell_h, vx, vy);
                 }
-                k += 1;
             }
         } else {
             let age = tau - self.t_emit;
@@ -96,8 +99,22 @@ impl VortexRing {
         }
     }
 
+    /// How much of a ring's flow is present at `age`: it builds up over
+    /// [`RING_RAMP`] after launch and fades out before `max_age`, so the wind (and
+    /// the smoke it carries) changes smoothly from frame to frame.
+    #[inline]
+    fn presence(&self, age: f32) -> f32 {
+        let a = (age / RING_RAMP).clamp(0.0, 1.0);
+        let b = ((self.max_age - age) / (0.25 * self.max_age).max(1e-3)).clamp(0.0, 1.0);
+        a * a * (3.0 - 2.0 * a) * b * b * (3.0 - 2.0 * b)
+    }
+
     #[inline]
     fn add_instance(&self, age: f32, x: f32, y: f32, cell_h: f32, vx: &mut f32, vy: &mut f32) {
+        let fade = self.presence(age);
+        if fade <= 0.0 {
+            return;
+        }
         let dec = 1.0 + age / self.tau_dec.max(1e-3);
         let s_boost = self.v_boost * self.tau_dec * dec.ln();
         let s_total = self.v_mean * age + s_boost;
@@ -161,8 +178,8 @@ impl VortexRing {
         vu -= w * k_l;
         vw += du_l * k_l;
 
-        *vx += vu * tx + vw * self.dir[0];
-        *vy += vu * ty + vw * self.dir[1];
+        *vx += fade * (vu * tx + vw * self.dir[0]);
+        *vy += fade * (vu * ty + vw * self.dir[1]);
     }
 }
 
@@ -197,14 +214,19 @@ fn temp_laminar_factor(temp: f64) -> f64 {
     if temp >= 1.0 { temp.min(2.5) } else { temp.clamp(0.25, 1.0) }
 }
 
-/// Velocity on a grid at times `t - k * dt` for `k = 0..=steps`.
+/// Velocity on a grid at a list of times.
 pub struct Wind {
     x0: f32,
     y0: f32,
     inv_h: f32,
     nx: usize,
     ny: usize,
-    /// One slice per time, `nx * ny` interleaved (vx, vy) pairs.
+    /// One slice per time: for each of the `nx * ny` nodes, the velocity `(vx, vy)`
+    /// and its gradient `[dvx/dx, dvx/dy, dvy/dx, dvy/dy]` from central differences.
+    /// Interpolating node gradients (rather than differentiating the bilinear
+    /// velocity, whose slope jumps at cell edges) keeps a parcel's stretching a
+    /// continuous function of where it goes, so neighboring pixels and neighboring
+    /// times trace neighboring footprints.
     slices: Vec<Vec<f32>>,
     /// Blurred obstacle solidity on the same grid (empty when there are none).
     solid: Vec<f32>,
@@ -290,13 +312,14 @@ pub struct WindSpec<'a> {
     pub cell: f64,
     /// Time of the image.
     pub t: f64,
-    /// Time step between slices.
-    pub dt: f64,
-    /// Number of steps (slices = steps + 1).
-    pub steps: usize,
+    /// Absolute time of each slice, from `t` backward.
+    pub times: &'a [f64],
 }
 
 const NOISE_RMS_SLOPE: f64 = 1.25;
+
+/// Floats stored per grid node in a wind slice: velocity and its gradient.
+const NODE: usize = 6;
 
 impl Wind {
     /// Builds every slice.
@@ -448,8 +471,8 @@ impl Wind {
         let has_turb = air.turbulence > 1e-6;
         let hf = h as f32;
 
-        let slices: Vec<Vec<f32>> = par::map(spec.steps + 1, |k| {
-            let tau = spec.t - k as f64 * spec.dt;
+        let slices: Vec<Vec<f32>> = par::map(spec.times.len(), |k| {
+            let tau = spec.times[k];
             let mut v = mean.clone();
             if has_turb {
                 let mut psi = vec![0f32; n];
@@ -488,7 +511,7 @@ impl Wind {
             }
 
             if !rings.is_empty() {
-                let tauf = tau as f32;
+                let tauf = (tau - spec.t) as f32;
                 for j in 0..ny {
                     let y = (y0 + j as f64 * h) as f32;
                     let v_row = &mut v[j * nx * 2..(j + 1) * nx * 2];
@@ -575,7 +598,28 @@ impl Wind {
                     }
                 }
             }
-            v
+            let mut out = vec![0f32; n * NODE];
+            let ih = (1.0 / h) as f32;
+            for j in 0..ny {
+                let (ja, jb) = (j.saturating_sub(1), (j + 1).min(ny - 1));
+                let sy = ih / (jb - ja).max(1) as f32;
+                for i in 0..nx {
+                    let (ia, ib) = (i.saturating_sub(1), (i + 1).min(nx - 1));
+                    let sx = ih / (ib - ia).max(1) as f32;
+                    let c = j * nx + i;
+                    let (l, r) = ((j * nx + ia) * 2, (j * nx + ib) * 2);
+                    let (u, d) = ((ja * nx + i) * 2, (jb * nx + i) * 2);
+                    out[c * NODE..(c + 1) * NODE].copy_from_slice(&[
+                        v[c * 2],
+                        v[c * 2 + 1],
+                        (v[r] - v[l]) * sx,
+                        (v[d] - v[u]) * sy,
+                        (v[r + 1] - v[l + 1]) * sx,
+                        (v[d + 1] - v[u + 1]) * sy,
+                    ]);
+                }
+            }
+            out
         });
 
         Wind {
@@ -610,49 +654,33 @@ impl Wind {
     #[inline(always)]
     pub fn at_slice(&self, s: &[f32], x: f32, y: f32) -> [f32; 2] {
         let (i, j, fx, fy) = self.cell(x, y);
-        let a = (j * self.nx + i) * 2;
-        let b = a + self.nx * 2;
-        let r0 = &s[a..a + 4];
-        let r1 = &s[b..b + 4];
-        let vx0 = (r0[2] - r0[0]).mul_add(fx, r0[0]);
-        let vx1 = (r1[2] - r1[0]).mul_add(fx, r1[0]);
-        let vy0 = (r0[3] - r0[1]).mul_add(fx, r0[1]);
-        let vy1 = (r1[3] - r1[1]).mul_add(fx, r1[1]);
+        let a = (j * self.nx + i) * NODE;
+        let b = a + self.nx * NODE;
+        let r0 = &s[a..a + 2 * NODE];
+        let r1 = &s[b..b + 2 * NODE];
+        let vx0 = (r0[NODE] - r0[0]).mul_add(fx, r0[0]);
+        let vx1 = (r1[NODE] - r1[0]).mul_add(fx, r1[0]);
+        let vy0 = (r0[NODE + 1] - r0[1]).mul_add(fx, r0[1]);
+        let vy1 = (r1[NODE + 1] - r1[1]).mul_add(fx, r1[1]);
         [(vx1 - vx0).mul_add(fy, vx0), (vy1 - vy0).mul_add(fy, vy0)]
     }
 
-    /// Velocity and spatial gradient `[dvx/dx, dvx/dy, dvy/dx, dvy/dy]` from a pre-fetched slice.
+    /// Velocity and spatial gradient `[dvx/dx, dvx/dy, dvy/dx, dvy/dy]` from a
+    /// pre-fetched slice, both interpolated bilinearly (so both are continuous).
     #[inline(always)]
     pub fn at_grad_slice(&self, s: &[f32], x: f32, y: f32) -> ([f32; 2], [f32; 4]) {
         let (i, j, fx, fy) = self.cell(x, y);
-        let a = (j * self.nx + i) * 2;
-        let b = a + self.nx * 2;
-        let r0 = &s[a..a + 4];
-        let r1 = &s[b..b + 4];
-        let (x00, x10, x01, x11) = (r0[0], r0[2], r1[0], r1[2]);
-        let (y00, y10, y01, y11) = (r0[1], r0[3], r1[1], r1[3]);
-        let vx0 = (x10 - x00).mul_add(fx, x00);
-        let vx1 = (x11 - x01).mul_add(fx, x01);
-        let vy0 = (y10 - y00).mul_add(fx, y00);
-        let vy1 = (y11 - y01).mul_add(fx, y01);
-        let vx = (vx1 - vx0).mul_add(fy, vx0);
-        let vy = (vy1 - vy0).mul_add(fy, vy0);
-        let ih = self.inv_h;
-        let dx0 = x10 - x00;
-        let dx1 = x11 - x01;
-        let dy0 = x01 - x00;
-        let dy1 = x11 - x10;
-        let ux0 = y10 - y00;
-        let ux1 = y11 - y01;
-        let uy0 = y01 - y00;
-        let uy1 = y11 - y10;
-        let g = [
-            (dx1 - dx0).mul_add(fy, dx0) * ih,
-            (dy1 - dy0).mul_add(fx, dy0) * ih,
-            (ux1 - ux0).mul_add(fy, ux0) * ih,
-            (uy1 - uy0).mul_add(fx, uy0) * ih,
-        ];
-        ([vx, vy], g)
+        let a = (j * self.nx + i) * NODE;
+        let b = a + self.nx * NODE;
+        let (n00, n10) = (&s[a..a + NODE], &s[a + NODE..a + 2 * NODE]);
+        let (n01, n11) = (&s[b..b + NODE], &s[b + NODE..b + 2 * NODE]);
+        let mut o = [0f32; NODE];
+        for (k, v) in o.iter_mut().enumerate() {
+            let p0 = (n10[k] - n00[k]).mul_add(fx, n00[k]);
+            let p1 = (n11[k] - n01[k]).mul_add(fx, n01[k]);
+            *v = (p1 - p0).mul_add(fy, p0);
+        }
+        ([o[0], o[1]], [o[2], o[3], o[4], o[5]])
     }
 
     /// Velocity in slice `k` at a document position.

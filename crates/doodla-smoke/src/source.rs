@@ -177,10 +177,14 @@ pub struct Prim {
     pub sigma0: f32,
     /// Emission scale (already normalized so the column density at the source is `amount`).
     pub q: f32,
-    /// Emission window in seconds.
+    /// Emission window start, in seconds relative to the image time `t` (so that
+    /// large timestamps keep their precision in `f32`).
     pub start: f32,
-    /// Emission window end.
+    /// Emission window end, relative to `t`.
     pub stop: f32,
+    /// For periodic pulses: the image time modulo the period, so a relative emission
+    /// time `te` is at phase `te + phase` of the pulse train.
+    pub phase: f32,
     /// Repeat period for periodic rolling puffs (0 when non-periodic).
     pub period: f32,
     /// Duration of each periodic pulse, seconds.
@@ -262,8 +266,8 @@ fn gauss_line_integral(h0: f32, h1: f32, sigma: f32) -> f32 {
 }
 
 impl Prim {
-    /// Fraction `[s_lo, s_hi]` of a backward step (emission time from `te1` down to `te0`)
-    /// during which this primitive was emitting.
+    /// Fraction `[s_lo, s_hi]` of a backward step (emission time from `te1` down to `te0`,
+    /// both relative to the image time) during which this primitive was emitting.
     #[inline]
     pub fn window(&self, te0: f32, te1: f32, dtf: f32) -> (f32, f32) {
         if self.period <= 0.0 {
@@ -272,6 +276,7 @@ impl Prim {
             return (s_lo, s_hi);
         }
         // Periodic pulses: each pulse runs from `k * period` to `k * period + pulse_dur`.
+        let (te0, te1) = (te0 + self.phase, te1 + self.phase);
         let k = (te1 / self.period).floor();
         let mut p_start = k * self.period;
         let mut p_stop = p_start + self.pulse_dur;
@@ -410,9 +415,11 @@ impl Prim {
 
 /// Flattens sources into primitives. `speed_at(x, y, temperature)` gives the
 /// local plume speed used to normalize each source's emission, so `amount` reads as
-/// the column density made right at the source.
+/// the column density made right at the source. Emission times are stored relative
+/// to the image time `t`.
 pub fn prims(
     sources: &[Source],
+    t: f64,
     default_size: f64,
     patchy: (f64, f64, u64),
     ring_period: f64,
@@ -423,24 +430,27 @@ pub fn prims(
     let sqrt_tau = (2.0 * std::f64::consts::PI).sqrt();
     for (id, s) in sources.iter().enumerate() {
         let sigma0 = s.size.unwrap_or(default_size).max(1e-6) * 0.5;
+        let rel = |v: Option<f64>, none: f64| v.map_or(none, |v| v - t) as f32;
         let (start, stop, period, pulse_dur) = if s.roll > 0.0 {
             if let Some(st) = s.start {
                 let sp = s.stop.unwrap_or(st + 0.28);
-                (st as f32, sp as f32, 0.0f32, 0.0f32)
-            } else if let Some(sp) = s.stop {
-                (f32::NEG_INFINITY, sp as f32, 0.0f32, 0.0f32)
+                ((st - t) as f32, (sp - t) as f32, 0.0f32, 0.0f32)
+            } else if s.stop.is_some() {
+                (f32::NEG_INFINITY, rel(s.stop, f64::INFINITY), 0.0f32, 0.0f32)
             } else {
                 (f32::NEG_INFINITY, f32::INFINITY, ring_period.max(0.8) as f32, 0.26f32)
             }
         } else {
-            (s.start.unwrap_or(f64::NEG_INFINITY) as f32, s.stop.unwrap_or(f64::INFINITY) as f32, 0.0f32, 0.0f32)
+            (rel(s.start, f64::NEG_INFINITY), rel(s.stop, f64::INFINITY), 0.0f32, 0.0f32)
         };
+        let phase = if period > 0.0 { t.rem_euclid(period as f64) as f32 } else { 0.0 };
         let mk = |geo: Geo, q: f64, bbox: [f32; 4]| Prim {
             geo,
             sigma0: sigma0 as f32,
             q: q as f32,
             start,
             stop,
+            phase,
             period,
             pulse_dur,
             bbox,
@@ -577,6 +587,7 @@ mod tests {
             q: 1.0,
             start: f32::NEG_INFINITY,
             stop: f32::INFINITY,
+            phase: 0.0,
             period: 0.0,
             pulse_dur: 0.0,
             bbox: [0.0; 4],
@@ -606,6 +617,7 @@ mod tests {
             q: 1.0,
             start: f32::NEG_INFINITY,
             stop: f32::INFINITY,
+            phase: 0.0,
             period: 0.0,
             pulse_dur: 0.0,
             bbox: [0.0, 0.0, 10.0, 0.0],

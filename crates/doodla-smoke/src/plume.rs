@@ -79,6 +79,7 @@ fn vortex_rings_of(
     default_size: f64,
     ring_period: f64,
     max_age: f64,
+    t: f64,
 ) -> Vec<VortexRing> {
     let mut out = Vec::new();
     for s in sources {
@@ -98,13 +99,15 @@ fn vortex_rings_of(
             Some([rx, ry]) => (rx as f32, ry as f32),
             None => ((sz * 0.72) as f32, 0.0f32),
         };
+        // Launch times relative to the image time `t`.
         let (t_emit, period) = if let Some(st) = s.start {
             let sp = s.stop.unwrap_or(st + 0.28);
-            ((0.5 * (st + sp)) as f32, 0.0f32)
+            ((0.5 * (st + sp) - t) as f32, 0.0f32)
         } else if let Some(sp) = s.stop {
-            ((sp - 0.14) as f32, 0.0f32)
+            ((sp - 0.14 - t) as f32, 0.0f32)
         } else {
-            (0.13f32, ring_period.max(0.8) as f32)
+            let period = ring_period.max(0.8);
+            ((0.13 - t).rem_euclid(period) as f32, period as f32)
         };
         let roll = s.roll as f32;
         out.push(VortexRing {
@@ -160,8 +163,11 @@ fn distance_to(prims: &[Prim], x: f64, y: f64) -> f64 {
     best as f64
 }
 
-/// What one trace found: density, two texture coordinates, mean age, minimum
-/// smoke feature width in pixels, and peak Jacobian Frobenius norm squared.
+/// What one trace found: density, two texture coordinates, mean age, the narrowest
+/// smoke feature width in pixels and the largest stretching (half the Jacobian's
+/// squared Frobenius norm) among the smoke it met. The last two are power means
+/// weighted by each step's contribution, so they change continuously as a step's
+/// contribution fades in or out (a hard min or max would jump).
 #[derive(Clone, Copy, Default)]
 struct Traced {
     d: f32,
@@ -182,9 +188,13 @@ struct Tr {
     age_w: f32,
     jac: [f32; 4],
     kacc: [f32; 3],
-    min_sig2: f32,
-    fro_max: f32,
+    /// Sum of contribution / width^4 (squared variance), for the narrowest width.
+    sig_w: f32,
+    /// Sum of contribution * stretch^4, for the largest stretch.
+    fro_w: f32,
     widen2: f32,
+    /// Age the trace has reached.
+    reached: f32,
     alive: bool,
 }
 
@@ -203,7 +213,8 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         (vx * vx + vy * vy).sqrt().max(air.scale * 0.02).max(1e-6)
     };
     // Broad organic patch scale along lines/rings so long edges don't form narrow zebra bars.
-    let prims = prims(scene.sources, m.size, (m.puff, air.scale * 0.45, air.seed ^ 0x9a7c), ring_period, speed_at);
+    let prims =
+        prims(scene.sources, scene.t, m.size, (m.puff, air.scale * 0.45, air.seed ^ 0x9a7c), ring_period, speed_at);
     if prims.is_empty() {
         return vec![0.0; width * height];
     }
@@ -228,22 +239,22 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     }
     let vref = (mvx * mvx + mvy * mvy).sqrt().max(v_max * 0.5).max(1e-6);
 
-    // How far back in time to look: until the smoke has thinned away, it has crossed
-    // the canvas, or emission had not started yet.
-    let earliest = prims.iter().map(|p| p.start).fold(f32::INFINITY, f32::min) as f64;
+    // How far back in time to look: until the smoke has thinned away or it has crossed
+    // the canvas. The horizon, the step and every sample time depend only on the
+    // scene, never on `t`, so neighboring times give neighboring images; smoke fades
+    // out smoothly before the horizon instead of being cut off there.
     let far = [(c.x, c.y), (c.x + c.w, c.y), (c.x, c.y + c.h), (c.x + c.w, c.y + c.h)]
         .iter()
         .map(|&(x, y)| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt())
         .fold(0.0, f64::max);
-    let mut age = (m.life * 3.5).min(1.4 * (far + long * 0.3) / v_min.max(v_base * 0.25));
-    if earliest.is_finite() {
-        age = age.min((scene.t - earliest).max(0.0));
-    }
-    if age <= 0.0 {
+    let age = (m.life * 3.5).min(1.4 * (far + long * 0.3) / v_min.max(v_base * 0.25));
+    // Emission that has not started yet adds nothing, so the trace can stop there.
+    let earliest = prims.iter().map(|p| p.start).fold(f32::INFINITY, f32::min) as f64;
+    if earliest >= 0.0 || !(age > 0.0) {
         return vec![0.0; width * height];
     }
 
-    let rings = vortex_rings_of(scene.sources, air, &heat, m.size, ring_period, age);
+    let rings = vortex_rings_of(scene.sources, air, &heat, m.size, ring_period, age, scene.t);
     let has_rings = !rings.is_empty();
     let has_obstacle = scene.obstacle.is_some();
 
@@ -276,8 +287,34 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         step_len = step_len.min((min_r * 0.45).max(long / 180.0));
     }
     let max_steps = if has_obstacle || has_rings { 144 } else { 112 };
-    let steps = ((v_max * age / step_len).ceil() as usize).clamp(12, max_steps);
-    let dt = age / steps as f64;
+    let full_steps = ((v_max * age / step_len).ceil().min(1e6) as usize).clamp(12, max_steps);
+    let dt = age / full_steps as f64;
+    // The trace steps back along a fixed lattice of absolute times `n * dt`, after one
+    // partial step from `t` to the lattice. Moving `t` then changes only that first
+    // step, so the integration error (which turbulence amplifies along old, stretched
+    // smoke) does not shift from frame to frame and motion stays smooth.
+    let lattice = (scene.t / dt).floor();
+    let first = scene.t - lattice * dt;
+    let live = if earliest.is_finite() { -earliest } else { f64::INFINITY };
+    let mut sched: Vec<(f32, f32)> = Vec::with_capacity(full_steps + 1);
+    let mut times = vec![scene.t];
+    let mut a = 0.0f64;
+    if first > dt * 1e-6 {
+        sched.push((0.0, first as f32));
+        times.push(lattice * dt);
+        a = first;
+    }
+    for j in 1..=full_steps {
+        if a >= age || a >= live {
+            break;
+        }
+        sched.push((a as f32, dt as f32));
+        times.push((lattice - j as f64) * dt);
+        a += dt;
+    }
+    if sched.is_empty() {
+        return vec![0.0; width * height];
+    }
 
     let src_dist = |x: f64, y: f64| distance_to(&prims, x, y);
     let wind = Wind::build(&WindSpec {
@@ -289,8 +326,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         region,
         cell,
         t: scene.t,
-        dt,
-        steps,
+        times: &times,
     });
 
     // Early exit: once a backward trace is well upstream of every source it will not
@@ -350,8 +386,13 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     let inv_puff_len = (1.0 / puff_len) as f32;
     let puff_sk = seed_key(air.seed ^ 0x9f1f);
     let t = scene.t;
-    let dtf = dt as f32;
     let life = m.life.max(1e-6) as f32;
+    // Smoke older than the horizon is not traced; it fades out over the last part.
+    let (fade_end, inv_fade_len) = (age as f32, 1.0 / (0.3 * age as f32).max(1e-6));
+    let horizon_fade = |a: f32| {
+        let u = ((fade_end - a) * inv_fade_len).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    };
     let spread_v = (m.spread * v_base) as f32;
     let puff = m.puff as f32;
     let texture = m.texture as f32;
@@ -381,9 +422,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         region,
         cell,
         step_len as f32,
-        t as f32,
-        dtf,
-        steps,
+        &sched,
         spread_v * max_spread_fac as f32,
         wind_has_ob,
     );
@@ -396,27 +435,35 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         age_w: 0.0,
         jac: [1.0, 0.0, 0.0, 1.0],
         kacc: [0.0; 3],
-        min_sig2: f32::MAX,
-        fro_max: 1.0,
+        sig_w: 0.0,
+        fro_w: 0.0,
         widen2: 2.0 * sig_px2,
+        reached: 0.0,
         alive: true,
     };
 
     let finish = |s: &Tr| -> Traced {
-        let min_sig_px = if s.min_sig2.is_finite() { s.min_sig2.sqrt() * dens_f } else { f32::MAX };
+        let (min_sig_px, fro_max) = if s.d > 0.0 && s.sig_w > 0.0 {
+            ((s.d / s.sig_w).sqrt().sqrt() * dens_f, (s.fro_w / s.d).sqrt().sqrt().max(1.0))
+        } else {
+            (f32::MAX, 1.0)
+        };
+        // A texture phase older than the trace reached rides with where it ended, so
+        // the texture coordinate moves continuously as its lag passes the trace's end.
+        let q_at = |lag: f32, q: [f32; 2]| if tex_on && lag >= s.reached { s.p } else { q };
         Traced {
             d: s.d,
-            q1: s.q1,
-            q2: s.q2,
+            q1: q_at(lag1, s.q1),
+            q2: q_at(lag2, s.q2),
             age: if s.d > 0.0 { s.age_w / s.d } else { 0.0 },
             min_sig_px,
-            fro_max: s.fro_max,
+            fro_max,
         }
     };
 
     // Single step on one tracer state using hoisted slice references.
     let step_one = |st: &mut Tr, k: usize, s0: &[f32], s1: &[f32]| {
-        let a0 = k as f32 * dtf;
+        let (a0, dtf) = sched[k];
         let (v1, mut g) = wind.at_grad_slice(s0, st.p[0], st.p[1]);
         if wind_has_ob {
             clamp_ob_grad(&mut g, dtf);
@@ -428,8 +475,9 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
             j2 - dtf * (g[2] * j0 + g[3] * j2),
             j3 - dtf * (g[2] * j1 + g[3] * j3),
         ];
-        // Keep det J = 1 against numerical drift in nearly incompressible air.
-        if k.is_multiple_of(4) || wind_has_ob {
+        // Keep det J = 1 against numerical drift in nearly incompressible air, every
+        // step, so the result does not depend on where the step lattice starts.
+        {
             let det = st.jac[0] * st.jac[3] - st.jac[1] * st.jac[2];
             if det <= 1e-4 {
                 if wind_has_ob {
@@ -454,9 +502,6 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         if fro > 1e6 {
             st.alive = false;
             return;
-        }
-        if fro > st.fro_max {
-            st.fro_max = fro;
         }
         let pe = [st.p[0] - v1[0] * dtf, st.p[1] - v1[1] * dtf];
         let v2 = wind.at_slice(s1, pe[0], pe[1]);
@@ -507,13 +552,29 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         // Squared-distance check avoids sqrt on all steps that do not touch any source.
         let gx = (sb[0] - hi[0]).max(lo[0] - sb[2]).max(0.0);
         let gy = (sb[1] - hi[1]).max(lo[1] - sb[3]).max(0.0);
-        let reach2 = 20.25 * (sig_max * sig_max + widen2);
+        // `2 * widen2` bounds the footprint's largest variance (`|J|^2 <= |J|_F^2`).
+        // Contributions are cut at 5 sigma, where they are negligible, so a trace
+        // moving across the cut changes nothing visible.
+        let reach2 = 25.0 * (sig_max * sig_max + 2.0 * widen2);
         if gx * gx + gy * gy <= reach2 {
-            let te0 = t as f32 - a0 - dtf;
-            let te1 = t as f32 - a0;
-            let mut cov_cache: Option<[f32; 3]> = None;
+            // Emission times relative to `t`.
+            let te0 = -a0 - dtf;
+            let te1 = -a0;
+            let cov = {
+                let (kx, kxy, ky) = (st.kacc[0] + sig_px2, st.kacc[1], st.kacc[2] + sig_px2);
+                let t00 = ja * kx + jb * kxy;
+                let t01 = ja * kxy + jb * ky;
+                let t10 = jc * kx + je * kxy;
+                let t11 = jc * kxy + je * ky;
+                let xx = (t00 * ja + t01 * jb).max(0.0);
+                let yy = (t10 * jc + t11 * je).max(0.0);
+                let lim = (xx * yy).sqrt();
+                let xy = (t00 * jc + t01 * je).clamp(-lim, lim);
+                [xx, xy, yy]
+            };
+            let cov_max = 0.5 * (cov[0] + cov[2]) + (0.25 * (cov[0] - cov[2]).powi(2) + cov[1] * cov[1]).sqrt();
             for pr in &prims {
-                let pr_reach = 4.5 * (pr.sigma0 * pr.sigma0 + widen2).sqrt();
+                let pr_reach = 5.0 * (pr.sigma0 * pr.sigma0 + cov_max).sqrt();
                 if !pr.within(st.p, np, lo, hi, pr_reach) {
                     continue;
                 }
@@ -530,7 +591,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                         let te = 0.5 * (te0 + te1);
                         let sp =
                             (0.5 * (st.p[0] + np[0]) + 0.37 * (st.p[1] + np[1])) as f64 / (air.scale * 0.55).max(1e-6);
-                        let n = grad2(puff_sk, te as f64 * puff_rate, pr.id as f64 * 7.31 + sp);
+                        let n = grad2(puff_sk, (t + te as f64) * puff_rate, pr.id as f64 * 7.31 + sp);
                         q *= (1.0 + puff * 1.15 * atten * n).max(0.05);
                     }
                 }
@@ -540,22 +601,10 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                 } else {
                     (st.p, np)
                 };
-                let cov = *cov_cache.get_or_insert_with(|| {
-                    let (kx, kxy, ky) = (st.kacc[0] + sig_px2, st.kacc[1], st.kacc[2] + sig_px2);
-                    let t00 = ja * kx + jb * kxy;
-                    let t01 = ja * kxy + jb * ky;
-                    let t10 = jc * kx + je * kxy;
-                    let t11 = jc * kxy + je * ky;
-                    let xx = (t00 * ja + t01 * jb).max(0.0);
-                    let yy = (t10 * jc + t11 * je).max(0.0);
-                    let lim = (xx * yy).sqrt();
-                    let xy = (t00 * jc + t01 * je).clamp(-lim, lim);
-                    [xx, xy, yy]
-                });
                 let (val, at) = pr.integral(pa, pb, cov);
                 if val > 0.0 {
                     let age = a0 + (s_lo + at * win) * dtf;
-                    let c = q * win * val * dtf * (-age / life).exp();
+                    let c = q * win * val * dtf * (-age / life).exp() * horizon_fade(age);
                     st.d += c;
                     st.age_w += c * age;
                     // Minimum semi-axis squared in today's coordinates for adaptive refinement.
@@ -563,28 +612,20 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                     let diff_k = st.kacc[0] - st.kacc[2];
                     let disc = (diff_k * diff_k + 4.0 * st.kacc[1] * st.kacc[1]).sqrt();
                     let lam_min = 0.5 * (tr_k - disc).max(0.0);
-                    let local_sig2 = pr.sigma0 * pr.sigma0 / (2.0 * fro).max(1.0) + lam_min;
-                    if local_sig2 < st.min_sig2 {
-                        st.min_sig2 = local_sig2;
-                    }
+                    let local_sig2 = (pr.sigma0 * pr.sigma0 / (2.0 * fro).max(1.0) + lam_min).max(1e-12);
+                    st.sig_w += c / (local_sig2 * local_sig2);
+                    st.fro_w += c * (fro * fro) * (fro * fro);
                 }
             }
         }
         st.p = np;
+        st.reached = a0 + dtf;
         let exit = if aligned_flow {
             along(st.p[0], st.p[1]) < s_min - upstream_margin
         } else {
             st.p[0] < bound_box[0] || st.p[0] > bound_box[2] || st.p[1] < bound_box[1] || st.p[1] > bound_box[3]
         };
         if exit {
-            if tex_on {
-                if lag1 >= a0 + dtf {
-                    st.q1 = st.p;
-                }
-                if lag2 >= a0 + dtf {
-                    st.q2 = st.p;
-                }
-            }
             st.alive = false;
         }
     };
@@ -593,7 +634,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     let trace_batch = |pts: &[[f32; 2]], sts: &mut Vec<Tr>, out: &mut Vec<Traced>| {
         sts.clear();
         sts.extend(pts.iter().map(|q| start(q[0], q[1])));
-        for k in 0..steps {
+        for k in 0..sched.len() {
             let s0 = wind.slice(k);
             let s1 = wind.slice(k + 1);
             let mut any = false;
@@ -753,8 +794,12 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                 }
             }
 
-            // Classify active 4x4 cells: empty -> skip, smooth -> bilerp, else queue Level 2.
-            let mut refine4: Vec<(usize, usize)> = Vec::new();
+            // Classify active 4x4 cells by how far they are from being safe to
+            // interpolate (`score`, 1 at the old hard threshold): smooth ones are
+            // interpolated, rough ones are refined, and the band in between blends the
+            // two so a cell drifting across the threshold from one frame to the next
+            // changes the image continuously instead of popping.
+            let mut refine4: Vec<(usize, usize, f32)> = Vec::new();
             for cj in 0..ny4 {
                 let sy0 = cj * 4;
                 let sy1 = (sy0 + 4).min(band_h);
@@ -770,11 +815,13 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                     let sx1 = (sx0 + 4).min(width);
                     let gi0 = ci * 2;
                     let gi1 = (gi0 + 2).min(gx2_cnt - 1);
-                    let c00 = grid2[gj0 * gx2_cnt + gi0];
-                    let c10 = grid2[gj0 * gx2_cnt + gi1];
-                    let c01 = grid2[gj1 * gx2_cnt + gi0];
-                    let c11 = grid2[gj1 * gx2_cnt + gi1];
-                    let max_d = c00.d.max(c10.d).max(c01.d).max(c11.d);
+                    let cs = [
+                        grid2[gj0 * gx2_cnt + gi0],
+                        grid2[gj0 * gx2_cnt + gi1],
+                        grid2[gj1 * gx2_cnt + gi0],
+                        grid2[gj1 * gx2_cnt + gi1],
+                    ];
+                    let max_d = cs.iter().fold(0f32, |m, c| m.max(c.d));
                     let px0 = (origin.0 + sx0 as f64 * inv_dens) as f32;
                     let px1 = (origin.0 + sx1 as f64 * inv_dens) as f32;
                     let near_src = !(px1 + src_pad < sb[0]
@@ -784,49 +831,27 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                     if max_d <= 1e-6 && !near_src {
                         continue;
                     }
-                    let min_d = c00.d.min(c10.d).min(c01.d).min(c11.d);
-                    let min_sig = c00.min_sig_px.min(c10.min_sig_px).min(c01.min_sig_px).min(c11.min_sig_px);
-                    let max_fro = c00.fro_max.max(c10.fro_max).max(c01.fro_max).max(c11.fro_max);
-                    if max_d > 1e-6
-                        && !near_src
-                        && min_sig >= 3.2
-                        && max_fro < 49.0
-                        && (max_d - min_d) <= 0.14 * max_d + 0.015
-                    {
-                        let inv_dx = 1.0 / ((gi1 - gi0) * 2).max(1) as f32;
-                        let inv_dy = 1.0 / ((gj1 - gj0) * 2).max(1) as f32;
-                        for ly in sy0..sy1 {
-                            let ty = (ly - sy0) as f32 * inv_dy;
-                            let row = &mut band[ly * width..(ly + 1) * width];
-                            for lx in sx0..sx1 {
-                                let tx = (lx - sx0) as f32 * inv_dx;
-                                let d = bilerp(c00.d, c10.d, c01.d, c11.d, tx, ty);
-                                if d > 1e-6 {
-                                    if tex_on {
-                                        let q1 = [
-                                            bilerp(c00.q1[0], c10.q1[0], c01.q1[0], c11.q1[0], tx, ty),
-                                            bilerp(c00.q1[1], c10.q1[1], c01.q1[1], c11.q1[1], tx, ty),
-                                        ];
-                                        let q2 = [
-                                            bilerp(c00.q2[0], c10.q2[0], c01.q2[0], c11.q2[0], tx, ty),
-                                            bilerp(c00.q2[1], c10.q2[1], c01.q2[1], c11.q2[1], tx, ty),
-                                        ];
-                                        let age = bilerp(c00.age, c10.age, c01.age, c11.age, tx, ty);
-                                        row[lx] = tex_at(d, q1, q2, age);
-                                    } else {
-                                        row[lx] = d;
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        refine4.push((ci, cj));
-                        for gj in gj0..=gj1 {
-                            for gi in gi0..=gi1 {
-                                let idx = gj * gx2_cnt + gi;
-                                if state2[idx] == 0 {
-                                    state2[idx] = 1;
-                                }
+                    let score =
+                        if near_src || max_d <= 1e-6 { f32::INFINITY } else { roughness(&cs, 3.2, 49.0, 0.14, 0.015) };
+                    let cell = Cell {
+                        cs,
+                        sx0,
+                        sx1,
+                        sy0,
+                        sy1,
+                        inv_dx: 0.5 / (gi1 - gi0).max(1) as f32,
+                        inv_dy: 0.5 / (gj1 - gj0).max(1) as f32,
+                    };
+                    if score <= BLEND_LO {
+                        cell.fill(band, width, &tex_at);
+                        continue;
+                    }
+                    refine4.push((ci, cj, blend_weight(score)));
+                    for gj in gj0..=gj1 {
+                        for gi in gi0..=gi1 {
+                            let idx = gj * gx2_cnt + gi;
+                            if state2[idx] == 0 {
+                                state2[idx] = 1;
                             }
                         }
                     }
@@ -858,10 +883,12 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                 }
             }
 
-            // Level 1: classify each 2x2 sub-cell inside refined 4x4 cells.
-            let mut px_coords: Vec<(usize, usize)> = Vec::new();
+            // Level 1: classify each 2x2 sub-cell inside refined 4x4 cells the same way.
+            // Pixels traced one by one remember the interpolated value and weight they
+            // blend with.
+            let mut px_coords: Vec<(usize, usize, f32, f32)> = Vec::new();
             let mut px_pts: Vec<[f32; 2]> = Vec::new();
-            for &(ci, cj) in &refine4 {
+            for &(ci, cj, _) in &refine4 {
                 for sj in 0..2 {
                     let gj = cj * 2 + sj;
                     let sy0 = gj * 2;
@@ -878,59 +905,44 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                         }
                         let sx1 = (sx0 + 2).min(width);
                         let gi1 = (gi + 1).min(gx2_cnt - 1);
-                        let c00 = grid2[gj * gx2_cnt + gi];
-                        let c10 = grid2[gj * gx2_cnt + gi1];
-                        let c01 = grid2[gj1 * gx2_cnt + gi];
-                        let c11 = grid2[gj1 * gx2_cnt + gi1];
-                        let max_d = c00.d.max(c10.d).max(c01.d).max(c11.d);
+                        let cs = [
+                            grid2[gj * gx2_cnt + gi],
+                            grid2[gj * gx2_cnt + gi1],
+                            grid2[gj1 * gx2_cnt + gi],
+                            grid2[gj1 * gx2_cnt + gi1],
+                        ];
+                        let max_d = cs.iter().fold(0f32, |m, c| m.max(c.d));
                         if max_d <= 1e-6 {
                             continue;
                         }
-                        let min_d = c00.d.min(c10.d).min(c01.d).min(c11.d);
-                        let min_sig = c00.min_sig_px.min(c10.min_sig_px).min(c01.min_sig_px).min(c11.min_sig_px);
-                        let max_fro = c00.fro_max.max(c10.fro_max).max(c01.fro_max).max(c11.fro_max);
-                        if min_sig >= 1.5 && max_fro < 81.0 && (max_d - min_d) <= 0.28 * max_d + 0.025 {
-                            let inv_dx = 1.0 / ((gi1 - gi) * 2).max(1) as f32;
-                            let inv_dy = 1.0 / ((gj1 - gj) * 2).max(1) as f32;
-                            for ly in sy0..sy1 {
-                                let ty = (ly - sy0) as f32 * inv_dy;
-                                let row = &mut band[ly * width..(ly + 1) * width];
-                                for lx in sx0..sx1 {
-                                    let tx = (lx - sx0) as f32 * inv_dx;
-                                    let d = bilerp(c00.d, c10.d, c01.d, c11.d, tx, ty);
-                                    if d > 1e-6 {
-                                        if tex_on {
-                                            let q1 = [
-                                                bilerp(c00.q1[0], c10.q1[0], c01.q1[0], c11.q1[0], tx, ty),
-                                                bilerp(c00.q1[1], c10.q1[1], c01.q1[1], c11.q1[1], tx, ty),
-                                            ];
-                                            let q2 = [
-                                                bilerp(c00.q2[0], c10.q2[0], c01.q2[0], c11.q2[0], tx, ty),
-                                                bilerp(c00.q2[1], c10.q2[1], c01.q2[1], c11.q2[1], tx, ty),
-                                            ];
-                                            let age = bilerp(c00.age, c10.age, c01.age, c11.age, tx, ty);
-                                            row[lx] = tex_at(d, q1, q2, age);
-                                        } else {
-                                            row[lx] = d;
-                                        }
-                                    }
+                        let cell = Cell {
+                            cs,
+                            sx0,
+                            sx1,
+                            sy0,
+                            sy1,
+                            inv_dx: 0.5 / (gi1 - gi).max(1) as f32,
+                            inv_dy: 0.5 / (gj1 - gj).max(1) as f32,
+                        };
+                        let score = roughness(&cs, 1.5, 81.0, 0.28, 0.025);
+                        if score <= BLEND_LO {
+                            cell.fill(band, width, &tex_at);
+                            continue;
+                        }
+                        let w = blend_weight(score);
+                        // Top-left pixel (sx0, sy0) was already traced as `c00`: reuse it.
+                        if cs[0].d > 1e-6 {
+                            band[sy0 * width + sx0] = tex_at(cs[0].d, cs[0].q1, cs[0].q2, cs[0].age);
+                        }
+                        for ly in sy0..sy1 {
+                            let py = (origin.1 + ((y0 + ly) as f64 + 0.5) * inv_dens) as f32;
+                            for lx in sx0..sx1 {
+                                if lx == sx0 && ly == sy0 {
+                                    continue;
                                 }
-                            }
-                        } else {
-                            // Top-left pixel (sx0, sy0) was already traced as `c00`: reuse it!
-                            if c00.d > 1e-6 {
-                                band[sy0 * width + sx0] = tex_at(c00.d, c00.q1, c00.q2, c00.age);
-                            }
-                            for ly in sy0..sy1 {
-                                let py = (origin.1 + ((y0 + ly) as f64 + 0.5) * inv_dens) as f32;
-                                for lx in sx0..sx1 {
-                                    if lx == sx0 && ly == sy0 {
-                                        continue;
-                                    }
-                                    let px = (origin.0 + (lx as f64 + 0.5) * inv_dens) as f32;
-                                    px_coords.push((lx, ly));
-                                    px_pts.push([px, py]);
-                                }
+                                let px = (origin.0 + (lx as f64 + 0.5) * inv_dens) as f32;
+                                px_coords.push((lx, ly, cell.value(lx, ly, &tex_at), w));
+                                px_pts.push([px, py]);
                             }
                         }
                     }
@@ -939,9 +951,42 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
 
             if !px_pts.is_empty() {
                 trace_batch(&px_pts, &mut scratch_tr, &mut scratch_res);
-                for (&(lx, ly), r) in px_coords.iter().zip(&scratch_res) {
-                    if r.d > 1e-6 {
-                        band[ly * width + lx] = tex_at(r.d, r.q1, r.q2, r.age);
+                for (&(lx, ly, v, w), r) in px_coords.iter().zip(&scratch_res) {
+                    let traced = if r.d > 1e-6 { tex_at(r.d, r.q1, r.q2, r.age) } else { 0.0 };
+                    band[ly * width + lx] = v + (traced - v) * w;
+                }
+            }
+
+            // Blend partly refined 4x4 cells back toward their interpolation.
+            for &(ci, cj, w) in &refine4 {
+                if w >= 1.0 {
+                    continue;
+                }
+                let sy0 = cj * 4;
+                let sx0 = ci * 4;
+                let gj0 = cj * 2;
+                let gj1 = (gj0 + 2).min(gy2_cnt - 1);
+                let gi0 = ci * 2;
+                let gi1 = (gi0 + 2).min(gx2_cnt - 1);
+                let cell = Cell {
+                    cs: [
+                        grid2[gj0 * gx2_cnt + gi0],
+                        grid2[gj0 * gx2_cnt + gi1],
+                        grid2[gj1 * gx2_cnt + gi0],
+                        grid2[gj1 * gx2_cnt + gi1],
+                    ],
+                    sx0,
+                    sx1: (sx0 + 4).min(width),
+                    sy0,
+                    sy1: (sy0 + 4).min(band_h),
+                    inv_dx: 0.5 / (gi1 - gi0).max(1) as f32,
+                    inv_dy: 0.5 / (gj1 - gj0).max(1) as f32,
+                };
+                for ly in cell.sy0..cell.sy1 {
+                    for lx in cell.sx0..cell.sx1 {
+                        let v = cell.value(lx, ly, &tex_at);
+                        let o = &mut band[ly * width + lx];
+                        *o = v + (*o - v) * w;
                     }
                 }
             }
@@ -1117,6 +1162,70 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     out
 }
 
+/// Interpolation is used below this roughness and fully replaced by tracing at 1.
+const BLEND_LO: f32 = 0.6;
+
+/// How rough a cell's four corner traces are, relative to the limits under which
+/// bilinear interpolation is safe: 1 at the first limit reached.
+#[inline]
+fn roughness(cs: &[Traced; 4], min_sig: f32, max_fro: f32, rel: f32, abs: f32) -> f32 {
+    let (mut lo, mut hi, mut sig, mut fro) = (f32::MAX, 0f32, f32::MAX, 0f32);
+    for c in cs {
+        lo = lo.min(c.d);
+        hi = hi.max(c.d);
+        sig = sig.min(c.min_sig_px);
+        fro = fro.max(c.fro_max);
+    }
+    ((hi - lo) / (rel * hi + abs)).max(min_sig / sig.max(1e-6)).max(fro / max_fro)
+}
+
+/// Weight of the traced value in a cell of the given roughness.
+#[inline]
+fn blend_weight(score: f32) -> f32 {
+    let u = ((score - BLEND_LO) / (1.0 - BLEND_LO)).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// A cell of the adaptive tracer: its four traced corners and the pixels it covers.
+struct Cell {
+    cs: [Traced; 4],
+    sx0: usize,
+    sx1: usize,
+    sy0: usize,
+    sy1: usize,
+    inv_dx: f32,
+    inv_dy: f32,
+}
+
+impl Cell {
+    /// The interpolated (and textured) value at pixel `(lx, ly)` of the band.
+    #[inline]
+    fn value(&self, lx: usize, ly: usize, tex_at: &impl Fn(f32, [f32; 2], [f32; 2], f32) -> f32) -> f32 {
+        let [c00, c10, c01, c11] = &self.cs;
+        let tx = (lx - self.sx0) as f32 * self.inv_dx;
+        let ty = (ly - self.sy0) as f32 * self.inv_dy;
+        let d = bilerp(c00.d, c10.d, c01.d, c11.d, tx, ty);
+        if d <= 1e-6 {
+            return 0.0;
+        }
+        let lerp2 = |a: [f32; 2], b: [f32; 2], c: [f32; 2], e: [f32; 2]| {
+            [bilerp(a[0], b[0], c[0], e[0], tx, ty), bilerp(a[1], b[1], c[1], e[1], tx, ty)]
+        };
+        let q1 = lerp2(c00.q1, c10.q1, c01.q1, c11.q1);
+        let q2 = lerp2(c00.q2, c10.q2, c01.q2, c11.q2);
+        tex_at(d, q1, q2, bilerp(c00.age, c10.age, c01.age, c11.age, tx, ty))
+    }
+
+    /// Writes the interpolated values into the band.
+    fn fill(&self, band: &mut [f32], width: usize, tex_at: &impl Fn(f32, [f32; 2], [f32; 2], f32) -> f32) {
+        for ly in self.sy0..self.sy1 {
+            for lx in self.sx0..self.sx1 {
+                band[ly * width + lx] = self.value(lx, ly, tex_at);
+            }
+        }
+    }
+}
+
 /// Conservative coarse reachability mask built by forward semi-Lagrangian advection
 /// of source footprints through `Wind`.
 struct ReachMask {
@@ -1172,9 +1281,7 @@ fn build_reach_mask(
     region: [f64; 4],
     cell: f64,
     step_len: f32,
-    t: f32,
-    dtf: f32,
-    steps: usize,
+    sched: &[(f32, f32)],
     max_spread_v: f32,
     wind_has_ob: bool,
 ) -> ReachMask {
@@ -1218,7 +1325,7 @@ fn build_reach_mask(
     }
 
     let static_cells: Vec<usize> = static_foot.iter().enumerate().filter_map(|(i, &v)| (v != 0).then_some(i)).collect();
-    let inject = |buf: &mut [f32], te0: f32, te1: f32| {
+    let inject = |buf: &mut [f32], te0: f32, te1: f32, dtf: f32| {
         for &c in &static_cells {
             buf[c] = 1.0;
         }
@@ -1240,12 +1347,12 @@ fn build_reach_mask(
     let nx_lim = (nx - 1) as f32 - 1e-3;
     let ny_lim = (ny - 1) as f32 - 1e-3;
 
-    // March forward in time: k = steps - 1 down to 0 (t - age -> t).
-    for k in (0..steps).rev() {
-        let a0 = k as f32 * dtf;
-        let te0 = t - a0 - dtf;
-        let te1 = t - a0;
-        inject(&mut cur, te0, te1);
+    // March forward in time: the last step down to the first (t - age -> t).
+    for k in (0..sched.len()).rev() {
+        let (a0, dtf) = sched[k];
+        let te0 = -a0 - dtf;
+        let te1 = -a0;
+        inject(&mut cur, te0, te1, dtf);
 
         let s0 = wind.slice(k);
         par::rows_mut(&mut next, nx, |j, row| {
@@ -1292,7 +1399,7 @@ fn build_reach_mask(
             std::mem::swap(&mut next, &mut diff_tmp);
         }
 
-        inject(&mut next, te0, te1);
+        inject(&mut next, te0, te1, dtf);
         std::mem::swap(&mut cur, &mut next);
     }
 
