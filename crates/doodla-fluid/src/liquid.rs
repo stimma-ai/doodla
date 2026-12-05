@@ -26,7 +26,7 @@ use doodla_core::color::srgb_to_linear;
 /// boundaries when drawn.
 pub const SLOTS: usize = 8;
 /// Number of quantities carried per unit of liquid volume.
-pub const NP: usize = 16 + SLOTS;
+pub const NP: usize = 19 + SLOTS;
 /// Absorption per mm, linear R, G, B (indices 0..3).
 pub const P_K: usize = 0;
 /// Scattering per mm, linear R, G, B (indices 3..6).
@@ -51,8 +51,14 @@ pub const P_RING: usize = 13;
 pub const P_SNAP: usize = 14;
 /// Capillary length, mm.
 pub const P_LC: usize = 15;
+/// Advected X flow displacement, mm (tracked for multi-color immiscible pours).
+pub const P_FX: usize = 16;
+/// Advected Y flow displacement, mm (tracked for multi-color immiscible pours).
+pub const P_FY: usize = 17;
+/// Advected cumulative flow travel distance, mm (tracked for multi-color pours).
+pub const P_TRAVEL: usize = 18;
 /// First of the [`SLOTS`] liquid shares (each 0..1, summing to 1).
-pub const P_SLOT: usize = 16;
+pub const P_SLOT: usize = 19;
 
 /// Standard gravity in mm/s^2.
 pub const G_MM: f64 = 9810.0;

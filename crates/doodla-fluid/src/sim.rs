@@ -37,7 +37,9 @@
 //! advance several cells per implicit step while strictly conserving mass and keeping
 //! thickness non-negative. Results are bit-identical for any thread count.
 
-use crate::liquid::{G_MM, Liquid, NP, P_ADV, P_CAP, P_K, P_MOB, P_RES, P_S, P_SLOT, P_SNAP, SLOTS};
+use crate::liquid::{
+    G_MM, Liquid, NP, P_ADV, P_CAP, P_FX, P_FY, P_K, P_MOB, P_RES, P_S, P_SLOT, P_SNAP, P_TRAVEL, SLOTS,
+};
 use doodla_core::{Field, Rect, par};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -166,6 +168,14 @@ impl ChannelPlan {
                 *v = true;
             }
         }
+        let do_separate = palette.len() >= 2 && palette.iter().any(|e| e.q[P_SNAP] > 0.05);
+        // Track advected flow displacement and travel distance for multi-color thick paints
+        // so pours reconstruct swirling ribbons, folded bands, and lacing along streamlines.
+        if do_separate {
+            varies[P_FX] = true;
+            varies[P_FY] = true;
+            varies[P_TRAVEL] = true;
+        }
         let mut active = [0usize; NP];
         let mut pos_of = [usize::MAX; NP];
         let mut n_active = 0;
@@ -181,7 +191,6 @@ impl ChannelPlan {
         let const_res = (!varies[P_RES]).then_some(base_q[P_RES]);
         let const_cap = (!varies[P_CAP]).then_some(base_q[P_CAP]);
         let const_snap = (!varies[P_SNAP]).then_some(base_q[P_SNAP]);
-        let do_separate = palette.len() >= 2 && palette.iter().any(|e| e.q[P_SNAP] > 0.05);
         let n_slots = palette.len().min(SLOTS);
         let pigment_active = (P_K..P_K + 6).any(|p| varies[p]);
         Self {
@@ -676,11 +685,20 @@ impl Sim {
                 // feeding more liquid into the accelerating bulbous drip head.
                 res_scale: 1.0 - 0.46 * sin_t,
                 has_water: self.has_water,
+                axis: 0,
             };
-            let px_params =
-                LineParams { gt: gx as f32, adv_down: (1.0 - 0.62 * (gx.abs() / G_MM) as f32).max(0.36), ..base };
-            let py_params =
-                LineParams { gt: gy as f32, adv_down: (1.0 - 0.62 * (gy.abs() / G_MM) as f32).max(0.36), ..base };
+            let px_params = LineParams {
+                gt: gx as f32,
+                adv_down: (1.0 - 0.62 * (gx.abs() / G_MM) as f32).max(0.36),
+                axis: 0,
+                ..base
+            };
+            let py_params = LineParams {
+                gt: gy as f32,
+                adv_down: (1.0 - 0.62 * (gy.abs() / G_MM) as f32).max(0.36),
+                axis: 1,
+                ..base
+            };
             if self.steps.is_multiple_of(2) {
                 self.pass_x(b, px_params, plan, work, &courant);
                 let b2 = self.grow_bbox(b, MAX_LOOKAHEAD);
@@ -1035,7 +1053,9 @@ impl Sim {
             (None, false) => return,
         };
         // Un-mixing is a rate, so a step's share of it follows the step's length.
-        let sep_rate = 1.0 - (-3.0 * dt).exp();
+        // Keep it gentle so stretched multi-color ribbons stay intact instead of
+        // coarsening into coarse Voronoi polygons.
+        let sep_rate = 1.0 - (-0.45 * dt).exp();
         let absorb = &self.absorb;
         let active = &plan.active[..plan.n_active];
         let any_stain = AtomicU32::new(self.has_stain as u32);
@@ -1299,6 +1319,8 @@ pub struct LineParams {
     pub res_scale: f32,
     /// Whether the sheet has any wet paper.
     pub has_water: bool,
+    /// Pass axis: 0 for rows (X), 1 for columns (Y).
+    pub axis: u8,
 }
 
 #[derive(Default)]
@@ -1390,10 +1412,11 @@ fn openness(
                 let tip_curv = 1.38 - 0.38 * lat_u;
                 (tip_curv * (1.0 - 0.36 * lat_d)).clamp(0.60, 1.40)
             } else {
-                // Concave contact-line pulling: dry cells flanked by wet neighbors
-                // (high lat_d) are pulled forward by surface tension, rounding drip
-                // shoulders, smoothing diagonal runs, and merging nearby drips.
-                (1.0 - 0.36 * lat_d).clamp(0.60, 1.0)
+                // Only pull genuine concave pockets where both lateral neighbors are wet
+                // (lat_d > 0.55); pulling at lat_d = 0.5 accelerates diagonal steps faster
+                // than cardinal walls and squares off rounded drops/splatters into rectangles.
+                let concave = ((lat_d - 0.55) / 0.45).clamp(0.0, 1.0);
+                (1.0 - 0.40 * concave).clamp(0.60, 1.0)
             };
             let adv = adv_base * pin_dir * curv;
             let f_adv = ((hu - adv) / (0.26 * adv + 1e-4)).clamp(0.0, 1.0);
@@ -1993,19 +2016,26 @@ fn transport_active<M: MView>(
     }
 
     // Update h and active carried channels.
+    let ai_f = if plan.do_separate { plan.pos_of[if p.axis == 0 { P_FX } else { P_FY }] } else { usize::MAX };
+    let ai_tr = if plan.do_separate { plan.pos_of[P_TRAVEL] } else { usize::MAX };
     for i in 0..n {
-        let mut nh = h[i];
-        if i < nf {
-            nh -= s.flux[i];
-        }
-        if i > 0 {
-            nh += s.flux[i - 1];
-        }
+        let f_in = if i > 0 { s.flux[i - 1] } else { 0.0 };
+        let f_out = if i < nf { s.flux[i] } else { 0.0 };
+        let nh = h[i] + f_in - f_out;
         let nh = if nh > 1e-7 { nh } else { 0.0 };
         h[i] = nh;
         let src = i * na;
         for ai in 0..na {
             m.set_active(plan, ai, i, s.conc[src + ai] * nh);
+        }
+        if nh > 0.0 && ai_f != usize::MAX && ai_tr != usize::MAX {
+            let max_d = 4.0 * p.dx;
+            let disp = (0.5 * (f_in + f_out) * p.dx / nh).clamp(-max_d, max_d);
+            let step_tr = (0.5 * (f_in.abs() + f_out.abs()) * p.dx / nh).min(max_d);
+            let cf = (s.conc[src + ai_f] + disp).clamp(-250.0, 250.0);
+            let ct = (s.conc[src + ai_tr] + step_tr).clamp(0.0, 400.0);
+            m.set_active(plan, ai_f, i, cf * nh);
+            m.set_active(plan, ai_tr, i, ct * nh);
         }
     }
 

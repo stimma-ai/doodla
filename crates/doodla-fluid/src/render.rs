@@ -22,7 +22,10 @@
 //!   specular highlights while preserving thick drip heads, thin trails, and brush
 //!   ridges.
 
-use crate::liquid::{NP, P_ADV, P_GLOSS, P_GRAN, P_K, P_LC, P_RING, P_S, P_SLOT, P_SNAP, P_SOLID, SLOTS, km_reflect};
+use crate::liquid::{
+    NP, P_ADV, P_FX, P_FY, P_GLOSS, P_GRAN, P_K, P_LC, P_RING, P_S, P_SLOT, P_SNAP, P_SOLID, P_TRAVEL, SLOTS,
+    km_reflect,
+};
 use crate::sim::{SS, Sim};
 use doodla_core::color::{linear_to_srgb_fast, srgb_to_linear_fast};
 use doodla_core::distance::{
@@ -30,8 +33,8 @@ use doodla_core::distance::{
 };
 use doodla_core::noise::{Noise, NoiseKind};
 use doodla_core::{Field, Layer, Rect, color, par};
-use doodla_relief::light::apply_terms_linear;
-use doodla_relief::surface::{Environment, Surface, View, shade_surface};
+use doodla_relief::light::{ReliefTerms, apply_terms_linear};
+use doodla_relief::surface::Environment;
 use doodla_relief::{Light, ReliefShading, relief_terms};
 
 /// Channels per cell in the prepared concentration buffer: the carried quantities
@@ -90,6 +93,8 @@ struct Prep {
     pres: Vec<f32>,
     /// Carried quantities per mm, extended past each spot, plus the catchment.
     conc: Vec<f32>,
+    /// Broadly smoothed slot shares (`SLOTS` channels interleaved) for pour cells/lacing.
+    slot_wide: Vec<f32>,
     /// Paper water, 0..1 of saturation.
     water: Vec<f32>,
     /// Presence of stain, 0..1 (empty if no stain).
@@ -112,6 +117,8 @@ struct Prep {
     has_water: bool,
     /// True if any liquid has a nonzero ring tendency.
     has_ring: bool,
+    /// True if multi-liquid immiscible pour marbling/cells can occur.
+    has_pour_marble: bool,
     /// True if only one uniform liquid exists and there is no stain (fast path).
     uniform_q: Option<[f32; NP]>,
     /// Representative capillary length (mm) for the dome/meniscus solver.
@@ -473,9 +480,11 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
     }
     .clamp(0.8, 5.0);
 
-    // Smooth local thickness scale: preserve sub-cell rim coverage (linear ramp,
-    // not clipped S-curve) and attenuate diagonal Nyquist stair-stepping with sigma=0.68
-    // so small beads reconstruct as dead-round circles and angled drips stay glass-smooth.
+    // Smooth local thickness scale: use purely isotropic Gaussian `h_loc` (never a
+    // square max_filter, which imprints octagonal facets on round beads and breaks thin
+    // 1-cell drip trails near thick pools). `0.60 * h_loc` preserves fractional sub-cell
+    // coverage ramps while keeping 1-cell drip trails 100% solid, and sigma=0.65 +
+    // cubic B-spline gives silky isotropic anti-aliased contours on every curve.
     let h_loc = soften_sigma(sim, h.clone(), 0.9);
     let pres_raw: Vec<f32> = (0..n)
         .map(|k| {
@@ -483,11 +492,11 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
             if hv <= 0.0 {
                 return 0.0;
             }
-            let vis = H_VIS.max(0.34 * h_loc[k]);
+            let vis = H_VIS.max(0.60 * h_loc[k]);
             (hv / vis).clamp(0.0, 1.0)
         })
         .collect();
-    let pres = soften_sigma(sim, pres_raw, 0.45);
+    let pres = soften_sigma(sim, pres_raw, 0.65);
 
     // Smoothly extended thickness for Kubelka-Munk optical depth.
     let mut h_ext = h.clone();
@@ -640,6 +649,35 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
         cbuf
     };
 
+    // Broadly blurred slot shares for multi-color immiscible pours (cells/lacing need
+    // to know neighboring/underlying colors even inside wide color bands).
+    let has_pour_marble = uniform_q.is_none() && sim.palette.iter().any(|e| e.q[P_SNAP] > 0.3);
+    let slot_wide = if has_pour_marble {
+        let mut sw = vec![0.0f32; n * SLOTS];
+        let mut plane = vec![0.0f32; n];
+        for s in 0..SLOTS {
+            let mut any_s = false;
+            for k in 0..n {
+                let v = conc[k * CC + P_SLOT + s];
+                plane[k] = v;
+                if v > 1e-4 {
+                    any_s = true;
+                }
+            }
+            if !any_s {
+                continue;
+            }
+            let blurred = soften_sigma(sim, std::mem::take(&mut plane), 4.2);
+            for k in 0..n {
+                sw[k * SLOTS + s] = blurred[k];
+            }
+            plane = blurred;
+        }
+        sw
+    } else {
+        Vec::new()
+    };
+
     // Fringe ratio (only needed on wet paper for dendritic feathering!).
     let fringe = if has_water {
         let pig: Vec<f32> = (0..n)
@@ -689,6 +727,7 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
         h_plat,
         pres,
         conc,
+        slot_wide,
         water,
         spres,
         ssharp,
@@ -700,6 +739,7 @@ fn prepare(sim: &Sim, needs_relief: bool) -> Prep {
         has_stain,
         has_water,
         has_ring,
+        has_pour_marble,
         uniform_q,
         lc_mm,
     }
@@ -925,6 +965,327 @@ fn snap(cv: &mut [f32; CC], slot_q: &[Option<[f32; NP]>; SLOTS], half: f32) {
         let pure = qa[ch] * t + qb[ch] * (1.0 - t);
         cv[ch] += (pure - cv[ch]) * strength;
     }
+}
+
+/// Fast deterministic 2D Worley (cellular) distance `(f1, f2, cell_hash_01)` for
+/// organic acrylic pour cells and lacing webs.
+#[inline]
+fn worley2(x: f64, y: f64, seed: u64) -> (f32, f32, f32) {
+    let ix = x.floor() as i64;
+    let iy = y.floor() as i64;
+    let fx = (x - ix as f64) as f32;
+    let fy = (y - iy as f64) as f32;
+    let mut f1 = 9.0f32;
+    let mut f2 = 9.0f32;
+    let mut best_h = 0.0f32;
+    for dj in -1..=1i64 {
+        for di in -1..=1i64 {
+            let cx = ix + di;
+            let cy = iy + dj;
+            let mut h = (cx as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ (cy as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+                ^ seed;
+            h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            h ^= h >> 31;
+            let jx = 0.12 + 0.76 * ((h & 0xffff) as f32 * (1.0 / 65535.0));
+            let jy = 0.12 + 0.76 * (((h >> 16) & 0xffff) as f32 * (1.0 / 65535.0));
+            let dx = di as f32 + jx - fx;
+            let dy = dj as f32 + jy - fy;
+            let d2 = dx * dx + dy * dy;
+            if d2 < f1 {
+                f2 = f1;
+                f1 = d2;
+                best_h = ((h >> 32) & 0xffff) as f32 * (1.0 / 65535.0);
+            } else if d2 < f2 {
+                f2 = d2;
+            }
+        }
+    }
+    (f1.sqrt(), f2.sqrt(), best_h)
+}
+
+/// High-resolution flow-driven acrylic/enamel pour marbling:
+/// - Applies 2-step laminar divergence-free curl advection (area-preserving) to turn
+///   simulated color bands into sweeping S-curves, curls, hooks, and folded plumes.
+/// - Carves tapered nested parallel ribbons and triple-color veins along continuous
+///   layer contours (`ws` blended with `slot_wide`) so wide pour bands develop silky
+///   layered striations instead of flat color-blocked slabs.
+/// - Synthesizes tasteful pockets of flow-stretched organic rounded cells (never
+///   polygonal Voronoi wireframes) using actual neighboring palette colors.
+/// - Returns a broad, glassy wet-surface swell (mm) so studio light glides smoothly.
+#[allow(clippy::too_many_arguments)]
+fn pour_marble(
+    cv: &mut [f32; CC],
+    prep: &Prep,
+    sim: &Sim,
+    edge: &Edge,
+    slot_q: &[Option<[f32; NP]>; SLOTS],
+    x: f64,
+    y: f64,
+    gx: f64,
+    gy: f64,
+    px_mm: f32,
+    snap_half: f32,
+    interior_fade: f32,
+) -> f32 {
+    let strength = cv[P_SNAP].clamp(0.0, 1.0);
+    if strength <= 0.01 {
+        return 0.0;
+    }
+    let fx = cv[P_FX];
+    let fy = cv[P_FY];
+    let travel = cv[P_TRAVEL];
+    let flow_amt = smoothstep(0.25, 4.2, travel) * strength;
+    if flow_amt <= 0.002 {
+        snap(cv, slot_q, snap_half);
+        return 0.0;
+    }
+
+    let (nx, ny) = (prep.nx, prep.ny);
+    let xm = x * sim.mm;
+    let ym = y * sim.mm;
+
+    // Softly compressed advected material shift (Lagrangian stretch along flow).
+    let dx_mm = sim.dx();
+    let f_mag = fx.hypot(fy);
+    let f_comp = if f_mag > 1e-4 { (f_mag / (1.0 + f_mag / 26.0)) / f_mag } else { 0.0 };
+    let adv_x = (fx * f_comp) as f64 * dx_mm * 0.55;
+    let adv_y = (fy * f_comp) as f64 * dx_mm * 0.55;
+
+    // Smooth, laminar 2-scale streamfunction (macro swirls + medium viscous folds,
+    // no choppy high-frequency noise).
+    let psi = |ax: f64, ay: f64| -> f32 {
+        let p_macro = edge.fbm(ax / 22.0 + 4.3, ay / 22.0 - 6.1, 2.0, 22.0, 0.45) * 26.0;
+        let p_med = edge.fbm(ax / 9.5 - 9.7, ay / 9.5 + 3.2, 1.5, 9.5, 0.45) * 7.5;
+        p_macro + p_med
+    };
+    const EPS: f64 = 0.75;
+    let curl_at = |ax: f64, ay: f64| -> (f64, f64) {
+        let p0 = psi(ax, ay);
+        let px_v = psi(ax + EPS, ay);
+        let py_v = psi(ax, ay + EPS);
+        ((py_v - p0) as f64 / EPS, -((px_v - p0) as f64 / EPS))
+    };
+
+    // 2-step iterative divergence-free curl advection creates authentic liquid curls,
+    // spiral hooks, and folded plumes while strictly preserving color areas!
+    let step_s = (flow_amt * interior_fade) as f64 * 0.24;
+    let (v1x, v1y) = curl_at(xm, ym);
+    let (x1, y1) = (xm + v1x * step_s, ym + v1y * step_s);
+    let (v2x, v2y) = curl_at(x1, y1);
+    let (x2, y2) = (x1 + v2x * step_s, y1 + v2y * step_s);
+
+    // Advected laminar material coordinates for smooth ribbons and stretched cells.
+    let (mx, my) = (x2 - adv_x, y2 - adv_y);
+
+    let (mut gx_w, mut gy_w) = sim.to_grid(x2 / sim.mm, y2 / sim.mm);
+    // Keep warped sampling strictly inside the wet puddle so rims never bleed.
+    let p_w = bspline(&prep.pres, nx, ny, gx_w, gy_w);
+    if p_w < 0.62 {
+        let keep = smoothstep(0.20, 0.62, p_w) as f64;
+        gx_w = gx + (gx_w - gx) * keep;
+        gy_w = gy + (gy_w - gy) * keep;
+    }
+
+    let wtaps = Taps::new(nx, ny, gx_w, gy_w);
+    let mut w_eff = [0.0f32; SLOTS];
+    let mut w_tot = 0.0f32;
+    let has_wide = !prep.slot_wide.is_empty();
+    for s in 0..SLOTS {
+        if slot_q[s].is_some() {
+            let sharp = wtaps.get(&prep.conc, CC, P_SLOT + s).max(0.0);
+            let wide = if has_wide { wtaps.get(&prep.slot_wide, SLOTS, s).max(0.0) } else { sharp };
+            // Blend sharp sim shares with wide smoothed layer gradient so ribbons glide
+            // across wide poured bands instead of stopping at thin cell boundaries.
+            let v = 0.62 * sharp + 0.38 * wide;
+            w_eff[s] = v;
+            w_tot += v;
+        }
+    }
+    if w_tot <= 1e-5 {
+        snap(cv, slot_q, snap_half);
+        return 0.0;
+    }
+
+    // Top 3 active slot weights at the advected sample point.
+    let (mut s1, mut s2, mut s3) = (usize::MAX, usize::MAX, usize::MAX);
+    let (mut w1, mut w2, mut w3) = (-1.0f32, -1.0f32, -1.0f32);
+    for (s, &v) in w_eff.iter().enumerate() {
+        if slot_q[s].is_none() || v <= 0.0 {
+            continue;
+        }
+        if v > w1 {
+            s3 = s2;
+            w3 = w2;
+            s2 = s1;
+            w2 = w1;
+            s1 = s;
+            w1 = v;
+        } else if v > w2 {
+            s3 = s2;
+            w3 = w2;
+            s2 = s;
+            w2 = v;
+        } else if v > w3 {
+            s3 = s;
+            w3 = v;
+        }
+    }
+    let Some(q1) = (s1 < SLOTS).then(|| slot_q[s1]).flatten() else {
+        snap(cv, slot_q, snap_half);
+        return 0.0;
+    };
+
+    // Sweeping, tapered nested parallel ribbons along smooth layer contours.
+    let mut mix_k = [q1[P_K], q1[P_K + 1], q1[P_K + 2]];
+    let mut mix_s = [q1[P_S], q1[P_S + 1], q1[P_S + 2]];
+    let mut chosen_slot = s1;
+    let mut env = 0.0f32;
+    let aa = (0.020 + 0.030 * px_mm).clamp(0.014, 0.095);
+
+    if s2 < SLOTS && w2 > 1e-4 {
+        if let Some(q2) = slot_q[s2] {
+            // Deterministic slot-index ordering keeps ribbon phase continuous across seams.
+            let (hi_s, hi_q, hi_w, lo_s, lo_q, lo_w) =
+                if s1 > s2 { (s1, q1, w1, s2, q2, w2) } else { (s2, q2, w2, s1, q1, w1) };
+            let signed_d = (hi_w - lo_w) / (hi_w + lo_w).max(1e-6);
+            env = smoothstep(0.92, 0.06, signed_d.abs()) * flow_amt;
+
+            // Dampen ribbon folding as w2 approaches w3 so there is never a phase jump
+            // where the 2nd and 3rd palette slots swap rank in triple-color junctions.
+            let pair_sep = if s3 < SLOTS && w3 > 0.0 { smoothstep(0.02, 0.36, (w2 - w3) / w2.max(1e-5)) } else { 1.0 };
+
+            // Slow taper along streamlines makes secondary ribbons pinch out into
+            // delicate feathery tips instead of infinite uniform zebra stripes.
+            let taper = smoothstep(0.20, 0.80, 0.5 + 0.5 * edge.fbm(mx / 20.0 + 7.1, my / 20.0 - 4.3, 1.5, 20.0, 0.5));
+            let freq = 10.5 + 5.0 * (0.5 + 0.5 * edge.fbm(mx / 16.0 + 2.1, my / 16.0 - 5.3, 1.5, 16.0, 0.5));
+            let phase = signed_d * freq + 1.8 * edge.fbm(mx / 9.0 - 3.4, my / 9.0 + 8.1, 1.5, 9.0, 0.5);
+            let fold_amp = (0.26 + 0.24 * taper) * env * pair_sep;
+            let rib = signed_d + fold_amp * phase.sin();
+            let t_hi = smoothstep(-aa, aa, rib);
+            chosen_slot = if t_hi >= 0.5 { hi_s } else { lo_s };
+            for c in 0..3 {
+                mix_k[c] = hi_q[P_K + c] * t_hi + lo_q[P_K + c] * (1.0 - t_hi);
+                mix_s[c] = hi_q[P_S + c] * t_hi + lo_q[P_S + c] * (1.0 - t_hi);
+            }
+            // Thread a sleek tapered ribbon of a 3rd neighboring color through triple-color
+            // shear zones; `s3_gate` modulates ribbon width (pinching cleanly to a tip)
+            // rather than opacity so immiscible colors never semi-blend into muddy fringes.
+            if s3 < SLOTS && w3 > 0.04 * w_tot {
+                if let Some(q3) = slot_q[s3] {
+                    let s3_gate = smoothstep(0.04, 0.18, w3 / w_tot) * env * (0.30 + 0.70 * taper) * pair_sep;
+                    if s3_gate > 0.02 {
+                        let thresh = 1.0 - 0.32 * s3_gate;
+                        let v3 = smoothstep(thresh - aa, thresh + aa, phase.cos());
+                        if v3 > 0.001 {
+                            for c in 0..3 {
+                                mix_k[c] += (q3[P_K + c] - mix_k[c]) * v3;
+                                mix_s[c] += (q3[P_S + c] - mix_s[c]) * v3;
+                            }
+                            if v3 > 0.5 {
+                                chosen_slot = s3;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Tasteful pockets of organic, flow-stretched rounded acrylic cells (evaluated in
+    // the curl-advected coordinate frame `(mx, my)` so cells curve naturally along the
+    // ribbons, with ZERO polygonal Voronoi wireframes). `cluster` drives cell radius
+    // (never partial K/S transparency) so every droplet stays crisp, pure paint.
+    let cell_vis1 = smoothstep(1.30, 0.28, px_mm);
+    let cell_flow = smoothstep(2.4, 9.0, travel) * strength;
+    if cell_vis1 > 0.01 && cell_flow > 0.02 && has_wide {
+        let (mut c_slot, mut c_w) = (usize::MAX, 0.0f32);
+        let (mut c2_slot, mut c2_w) = (usize::MAX, 0.0f32);
+        for s in 0..SLOTS {
+            if s == chosen_slot || slot_q[s].is_none() {
+                continue;
+            }
+            let sw = wtaps.get(&prep.slot_wide, SLOTS, s);
+            if sw > c_w {
+                c2_slot = c_slot;
+                c2_w = c_w;
+                c_slot = s;
+                c_w = sw;
+            } else if sw > c2_w {
+                c2_slot = s;
+                c2_w = sw;
+            }
+        }
+        if c_slot < SLOTS && c_w > 0.09 {
+            if let Some(qc) = slot_q[c_slot] {
+                let c_pres = smoothstep(0.09, 0.28, c_w) * cell_flow * interior_fade;
+                let cluster_n = 0.5 + 0.5 * edge.fbm(mx / 16.0 + 19.3, my / 16.0 - 11.7, 2.0, 16.0, 0.5);
+                let cluster = smoothstep(0.52, 0.80, cluster_n + 0.14 * env) * c_pres;
+                if cluster > 0.08 {
+                    let (f1, _, chash) = worley2(mx / 4.8, my / 4.8, sim.seed ^ 0xc311);
+                    let mut c_mask = 0.0f32;
+                    let mut inner_ring = 0.0f32;
+                    let c_scale = smoothstep(0.08, 0.45, cluster);
+                    // Varied rounded droplets (~45% of Worley sites active inside pockets).
+                    if chash > 0.55 {
+                        let sz = (chash - 0.55) / 0.45;
+                        let r_cell = (0.14 + 0.25 * sz * sz) * (0.30 + 0.70 * c_scale) * cell_vis1;
+                        let c_aa = (0.020 + 0.11 * px_mm / 4.8).clamp(0.014, 0.11);
+                        if r_cell > 1.1 * c_aa {
+                            c_mask = smoothstep(r_cell + c_aa, r_cell - c_aa, f1);
+                            // Optional concentric bullseye center with a 3rd palette color on larger cells.
+                            if c2_slot < SLOTS && c2_w > 0.12 && sz > 0.58 && c_scale > 0.35 {
+                                let r_in = r_cell * (0.48 * smoothstep(0.12, 0.28, c2_w));
+                                if r_in > 1.1 * c_aa {
+                                    inner_ring = smoothstep(r_in + c_aa, r_in - c_aa, f1) * c_mask;
+                                }
+                            }
+                        }
+                    }
+                    // Tiny satellite droplets nestled inside high-cluster lacing pockets.
+                    let cell_vis2 = smoothstep(0.55, 0.16, px_mm);
+                    let mut c_fine = 0.0f32;
+                    if cell_vis2 > 0.05 && cluster > 0.34 {
+                        let (sf1, _, shash) = worley2(mx / 2.0 + 37.0, my / 2.0 - 19.0, sim.seed ^ 0x5a7e);
+                        if shash > 0.62 {
+                            let ssz = (shash - 0.62) / 0.38;
+                            let sr = (0.12 + 0.19 * ssz) * smoothstep(0.34, 0.75, cluster) * cell_vis2;
+                            let saa = (0.028 + 0.14 * px_mm / 2.0).clamp(0.018, 0.13);
+                            if sr > 1.1 * saa {
+                                c_fine = smoothstep(sr + saa, sr - saa, sf1);
+                            }
+                        }
+                    }
+                    let c_tot = c_mask.max(c_fine);
+                    if c_tot > 0.001 {
+                        for c in 0..3 {
+                            mix_k[c] += (qc[P_K + c] - mix_k[c]) * c_tot;
+                            mix_s[c] += (qc[P_S + c] - mix_s[c]) * c_tot;
+                        }
+                        if inner_ring > 0.001 {
+                            if let Some(qc2) = slot_q[c2_slot] {
+                                for c in 0..3 {
+                                    mix_k[c] += (qc2[P_K + c] - mix_k[c]) * inner_ring;
+                                    mix_s[c] += (qc2[P_S + c] - mix_s[c]) * inner_ring;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for c in 0..3 {
+        cv[P_K + c] += (mix_k[c] - cv[P_K + c]) * strength;
+        cv[P_S + c] += (mix_s[c] - cv[P_S + c]) * strength;
+    }
+
+    // Broad, glassy wet-paint surface swell (never sharp ridges or dimples that cause
+    // distracting white specular rings around cells).
+    let flow_swell = edge.fbm(xm / 22.0 - 7.1, ym / 22.0 + 4.2, 2.0, 22.0, 0.5);
+    0.018 * flow_swell * flow_amt * interior_fade
 }
 
 /// Modulates the boundary between two pigmented miscible liquids in a wet wash
@@ -1199,9 +1560,9 @@ fn solve_dome_profile(dm_px: &[f32], bw: usize, bh: usize, px_mm: f32, lc_mm: f3
     }
     v_cycle(&mut u, &rhs, dm_px, bw, bh, screen);
     let scale = px_mm * px_mm;
-    // Small regularization `a` keeps contact-line normals finite while making
-    // small beads true convex spherical domes (`sqrt(4 u) = sqrt(R^2 - r^2)`)!
-    let a = 0.08 * lc_men;
+    // Regularization `a` keeps contact-line normals smooth and finite (preventing
+    // 1-pixel normal cliffs) while making small beads plump spherical domes!
+    let a = 0.16 * lc_men;
     let inv_plat = 1.0 / ((a * a + 4.0 * lc_men * lc_men).sqrt() - a);
     let mut out = vec![0.0f32; bw * bh];
     par::rows_mut(&mut out, bw, |y, row| {
@@ -1257,12 +1618,12 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
     let px_doc = 1.0 / d;
     let px_mm = (px_doc * sim.mm) as f32;
     let cell_px = sim.cell * d;
-    let feature = 0.45 / sim.mm;
+    let feature = if sim.paper_height.is_some() { 0.45 / sim.mm } else { 0.85 / sim.mm };
     let edge = Edge {
         noise: Noise::new(sim.seed ^ 0xed6e),
         feature,
         px_mm: d / sim.mm,
-        amp: (0.38 * (0.04 + 0.18 * sim.roughness as f64) / sim.dx()) as f32,
+        amp: (0.36 * (0.20 * sim.roughness as f64) / sim.dx()) as f32,
         mm: sim.mm,
     };
     let tiles = DotTiles::new(sim, layer);
@@ -1434,7 +1795,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                         } else {
                             let wob = get_wob();
                             let grad_px = (dpx * dpx + dpy * dpy).sqrt() * inv_cell_px;
-                            let half_px = 0.75 + 0.4 * water;
+                            let half_px = 0.85 + 0.4 * water;
                             let d_px = (p + wob - 0.5) / grad_px.max(0.08 * inv_cell_px);
                             smoothstep(-half_px, half_px, d_px)
                         };
@@ -1722,24 +2083,42 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                     };
 
                     let mut grid_film_plat = 0.0f32;
+                    let mut grid_film_raw = 0.0f32;
+                    let mut pour_relief = 0.0f32;
                     if mg > 0.0 {
                         let hh_raw = bspline(&prep.h, nx, ny, gx, gy).max(0.0) * mg;
                         let mut hh_pig = hh_raw * wet_feather * wet_tide_boost;
-                        let hh_plat = if dome_prof.is_some() {
-                            bspline(&prep.h_plat, nx, ny, gx, gy).max(0.0) * mg
-                        } else {
-                            hh_raw
-                        };
+                        let hh_plat =
+                            if dome_prof.is_some() { bspline(&prep.h_plat, nx, ny, gx, gy).max(0.0) } else { hh_raw };
                         if let Some(uq) = prep.uniform_q {
                             let a_mm = if prep.has_ring { taps.get(&prep.catchment, 1, 0) } else { 0.5 };
-                            add(&|ch| uq[ch], hh_pig, a_mm, 1.0);
+                            grid_film_raw = add(&|ch| uq[ch], hh_pig, a_mm, 1.0);
                             grid_film_plat = if o.dry { hh_plat * uq[P_SOLID] } else { hh_plat };
                         } else {
                             let mut cv = [0.0f32; CC];
                             for (ch, v) in cv.iter_mut().enumerate() {
                                 *v = taps.get(&prep.conc, CC, ch);
                             }
-                            snap(&mut cv, &slot_q, snap_half);
+                            if prep.has_pour_marble && cv[P_SNAP] > 0.3 {
+                                let interior_fade = dome_prof.as_ref().map_or(1.0, |p| smoothstep(0.04, 0.36, p[idx]))
+                                    * smoothstep(0.18, 0.82, mg);
+                                pour_relief = pour_marble(
+                                    &mut cv,
+                                    &prep,
+                                    sim,
+                                    &edge,
+                                    &slot_q,
+                                    x,
+                                    y,
+                                    gx,
+                                    gy,
+                                    px_mm,
+                                    snap_half,
+                                    interior_fade,
+                                );
+                            } else {
+                                snap(&mut cv, &slot_q, snap_half);
+                            }
                             if has_water && water > 0.04 {
                                 let bloom_boost = wet_bloom_boundary(
                                     &mut cv,
@@ -1752,7 +2131,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                                 );
                                 hh_pig *= bloom_boost;
                             }
-                            add(&|ch| cv[ch], hh_pig, cv[NP], 1.0);
+                            grid_film_raw = add(&|ch| cv[ch], hh_pig, cv[NP], 1.0);
                             grid_film_plat = if o.dry { hh_plat * cv[P_SOLID] } else { hh_plat };
                         }
                     }
@@ -1883,13 +2262,13 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                             paint[ch] = (ws[ch] - lift).clamp(0.0, ap);
                         }
                     }
-                    // Glossy liquid standing as a dome turns dark in a thin band where it
-                    // meets the surface: the steep rim bends light away from the viewer.
+                    // Subtle contact-meniscus darkening right inside the glossy edge (faded
+                    // out across the AA rim so outer pixels never form a jagged dark halo).
                     let mut dark = 1.0f32;
                     if let Some(prof) = &dome_prof {
                         let gl = if o.dry { gloss_w / film.max(1e-6) } else { 0.85 };
-                        let rim = 1.0 - smoothstep(0.0, 0.22, prof[idx]);
-                        dark = 1.0 - 0.55 * rim * gl.clamp(0.0, 1.0) * mg.max(md) * smoothstep(0.03, 0.2, film);
+                        let rim = (1.0 - smoothstep(0.0, 0.24, prof[idx])) * smoothstep(0.18, 0.78, m);
+                        dark = 1.0 - 0.16 * rim * gl.clamp(0.0, 1.0) * smoothstep(0.03, 0.2, film);
                     }
                     for v in &mut out_rgb {
                         *v *= dark;
@@ -1902,10 +2281,16 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                     pp[3] = a + (1.0 - a) * ap;
 
                     // Smooth 3D film height: apply the cut-cell multigrid convex dome/meniscus
-                    // profile to non-vanishing plateau thickness so beads form round spherical
-                    // domes with crisp specular highlights and drip heads stand out plump and wet.
+                    // profile to plateau thickness near rims/small beads, while blending back
+                    // interior thickness variations (impasto bristle ridges & pour undulations)
+                    // deep inside wide pools.
                     let shaped_film = match &dome_prof {
-                        Some(prof) => grid_film_plat * prof[idx] + dot_film,
+                        Some(prof) => {
+                            let p = prof[idx];
+                            let interior = smoothstep(0.62, 0.98, p);
+                            let base = grid_film_plat + (grid_film_raw - grid_film_plat) * (0.48 * interior);
+                            (base * p + pour_relief * p).max(0.0) + dot_film
+                        }
                         None => film,
                     };
                     hrow[px] = shaped_film / mm;
@@ -2017,28 +2402,200 @@ fn light_in_place(
     o: &DrawOpts,
     sheet: Rect,
 ) {
-    let terms = relief_terms(layer, height, &o.light, shading);
+    // Sub-pixel Gaussian smoothing of the height field before Sobel normals eliminates
+    // 1-pixel normal aliasing along curved beads, drips, brush strokes, and resin text.
+    let mut h_norm = height.clone();
+    doodla_core::blur::gaussian_field(&mut h_norm, 0.65, 0.65, doodla_core::blur::Edge::Extend);
+    let terms = relief_terms(layer, &h_norm, &o.light, shading);
     color::to_linear_premul(&mut layer.data);
-    apply_terms_linear(layer, height, &terms, &o.light, shading);
+    apply_terms_linear(layer, &h_norm, &terms, &o.light, shading);
     if gloss.iter().any(|&g| g > 0.0) {
-        let surface = Surface {
-            f0: [0.0; 3],
-            base: None,
-            diffuse: 1.0,
-            roughness: 0.06,
-            env: o.env,
-            env_strength: 0.9,
-            specular: 0.9,
-            clearcoat: 1.0,
-            coat_roughness: 0.05,
-            edge: 0.0,
-            iridescence: 0.0,
-            sheen_angle: 0.0,
-        };
-        // Seen from above the middle of the sheet: fixed in the document, so
-        // reflections neither jump between frames nor differ in a region render.
-        let view = View::over(sheet, layer);
-        shade_surface(layer, gloss, &terms, &o.light, &surface, &view);
+        shade_liquid_gloss(layer, gloss, &terms, &o.light, &o.env, sheet);
     }
     color::to_srgb_premul(&mut layer.data);
+}
+
+/// Precomputed studio strip for fast dielectric liquid clearcoat reflections.
+#[derive(Clone, Copy, Default)]
+struct GlossStrip {
+    sa: f32,
+    ca: f32,
+    offset: f32,
+    length: f32,
+    inv_2we2: f32,
+    gain: f32,
+    soft: f32,
+    inv_2soft: f32,
+}
+
+/// Physical dielectric clearcoat pass for glossy liquid paint, enamel, and resin:
+/// - Does NOT double-apply diffuse shading (`apply_terms_linear` already lit the base).
+/// - Aligns the studio environment's brightest softbox strip to `light.angle` so key
+///   reflections sit on the lit shoulder matching cast shadows (never inverted!).
+/// - Attenuates below-horizon environment strips so steep contact rims never glow white.
+/// - Adds a crisp two-lobe dielectric catchlight from the key light plus subtle internal
+///   lower-rim bounce for jewel-like glossy liquid beads and wet surfaces.
+fn shade_liquid_gloss(
+    layer: &mut Layer,
+    gloss: &[f32],
+    terms: &ReliefTerms,
+    light: &Light,
+    env: &Environment,
+    sheet: Rect,
+) {
+    let w = layer.width;
+    let d = layer.density;
+    let cx = sheet.x + 0.5 * sheet.w;
+    let cy = sheet.y + 0.5 * sheet.h;
+    let cz = 2.5 * sheet.w.max(sheet.h).max(1.0);
+
+    // Align the environment's brightest softbox strip with the key light azimuth.
+    let key_az = match light.position {
+        Some([lx, ly, _]) => (ly - cy).atan2(lx - cx) as f32,
+        None => light.angle as f32,
+    };
+    let mut best_i = 0.0f32;
+    let mut strip_az = key_az;
+    for st in &env.strips {
+        if st.intensity > best_i {
+            best_i = st.intensity;
+            strip_az = if st.offset >= 0.0 { st.angle } else { st.angle + std::f32::consts::PI };
+        }
+    }
+    let (rot_s, rot_c) = (strip_az - key_az).sin_cos();
+
+    let roughness = 0.055f32;
+    let blur = roughness * 0.6;
+    let rb = roughness * 0.45;
+    let soft = 0.06 + rb * 1.5;
+    let inv_2soft = 1.0 / (2.0 * soft);
+    let mut strips = [GlossStrip::default(); 4];
+    let mut n_strips = 0usize;
+    for st in &env.strips {
+        if st.intensity <= 0.0 {
+            continue;
+        }
+        let (sa, ca) = st.angle.sin_cos();
+        let we2 = st.width * st.width + rb * rb;
+        let gain = st.intensity * (st.width / we2.sqrt());
+        strips[n_strips] =
+            GlossStrip { sa, ca, offset: st.offset, length: st.length, inv_2we2: 0.5 / we2, gain, soft, inv_2soft };
+        n_strips += 1;
+    }
+
+    let sky_off = blur * 0.5;
+    let inv_sky = 1.0 / (1.0 + blur);
+    let inv_gnd = 1.0 / (env.horizon_soft + blur);
+    let inv_glow = 1.0 / (env.glow_width + blur * 0.5).max(1e-3);
+    let l_fixed = light.position.is_none().then(|| light.dir_at(0.0, 0.0, 0.0));
+    let lcol = [light.color[0] * light.intensity, light.color[1] * light.intensity, light.color[2] * light.intensity];
+    let ox = layer.origin.0;
+    let oy = layer.origin.1;
+    let inv_d = 1.0 / d;
+
+    let stride = w * 4;
+    par::rows_mut(&mut layer.data, stride, |y, row| {
+        let row_off = y * w;
+        let wy = oy + (y as f64 + 0.5) * inv_d;
+        for x in 0..w {
+            let k = row_off + x;
+            let g = gloss[k];
+            if g <= 0.0 {
+                continue;
+            }
+            let pp = &mut row[x * 4..x * 4 + 4];
+            let a = pp[3];
+            if a <= 1e-6 {
+                continue;
+            }
+            let wx = ox + (x as f64 + 0.5) * inv_d;
+            let n = terms.normals[k];
+            let lit = terms.lit[k];
+            let open = terms.open[k];
+
+            // Fixed overhead camera view vector (identical in full and region renders).
+            let vx = (cx - wx) as f32;
+            let vy = (cy - wy) as f32;
+            let vz = cz as f32;
+            let v_inv = 1.0 / (vx * vx + vy * vy + vz * vz).sqrt().max(1e-6);
+            let v = [vx * v_inv, vy * v_inv, vz * v_inv];
+
+            let nv = (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]).clamp(0.0, 1.0);
+            // Dielectric Schlick Fresnel (n ~ 1.5 -> F0 = 0.04), gently capped at grazing
+            // angles so steep contact rims never become pixelated white rings.
+            let om = 1.0 - nv;
+            let om2 = om * om;
+            let fres = (0.04 + 0.54 * om2 * om2 * om).min(0.58);
+
+            // Mirror reflection direction r = 2 (n.v) n - v.
+            let r = [2.0 * nv * n[0] - v[0], 2.0 * nv * n[1] - v[1], 2.0 * nv * n[2] - v[2]];
+            // Rays pointing below the horizon reflect the dark substrate, not studio lights!
+            let above = smoothstep(-0.04, 0.24, r[2]);
+
+            // Evaluate aligned studio environment in stereographic reflection disk.
+            let r_inv = 1.0 / (1.0 + r[2].max(-0.95));
+            let (qx, qy) = (r[0] * r_inv, r[1] * r_inv);
+            let px = qx * rot_c - qy * rot_s;
+            let py = qx * rot_s + qy * rot_c;
+            let q = (px * px + py * py).sqrt();
+            let qs = if env.sky_curve == 0.5 { q.sqrt() } else { q.powf(env.sky_curve) };
+            let t_sky = smoothstep(0.0, 1.0, (qs - sky_off) * inv_sky);
+            let t_gnd = smoothstep(0.0, 1.0, (q - 1.0) * inv_gnd);
+            let t_nadir = 1.0 - 1.0 / q.max(1.0);
+            let mut room = [0.0f32; 3];
+            for ch in 0..3 {
+                let sky = env.zenith[ch] + (env.horizon[ch] - env.zenith[ch]) * t_sky;
+                let gnd = env.ground[ch] + (env.nadir[ch] - env.ground[ch]) * t_nadir;
+                room[ch] = sky + (gnd - sky) * t_gnd;
+            }
+            let mut env_lights = 0.0f32;
+            if env.glow > 0.0 {
+                let u = (1.0 - q) * inv_glow;
+                let u = if u < 0.0 { u * 4.0 } else { u };
+                env_lights += env.glow * (-u * u).exp();
+            }
+            for st in &strips[..n_strips] {
+                let u = px * st.ca + py * st.sa - st.offset;
+                let sv = -px * st.sa + py * st.ca;
+                let gauss = (-u * u * st.inv_2we2).exp();
+                let win = smoothstep(0.0, 1.0, (sv + st.length + st.soft) * st.inv_2soft)
+                    * (1.0 - smoothstep(0.0, 1.0, (sv - st.length + st.soft) * st.inv_2soft));
+                env_lights += st.gain * gauss * win;
+            }
+            let strip_contrib = env_lights * above * (0.45 + 0.55 * lit) * 2.35;
+
+            // Direct key-light two-lobe dielectric catchlight on the lit shoulder:
+            // crisp glassy jewel dot (exp 72) + soft wet sheen (exp 18) so even small
+            // enamel beads catch a clear, unmistakable liquid studio highlight.
+            let l = l_fixed.unwrap_or_else(|| light.dir_at(wx, wy, 0.0));
+            let nl = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]).max(0.0);
+            let mut spec_key = 0.0f32;
+            if nl > 0.0 && lit > 0.0 {
+                let (hx, hy, hz) = (l[0] + v[0], l[1] + v[1], l[2] + v[2]);
+                let h_inv = 1.0 / (hx * hx + hy * hy + hz * hz).sqrt().max(1e-6);
+                let nh = (n[0] * hx + n[1] * hy + n[2] * hz).max(0.0) * h_inv;
+                if nh > 0.0 {
+                    let tight = nh.powf(72.0) * 2.45;
+                    let broad = nh.powf(18.0) * 0.22;
+                    spec_key = (tight + broad) * lit * smoothstep(0.0, 0.14, nl) * (0.90 + 2.4 * fres);
+                }
+            }
+
+            // Very subtle opposite-rim internal bounce inside curved glossy drops.
+            let opp = (-(n[0] * l[0] + n[1] * l[1])).max(0.0);
+            let bounce = 0.07 * opp * n[2].clamp(0.0, 1.0) * (1.0 - n[2].clamp(0.0, 1.0)) * (0.3 + 0.7 * open);
+
+            let inv_a = 1.0 / a;
+            let atten = 1.0 - g * ((fres - 0.04).max(0.0) * 0.42);
+            for ch in 0..3 {
+                let base = pp[ch] * inv_a;
+                let refl_env = fres * (room[ch] * (0.35 + 0.65 * open) + strip_contrib * lcol[ch]);
+                let add = g * (refl_env + spec_key * lcol[ch] + bounce * base);
+                let val = base * atten + add;
+                // Gentle highlight shoulder above 0.90 keeps specular rims silky anti-aliased.
+                let toned = if val > 0.90 { 0.90 + 0.10 * (1.0 - (-(val - 0.90) / 0.35).exp()) } else { val };
+                pp[ch] = toned.clamp(0.0, 1.0) * a;
+            }
+        }
+    });
 }

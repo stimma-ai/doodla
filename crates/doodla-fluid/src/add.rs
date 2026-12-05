@@ -5,7 +5,7 @@
 //! preview and a final render get the same liquid. Droplets smaller than about a
 //! grid cell are kept as exact shapes ([`Dot`]) and drawn at full resolution.
 
-use crate::liquid::NP;
+use crate::liquid::{NP, P_FX, P_FY, P_TRAVEL};
 use crate::sim::{Dot, Sim, TICKS};
 use doodla_core::Field;
 use doodla_core::noise::Noise;
@@ -188,33 +188,81 @@ impl Sim {
         let mm = self.mm;
         let cap = |r: f64| l.cap_height(r * mm) as f32;
         let (dirx, diry) = angle.map_or((0.0, 0.0), |a| (a.cos(), a.sin()));
+        let (latx, laty) = (-diry, dirx);
         let pick_angle = |rng: &mut Rng, wide: f64| match angle {
-            Some(a) => a + rng.normal() * spread * wide,
+            Some(a) => {
+                // Keep directional sprays fanning forward instead of shooting out the rear heel.
+                let dev = if spread < 1.8 { rng.normal().clamp(-2.1, 2.1) } else { rng.normal() };
+                a + dev * spread * wide
+            }
             None => rng.range(0.0, TAU),
         };
-        // The body: a few overlapping domes, pushed along the throw.
-        let n_core = 3 + (4.0 * e) as usize;
-        for _ in 0..n_core {
-            let a = rng.range(0.0, TAU);
-            let d = core * 0.35 * rng.f64().sqrt();
-            let push = core * 0.5 * rng.f64();
-            let (cx, cy) = (x + d * a.cos() + push * dirx, y + d * a.sin() + push * diry);
-            let r = core * rng.range(0.45, 0.8);
-            let el = if angle.is_some() { 1.0 + 0.6 * e * rng.f64() } else { 1.0 + 0.15 * rng.f64() };
-            let ang = angle.unwrap_or(a);
-            self.deposit(cx, cy, r * el.sqrt(), el, ang, cap(r) * 0.9, liquid);
+        if let Some(a) = angle {
+            // Glancing impact: a rounded, slightly tapered heel at (x, y) widening
+            // smoothly forward into a cohesive comet/teardrop body that feeds directly
+            // into the forward splash crown (no hourglass pinch, no blunt rear wall).
+            let r_heel = core * (0.56 + 0.12 * (1.0 - e));
+            let el_heel = 1.35 + 0.45 * e;
+            self.deposit(
+                x + 0.20 * core * dirx,
+                y + 0.20 * core * diry,
+                r_heel * el_heel.sqrt(),
+                el_heel,
+                a,
+                cap(core) * 0.62,
+                liquid,
+            );
+            // Soft tapered rear heel tip so the back edge reads as a rounded oblique drop.
+            let r_back = core * rng.range(0.30, 0.42);
+            let el_back = 1.35 + 0.30 * e;
+            let back_off = core * rng.range(0.08, 0.20);
+            self.deposit(
+                x - back_off * dirx + core * rng.normal() * 0.04 * latx,
+                y - back_off * diry + core * rng.normal() * 0.04 * laty,
+                r_back * el_back.sqrt(),
+                el_back,
+                a,
+                cap(r_back) * 0.40,
+                liquid,
+            );
+            // Forward-stretching body lobes bridging smoothly into the splash fingers.
+            let n_fwd = 3 + (2.0 * e) as usize;
+            for k in 0..n_fwd {
+                let frac = (k as f64 + 0.35) / n_fwd as f64;
+                let fwd = core * (0.18 + 0.62 * frac * (0.80 + 0.35 * rng.f64()));
+                let lat = core * rng.normal() * (0.12 + 0.14 * frac);
+                let cx = x + fwd * dirx + lat * latx;
+                let cy = y + fwd * diry + lat * laty;
+                let r = core * rng.range(0.40, 0.60) * (1.02 - 0.22 * frac);
+                let el = 1.25 + (0.55 + 0.40 * frac) * e * rng.range(0.75, 1.15);
+                let ang = a + rng.normal() * (0.14 * spread.min(1.0));
+                self.deposit(cx, cy, r * el.sqrt(), el, ang, cap(r) * (0.42 + 0.12 * (1.0 - frac)) as f32, liquid);
+            }
+        } else {
+            // Straight-down impact: a few overlapping domes around the strike point.
+            let n_core = 3 + (4.0 * e) as usize;
+            let h_scale = (0.65 + 0.18 / (n_core as f32).sqrt()).min(0.82);
+            for _ in 0..n_core {
+                let a = rng.range(0.0, TAU);
+                let d = core * 0.35 * rng.f64().sqrt();
+                let (cx, cy) = (x + d * a.cos(), y + d * a.sin());
+                let r = core * rng.range(0.45, 0.8);
+                let el = 1.0 + 0.15 * rng.f64();
+                self.deposit(cx, cy, r * el.sqrt(), el, a, cap(r) * h_scale, liquid);
+            }
         }
         // Fingers from the rim, ending in a bead.
         let n_f = (5.0 + 22.0 * e * amount.sqrt().min(1.5)) as usize;
+        let f_fwd_bias = if angle.is_some() { 0.16 * core } else { 0.0 };
         for _ in 0..n_f {
-            let phi = pick_angle(rng, 0.7);
+            let phi = pick_angle(rng, 0.68);
             let (c, s) = (phi.cos(), phi.sin());
             let len = core * (0.25 + 2.0 * e * rng.f64().powf(1.4));
-            let w0 = core * rng.range(0.08, 0.2);
-            let start = core * rng.range(0.55, 0.8);
+            let w0 = core * rng.range(0.08, 0.19);
+            let start = core * if angle.is_some() { rng.range(0.36, 0.68) } else { rng.range(0.48, 0.78) };
             let steps = ((len / (0.6 * w0)).ceil() as usize).clamp(2, 60);
             // The finger wanders a little and swells and pinches along its way.
-            let (mut px, mut py) = (x + start * c, y + start * s);
+            let (mut px, mut py) = (x + f_fwd_bias * dirx + start * c, y + f_fwd_bias * diry + start * s);
             let mut dir = phi;
             let bend = rng.normal() * 0.25;
             let ds = len / steps as f64;
@@ -222,7 +270,7 @@ impl Sim {
                 let t = k as f64 / steps as f64;
                 let pinch = 1.0 + 0.25 * (t * 9.0 + bend * 7.0).sin();
                 let rr = w0 * (1.0 - 0.6 * t) * pinch;
-                self.deposit(px, py, rr * 1.3, 1.6, dir, cap(rr) * 0.8, liquid);
+                self.deposit(px, py, rr * 1.3, 1.6, dir, cap(rr) * 0.78, liquid);
                 dir += bend * ds / len.max(1e-9) + rng.normal() * 0.06;
                 px += ds * dir.cos();
                 py += ds * dir.sin();
@@ -237,15 +285,16 @@ impl Sim {
         // Satellites: many small droplets, elongated into streaks the further and
         // faster they fly, with a thin tail pointing back at the impact.
         let n_s = ((20.0 + 280.0 * e) * amount.clamp(0.2, 3.0)) as usize;
+        let s_fwd_bias = if angle.is_some() { 0.20 * core } else { 0.0 };
         for _ in 0..n_s {
-            let phi = pick_angle(rng, 1.0);
+            let phi = pick_angle(rng, 0.96);
             let u = rng.f64();
             let dist = core * 1.05 + (reach - core).max(0.0) * u.powf(1.7 - 0.9 * e);
             let rel = (dist / reach).min(1.0);
             let r0 = core * 0.16 * rng.f64().powf(2.6) * (1.0 - 0.55 * rel) + (0.06 / mm).min(0.02 * reach);
             let el = 1.0 + 4.0 * e * rel * rel * rng.f64();
             let (c, s) = (phi.cos(), phi.sin());
-            let (cx, cy) = (x + dist * c, y + dist * s);
+            let (cx, cy) = (x + s_fwd_bias * dirx + dist * c, y + s_fwd_bias * diry + dist * s);
             self.deposit(cx, cy, r0 * el.sqrt(), el, phi, cap(r0) * rng.range(0.6, 1.0) as f32, liquid);
             if el > 2.2 {
                 let n_t = 2 + (el as usize).min(4);
@@ -275,22 +324,49 @@ impl Sim {
         let h_full = (0.12 + 0.45 * load) * (0.6 + 0.4 * (l.viscosity / 0.5).clamp(0.0, 1.5));
         let reach = (12.0 + 110.0 * load * load) / mm;
         let n = Noise::new(rng.next_u64());
+        let cell = self.cell;
+        let pad = half + cell;
         let (bx0, by0, bx1, by1) = path.bounds();
-        let (gx0, gy0) = self.to_grid(bx0 - half, by0 - half);
-        let (gx1, gy1) = self.to_grid(bx1 + half, by1 + half);
+        let (gx0, gy0) = self.to_grid(bx0 - pad, by0 - pad);
+        let (gx1, gy1) = self.to_grid(bx1 + pad, by1 + pad);
         let (i0, i1) = (gx0.floor().max(0.0) as usize, (gx1.ceil() as usize + 1).min(self.nx));
         let (j0, j1) = (gy0.floor().max(0.0) as usize, (gy1.ceil() as usize + 1).min(self.ny));
         let bristle = 1.2 / mm;
+        const SUB: [f64; 4] = [-0.375, -0.125, 0.125, 0.375];
+        let rim_margin = 0.85 * cell;
         for j in j0..j1 {
             for i in i0..i1 {
                 let (x, y) = self.cell_center(i, j);
                 let (d, s, side) = path.closest(x, y);
-                if d >= half {
+                if d >= half + rim_margin {
                     continue;
                 }
-                let u = side * d / half; // -1..1 across
-                let across = (1.0 - u.powi(6)).max(0.0);
-                let ridges = 0.45 + 1.1 * (0.5 + 0.5 * n.gradient2(u * half / bristle, s / (10.0 * bristle)) as f64);
+                let across = if d <= (half - rim_margin).max(0.0) {
+                    let u = side * d / half;
+                    (1.0 - u.powi(4)).max(0.0)
+                } else {
+                    // 4x4 sub-cell quadrature near the stroke edge eliminates staircase
+                    // jaggies along curved brush strokes.
+                    let mut acc = 0.0f64;
+                    for &sy in &SUB {
+                        for &sx in &SUB {
+                            let (sd, _, _) = path.closest(x + sx * cell, y + sy * cell);
+                            if sd < half {
+                                let su = sd / half;
+                                acc += 1.0 - su.powi(4);
+                            }
+                        }
+                    }
+                    acc / 16.0
+                };
+                if across <= 0.0 {
+                    continue;
+                }
+                let u = (side * d / half).clamp(-1.0, 1.0); // -1..1 across
+                let ridge_raw = 0.45 + 1.1 * (0.5 + 0.5 * n.gradient2(u * half / bristle, s / (10.0 * bristle)) as f64);
+                // Keep bristle ridges inside the stroke so they don't notch the outer edge.
+                let edge_t = ((u.abs() - 0.72) / 0.28).clamp(0.0, 1.0);
+                let ridges = ridge_raw + (1.0 - ridge_raw) * (edge_t * edge_t * (3.0 - 2.0 * edge_t));
                 let deplete = (-s / reach).exp();
                 // Dry brush: the bristles skip once the load runs low.
                 let skip = n.gradient2(u * half / bristle + 31.0, s / (3.0 * bristle)) as f64 * 0.5 + 0.5;
@@ -355,11 +431,37 @@ impl Sim {
         }
     }
 
-    /// Fills by a field (0..1) with `depth` mm.
+    /// Fills by a field (0..1) with `depth` mm, using 4x4 sub-cell quadrature on
+    /// boundary cells so thin letterforms and diagonal masks anti-alias cleanly.
     pub fn fill_field(&mut self, field: &Field, depth: f64, liquid: u16) {
+        const SUB: [f64; 4] = [-0.375, -0.125, 0.125, 0.375];
         let (nx, cell, ox, oy) = (self.nx, self.cell, self.origin.0, self.origin.1);
+        let h_off = 0.45 * cell;
         let vals: Vec<f32> = (0..self.ny * nx)
-            .map(|k| field.sample(ox + ((k % nx) as f64 + 0.5) * cell, oy + ((k / nx) as f64 + 0.5) * cell))
+            .map(|k| {
+                let cx = ox + ((k % nx) as f64 + 0.5) * cell;
+                let cy = oy + ((k / nx) as f64 + 0.5) * cell;
+                let c0 = field.sample(cx, cy).clamp(0.0, 1.0);
+                let c1 = field.sample(cx - h_off, cy - h_off).clamp(0.0, 1.0);
+                let c2 = field.sample(cx + h_off, cy - h_off).clamp(0.0, 1.0);
+                let c3 = field.sample(cx - h_off, cy + h_off).clamp(0.0, 1.0);
+                let c4 = field.sample(cx + h_off, cy + h_off).clamp(0.0, 1.0);
+                let mn = c0.min(c1).min(c2).min(c3).min(c4);
+                let mx = c0.max(c1).max(c2).max(c3).max(c4);
+                if mx <= 1e-4 {
+                    0.0
+                } else if mn >= 1.0 - 1e-4 {
+                    1.0
+                } else {
+                    let mut acc = 0.0f32;
+                    for &sy in &SUB {
+                        for &sx in &SUB {
+                            acc += field.sample(cx + sx * cell, cy + sy * cell).clamp(0.0, 1.0);
+                        }
+                    }
+                    acc * (1.0 / 16.0)
+                }
+            })
             .collect();
         self.fill_with(depth, liquid, |i, j| vals[j * nx + i]);
     }
@@ -461,16 +563,23 @@ impl Stream {
         }
         let (sa, sb) = ((a - self.start) as f64 / TICKS, (b - self.start) as f64 / TICKS);
         let mut lo_seg = 0.0;
-        for &(hi_seg, liquid) in &self.schedule {
+        let n_sched = self.schedule.len();
+        for (idx, &(hi_seg, liquid)) in self.schedule.iter().enumerate() {
             let (lo, hi) = (sa.max(lo_seg), sb.min(hi_seg));
             if hi > lo {
+                let companion = if n_sched > 1 {
+                    let prev = self.schedule[(idx + n_sched - 1) % n_sched].1;
+                    (prev != liquid).then_some(prev)
+                } else {
+                    None
+                };
                 // Land in short pieces so the stream sweeps smoothly along its path
                 // instead of jumping once per step.
                 let pieces = ((hi - lo) / LAND_PIECE).ceil().clamp(1.0, 64.0) as usize;
                 for k in 0..pieces {
                     let a = lo + (hi - lo) * k as f64 / pieces as f64;
                     let b = lo + (hi - lo) * (k + 1) as f64 / pieces as f64;
-                    self.land(sim, a, b, liquid);
+                    self.land(sim, a, b, liquid, companion);
                 }
             }
             lo_seg = hi_seg;
@@ -481,21 +590,26 @@ impl Stream {
     }
 
     /// Lands liquid `liquid` poured from `lo` to `hi` seconds into the pour.
-    fn land(&self, sim: &mut Sim, lo: f64, hi: f64, liquid: u16) {
+    fn land(&self, sim: &mut Sim, lo: f64, hi: f64, liquid: u16, companion: Option<u16>) {
         let duration = self.len as f64 / TICKS;
         let tm = 0.5 * (lo + hi);
         let q = sim.palette[liquid as usize].q;
         let (p, _) = self.path.at(self.path.length() * tm / duration);
         let sigma = self.sigma;
         let wob = 0.35 * sigma;
+        // Viscous multi-color streams naturally coil gently as they land, folding
+        // thin color ribbons alongside the main stream instead of stacking flat discs.
+        let multi = companion.is_some();
+        let coil_r = if multi { 0.22 * sigma } else { 0.0 };
+        let coil_a = tm * 7.2;
         let (x, y) = (
-            p[0] + wob * self.wobble.gradient2(tm * 0.9, 0.0) as f64,
-            p[1] + wob * self.wobble.gradient2(0.0, tm * 0.9) as f64,
+            p[0] + wob * self.wobble.gradient2(tm * 0.9, 0.0) as f64 + coil_r * coil_a.cos(),
+            p[1] + wob * self.wobble.gradient2(0.0, tm * 0.9) as f64 + coil_r * coil_a.sin(),
         );
         let v = self.vol * (hi - lo) / duration;
         let dx2 = sim.dx() * sim.dx();
         let (gx, gy) = sim.to_grid(x, y);
-        let rc = 2.0 * sigma / sim.cell + 1.0;
+        let rc = 2.5 * sigma / sim.cell + 1.0;
         let clip = |lo: f64, hi: f64, n: usize| -> (usize, usize) {
             let a = lo.floor().clamp(0.0, n as f64) as usize;
             let b = (hi.ceil() + 1.0).clamp(0.0, n as f64) as usize;
@@ -513,13 +627,17 @@ impl Stream {
             let r2 = ((cx - x).powi(2) + (cy - y).powi(2)) / (sigma * sigma);
             if r2 < 4.0 { (1.0 - r2 / 4.0).powi(2) } else { 0.0 }
         };
-        let (mut sum, mut rim) = (0.0, 0.0);
+        let nx = sim.nx;
+        let (mut sum, mut rim, mut core_vol) = (0.0, 0.0, 0.0);
         for j in j0..j1 {
             for i in i0..i1 {
                 let w = weight(i, j);
                 sum += w;
                 if w > 0.0 && w <= 0.4 {
                     rim += w;
+                } else if w > 0.4 {
+                    let frac = ((w - 0.4) / 0.4).min(1.0);
+                    core_vol += sim.h[j * nx + i] as f64 * frac * dx2;
                 }
             }
         }
@@ -527,10 +645,13 @@ impl Stream {
             return;
         }
         // The stream pushes what is under it aside: liquid in the core of the impact
-        // moves out to the rim, which keeps the cup's layers apart as rings.
-        if rim > 0.0 {
-            let push = 1.0 - (-(hi - lo) / PUSH_TIME).exp();
-            let nx = sim.nx;
+        // moves out to the rim, which keeps the cup's layers apart as rings. Cap the
+        // displaced volume to a share of the incoming volume `v` so pouring onto a
+        // thick pool never scoops out a crater dimple under the nozzle.
+        if rim > 0.0 && core_vol > 1e-9 {
+            let base_push = 1.0 - (-(hi - lo) / PUSH_TIME).exp();
+            let max_push = (0.78 * v / core_vol).min(0.65);
+            let push = base_push.min(max_push);
             let mut moved_h = 0.0f64;
             let mut moved_m = [0.0f64; NP];
             for j in j0..j1 {
@@ -564,7 +685,7 @@ impl Stream {
                         }
                         let share = w / rim;
                         sim.h[j * nx + i] += (moved_h * share) as f32;
-                        for (c, mm) in moved_m.iter().enumerate() {
+                        for (c, &mm) in moved_m.iter().enumerate() {
                             let idx = sim.m_idx(i, j, c);
                             sim.m[idx] += (mm * share) as f32;
                         }
@@ -572,11 +693,63 @@ impl Stream {
                 }
             }
         }
+        // Deposit primary stream (and a thin companion ribbon of the previous cup layer
+        // along one rotating flank for multi-color pours, conserving total volume `v`).
+        let inv_sigma = 1.0 / sigma.max(1e-9);
+        let flank_a = tm * 4.1 + 1.1;
+        let (fx, fy) = (x + 0.52 * sigma * flank_a.cos(), y + 0.52 * sigma * flank_a.sin());
+        let c_sigma = 0.65 * sigma;
+        let c_weight = |i: usize, j: usize| {
+            let (cx, cy) = (ox + (i as f64 + 0.5) * cell, oy + (j as f64 + 0.5) * cell);
+            let r2 = ((cx - fx).powi(2) + (cy - fy).powi(2)) / (c_sigma * c_sigma);
+            if r2 < 4.0 { (1.0 - r2 / 4.0).powi(2) } else { 0.0 }
+        };
+        let csum = if companion.is_some() {
+            let mut s = 0.0;
+            for j in j0..j1 {
+                for i in i0..i1 {
+                    s += c_weight(i, j);
+                }
+            }
+            s
+        } else {
+            0.0
+        };
+        let (v_main, v_comp) = if companion.is_some() && csum > 0.0 { (0.82 * v, 0.18 * v) } else { (v, 0.0) };
         for j in j0..j1 {
             for i in i0..i1 {
                 let w = weight(i, j);
                 if w > 0.0 {
-                    sim.add_cell(j * sim.nx + i, (v * w / sum / dx2) as f32, &q);
+                    let mut qc = q;
+                    if multi {
+                        let (cx, cy) = (ox + (i as f64 + 0.5) * cell, oy + (j as f64 + 0.5) * cell);
+                        let (dx, dy) = ((cx - x) * inv_sigma, (cy - y) * inv_sigma);
+                        let r = dx.hypot(dy).max(1e-4);
+                        qc[P_FX] = (dx / r * 1.4) as f32;
+                        qc[P_FY] = (dy / r * 1.4) as f32;
+                        qc[P_TRAVEL] = (1.6 * r.min(1.5)) as f32;
+                    }
+                    sim.add_cell(j * nx + i, (v_main * w / sum / dx2) as f32, &qc);
+                }
+            }
+        }
+        if let Some(comp_id) = companion {
+            if csum > 0.0 {
+                let q_comp = sim.palette[comp_id as usize].q;
+                for j in j0..j1 {
+                    for i in i0..i1 {
+                        let w = c_weight(i, j);
+                        if w > 0.0 {
+                            let mut qc = q_comp;
+                            let (cx, cy) = (ox + (i as f64 + 0.5) * cell, oy + (j as f64 + 0.5) * cell);
+                            let (dx, dy) = ((cx - x) * inv_sigma, (cy - y) * inv_sigma);
+                            let r = dx.hypot(dy).max(1e-4);
+                            qc[P_FX] = (dx / r * 1.6) as f32;
+                            qc[P_FY] = (dy / r * 1.6) as f32;
+                            qc[P_TRAVEL] = (2.0 * r.min(1.5)) as f32;
+                            sim.add_cell(j * nx + i, (v_comp * w / csum / dx2) as f32, &qc);
+                        }
+                    }
                 }
             }
         }
