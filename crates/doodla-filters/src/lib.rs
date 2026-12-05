@@ -1,101 +1,46 @@
 //! The `filters` family: blur, sharpen, noise, color and tone, alpha, convolution.
 //!
-//! Each filter is a const [`OpSpec`] plus a function, added in [`register`]. The
-//! dispatcher handles `mask=`, `amount=`, argument checking and units, so a filter
-//! only reads its parameters and changes `ctx.layer()`.
+//! Each filter is a const [`OpSpec`](doodla_core::op::OpSpec) plus a function, added
+//! in [`register`]. The dispatcher handles `mask=`, `amount=`, argument checking and
+//! units, so a filter only reads its parameters and changes `ctx.layer()`.
+//!
+//! Modules by kind: [`blur`] (Gaussian, box, motion, spin, zoom, variable radius),
+//! [`lens`] (lens blur with bokeh), [`smooth`] (surface blur, median, denoise, dust
+//! removal), [`sharpen`], [`grain`] (film grain, noise, dust), [`tone`] (color and
+//! tone), [`lut`] (`.cube` lookup tables), [`alpha`] and [`morph`] (convolution and
+//! morphology).
 
-use doodla_core::Layer;
-use doodla_core::blur::{self, Edge};
-use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Scalar, Value};
+pub mod alpha;
+pub mod blur;
+pub mod grain;
+pub mod lens;
+pub mod lut;
+pub mod morph;
+pub mod sharpen;
+pub mod smooth;
+pub mod tone;
+pub mod util;
+
+use doodla_core::op::Registry;
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
-    reg.add(BLUR);
-}
-
-/// Gaussian blur.
-pub const BLUR: OpSpec = OpSpec {
-    name: "blur",
-    family: "filters",
-    kind: OpKind::Filter,
-    doc: "Gaussian blur. The radius is the standard deviation, as in CSS blur(); pass a Field to blur some places more than others.",
-    params: &[
-        ParamSpec::length("radius", 4.0)
-            .varying()
-            .range(0.0, 1.0e5)
-            .sweep(0.0, 40.0)
-            .doc("Blur radius (Gaussian standard deviation) in document units, or a Field of radii."),
-        ParamSpec::bool("linear", true).doc("Blur in linear light, like real defocus. False blurs the encoded values."),
-        ParamSpec::choice("edges", &Edge::NAMES, "transparent")
-            .doc("What lies beyond the layer edge: transparent, extend (repeat the edge) or wrap (for tiles)."),
-    ],
-    run: blur_op,
-};
-
-fn blur_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
-    let radius = p.len_scalar("radius");
-    let linear = p.b("linear");
-    let edge = Edge::from_name(p.s("edges")).unwrap_or_default();
-    let layer = ctx.layer()?;
-    match radius.constant() {
-        Some(r) => blur::gaussian_layer(layer, r as f32, r as f32, edge, linear),
-        None => blur_varying(layer, &radius, edge, linear),
-    }
-    Ok(Value::None)
-}
-
-/// Blur whose radius varies per pixel: a ladder of Gaussian levels, each blurred from
-/// the previous one (Gaussians compose), with each pixel interpolated between the two
-/// levels that bracket its radius.
-fn blur_varying(layer: &mut Layer, radius: &Scalar, edge: Edge, linear: bool) {
-    let (w, h) = (layer.width, layer.height);
-    let r = radius.on_grid_of(layer);
-    let hi = r.iter().fold(0.0f32, |a, &b| a.max(b));
-    if hi <= 0.0 {
-        return;
-    }
-    if linear {
-        doodla_core::color::to_linear_premul(&mut layer.data);
-    }
-    let mut prev = layer.data.clone();
-    let mut prev_s = 0.0f32;
-    let mut next_s = 0.5f32;
-    loop {
-        let cur_s = next_s.min(hi);
-        let mut cur = prev.clone();
-        let inc = (cur_s * cur_s - prev_s * prev_s).max(0.0).sqrt();
-        blur::gaussian_planes::<4>(&mut cur, w, h, inc, inc, edge);
-        let (lo_s, span) = (prev_s, (cur_s - prev_s).max(1e-6));
-        let (pv, cv, rr) = (&prev, &cur, &r);
-        doodla_core::par::rows_mut(&mut layer.data, w * 4, |y, row| {
-            for x in 0..w {
-                let rad = rr[y * w + x];
-                if rad > lo_s && rad <= cur_s {
-                    let t = (rad - lo_s) / span;
-                    let i = (y * w + x) * 4;
-                    for c in 0..4 {
-                        row[x * 4 + c] = pv[i + c] + (cv[i + c] - pv[i + c]) * t;
-                    }
-                }
-            }
-        });
-        if cur_s >= hi {
-            break;
-        }
-        prev = cur;
-        prev_s = cur_s;
-        next_s = cur_s * 1.5;
-    }
-    if linear {
-        doodla_core::color::to_srgb_premul(&mut layer.data);
-    }
+    blur::register(reg);
+    lens::register(reg);
+    smooth::register(reg);
+    sharpen::register(reg);
+    grain::register(reg);
+    tone::register(reg);
+    lut::register(reg);
+    alpha::register(reg);
+    morph::register(reg);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use doodla_core::Field;
-    use doodla_core::op::{Env, Target};
+    use doodla_core::op::{Env, Target, Value};
+    use doodla_core::{Field, Layer};
     use std::sync::Arc;
 
     fn edge_layer() -> Layer {
