@@ -1,8 +1,276 @@
-//! The `vector` family of doodla ops. See `docs/DESIGN.md` for what this crate owns.
+//! The `vector` family: paths, exact-area coverage rasterization, fills, strokes,
+//! dashes, gradients, patterns, clipping, transforms, and the p5 canvas state machine.
+//!
+//! The entry points other crates use:
+//!
+//! - [`fill_path`] and [`stroke_path`] paint a [`BezPath`] into a [`Layer`] with a
+//!   [`Paint`], a transform and a [`FillRule`] or [`StrokeStyle`].
+//! - [`stroke_path_width`] strokes with a width that varies along the path.
+//! - [`coverage`] returns the path's coverage as a [`Field`].
+//!
+//! Paths are in document units. `transform` maps path coordinates to document units;
+//! the layer's density and origin then map document units to pixels. Gradient and
+//! pattern coordinates in a [`Paint`] are in path coordinates (before `transform`).
+
+pub mod canvas;
+pub mod paint;
+pub mod raster;
+pub mod shapes;
+pub mod stroke;
+
+pub use kurbo;
+pub use kurbo::{Affine, BezPath, Point, Vec2};
+pub use paint::{Compose, Gradient, GradientShape, MixSpace, Paint, Pattern, Source, Spread};
+pub use raster::{FillRule, Rasterizer};
+pub use stroke::{Cap, Join, Polyline, StrokeStyle};
 
 use doodla_core::op::Registry;
+use doodla_core::{Field, Layer, Rect};
+use std::cell::RefCell;
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
     let _ = reg;
+}
+
+thread_local! {
+    static RASTER: RefCell<Rasterizer> = RefCell::new(Rasterizer::new());
+}
+
+/// Runs `f` with this thread's reusable rasterizer.
+pub fn with_rasterizer<R>(f: impl FnOnce(&mut Rasterizer) -> R) -> R {
+    RASTER.with(|r| match r.try_borrow_mut() {
+        Ok(mut r) => f(&mut r),
+        Err(_) => f(&mut Rasterizer::new()),
+    })
+}
+
+/// Document units to the pixels of `layer`.
+pub fn doc_to_pixels(layer: &Layer) -> Affine {
+    Affine::scale(layer.density) * Affine::translate((-layer.origin.0, -layer.origin.1))
+}
+
+/// The largest factor by which `xf` stretches any direction.
+pub fn max_scale(xf: Affine) -> f64 {
+    let [a, b, c, d, _, _] = xf.as_coeffs();
+    let t = a * a + b * b + c * c + d * d;
+    let det = a * d - b * c;
+    ((t + (t * t - 4.0 * det * det).max(0.0).sqrt()) * 0.5).sqrt()
+}
+
+/// Flattening tolerance in path units for a path drawn through `to_pixels`.
+pub fn tolerance_for(to_pixels: Affine) -> f64 {
+    raster::TOLERANCE / max_scale(to_pixels).max(1e-12)
+}
+
+/// Paints `cov`erage of the edges currently in `ras` into `layer`.
+fn paint_raster(ras: &mut Rasterizer, layer: &mut Layer, paint: &Paint, to_pixels: Affine, rule: FillRule) {
+    let shader = paint::Shader::new(paint, to_pixels, layer.width);
+    let (w, h) = (layer.width, layer.height);
+    ras.render(&mut layer.data, w * 4, h, rule, |y, x0, cov, row| shader.span(y, x0, cov, row));
+}
+
+/// Fills `path` into `layer`.
+pub fn fill_path(layer: &mut Layer, path: &BezPath, paint: &Paint, transform: Affine, rule: FillRule) {
+    let px = doc_to_pixels(layer) * transform;
+    with_rasterizer(|ras| {
+        ras.reset(layer.width);
+        ras.add_path(path, px);
+        paint_raster(ras, layer, paint, px, rule);
+    });
+}
+
+/// Fills already-flattened polygons (path coordinates) into `layer`.
+pub fn fill_polylines(layer: &mut Layer, lines: &[Polyline], paint: &Paint, transform: Affine, rule: FillRule) {
+    let px = doc_to_pixels(layer) * transform;
+    with_rasterizer(|ras| {
+        ras.reset(layer.width);
+        for pl in lines {
+            ras.add_polygon_xf(&pl.pts, px);
+        }
+        paint_raster(ras, layer, paint, px, rule);
+    });
+}
+
+/// Strokes `path` into `layer`. The width, dashes and joins are in path units, so a
+/// non-uniform `transform` stretches the stroke as it does the path.
+pub fn stroke_path(layer: &mut Layer, path: &BezPath, paint: &Paint, style: &StrokeStyle, transform: Affine) {
+    let px = doc_to_pixels(layer) * transform;
+    let lines = stroke::flatten(path, tolerance_for(px));
+    stroke_polylines(layer, &lines, paint, style, transform);
+}
+
+/// Strokes already-flattened polylines (path coordinates) into `layer`.
+pub fn stroke_polylines(layer: &mut Layer, lines: &[Polyline], paint: &Paint, style: &StrokeStyle, transform: Affine) {
+    let r = style.width * 0.5;
+    let with_r: Vec<(Polyline, Vec<f64>)> = lines.iter().map(|pl| (pl.clone(), vec![r; pl.pts.len()])).collect();
+    stroke_with_radii(layer, &with_r, paint, style, transform);
+}
+
+/// Strokes polylines with a half width per vertex.
+pub fn stroke_with_radii(
+    layer: &mut Layer,
+    lines: &[(Polyline, Vec<f64>)],
+    paint: &Paint,
+    style: &StrokeStyle,
+    transform: Affine,
+) {
+    let px = doc_to_pixels(layer) * transform;
+    let tol = tolerance_for(px);
+    let dashed;
+    let lines = if style.dash.is_empty() {
+        lines
+    } else {
+        dashed = stroke::dash(lines, &style.dash, style.dash_offset);
+        &dashed[..]
+    };
+    with_rasterizer(|ras| {
+        ras.reset(layer.width);
+        for (pl, radii) in lines {
+            stroke::outline(pl, radii, style, tol, &mut |c| ras.add_polygon_xf(c, px));
+        }
+        paint_raster(ras, layer, paint, px, FillRule::NonZero);
+    });
+}
+
+/// Strokes `path` with a width that varies along it. `width(t, tangent)` gives the full
+/// width at fraction `t` (0..1) of the path's total length, where the path runs in the
+/// unit direction `tangent`. Calligraphic, tapered and pressure strokes are all this
+/// call. `style.width` is ignored; caps, joins and dashes apply.
+pub fn stroke_path_width(
+    layer: &mut Layer,
+    path: &BezPath,
+    paint: &Paint,
+    style: &StrokeStyle,
+    width: &dyn Fn(f64, Vec2) -> f64,
+    transform: Affine,
+) {
+    let px = doc_to_pixels(layer) * transform;
+    let tol = tolerance_for(px);
+    let lines = stroke::flatten(path, tol);
+    let with_r = vary_width(&lines, width, 2.0 / max_scale(px).max(1e-12));
+    stroke_with_radii(layer, &with_r, paint, style, transform);
+}
+
+/// Per-vertex half widths from a width function over the total length, densifying so
+/// that no segment is longer than `step`.
+pub fn vary_width(lines: &[Polyline], width: &dyn Fn(f64, Vec2) -> f64, step: f64) -> Vec<(Polyline, Vec<f64>)> {
+    let lines: Vec<Polyline> = lines.iter().map(|pl| stroke::densify(pl, step)).collect();
+    let total: f64 = lines.iter().map(|l| l.length()).sum::<f64>().max(1e-12);
+    let mut done = 0.0;
+    let mut out = Vec::with_capacity(lines.len());
+    for pl in lines {
+        let n = pl.pts.len();
+        let cum = stroke::cumulative_lengths(&pl.pts);
+        let radii = (0..n)
+            .map(|i| {
+                let prev = if i > 0 {
+                    pl.pts[i - 1]
+                } else if pl.closed {
+                    pl.pts[n - 1]
+                } else {
+                    pl.pts[i]
+                };
+                let next = if i + 1 < n {
+                    pl.pts[i + 1]
+                } else if pl.closed {
+                    pl.pts[0]
+                } else {
+                    pl.pts[i]
+                };
+                let d = next - prev;
+                let tan = if d.hypot() > 0.0 { d / d.hypot() } else { Vec2::new(1.0, 0.0) };
+                (width((done + cum[i]) / total, tan) * 0.5).max(0.0)
+            })
+            .collect();
+        done += pl.length();
+        out.push((pl, radii));
+    }
+    out
+}
+
+/// The coverage (0..1) of `path` on the pixel grid of `like`.
+pub fn coverage(path: &BezPath, transform: Affine, rule: FillRule, like: &Layer) -> Field {
+    coverage_on(path, transform, rule, like.width, like.height, like.extent())
+}
+
+/// The coverage (0..1) of `path` on a `width x height` grid covering `extent`.
+pub fn coverage_on(
+    path: &BezPath,
+    transform: Affine,
+    rule: FillRule,
+    width: usize,
+    height: usize,
+    extent: Rect,
+) -> Field {
+    let mut f = Field::new(width, height, extent);
+    let px = Affine::scale_non_uniform(width as f64 / extent.w, height as f64 / extent.h)
+        * Affine::translate((-extent.x, -extent.y))
+        * transform;
+    with_rasterizer(|ras| {
+        ras.reset(width);
+        ras.add_path(path, px);
+        ras.render(&mut f.data, width, height, rule, |_, x0, cov, row| {
+            row[x0..x0 + cov.len()].copy_from_slice(cov);
+        });
+    });
+    f
+}
+
+/// Coverage of polygons (path coordinates mapped by `to_pixels`) on a pixel grid,
+/// accumulated into `out` (row-major, `width x height`) with `combine(old, cov)`.
+pub fn coverage_into(
+    out: &mut [f32],
+    width: usize,
+    height: usize,
+    to_pixels: Affine,
+    lines: &[Polyline],
+    rule: FillRule,
+    combine: &(dyn Fn(f32, f32) -> f32 + Sync),
+) {
+    with_rasterizer(|ras| {
+        ras.reset(width);
+        for pl in lines {
+            ras.add_polygon_xf(&pl.pts, to_pixels);
+        }
+        ras.render(out, width, height, rule, |_, x0, cov, row| {
+            for (o, &c) in row[x0..x0 + cov.len()].iter_mut().zip(cov) {
+                *o = combine(*o, c);
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doodla_core::Color;
+
+    #[test]
+    fn fill_and_stroke_a_layer() {
+        let mut l = Layer::new(64, 64, 2.0);
+        let mut p = BezPath::new();
+        p.move_to((4.0, 4.0));
+        p.line_to((28.0, 4.0));
+        p.line_to((28.0, 28.0));
+        p.close_path();
+        fill_path(&mut l, &p, &Paint::solid(Color::rgb(1.0, 0.0, 0.0)), Affine::IDENTITY, FillRule::NonZero);
+        // Inside the triangle at document (24, 8) -> pixel (48, 16).
+        assert!((l.pixel(48, 16)[0] - 1.0).abs() < 1e-6);
+        assert_eq!(l.pixel(10, 50)[3], 0.0);
+        let st = StrokeStyle { width: 2.0, ..Default::default() };
+        stroke_path(&mut l, &p, &Paint::solid(Color::BLACK), &st, Affine::IDENTITY);
+        // On the top edge.
+        assert!(l.pixel(30, 8)[3] > 0.99);
+        assert!(l.pixel(30, 8)[0] < 0.01);
+        let c = coverage(&p, Affine::IDENTITY, FillRule::NonZero, &l);
+        let total: f32 = c.data.iter().sum();
+        assert!((total - 0.5 * 24.0 * 24.0 * 4.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn scale_of_transforms() {
+        assert!((max_scale(Affine::scale_non_uniform(2.0, 5.0)) - 5.0).abs() < 1e-12);
+        assert!((max_scale(Affine::rotate(0.7) * Affine::scale(3.0)) - 3.0).abs() < 1e-9);
+    }
 }

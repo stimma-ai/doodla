@@ -4,9 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Paths, coverage rasterization, fills, strokes, gradients and the p5 canvas for doodla."
 
 [dependencies]
 doodla-core.workspace = true
+kurbo = "0.13.1"
 
 [lints]
 workspace = true
