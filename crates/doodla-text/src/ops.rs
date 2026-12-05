@@ -7,7 +7,7 @@ use crate::merge::{Loop, merge_contours, merge_glyphs};
 use crate::onpath::{CirclePath, OnPathOpts, PathAlign, Polyline, text_on_circle, text_on_path};
 use crate::outline::{OutlineCache, Path, ink_bounds, text_path};
 use crate::shape::{BaseDirection, ShapeStyle, Shaped, shape};
-use doodla_core::op::{Array, Object, OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
+use doodla_core::op::{Array, Object, OpCtx, OpKind, OpSpec, ParamSpec, Params, Reach, Registry, Value};
 use doodla_core::{Error, Field, Layer, Result};
 use doodla_vector::{FillRule, Join, Paint, StrokeStyle};
 use std::collections::HashMap;
@@ -26,6 +26,23 @@ pub fn register(reg: &mut Registry) {
     reg.add(FONT_INFO);
     reg.add(REGISTER_FONT);
     reg.add(FONTS);
+    // Glyphs are outlines in document units: each pixel's coverage, stroke and exact
+    // distance come from the geometry at its own position, and the constructors read
+    // no pixels at all.
+    for name in [
+        "text",
+        "text_on_path",
+        "text_on_circle",
+        "text_layout",
+        "text_paths",
+        "text_field",
+        "font",
+        "font.info",
+        "register_font",
+        "fonts",
+    ] {
+        reg.set_reach(name, Reach::Local);
+    }
 }
 
 // ---------------------------------------------------------------------------
