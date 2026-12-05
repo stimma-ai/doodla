@@ -33,7 +33,13 @@ ARGS = {
     "colorize": {"colors": ["#10243e", "#3d6e8f", "#f2c14e", "#fff6e0"]},
     "field_curve": {"points": [(0, 0), (0.4, 0.15), (0.6, 0.85), (1, 1)]},
     "field_warp": {"flow": dd.curl_flow(scale=250, size=(1000, 1000), density=0.25)._handle, "distance": 40},
+    "flow.add": {"other": dd.direction_flow(angle=0.5, size=(1000, 1000), density=0.25)._handle},
+    "flow.trace": {"points": [(50 + 90 * k, 120 + 70 * k) for k in range(11)], "length": 600},
+    "flow.streamlines": {"spacing": 14},
 }
+
+#: Objects that method benchmarks run on: a curl flow over the standard input's grid.
+OBJECTS = {"flow": lambda base: dd.curl_flow(scale=250, like=base)._handle}
 
 PAPER = np.array([0.957, 0.937, 0.902], np.float32)
 PAPER_HEX = "#f4efe6"

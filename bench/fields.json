@@ -4,296 +4,368 @@
     "along_path": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.01,
-        "2048": 1.01
+        "1024": 1.27,
+        "2048": 1.25
       },
       "target_ms": 150.0
     },
     "cells": {
       "kind": "field",
       "ms": {
-        "1024": 9.96,
-        "2048": 33.69
+        "1024": 16.57,
+        "2048": 44.54
       },
       "target_ms": 150.0
     },
     "colorize": {
       "kind": "constructor",
       "ms": {
-        "1024": 2.13,
-        "2048": 11.29
+        "1024": 5.33,
+        "2048": 13.35
       },
       "target_ms": 150.0
     },
     "contrast": {
       "kind": "constructor",
       "ms": {
-        "1024": 3.14,
-        "2048": 9.49
+        "1024": 4.3,
+        "2048": 15.58
       },
       "target_ms": 150.0
     },
     "curl_flow": {
       "kind": "field",
       "ms": {
-        "1024": 2.02,
-        "2048": 9.37
+        "1024": 5.09,
+        "2048": 14.25
       },
       "target_ms": 150.0
     },
     "delaunay": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.02,
-        "2048": 1.06
+        "1024": 1.29,
+        "2048": 1.37
       },
       "target_ms": 150.0
     },
     "direction_flow": {
       "kind": "field",
       "ms": {
-        "1024": 1.17,
-        "2048": 3.09
+        "1024": 1.68,
+        "2048": 4.96
       },
       "target_ms": 150.0
     },
     "distance": {
       "kind": "field",
       "ms": {
-        "1024": 6.78,
-        "2048": 30.96
+        "1024": 21.08,
+        "2048": 107.28
       },
       "target_ms": 40.0
     },
     "facts": {
       "kind": "constructor",
       "ms": {
-        "1024": 3.93,
-        "2048": 7.82
+        "1024": 10.68,
+        "2048": 13.91
       },
       "target_ms": 30.0
     },
     "field_blur": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.7,
-        "2048": 10.42
+        "1024": 3.1,
+        "2048": 8.89
       },
       "target_ms": 150.0
     },
     "field_clamp": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.28,
-        "2048": 2.52
+        "1024": 2.64,
+        "2048": 5.81
       },
       "target_ms": 150.0
     },
     "field_combine": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.19,
-        "2048": 1.95
+        "1024": 2.28,
+        "2048": 4.17
       },
       "target_ms": 150.0
     },
     "field_contours": {
       "kind": "constructor",
       "ms": {
-        "1024": 3.07,
-        "2048": 6.3
+        "1024": 6.19,
+        "2048": 13.45
       },
       "target_ms": 150.0
     },
     "field_curve": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.62,
-        "2048": 3.77
+        "1024": 2.64,
+        "2048": 7.21
       },
       "target_ms": 150.0
     },
     "field_from_layer": {
       "kind": "constructor",
       "ms": {
-        "1024": 2.92,
-        "2048": 9.34
+        "1024": 6.33,
+        "2048": 16.24
       },
       "target_ms": 150.0
     },
     "field_gradient": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.12,
-        "2048": 6.11
+        "1024": 3.64,
+        "2048": 10.1
       },
       "target_ms": 150.0
     },
     "field_invert": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.08,
-        "2048": 2.14
+        "1024": 1.53,
+        "2048": 3.76
       },
       "target_ms": 150.0
     },
     "field_levels": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.9,
-        "2048": 6.24
+        "1024": 2.97,
+        "2048": 11.41
       },
       "target_ms": 150.0
     },
     "field_mix": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.28,
-        "2048": 2.38
+        "1024": 4.5,
+        "2048": 4.27
       },
       "target_ms": 150.0
     },
     "field_normalize": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.31,
-        "2048": 3.17
+        "1024": 3.78,
+        "2048": 7.05
       },
       "target_ms": 150.0
     },
     "field_remap": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.31,
-        "2048": 3.21
+        "1024": 3.91,
+        "2048": 4.65
       },
       "target_ms": 150.0
     },
     "field_seamless": {
       "kind": "constructor",
       "ms": {
-        "1024": 2.17,
-        "2048": 7.11
+        "1024": 4.34,
+        "2048": 10.45
       },
       "target_ms": 150.0
     },
     "field_sharpen": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.94,
-        "2048": 6.59
+        "1024": 3.72,
+        "2048": 10.94
       },
       "target_ms": 150.0
     },
     "field_slope": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.28,
-        "2048": 3.37
+        "1024": 3.0,
+        "2048": 6.12
       },
       "target_ms": 150.0
     },
     "field_smoothstep": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.17,
-        "2048": 1.73
+        "1024": 1.75,
+        "2048": 3.83
       },
       "target_ms": 150.0
     },
     "field_threshold": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.31,
-        "2048": 2.26
+        "1024": 2.78,
+        "2048": 5.66
       },
       "target_ms": 150.0
     },
     "field_warp": {
       "kind": "constructor",
       "ms": {
-        "1024": 27.23,
-        "2048": 99.76
+        "1024": 33.95,
+        "2048": 120.61
+      },
+      "target_ms": 150.0
+    },
+    "flow.add": {
+      "kind": "method",
+      "ms": {
+        "1024": 10.97,
+        "2048": 26.68
+      },
+      "target_ms": 150.0
+    },
+    "flow.angle": {
+      "kind": "method",
+      "ms": {
+        "1024": 9.5,
+        "2048": 17.95
+      },
+      "target_ms": 150.0
+    },
+    "flow.fields": {
+      "kind": "method",
+      "ms": {
+        "1024": 3.09,
+        "2048": 5.94
+      },
+      "target_ms": 150.0
+    },
+    "flow.magnitude": {
+      "kind": "method",
+      "ms": {
+        "1024": 5.67,
+        "2048": 7.07
+      },
+      "target_ms": 150.0
+    },
+    "flow.normalize": {
+      "kind": "method",
+      "ms": {
+        "1024": 5.73,
+        "2048": 9.1
+      },
+      "target_ms": 150.0
+    },
+    "flow.rotate": {
+      "kind": "method",
+      "ms": {
+        "1024": 8.33,
+        "2048": 16.86
+      },
+      "target_ms": 150.0
+    },
+    "flow.scale": {
+      "kind": "method",
+      "ms": {
+        "1024": 4.9,
+        "2048": 9.11
+      },
+      "target_ms": 150.0
+    },
+    "flow.streamlines": {
+      "kind": "method",
+      "ms": {
+        "1024": 18.05,
+        "2048": 17.32
+      },
+      "target_ms": 150.0
+    },
+    "flow.trace": {
+      "kind": "method",
+      "ms": {
+        "1024": 3.18,
+        "2048": 5.73
       },
       "target_ms": 150.0
     },
     "flow_from_fields": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.09,
-        "2048": 1.7
+        "1024": 2.5,
+        "2048": 5.31
       },
       "target_ms": 150.0
     },
     "noise": {
       "kind": "field",
       "ms": {
-        "1024": 4.44,
-        "2048": 12.0
+        "1024": 9.55,
+        "2048": 16.86
       },
       "target_ms": 15.0
     },
     "pack_circles": {
       "kind": "field",
       "ms": {
-        "1024": 4.5,
-        "2048": 4.64
+        "1024": 6.49,
+        "2048": 5.96
       },
       "target_ms": 150.0
     },
     "pattern": {
       "kind": "field",
       "ms": {
-        "1024": 3.04,
-        "2048": 9.65
+        "1024": 5.21,
+        "2048": 15.92
       },
       "target_ms": 150.0
     },
     "place": {
       "kind": "constructor",
       "ms": {
-        "1024": 1.0,
-        "2048": 1.03
+        "1024": 2.08,
+        "2048": 1.44
       },
       "target_ms": 150.0
     },
     "ramp": {
       "kind": "field",
       "ms": {
-        "1024": 1.54,
-        "2048": 3.26
+        "1024": 2.32,
+        "2048": 7.02
       },
       "target_ms": 150.0
     },
     "scatter": {
       "kind": "field",
       "ms": {
-        "1024": 3.93,
-        "2048": 3.79
+        "1024": 4.94,
+        "2048": 5.35
       },
       "target_ms": 150.0
     },
     "seam_error": {
       "kind": "constructor",
       "ms": {
-        "1024": 0.98,
-        "2048": 0.99
+        "1024": 1.32,
+        "2048": 1.3
       },
       "target_ms": 150.0
     },
     "symmetry": {
       "kind": "constructor",
       "ms": {
-        "1024": 0.97,
-        "2048": 1.0
+        "1024": 1.29,
+        "2048": 1.35
       },
       "target_ms": 150.0
     },
     "voronoi": {
       "kind": "field",
       "ms": {
-        "1024": 1.05,
-        "2048": 1.08
+        "1024": 1.4,
+        "2048": 1.43
       },
       "target_ms": 150.0
     }

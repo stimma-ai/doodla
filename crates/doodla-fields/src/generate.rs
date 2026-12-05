@@ -6,7 +6,7 @@
 use crate::util::{fast_floor_i64, field_value, smoothstep};
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
-use doodla_core::rng::{hash2, hash3, mix64, unit_f32};
+use doodla_core::rng::{hash2, mix64, unit_f32};
 use doodla_core::{Error, Field, Result};
 
 /// Fractal noise.
@@ -109,98 +109,6 @@ const GRAD2: [[f32; 2]; 8] = [
     [-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2],
 ];
 
-// TODO(consolidate): move tiled 3D simplex into doodla_core::noise::Noise::simplex3.
-const GRAD3: [[f32; 3]; 16] = [
-    [1.0, 1.0, 0.0],
-    [-1.0, 1.0, 0.0],
-    [1.0, -1.0, 0.0],
-    [-1.0, -1.0, 0.0],
-    [1.0, 0.0, 1.0],
-    [-1.0, 0.0, 1.0],
-    [1.0, 0.0, -1.0],
-    [-1.0, 0.0, -1.0],
-    [0.0, 1.0, 1.0],
-    [0.0, -1.0, 1.0],
-    [0.0, 1.0, -1.0],
-    [0.0, -1.0, -1.0],
-    [1.0, 1.0, 0.0],
-    [-1.0, 1.0, 0.0],
-    [0.0, -1.0, 1.0],
-    [0.0, -1.0, -1.0],
-];
-
-/// 3D simplex noise that tiles seamlessly in x and y over `n.period[0]` and `n.period[1]`.
-///
-/// In unskewed 3D simplex space `U(a) = a - (a1+a2+a3)/6 * (1,1,1)`, the lattice vectors
-/// `p = (1, -1, 0)` (length sqrt(2)) and `q = (1, 1, -2)` (length sqrt(6)) are orthogonal
-/// to each other and to `(1, 1, 1)` (the z axis). Scaling x onto whole steps of `p` and y
-/// onto whole steps of `q`, then reducing lattice corners modulo `m*p` and `ny*q`, gives
-/// exact x/y periodicity while remaining isotropic in all three axes.
-// TODO(consolidate): move into doodla_core::noise::Noise::simplex3.
-fn simplex3_tiled(n: &Noise, x: f64, y: f64, z: f64) -> f32 {
-    const F3: f64 = 1.0 / 3.0;
-    const G3: f32 = 1.0 / 6.0;
-    const SQRT2: f64 = std::f64::consts::SQRT_2;
-    const SQRT6: f64 = 2.449_489_742_783_178;
-    const INV_SQRT2: f64 = std::f64::consts::FRAC_1_SQRT_2;
-    const INV_SQRT6: f64 = 0.408_248_290_463_863_1;
-    const INV_SQRT3: f64 = 0.577_350_269_189_625_7;
-
-    let (px, py) = (n.period[0], n.period[1]);
-    let m = ((px as f64) / SQRT2).round().max(1.0);
-    let ny = ((py as f64) / SQRT6).round().max(1.0);
-    let u = x * (m * SQRT2 / px as f64);
-    let v = y * (ny * SQRT6 / py as f64);
-    let w = z;
-
-    let rx = u * INV_SQRT2 + v * INV_SQRT6 + w * INV_SQRT3;
-    let ry = -u * INV_SQRT2 + v * INV_SQRT6 + w * INV_SQRT3;
-    let rz = -2.0 * v * INV_SQRT6 + w * INV_SQRT3;
-
-    let s = (rx + ry + rz) * F3;
-    let (i, j, k) = (fast_floor_i64(rx + s), fast_floor_i64(ry + s), fast_floor_i64(rz + s));
-    let t = (i + j + k) as f64 * G3 as f64;
-    let x0 = (rx - (i as f64 - t)) as f32;
-    let y0 = (ry - (j as f64 - t)) as f32;
-    let z0 = (rz - (k as f64 - t)) as f32;
-    let (o1, o2) = if x0 >= y0 {
-        if y0 >= z0 {
-            ([1, 0, 0], [1, 1, 0])
-        } else if x0 >= z0 {
-            ([1, 0, 0], [1, 0, 1])
-        } else {
-            ([0, 0, 1], [1, 0, 1])
-        }
-    } else if y0 < z0 {
-        ([0, 0, 1], [0, 1, 1])
-    } else if x0 < z0 {
-        ([0, 1, 0], [0, 1, 1])
-    } else {
-        ([0, 1, 0], [1, 1, 0])
-    };
-    let (mi, nyi) = (m as i64, ny as i64);
-    let key = |a: i64, b: i64, c: i64| {
-        let d = c.div_euclid(2 * nyi);
-        let (a1, b1, c1) = (a + nyi * d, b + nyi * d, c - 2 * nyi * d);
-        let q = a1.div_euclid(mi);
-        hash3(n.seed, a1 - mi * q, b1 + mi * q, c1)
-    };
-    let corner = |o: [i64; 3], g: f32| {
-        let dx = x0 - o[0] as f32 + g;
-        let dy = y0 - o[1] as f32 + g;
-        let dz = z0 - o[2] as f32 + g;
-        let t = 0.6 - dx * dx - dy * dy - dz * dz;
-        if t <= 0.0 {
-            return 0.0;
-        }
-        let gr = GRAD3[(key(i + o[0], j + o[1], k + o[2]) >> 60) as usize];
-        let t2 = t * t;
-        t2 * t2 * (gr[0] * dx + gr[1] * dy + gr[2] * dz)
-    };
-    let val = corner([0, 0, 0], 0.0) + corner(o1, G3) + corner(o2, 2.0 * G3) + corner([1, 1, 1], 3.0 * G3);
-    val * 32.0
-}
-
 #[inline(always)]
 fn fade(t: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
@@ -297,9 +205,6 @@ impl Fractal {
                 (None, NoiseKind::Gradient) => lattice2(n, false, px, py, &mut cache.c[k]),
                 (None, NoiseKind::Value) => lattice2(n, true, px, py, &mut cache.c[k]),
                 (None, kind) => n.sample2(kind, px, py),
-                (Some(z), NoiseKind::Simplex) if n.period[0] > 0 && n.period[1] > 0 => {
-                    simplex3_tiled(n, px, py, z * freq)
-                }
                 (Some(z), kind) => n.sample3(kind, px, py, z * freq),
             };
             let v = match self.style {
@@ -1125,15 +1030,15 @@ mod tests {
     }
 
     #[test]
-    fn tiled_3d_simplex_repeats_exactly_and_is_seamless() {
+    fn tiled_simplex_with_z_repeats_exactly_and_is_seamless() {
         let n = Noise::tiled(11, 5, 4, 0);
         for k in 0..50 {
             let x = k as f64 * 0.13 - 1.5;
             let y = k as f64 * 0.19 - 0.7;
             let z = 0.42 + (k % 5) as f64 * 0.3;
-            let a = simplex3_tiled(&n, x, y, z);
-            let bx = simplex3_tiled(&n, x + 5.0, y, z);
-            let by = simplex3_tiled(&n, x, y + 4.0, z);
+            let a = n.simplex3(x, y, z);
+            let bx = n.simplex3(x + 5.0, y, z);
+            let by = n.simplex3(x, y + 4.0, z);
             assert!((a - bx).abs() < 1e-5, "x wrap mismatch: {a} vs {bx}");
             assert!((a - by).abs() < 1e-5, "y wrap mismatch: {a} vs {by}");
         }

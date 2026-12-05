@@ -8,29 +8,11 @@ use crate::util::{dict, hex, parse_rect, rect_value};
 use doodla_core::color::{Oklab, linear_to_oklab, oklab_to_linear, srgb_to_linear};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
 use doodla_core::{Color, Error, Field, Layer, Rect, Result};
-use std::sync::OnceLock;
 
-const SRGB_LUT_N: usize = 1024;
-
-fn srgb_to_linear_lut() -> &'static [f32; SRGB_LUT_N + 2] {
-    static LUT: OnceLock<[f32; SRGB_LUT_N + 2]> = OnceLock::new();
-    LUT.get_or_init(|| {
-        let mut t = [0.0f32; SRGB_LUT_N + 2];
-        for (i, slot) in t.iter_mut().enumerate() {
-            *slot = srgb_to_linear((i as f32 / SRGB_LUT_N as f32).min(1.0));
-        }
-        t
-    })
-}
-
-/// Fast table-driven sRGB decode on `[0, 1]` (max error < 4e-7).
+/// sRGB decode of a value clamped to `0..=1`.
 #[inline(always)]
 pub(crate) fn srgb_to_linear_unit_fast(v: f32) -> f32 {
-    let lut = srgb_to_linear_lut();
-    let f = v.clamp(0.0, 1.0) * SRGB_LUT_N as f32;
-    let i = f as usize;
-    let fr = f - i as f32;
-    lut[i] + (lut[i + 1] - lut[i]) * fr
+    doodla_core::color::srgb_to_linear_fast(v.clamp(0.0, 1.0))
 }
 
 /// Facts about a layer.
@@ -299,7 +281,7 @@ pub fn measure(layer: &Layer, background: Color, threshold: f32, ncolors: usize,
     // Color samples: about 16k pixels picked by a hash of their position, so thin
     // lines of ink are sampled as fairly as wide areas (a regular lattice can miss them).
     let keep = ((w * h) as u64 / 16384).max(1);
-    let sampled = |x: usize, y: usize| doodla_core::rng::hash2(0x5a3e, x as i64, y as i64) % keep == 0;
+    let sampled = |x: usize, y: usize| doodla_core::rng::hash2(0x5a3e, x as i64, y as i64).is_multiple_of(keep);
 
     // Single fused parallel pass over the layer: coverage, ink_box, mean_color,
     // reduced occupancy grid for clear_rect, and OKLab lattice samples.
