@@ -212,3 +212,99 @@ fn preview_matches_final() {
         assert!(mean < 0.05, "{name}: mean difference {mean}");
     }
 }
+
+/// A random bath: a few hundred drops of varied size, then a random mix of every
+/// kind of step, so the fast renderer's shortcuts meet every case.
+fn random_bath(seed: u64, size: f32) -> bath::Bath {
+    use doodla_core::rng::rng;
+    let pal = vec![
+        (Color::parse("#1c2a4a").unwrap(), 1.0),
+        (Color::parse("#a5402d").unwrap(), 1.0),
+        (Color::parse("#ece2c8").unwrap(), 1.0),
+        (Color::parse("#d2a04a").unwrap(), 1.0),
+    ];
+    let mut b = bath::Bath::new(pal, Some(Color::parse("#2f5a52").unwrap()), seed, 100.0);
+    b.extent = Some(Rect::new(0.0, 0.0, size as f64, size as f64));
+    let mut g = rng(seed, 99);
+    let n = 60 + (g.f32() * 300.0) as usize;
+    for _ in 0..n {
+        let r = size * (0.01 + 0.08 * g.f32() * g.f32());
+        let x = g.f32() * size * 1.2 - 0.1 * size;
+        let y = g.f32() * size * 1.2 - 0.1 * size;
+        let ink = (g.f32() * 4.0) as u16;
+        let veins = if g.f32() < 0.3 { g.f32() } else { 0.0 };
+        b.drop(x, y, r, ink, veins);
+    }
+    let kinds = (seed % 5) as usize;
+    for k in 0..kinds + 1 {
+        let a = g.f32() * std::f32::consts::TAU;
+        match (k + seed as usize) % 7 {
+            0 => b.comb(a, size * (0.05 + 0.1 * g.f32()), [0.0, 0.0], size * 0.1, size * 0.02, 0.0, 0.0, 0.0),
+            1 => b.comb(a, size * 0.08, [3.0, 1.0], size * 0.06, size * 0.03, size * 0.03, size * 0.3, 0.4),
+            2 => b.vortex(size * g.f32(), size * g.f32(), size * 0.15, 0.8),
+            3 => b.stylus(
+                &[[0.1 * size, 0.2 * size], [0.6 * size, 0.7 * size], [0.9 * size, 0.3 * size]],
+                size * 0.03,
+                0.7,
+            ),
+            4 => b.bouquet_comb(a, [size / 2.0, size / 2.0], size * 0.2, size * 0.2, size * 0.05, size * 0.04, 0.9),
+            5 => {
+                let ink = b.palette[0].0;
+                b.rings(size * 0.4, size * 0.5, &[size * 0.03, size * 0.05, size * 0.02], &[ink, 2], 0.5);
+                b.drop(size * 0.7, size * 0.2, size * 0.05, 1, 0.0);
+            }
+            _ => b.shear(a, size * 0.02, size * 0.4, 0.3),
+        }
+    }
+    if seed.is_multiple_of(6) {
+        b.rocks.push(bath::Rock { n: [0.6, 0.8], spacing: size * 0.1, strength: 0.7, undulate: size * 0.5 });
+    }
+    b
+}
+
+fn look(variation: f32, veins: f32) -> render::Look {
+    render::Look {
+        veins,
+        variation,
+        opacity: 1.0,
+        tooth: doodla_core::op::Scalar::Const(1.0),
+        absorbency: doodla_core::op::Scalar::Const(0.5),
+        paper: None,
+    }
+}
+
+/// The drop cache and every batch shortcut against plain exact tracing of every
+/// sample. Inks never change. Where shading reads the position inside a drop (ink
+/// pooling, veins) the cache interpolates it, which moves a channel by far less
+/// than one 8-bit step; without pooling or veins the pixels are bit-identical.
+#[test]
+fn fast_renderer_matches_exact_tracing() {
+    let mut worst = 0.0f32;
+    for seed in 0..24u64 {
+        let mut b = random_bath(seed, 300.0);
+        let plain = seed % 4 == 1;
+        if plain {
+            for s in &mut b.steps {
+                if let bath::Step::Drop(d) = s {
+                    d.veins = 0.0;
+                }
+            }
+        }
+        let lk = if plain {
+            look(0.0, 0.0)
+        } else {
+            look(if seed % 2 == 0 { 0.25 } else { 0.0 }, if seed % 3 == 0 { 0.6 } else { 0.0 })
+        };
+        let px = 96 + (seed as usize % 3) * 40;
+        let mut fast = Layer::with_doc_size(300.0, 300.0, px as f64 / 300.0);
+        let mut slow = fast.clone();
+        render::render_in(&mut fast, &b, &lk, &render::Frame { canvas: None, accel: true });
+        render::render_in(&mut slow, &b, &lk, &render::Frame { canvas: None, accel: false });
+        let err = fast.data.iter().zip(&slow.data).map(|(a, c)| (a - c).abs()).fold(0.0f32, f32::max);
+        if plain {
+            assert!(err == 0.0, "seed {seed}: plain inks differ by {err}");
+        }
+        worst = worst.max(err);
+    }
+    assert!(worst < 1e-3, "worst difference {worst}");
+}

@@ -7,10 +7,10 @@
 //! subpixel offsets and averaged. No simulation grid is involved, so the result is
 //! sharp at any density.
 
-use crate::bath::{Bath, DropGrid, GROUND, Hit, Wide, fast_sin, fast_sin_cos};
-use doodla_core::Layer;
+use crate::bath::{Bath, DropGrid, GROUND, Hit, Step, Wide, fast_sin, fast_sin_cos};
 use doodla_core::op::Scalar;
 use doodla_core::par;
+use doodla_core::{Layer, Rect};
 use std::f32::consts::TAU;
 
 /// How the inks look once on paper.
@@ -30,6 +30,25 @@ pub struct Look {
     /// Optional paper color (straight RGBA) placed beneath transparent pixels of
     /// the layer before ink transfer, leaving any already-opaque layer untouched.
     pub paper: Option<[f32; 4]>,
+}
+
+/// Where a render sits and how it may compute its pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    /// The whole document. A region render passes it so that every choice that
+    /// depends on the document (the drop cache lattice, when to use it) is the
+    /// same as in the full render and the region gets exactly the same pixels.
+    /// `None` means the layer is the whole document.
+    pub canvas: Option<Rect>,
+    /// Use the drop cache and neighbor reuse. `false` traces every sample exactly
+    /// through every step: slower, and the reference the fast path is tested against.
+    pub accel: bool,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Frame { canvas: None, accel: true }
+    }
 }
 
 /// Points traced together: eight vectors of eight, independent chains the CPU
@@ -292,8 +311,17 @@ impl RowScratch {
     }
 }
 
-/// Renders `bath` onto `layer` (over what is already there).
+/// Renders `bath` onto `layer` (over what is already there), as the whole document.
 pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
+    render_in(layer, bath, look, &Frame::default());
+}
+
+/// Renders `bath` onto `layer` (over what is already there) within `frame`.
+///
+/// Every sample position is computed from its pixel's index on the document's own
+/// pixel grid, so a layer covering part of the document (a region render) gets
+/// exactly the pixels a full render has there.
+pub fn render_in(layer: &mut Layer, bath: &Bath, look: &Look, frame: &Frame) {
     let w = layer.width;
     let h = layer.height;
     if w == 0 || h == 0 {
@@ -305,7 +333,16 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
     let density = layer.density;
     let (ox, oy) = layer.origin;
     let inv = (1.0 / density) as f32;
-    let doc = |x: f32, y: f32| -> [f32; 2] { [ox as f32 + x * inv, oy as f32 + y * inv] };
+    // The layer's first pixel on the document's pixel grid, and any fraction left
+    // over when the layer is not aligned to it.
+    let (bx, by) = (ox * density, oy * density);
+    let (gx0, gy0) = (bx.round(), by.round());
+    let (fx, fy) = ((bx - gx0) as f32, (by - gy0) as f32);
+    let (gx0, gy0) = (gx0 as i64, gy0 as i64);
+    // Document position of the sample at offset `o` from the center of pixel x (or y).
+    let sx = move |x: usize, o: f32| -> f32 { ((gx0 + x as i64) as f32 + (0.5 + o) + fx) * inv };
+    let sy = move |y: usize, o: f32| -> f32 { ((gy0 + y as i64) as f32 + (0.5 + o) + fy) * inv };
+    let canvas = frame.canvas.filter(|c| c.w > 0.0 && c.h > 0.0).unwrap_or_else(|| layer.extent());
     let tooth = look.tooth.constant().map(|v| v as f32);
     let absorb = look.absorbency.constant().map(|v| v as f32);
     let tooth_grid = if tooth.is_none() { look.tooth.on_grid_of(layer) } else { Vec::new() };
@@ -317,24 +354,34 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
     let has_rocks = !bath.rocks.is_empty();
     let wide = Wide::detect();
     let drop_end = bath.drop_prefix_len();
-    let use_grid = drop_end >= 48 && w * h >= 4096;
     let has_tail = drop_end < bath.steps.len() || has_rocks;
     let pure_warps = bath.tail_is_pure_warps(drop_end);
+    // Whether to use the drop cache depends only on the bath and the whole document.
+    let canvas_px = (canvas.w * density) * (canvas.h * density);
+    let mut use_grid = frame.accel && drop_end >= 48 && canvas_px >= 4096.0;
+    let cell = DropGrid::cell_size(bath, drop_end, canvas.w.max(canvas.h) as f32, canvas.w.max(canvas.h) * density);
+    // Whether shading reads the position inside a drop (pooling or veins).
+    let need_q = look.variation > 0.0
+        || look.veins > 0.0
+        || bath.steps[..drop_end].iter().any(|s| matches!(s, Step::Drop(d) if d.veins > 0.0));
+    let flat_grid = if use_grid && !has_tail {
+        // Pure stone / drop-only bath: pre-comb coordinates equal document coords.
+        let bounds = [sx(0, -0.5), sx(w - 1, 0.5), sy(0, -0.5), sy(h - 1, 0.5)];
+        let g = DropGrid::build(bath, drop_end, bounds, cell, need_q, look.veins, wide);
+        use_grid = g.is_some();
+        g
+    } else {
+        None
+    };
 
     // Pass 1: pixel centers. When a bath starts with many drops, trace only the
     // post-drop combing/swirls first, build a deterministic 3-level spatial cache
     // over the pre-comb plane, and resolve both Pass 1 and Pass 2 subsamples through
     // O(1) solid lookups + batched AVX-512/AVX2 live-lane-compacted boundary misses.
     let mut first = vec![Px::default(); w * h];
-    let mut pre_xy: Vec<[f32; 2]> = Vec::new();
-    let mut pre_ok: Vec<u8> = Vec::new();
-    let mut pre_rock: Vec<f32> = Vec::new();
 
     let drop_grid: Option<DropGrid> = if use_grid {
-        if !has_tail {
-            // Pure stone / drop-only bath: pre-comb coordinates equal document coords.
-            let bounds = [ox as f32, ox as f32 + w as f32 * inv, oy as f32, oy as f32 + h as f32 * inv];
-            let grid = DropGrid::build(bath, drop_end, bounds, w.max(h), wide);
+        if let Some(grid) = flat_grid {
             let grid_ref = &grid;
             par::rows_mut_init(
                 &mut first,
@@ -343,9 +390,9 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                 |sc, y, row| {
                     sc.miss_pts.clear();
                     sc.miss_meta.clear();
-                    let py = doc(0.0, y as f32 + 0.5)[1];
+                    let py = sy(y, 0.0);
                     for x in 0..w {
-                        let px = doc(x as f32 + 0.5, 0.0)[0];
+                        let px = sx(x, 0.0);
                         let b = boost_at(x, y);
                         if let Some(hit) = grid_ref.lookup(px, py) {
                             let m = shader.mottle(&hit);
@@ -383,11 +430,11 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
             // Fast path for all combed/swirled baths without post-comb drops or rocking:
             // trace warps directly into `pre_xy` in a single pass with zero `first` writes
             // or `pre_ok` tracking.
-            pre_xy = vec![[0.0f32; 2]; w * h];
+            let mut pre_xy = vec![[0.0f32; 2]; w * h];
             par::rows_mut(&mut pre_xy, w, |y, row| {
-                let row_y = doc(0.0, y as f32 + 0.5)[1];
+                let row_y = sy(y, 0.0);
                 for x0 in (0..w).step_by(BATCH) {
-                    let mut xs = std::array::from_fn(|l| doc((x0 + l).min(w - 1) as f32 + 0.5, 0.0)[0]);
+                    let mut xs = std::array::from_fn(|l| sx((x0 + l).min(w - 1), 0.0));
                     let mut ys = [row_y; BATCH];
                     bath.trace_warps_in_place(&mut xs, &mut ys, drop_end, wide);
                     for l in 0..BATCH.min(w - x0) {
@@ -414,7 +461,7 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                 bounds[3] = bounds[3].max(b[3]);
             }
             let grid = if bounds[0] <= bounds[1] && bounds[2] <= bounds[3] {
-                Some(DropGrid::build(bath, drop_end, bounds, w.max(h), wide))
+                DropGrid::build(bath, drop_end, bounds, cell, need_q, look.veins, wide)
             } else {
                 None
             };
@@ -480,18 +527,11 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
             // Phase 1a: trace rock + steps[drop_end..] in 64-lane batches, stashing
             // pre-comb coordinates in `first` first so we also keep them for Pass 2
             // Neighbor Jacobian Reuse.
-            pre_xy = vec![[0.0f32; 2]; w * h];
-            if !pure_warps {
-                pre_ok = vec![0u8; w * h];
-            }
-            if has_rocks {
-                pre_rock = vec![1.0f32; w * h];
-            }
             par::rows_mut(&mut first, w, |y, row| {
-                let row_y = doc(0.0, y as f32 + 0.5)[1];
+                let row_y = sy(y, 0.0);
                 for x0 in (0..w).step_by(BATCH) {
                     let xi: [usize; BATCH] = std::array::from_fn(|l| (x0 + l).min(w - 1));
-                    let mut xs = std::array::from_fn(|l| doc(xi[l] as f32 + 0.5, 0.0)[0]);
+                    let mut xs = std::array::from_fn(|l| sx(xi[l], 0.0));
                     let mut ys = [row_y; BATCH];
                     let mut rboost = [1.0f32; BATCH];
                     if has_rocks {
@@ -528,33 +568,7 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                 }
             });
 
-            // Copy pre-comb coordinates into compact arrays for Pass 2 Jacobian reuse
-            // and compute exact deterministic pre-comb bounding box.
             let first_ref = &first;
-            par::rows_mut(&mut pre_xy, w, |y, row| {
-                let off = y * w;
-                for x in 0..w {
-                    let px = first_ref[off + x];
-                    row[x] = [px.c[0], px.c[1]];
-                }
-            });
-            if !pure_warps {
-                par::rows_mut(&mut pre_ok, w, |y, row| {
-                    let off = y * w;
-                    for x in 0..w {
-                        row[x] = (first_ref[off + x].step == GROUND) as u8;
-                    }
-                });
-            }
-            if has_rocks {
-                par::rows_mut(&mut pre_rock, w, |y, row| {
-                    let off = y * w;
-                    for x in 0..w {
-                        row[x] = first_ref[off + x].c[3];
-                    }
-                });
-            }
-
             let row_boxes = par::map(h, |y| {
                 let mut b = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
                 for px in &first_ref[y * w..(y + 1) * w] {
@@ -575,7 +589,7 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                 bounds[3] = bounds[3].max(b[3]);
             }
             let grid = if bounds[0] <= bounds[1] && bounds[2] <= bounds[3] {
-                Some(DropGrid::build(bath, drop_end, bounds, w.max(h), wide))
+                DropGrid::build(bath, drop_end, bounds, cell, need_q, look.veins, wide)
             } else {
                 None
             };
@@ -653,10 +667,10 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
         }
     } else {
         par::rows_mut(&mut first, w, |y, row| {
-            let row_y = doc(0.0, y as f32 + 0.5)[1];
+            let row_y = sy(y, 0.0);
             for x0 in (0..w).step_by(BATCH) {
                 let xi: [usize; BATCH] = std::array::from_fn(|l| (x0 + l).min(w - 1));
-                let mut xs = std::array::from_fn(|l| doc(xi[l] as f32 + 0.5, 0.0)[0]);
+                let mut xs = std::array::from_fn(|l| sx(xi[l], 0.0));
                 let mut ys = [row_y; BATCH];
                 let mut boost: [f32; BATCH] = std::array::from_fn(|l| boost_at(xi[l], y));
                 if has_rocks {
@@ -691,11 +705,6 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
         look.paper.and_then(|pp| (pp[3] > 0.0).then_some([pp[0] * pp[3], pp[1] * pp[3], pp[2] * pp[3], pp[3]]));
     let first = &first;
     let grid_ref = drop_grid.as_ref();
-    let pre_xy_ref = &pre_xy;
-    let pre_ok_ref = &pre_ok;
-    let pre_rock_ref = &pre_rock;
-    let has_pre = !pre_xy_ref.is_empty();
-    let inv2 = inv * inv;
 
     // Two fine isotropic pigment-speckle scales (~1/135 in and ~1/270 in), smoothly
     // faded out as their cells shrink toward a pixel so previews match finals.
@@ -760,116 +769,28 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                             for s in 0..HALF {
                                 let slot = ti * HALF + s;
                                 let off = SUB[stage * HALF + s];
-                                let sx = doc(x as f32 + 0.5 + off[0], 0.0)[0];
-                                let sy = doc(0.0, y as f32 + 0.5 + off[1])[1];
+                                let qx = sx(x, off[0]);
+                                let qy = sy(y, off[1]);
                                 scratch.sub_boost[slot] = b;
-                                if let Some(hit) = grid.lookup(sx, sy) {
+                                if let Some(hit) = grid.lookup(qx, qy) {
                                     scratch.sub_hits[slot] = hit;
                                 } else {
                                     scratch.miss_slots.push(slot);
-                                    scratch.miss_pts.push([sx, sy]);
+                                    scratch.miss_pts.push([qx, qy]);
                                 }
                             }
                         }
                     } else {
-                        // Combed/rocked bath: reuse 2nd-order local Taylor expansion of the
-                        // post-drop map from neighboring Pass 1 pixel centers whenever smooth;
-                        // pixels near a tine cusp / vortex core / border fall back to exact trace.
-                        let inner_y = has_pre && y > 0 && y + 1 < h;
-                        let all_pre_ok = pre_ok_ref.is_empty();
-                        for (ti, &x) in scratch.todo.iter().enumerate() {
+                        // Combed/rocked bath: trace every edge subsample exactly through
+                        // the steps after the drops, then look it up in the drop cache.
+                        for &x in scratch.todo.iter() {
                             let b = boost_at(x, y);
-                            let idx = row_off + x;
-                            let mut smooth = false;
-                            let (mut p0, mut dpx, mut dpy) = ([0.0f32; 2], [0.0f32; 2], [0.0f32; 2]);
-                            let (mut hxx, mut hyy, mut hxy) = ([0.0f32; 2], [0.0f32; 2], [0.0f32; 2]);
-                            let (mut rb0, mut drbx, mut drby) = (1.0f32, 0.0f32, 0.0f32);
-                            if inner_y
-                                && x > 0
-                                && x + 1 < w
-                                && (all_pre_ok
-                                    || (pre_ok_ref[idx] != 0
-                                        && pre_ok_ref[idx - 1] != 0
-                                        && pre_ok_ref[idx + 1] != 0
-                                        && pre_ok_ref[idx - w] != 0
-                                        && pre_ok_ref[idx + w] != 0
-                                        && pre_ok_ref[idx - w - 1] != 0
-                                        && pre_ok_ref[idx - w + 1] != 0
-                                        && pre_ok_ref[idx + w - 1] != 0
-                                        && pre_ok_ref[idx + w + 1] != 0))
-                            {
-                                p0 = pre_xy_ref[idx];
-                                let pl = pre_xy_ref[idx - 1];
-                                let pr = pre_xy_ref[idx + 1];
-                                let pu = pre_xy_ref[idx - w];
-                                let pd = pre_xy_ref[idx + w];
-                                let ptl = pre_xy_ref[idx - w - 1];
-                                let ptr = pre_xy_ref[idx - w + 1];
-                                let pbl = pre_xy_ref[idx + w - 1];
-                                let pbr = pre_xy_ref[idx + w + 1];
-                                dpx = [0.5 * (pr[0] - pl[0]), 0.5 * (pr[1] - pl[1])];
-                                dpy = [0.5 * (pd[0] - pu[0]), 0.5 * (pd[1] - pu[1])];
-                                let c2x = pl[0] + pr[0] - 2.0 * p0[0];
-                                let c2y = pl[1] + pr[1] - 2.0 * p0[1];
-                                let d2x = pu[0] + pd[0] - 2.0 * p0[0];
-                                let d2y = pu[1] + pd[1] - 2.0 * p0[1];
-                                let crx = 0.25 * (pbr[0] - pbl[0] - ptr[0] + ptl[0]);
-                                let cry = 0.25 * (pbr[1] - pbl[1] - ptr[1] + ptl[1]);
-                                let sx2 = (dpx[0] * dpx[0] + dpx[1] * dpx[1]).max(inv2);
-                                let sy2 = (dpy[0] * dpy[0] + dpy[1] * dpy[1]).max(inv2);
-                                if c2x * c2x + c2y * c2y <= 0.20 * sx2
-                                    && d2x * d2x + d2y * d2y <= 0.20 * sy2
-                                    && crx * crx + cry * cry <= 0.25 * sx2.max(sy2)
-                                {
-                                    smooth = true;
-                                    hxx = [0.5 * c2x, 0.5 * c2y];
-                                    hyy = [0.5 * d2x, 0.5 * d2y];
-                                    hxy = [crx, cry];
-                                    if has_rocks {
-                                        rb0 = pre_rock_ref[idx];
-                                        drbx = 0.5 * (pre_rock_ref[idx + 1] - pre_rock_ref[idx - 1]);
-                                        drby = 0.5 * (pre_rock_ref[idx + w] - pre_rock_ref[idx - w]);
-                                    }
-                                }
-                            }
-                            if smooth {
-                                for s in 0..HALF {
-                                    let slot = ti * HALF + s;
-                                    let off = SUB[stage * HALF + s];
-                                    let ox = off[0];
-                                    let oy = off[1];
-                                    let qx = p0[0]
-                                        + dpx[0] * ox
-                                        + dpy[0] * oy
-                                        + hxx[0] * (ox * ox)
-                                        + hyy[0] * (oy * oy)
-                                        + hxy[0] * (ox * oy);
-                                    let qy = p0[1]
-                                        + dpx[1] * ox
-                                        + dpy[1] * oy
-                                        + hxx[1] * (ox * ox)
-                                        + hyy[1] * (oy * oy)
-                                        + hxy[1] * (ox * oy);
-                                    let rb = if has_rocks { (rb0 + drbx * ox + drby * oy).max(0.05) } else { 1.0 };
-                                    scratch.sub_boost[slot] = b * rb;
-                                    if let Some(hit) = grid.lookup(qx, qy) {
-                                        scratch.sub_hits[slot] = hit;
-                                    } else {
-                                        scratch.miss_slots.push(slot);
-                                        scratch.miss_pts.push([qx, qy]);
-                                    }
-                                }
-                            } else {
-                                for s in 0..HALF {
-                                    let slot = ti * HALF + s;
-                                    let off = SUB[stage * HALF + s];
-                                    scratch.exact_slots.push(slot);
-                                    scratch.exact_pts.push([
-                                        doc(x as f32 + 0.5 + off[0], 0.0)[0],
-                                        doc(0.0, y as f32 + 0.5 + off[1])[1],
-                                    ]);
-                                    scratch.exact_base.push(b);
-                                }
+                            for s in 0..HALF {
+                                let slot = scratch.exact_slots.len();
+                                let off = SUB[stage * HALF + s];
+                                scratch.exact_slots.push(slot);
+                                scratch.exact_pts.push([sx(x, off[0]), sy(y, off[1])]);
+                                scratch.exact_base.push(b);
                             }
                         }
 
@@ -976,8 +897,8 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                     for (gi, group) in scratch.todo.chunks(PER).enumerate() {
                         let px = |l: usize| group[(l / HALF).min(group.len() - 1)];
                         let off = |l: usize| SUB[stage * HALF + l % HALF];
-                        let mut xs: [f32; BATCH] = std::array::from_fn(|l| doc(px(l) as f32 + 0.5 + off(l)[0], 0.0)[0]);
-                        let mut ys: [f32; BATCH] = std::array::from_fn(|l| doc(0.0, y as f32 + 0.5 + off(l)[1])[1]);
+                        let mut xs: [f32; BATCH] = std::array::from_fn(|l| sx(px(l), off(l)[0]));
+                        let mut ys: [f32; BATCH] = std::array::from_fn(|l| sy(y, off(l)[1]));
                         let mut b: [f32; BATCH] = std::array::from_fn(|l| boost_at(px(l), y));
                         if has_rocks {
                             for l in 0..BATCH {
@@ -1022,7 +943,7 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                     }
                 }
             }
-            let py = doc(0.0, y as f32 + 0.5)[1];
+            let py = sy(y, 0.0);
             for x in 0..w {
                 let p = &mut row[x * 4..x * 4 + 4];
                 if let Some(pp) = paper_pre {
@@ -1040,7 +961,7 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                 if has_speckle {
                     // Fine isotropic granular pigment speckle, fixed to the sheet and
                     // modulated optically so pale colors never clip to chalky white.
-                    let px_doc = doc(x as f32 + 0.5, 0.0)[0];
+                    let px_doc = sx(x, 0.0);
                     let mut g = 0.0f32;
                     if sp_amp1 > 0.0 {
                         g += sp_amp1 * speckle_noise(px_doc * inv_cell1, py * inv_cell1, sp_seed1);
@@ -1060,11 +981,16 @@ pub fn render(layer: &mut Layer, bath: &Bath, look: &Look) {
                     }
                 }
                 let t = tooth.unwrap_or_else(|| tooth_grid[row_off + x]).clamp(0.0, 1.0);
-                // Less ink transfers where the paper does not touch the bath.
+                // Less ink transfers where the paper does not touch the bath, and a thin
+                // film lets the paper's color through. Both only reveal paper that is
+                // there: where the layer is empty the ink itself is the sheet, laid
+                // opaque, so marbling on a transparent layer never shows what is
+                // composited beneath it.
                 let k = opacity * (1.0 - 0.3 * (1.0 - t));
+                let film = 1.0 - p[3].clamp(0.0, 1.0) * (1.0 - k);
                 let keep = 1.0 - c[3] * k;
                 for i in 0..4 {
-                    p[i] = c[i] * k + p[i] * keep;
+                    p[i] = c[i] * film + p[i] * keep;
                 }
             }
         },

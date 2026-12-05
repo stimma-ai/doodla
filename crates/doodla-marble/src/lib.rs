@@ -15,7 +15,7 @@ pub mod render;
 
 use bath::Bath;
 use doodla_core::op::{
-    DefaultValue, Object, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value, to_color,
+    DefaultValue, Object, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Value, to_color,
 };
 use doodla_core::{Color, Error, Rect, Result};
 use patterns::{Order, PATTERNS};
@@ -42,7 +42,16 @@ pub fn register(reg: &mut Registry) {
         INFO,
     ] {
         reg.add(op);
+        // Rendering traces each pixel back on its own, and every bath and pattern is
+        // laid out on the whole document (`ctx.canvas`), so each output pixel depends
+        // only on its own document point. Methods and the constructor draw nothing.
+        reg.set_reach(op.name, Reach::Local);
     }
+}
+
+/// The whole document, or the target when there is none.
+fn document(ctx: &OpCtx) -> Option<Rect> {
+    [ctx.canvas, ctx.extent].into_iter().find(|r| r.w > 0.0 && r.h > 0.0)
 }
 
 const FAMILY: &str = "marble";
@@ -221,8 +230,8 @@ fn marble_bath(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut b = Bath::new(pal, ground, p.seed("seed"), ctx.inch);
     if p.is_set("width") && p.is_set("height") {
         b.extent = Some(Rect::new(0.0, 0.0, p.f("width"), p.f("height")));
-    } else if ctx.extent.w > 0.0 && ctx.extent.h > 0.0 {
-        b.extent = Some(ctx.extent);
+    } else {
+        b.extent = document(ctx);
     }
     Ok(Value::Object(Object::new(OBJ, b)))
 }
@@ -776,7 +785,10 @@ fn marble(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let pal = parse_palette(p.get("colors"), p.get("weights"), "marble")?.unwrap_or_else(default_palette);
             let ground = p.is_set("ground").then(|| p.color("ground"));
             let mut b = Bath::new(pal, ground, p.seed("seed"), ctx.inch);
-            let ext = ctx.layer()?.extent();
+            let ext = match document(ctx) {
+                Some(r) => r,
+                None => ctx.layer()?.extent(),
+            };
             b.extent = Some(ext);
             let mut rng = b.next_rng(None);
             patterns::apply(&mut b, p.s("pattern"), ext, p.f("scale") as f32, p.angle("angle") as f32, &mut rng)
@@ -800,8 +812,9 @@ fn marble(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         absorbency: p.scalar("absorbency"),
         paper,
     };
+    let frame = render::Frame { canvas: document(ctx), accel: true };
     let layer = ctx.layer()?;
-    render::render(layer, &bath, &look);
+    render::render_in(layer, &bath, &look, &frame);
     Ok(Value::None)
 }
 

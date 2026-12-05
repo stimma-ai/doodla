@@ -99,6 +99,10 @@ pub struct Comb {
     pub us: f32,
     /// `1 / (1 + us)`, which makes the weight 1 on a tine.
     pub norm: f32,
+    /// `spacing / width`.
+    pub sp_inv_w: f32,
+    /// `norm * shift`.
+    pub norm_shift: f32,
     /// Distance beyond which a single tine moves nothing visible.
     pub reach: f32,
     /// Sine path: amplitude (along the normal), angular frequency along `m`, phase.
@@ -368,16 +372,29 @@ fn window(s: f32, len: f32, ramp_in: f32, ramp_out: f32) -> (f32, f32) {
 
 impl Comb {
     /// Weight of the shift at signed distance `d` from the reference tine (1 on a tine).
-    #[inline(always)]
+    #[cfg(test)]
     fn weight(&self, d: f32) -> f32 {
         if self.spacing > 0.0 {
             let u = d * self.inv_spacing;
-            let t = (u - u.floor()) * self.spacing;
-            let e = fast_exp_neg(t * self.inv_w);
+            let e = fast_exp_neg((u - u.floor()) * self.sp_inv_w);
             (e + self.us / e) * self.norm
         } else {
             let a = d.abs();
             if a > self.reach { 0.0 } else { fast_exp_neg(a * self.inv_w) }
+        }
+    }
+
+    /// How far ink at signed distance `d` from the reference tine moves. Every
+    /// tracer computes it with exactly these operations, so all paths agree bit for bit.
+    #[inline(always)]
+    fn shift_at(&self, d: f32) -> f32 {
+        if self.spacing > 0.0 {
+            let u = d * self.inv_spacing;
+            let e = fast_exp_neg((u - u.floor()) * self.sp_inv_w);
+            (e + self.us / e) * self.norm_shift
+        } else {
+            let a = d.abs();
+            if a > self.reach { 0.0 } else { fast_exp_neg(a * self.inv_w) * self.shift }
         }
     }
 
@@ -393,7 +410,7 @@ impl Comb {
             x -= s * self.n[0];
             y -= s * self.n[1];
         }
-        let w = self.weight(x * self.n[0] + y * self.n[1] - self.off) * self.shift;
+        let w = self.shift_at(x * self.n[0] + y * self.n[1] - self.off);
         x -= w * self.m[0];
         y -= w * self.m[1];
         if amp != 0.0 {
@@ -414,7 +431,7 @@ impl Comb {
             x -= s * self.n[0];
             y -= s * self.n[1];
         }
-        let w = self.weight(x * self.n[0] + y * self.n[1] - self.off) * self.shift;
+        let w = self.shift_at(x * self.n[0] + y * self.n[1] - self.off);
         x += w * self.m[0];
         y += w * self.m[1];
         if amp != 0.0 {
@@ -488,7 +505,7 @@ impl Swirl {
             return 0.0;
         }
         if self.vortex {
-            return self.amount * fast_exp_neg(r2 / (self.radius * self.radius));
+            return self.amount * fast_exp_neg(r2 * (1.0 / (self.radius * self.radius)));
         }
         let r = r2.sqrt();
         let d = r - self.radius;
@@ -714,6 +731,8 @@ impl Bath {
             inv_w,
             us,
             norm: 1.0 / (1.0 + us),
+            sp_inv_w: spacing * inv_w,
+            norm_shift: shift * (1.0 / (1.0 + us)),
             reach: width * 14.0,
             wave: [if k > 0.0 { wave } else { 0.0 }, k, phase - k * dot(offset, m)],
         }));
@@ -973,15 +992,14 @@ impl Bath {
                     if c.wave[0] == 0.0 && c.spacing > 0.0 {
                         // Straight periodic comb: fully branchless & AVX2-vectorizable.
                         let (m0, m1, n0, n1) = (c.m[0], c.m[1], c.n[0], c.n[1]);
-                        let (off, inv_sp, sp, inv_w, us, norm, shift) =
-                            (c.off, c.inv_spacing, c.spacing, c.inv_w, c.us, c.norm, c.shift);
+                        let (off, inv_sp, sp_inv_w, us, norm_shift) =
+                            (c.off, c.inv_spacing, c.sp_inv_w, c.us, c.norm_shift);
                         if all_live {
                             for l in 0..N {
                                 let d = px[l] * n0 + py[l] * n1 - off;
                                 let u = d * inv_sp;
-                                let t = (u - u.floor()) * sp;
-                                let e = fast_exp_neg(t * inv_w);
-                                let w = ((e + us / e) * norm) * shift;
+                                let e = fast_exp_neg((u - u.floor()) * sp_inv_w);
+                                let w = (e + us / e) * norm_shift;
                                 px[l] -= w * m0;
                                 py[l] -= w * m1;
                             }
@@ -989,9 +1007,8 @@ impl Bath {
                             for l in 0..N {
                                 let d = px[l] * n0 + py[l] * n1 - off;
                                 let u = d * inv_sp;
-                                let t = (u - u.floor()) * sp;
-                                let e = fast_exp_neg(t * inv_w);
-                                let w = (((e + us / e) * norm) * shift) * live[l];
+                                let e = fast_exp_neg((u - u.floor()) * sp_inv_w);
+                                let w = ((e + us / e) * norm_shift) * live[l];
                                 px[l] -= w * m0;
                                 py[l] -= w * m1;
                             }
@@ -999,8 +1016,8 @@ impl Bath {
                     } else if c.spacing > 0.0 {
                         // Wavy periodic comb: fully vectorizable.
                         let (m0, m1, n0, n1) = (c.m[0], c.m[1], c.n[0], c.n[1]);
-                        let (off, inv_sp, sp, inv_w, us, norm, shift) =
-                            (c.off, c.inv_spacing, c.spacing, c.inv_w, c.us, c.norm, c.shift);
+                        let (off, inv_sp, sp_inv_w, us, norm_shift) =
+                            (c.off, c.inv_spacing, c.sp_inv_w, c.us, c.norm_shift);
                         let [amp, k, ph] = c.wave;
                         for l in 0..N {
                             let mut lx = px[l];
@@ -1010,9 +1027,8 @@ impl Bath {
                             ly -= s1 * n1;
                             let d = lx * n0 + ly * n1 - off;
                             let u = d * inv_sp;
-                            let t = (u - u.floor()) * sp;
-                            let e = fast_exp_neg(t * inv_w);
-                            let w = ((e + us / e) * norm) * shift;
+                            let e = fast_exp_neg((u - u.floor()) * sp_inv_w);
+                            let w = (e + us / e) * norm_shift;
                             lx -= w * m0;
                             ly -= w * m1;
                             let s2 = fast_sin(k * (lx * m0 + ly * m1) + ph) * amp;
@@ -1079,14 +1095,14 @@ impl Bath {
                         }
                     }
                     if sw.vortex {
-                        let (cx, cy, reach2, rad2, amt) =
-                            (sw.c[0], sw.c[1], sw.reach2, sw.radius * sw.radius, sw.amount);
+                        let (cx, cy, reach2, inv_r2, amt) =
+                            (sw.c[0], sw.c[1], sw.reach2, 1.0 / (sw.radius * sw.radius), sw.amount);
                         for l in 0..N {
                             let dx = px[l] - cx;
                             let dy = py[l] - cy;
                             let r2 = dx * dx + dy * dy;
                             let active = (r2 <= reach2) && (live[l] > 0.0);
-                            let th = if active { -(amt * fast_exp_neg(r2 / rad2)) } else { 0.0 };
+                            let th = if active { -(amt * fast_exp_neg(r2 * inv_r2)) } else { 0.0 };
                             let (s, c) = fast_sin_cos(th);
                             let nx = cx + dx * c - dy * s;
                             let ny = cy + dx * s + dy * c;
@@ -1278,7 +1294,7 @@ impl Bath {
                     if c.wave[0] == 0.0 && c.spacing > 0.0 {
                         let (m0, m1, n0, n1) = (c.m[0], c.m[1], c.n[0], c.n[1]);
                         let (off, inv_sp, sp_inv_w, us, norm_shift) =
-                            (c.off, c.inv_spacing, c.spacing * c.inv_w, c.us, c.norm * c.shift);
+                            (c.off, c.inv_spacing, c.sp_inv_w, c.us, c.norm_shift);
                         for l in 0..N {
                             let d = px[l] * n0 + py[l] * n1 - off;
                             let u = d * inv_sp;
@@ -1290,7 +1306,7 @@ impl Bath {
                     } else if c.spacing > 0.0 {
                         let (m0, m1, n0, n1) = (c.m[0], c.m[1], c.n[0], c.n[1]);
                         let (off, inv_sp, sp_inv_w, us, norm_shift) =
-                            (c.off, c.inv_spacing, c.spacing * c.inv_w, c.us, c.norm * c.shift);
+                            (c.off, c.inv_spacing, c.sp_inv_w, c.us, c.norm_shift);
                         let [amp, k, ph] = c.wave;
                         for l in 0..N {
                             let mut lx = px[l];
@@ -1355,13 +1371,13 @@ impl Bath {
                     }
                     if sw.vortex {
                         let (cx, cy, reach2, inv_r2, amt) =
-                            (sw.c[0], sw.c[1], sw.reach2, 1.0 / (sw.radius * sw.radius), -sw.amount);
+                            (sw.c[0], sw.c[1], sw.reach2, 1.0 / (sw.radius * sw.radius), sw.amount);
                         for l in 0..N {
                             let dx = px[l] - cx;
                             let dy = py[l] - cy;
                             let r2 = dx * dx + dy * dy;
                             let active = r2 <= reach2;
-                            let th = if active { amt * fast_exp_neg(r2 * inv_r2) } else { 0.0 };
+                            let th = if active { -(amt * fast_exp_neg(r2 * inv_r2)) } else { 0.0 };
                             let (s, c) = fast_sin_cos(th);
                             let nx = cx + dx * c - dy * s;
                             let ny = cy + dx * s + dy * c;
@@ -1551,7 +1567,9 @@ fn drop_block_avx2_only<const N: usize>(
     drop_block_portable(drops, base_idx, px, py, step, qx, qy, n);
 }
 
-/// Register-resident AVX2+FMA drop kernel for `V` vectors (`V * 8 == N` lanes, `V` in `{1, 2, 4}`).
+/// Register-resident AVX2 drop kernel. It uses separate multiplies and adds (never
+/// fused), so every lane rounds exactly as the portable path does and the same
+/// pixels come out on every CPU for `V` vectors (`V * 8 == N` lanes, `V` in `{1, 2, 4}`).
 /// Keeps `vx[V]` and `vy[V]` in YMM registers across the entire drop slice and handles rare
 /// drop captures on a cold inline path without spilling.
 #[cfg(target_arch = "x86_64")]
@@ -1592,7 +1610,7 @@ unsafe fn drop_block_avx2_fma<const N: usize, const V: usize>(
         for v in 0..V {
             let dx = _mm256_sub_ps(vx[v], cx);
             let dy = _mm256_sub_ps(vy[v], cy);
-            let q2 = _mm256_fmadd_ps(dx, dx, _mm256_mul_ps(dy, dy));
+            let q2 = _mm256_add_ps(_mm256_mul_ps(dx, dx), _mm256_mul_ps(dy, dy));
             let mut m = _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(q2, r2)) & live_bits[v];
             if m != 0 {
                 any_hit = true;
@@ -1616,8 +1634,8 @@ unsafe fn drop_block_avx2_fma<const N: usize, const V: usize>(
             }
             let q2_cl = _mm256_max_ps(q2, r2);
             let f = _mm256_sqrt_ps(_mm256_sub_ps(one, _mm256_div_ps(r2, q2_cl)));
-            vx[v] = _mm256_fmadd_ps(dx, f, cx);
-            vy[v] = _mm256_fmadd_ps(dy, f, cy);
+            vx[v] = _mm256_add_ps(cx, _mm256_mul_ps(dx, f));
+            vy[v] = _mm256_add_ps(cy, _mm256_mul_ps(dy, f));
         }
 
         if any_hit {
@@ -1681,7 +1699,7 @@ unsafe fn drop_block_avx512<const N: usize, const V: usize>(
         for v in 0..V {
             let dx = _mm512_sub_ps(vx[v], cx);
             let dy = _mm512_sub_ps(vy[v], cy);
-            let q2 = _mm512_fmadd_ps(dx, dx, _mm512_mul_ps(dy, dy));
+            let q2 = _mm512_add_ps(_mm512_mul_ps(dx, dx), _mm512_mul_ps(dy, dy));
             let mut m = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(q2, r2) & live_bits[v];
             if m != 0 {
                 any_hit = true;
@@ -1705,8 +1723,8 @@ unsafe fn drop_block_avx512<const N: usize, const V: usize>(
             }
             let q2_cl = _mm512_max_ps(q2, r2);
             let f = _mm512_sqrt_ps(_mm512_sub_ps(one, _mm512_div_ps(r2, q2_cl)));
-            vx[v] = _mm512_fmadd_ps(dx, f, cx);
-            vy[v] = _mm512_fmadd_ps(dy, f, cy);
+            vx[v] = _mm512_add_ps(cx, _mm512_mul_ps(dx, f));
+            vy[v] = _mm512_add_ps(cy, _mm512_mul_ps(dy, f));
         }
 
         if any_hit {
@@ -1934,26 +1952,47 @@ fn quad_smooth(q00: [f32; 2], q10: [f32; 2], q01: [f32; 2], q11: [f32; 2], hx: f
         && e32x * e32x + e32y * e32y <= max_e2
 }
 
-/// Tests whether a pre-comb cell with exact corner hits `(h00, h10, h01, h11)` is
-/// guaranteed solid (all points land in the same drop or ground with smooth bilinear `q`).
+/// What the renderer needs from a solid cell, and the guards that keep its shortcut
+/// from changing a pixel.
+struct SolidRule {
+    /// Suffix minimum `r²` over the drops after each drop.
+    min_r2_after: Vec<f32>,
+    /// Minimum `r²` over all drops.
+    min_r2_all: f32,
+    /// Whether shading reads the position inside the drop (pooling or veins).
+    need_q: bool,
+    /// Drops whose rim is darkened: their rim band is never interpolated.
+    rim: Vec<bool>,
+}
+
+/// Largest error, as a fraction of the drop radius, allowed between the bilinear
+/// estimate of the position inside a drop and the exact trace at a cell's center.
+/// Shading moves by well under 1e-3 for errors this small.
+const Q_TOL: f32 = 2e-4;
+
+/// Tests whether a pre-comb cell with exact corner hits `(h00, h10, h01, h11)` and
+/// exact center hit `hc` is solid: every point lands in the same drop (or the
+/// ground), and where shading reads the position inside the drop, bilinear
+/// interpolation of the corners reproduces it to within [`Q_TOL`].
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn try_solid(
     h00: Hit,
     h10: Hit,
     h01: Hit,
     h11: Hit,
+    hc: Hit,
     hx: f32,
     hy: f32,
-    min_r2_after: &[f32],
-    min_r2_all: f32,
+    rule: &SolidRule,
     drops: &[Drop],
 ) -> Option<SolidCell> {
     let s = h00.step;
-    if h10.step != s || h01.step != s || h11.step != s {
+    if h10.step != s || h01.step != s || h11.step != s || hc.step != s {
         return None;
     }
     let cell_area = hx * hy;
-    let min_later_r2 = if s == GROUND { min_r2_all } else { min_r2_after[s as usize] };
+    let min_later_r2 = if s == GROUND { rule.min_r2_all } else { rule.min_r2_after[s as usize] };
     if 0.05 * cell_area >= std::f32::consts::PI * min_later_r2 {
         return None;
     }
@@ -1963,6 +2002,25 @@ fn try_solid(
     }
     if !quad_smooth(h00.q, h10.q, h01.q, h11.q, hx, hy, max_curv) {
         return None;
+    }
+    if s != GROUND && rule.need_q {
+        let d = &drops[s as usize];
+        let bx = 0.25 * ((h00.q[0] + h10.q[0]) + (h01.q[0] + h11.q[0]));
+        let by = 0.25 * ((h00.q[1] + h10.q[1]) + (h01.q[1] + h11.q[1]));
+        let (ex, ey) = (hc.q[0] - bx, hc.q[1] - by);
+        let tol = Q_TOL * d.r;
+        if ex * ex + ey * ey > tol * tol {
+            return None;
+        }
+        if rule.rim[s as usize] {
+            // Rims darken from 0.885 of the radius outward (and from half of it for
+            // the heaviest veins): leave every cell that comes near that to exact tracing.
+            let lim = if d.veins > 1.0 { 0.45 } else { 0.86 };
+            let l2 = lim * lim * d.r2;
+            if [h00.q, h10.q, h01.q, h11.q].iter().any(|q| q[0] * q[0] + q[1] * q[1] > l2) {
+                return None;
+            }
+        }
     }
     Some(SolidCell { step: s, q00: h00.q, q10: h10.q, q01: h01.q, q11: h11.q })
 }
@@ -1977,14 +2035,13 @@ fn eval_solid(sc: &SolidCell, ux: f32, uy: f32) -> Hit {
 }
 
 /// Refines a list of boundary parent cells `(bx, by, [c00, c10, c01, c11])` of size `(hx, hy)`
-/// into 4 children each of size `(hx/2, hy/2)`, tracing the 5 new vertices per parent in
-/// parallel AVX2+FMA batches. If `record_splits` is true, non-solid children are pushed to
-/// `next_splits` and tagged with `CELL_SPLIT_BIT | child_base`.
+/// into 4 children each of size `(hx/2, hy/2)`, tracing the 5 new vertices and the 4 child
+/// centers of each parent in parallel batches. If `record_splits` is true, non-solid children
+/// are pushed to `next_splits` and tagged with `CELL_SPLIT_BIT | child_base`.
 #[allow(clippy::too_many_arguments)]
 fn refine_level(
     drops: &[Drop],
-    min_r2_after: &[f32],
-    min_r2_all: f32,
+    rule: &SolidRule,
     parents: &[(f32, f32, [Hit; 4])],
     hx: f32,
     hy: f32,
@@ -1998,33 +2055,37 @@ fn refine_level(
     }
     let chx = 0.5 * hx;
     let chy = 0.5 * hy;
-    let mut v_pts = Vec::with_capacity(parents.len() * 5);
+    let (qhx, qhy) = (0.5 * chx, 0.5 * chy);
+    let mut v_pts = Vec::with_capacity(parents.len() * 9);
     for &(bx, by, _) in parents {
         v_pts.push([bx + chx, by]);
         v_pts.push([bx, by + chy]);
         v_pts.push([bx + chx, by + chy]);
         v_pts.push([bx + hx, by + chy]);
         v_pts.push([bx + chx, by + hy]);
+        for (cx, cy) in [(0.0, 0.0), (chx, 0.0), (0.0, chy), (chx, chy)] {
+            v_pts.push([(bx + cx) + qhx, (by + cy) + qhy]);
+        }
     }
     let mut v_hits = vec![Hit { step: GROUND, sub: 0, q: [0.0, 0.0] }; v_pts.len()];
     let v_pts_ref = &v_pts;
-    doodla_core::par::chunks_mut(&mut v_hits, 256, |ci, out_chunk| {
-        let start = ci * 256;
+    doodla_core::par::chunks_mut(&mut v_hits, 252, |ci, out_chunk| {
+        let start = ci * 252;
         trace_drops_compact(drops, &v_pts_ref[start..start + out_chunk.len()], out_chunk, wide);
     });
 
     let mut level = vec![CELL_BOUNDARY; parents.len() * 4];
     for (si, &(bx0, by0, [c00, c10, c01, c11])) in parents.iter().enumerate() {
-        let m = &v_hits[si * 5..si * 5 + 5];
+        let m = &v_hits[si * 9..si * 9 + 9];
         let quads = [
-            (0usize, 0usize, [c00, m[0], m[1], m[2]]),
-            (1, 0, [m[0], c10, m[2], m[3]]),
-            (0, 1, [m[1], m[2], c01, m[4]]),
-            (1, 1, [m[2], m[3], m[4], c11]),
+            (0usize, 0usize, [c00, m[0], m[1], m[2]], m[5]),
+            (1, 0, [m[0], c10, m[2], m[3]], m[6]),
+            (0, 1, [m[1], m[2], c01, m[4]], m[7]),
+            (1, 1, [m[2], m[3], m[4], c11], m[8]),
         ];
-        for (qx, qy, qh) in quads {
+        for (qx, qy, qh, hc) in quads {
             let idx = si * 4 + qy * 2 + qx;
-            if let Some(sc) = try_solid(qh[0], qh[1], qh[2], qh[3], chx, chy, min_r2_after, min_r2_all, drops) {
+            if let Some(sc) = try_solid(qh[0], qh[1], qh[2], qh[3], hc, chx, chy, rule, drops) {
                 level[idx] = solids.len() as u32;
                 solids.push(sc);
             } else if record_splits {
@@ -2044,10 +2105,12 @@ fn refine_level(
 /// deterministically via `doodla_core::par`.
 pub struct DropGrid {
     drops: Vec<Drop>,
-    x0: f32,
-    y0: f32,
-    inv_hx: f32,
-    inv_hy: f32,
+    /// Global lattice index of the first cell column and row: cell `(i, j)` spans
+    /// `[i * h, (i + 1) * h)` in each axis, so every render of the same document
+    /// (whole or a region of it) sees the very same cells.
+    gi0: i64,
+    gj0: i64,
+    inv_h: f32,
     nx: usize,
     ny: usize,
     l0: Vec<u32>,
@@ -2056,10 +2119,50 @@ pub struct DropGrid {
     solids: Vec<SolidCell>,
 }
 
+/// Most level-0 cells a cache may hold; beyond this the renderer traces exactly.
+const MAX_GRID_CELLS: usize = 1 << 22;
+
 impl DropGrid {
-    /// Builds a 3-level pre-comb accelerator over `bounds = [min_x, max_x, min_y, max_y]`
-    /// for `bath.steps[0..drop_end]`. `res_hint` is the largest canvas dimension in pixels.
-    pub fn build(bath: &Bath, drop_end: usize, bounds: [f32; 4], res_hint: usize, wide: Wide) -> Self {
+    /// The level-0 cell size for a document whose long edge is `canvas_long` units
+    /// and `canvas_long_px` pixels: about a third of a typical drop radius, between
+    /// 1/144 and 1/32 of the document. It depends only on the bath and the whole
+    /// document, never on the rectangle being rendered.
+    pub fn cell_size(bath: &Bath, drop_end: usize, canvas_long: f32, canvas_long_px: f64) -> f32 {
+        let (min_l0, max_l0) = if canvas_long_px >= 1536.0 {
+            (64.0, 144.0)
+        } else if canvas_long_px >= 512.0 {
+            (64.0, 128.0)
+        } else {
+            (32.0, 64.0)
+        };
+        let sample_r = match bath.steps.get(drop_end / 2) {
+            Some(Step::Drop(d)) => d.r.max(1e-3),
+            _ => 1e-3,
+        };
+        (sample_r * 0.35).clamp(canvas_long / max_l0, canvas_long / min_l0)
+    }
+
+    /// Builds a 3-level pre-comb accelerator for `bath.steps[0..drop_end]` covering
+    /// `bounds = [min_x, max_x, min_y, max_y]`, on the global lattice of cells `h`
+    /// wide. `None` when the bounds are not finite or would need too many cells.
+    ///
+    /// `need_q` says whether shading reads the position inside a drop (ink pooling
+    /// or veins), and `veins` is the rim darkening added to every drop at render
+    /// time; together they decide which cells may be interpolated without
+    /// changing a pixel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build(
+        bath: &Bath,
+        drop_end: usize,
+        bounds: [f32; 4],
+        h: f32,
+        need_q: bool,
+        veins: f32,
+        wide: Wide,
+    ) -> Option<Self> {
+        if !(bounds.iter().all(|v| v.is_finite()) && h.is_finite() && h > 0.0) {
+            return None;
+        }
         let drops: Vec<Drop> = bath.steps[..drop_end]
             .iter()
             .map(|s| match *s {
@@ -2067,31 +2170,17 @@ impl DropGrid {
                 _ => unreachable!("drop_end must cover only Step::Drop"),
             })
             .collect();
-        let w = (bounds[1] - bounds[0]).max(1e-3);
-        let h = (bounds[3] - bounds[2]).max(1e-3);
-        let pad_x = w * 0.01 + 1e-3;
-        let pad_y = h * 0.01 + 1e-3;
-        let x0 = bounds[0] - pad_x;
-        let y0 = bounds[2] - pad_y;
-        let gw = w + 2.0 * pad_x;
-        let gh = h + 2.0 * pad_y;
-        // Level 0 grid: ~64..=128 cells per axis, refined 4x on true drop boundaries.
-        let max_l0 = if res_hint >= 1536 {
-            144
-        } else if res_hint >= 512 {
-            128
-        } else {
-            64
-        };
-        let min_l0 = if res_hint >= 512 { 64 } else { 32 };
-        let sample_r = drops[drops.len() / 2].r.max(1e-3);
-        let target_h = (sample_r * 0.35).max(gw.max(gh) / max_l0 as f32);
-        let nx = ((gw / target_h).ceil() as usize).clamp(min_l0, max_l0);
-        let ny = ((gh / target_h).ceil() as usize).clamp(min_l0, max_l0);
-        let hx = gw / nx as f32;
-        let hy = gh / ny as f32;
-        let inv_hx = 1.0 / hx;
-        let inv_hy = 1.0 / hy;
+        let inv_h = 1.0 / h;
+        let gi0 = (bounds[0] * inv_h).floor() as i64 - 1;
+        let gi1 = (bounds[1] * inv_h).floor() as i64 + 1;
+        let gj0 = (bounds[2] * inv_h).floor() as i64 - 1;
+        let gj1 = (bounds[3] * inv_h).floor() as i64 + 1;
+        let nx = usize::try_from(gi1 - gi0 + 1).ok()?;
+        let ny = usize::try_from(gj1 - gj0 + 1).ok()?;
+        if nx.checked_mul(ny).is_none_or(|n| n > MAX_GRID_CELLS) {
+            return None;
+        }
+        let (hx, hy) = (h, h);
 
         // Suffix minimum `r^2` over drops after step `s` (for exact area-preservation guard).
         let mut min_r2_after = vec![f32::INFINITY; drops.len()];
@@ -2100,96 +2189,91 @@ impl DropGrid {
             min_r2_after[k] = running;
             running = running.min(drops[k].r2);
         }
-        let min_r2_all = running;
+        let rim = drops.iter().map(|d| d.veins + veins > 0.0).collect();
+        let rule = SolidRule { min_r2_after, min_r2_all: running, need_q, rim };
         let drops_ref = &drops;
 
-        // Level 0: trace all (nx + 1) * (ny + 1) grid vertices in parallel AVX2+FMA batches.
+        // Level 0: trace all (nx + 1) * (ny + 1) lattice vertices in parallel batches.
         let vx = nx + 1;
         let vy = ny + 1;
+        let corner = |g: i64| g as f32 * h;
         let mut v0_pts = Vec::with_capacity(vx * vy);
         for gy in 0..vy {
-            let y = y0 + gy as f32 * hy;
+            let y = corner(gj0 + gy as i64);
             for gx in 0..vx {
-                v0_pts.push([x0 + gx as f32 * hx, y]);
+                v0_pts.push([corner(gi0 + gx as i64), y]);
             }
         }
-        let mut v0_hits = vec![Hit { step: GROUND, sub: 0, q: [0.0, 0.0] }; vx * vy];
+        // Cell centers, traced exactly to check each cell's interpolation.
+        let half = 0.5 * h;
+        for gy in 0..ny {
+            let y = corner(gj0 + gy as i64) + half;
+            for gx in 0..nx {
+                v0_pts.push([corner(gi0 + gx as i64) + half, y]);
+            }
+        }
+        let mut v0_hits = vec![Hit { step: GROUND, sub: 0, q: [0.0, 0.0] }; v0_pts.len()];
         let v0_pts_ref = &v0_pts;
         doodla_core::par::chunks_mut(&mut v0_hits, 256, |ci, out_chunk| {
             let start = ci * 256;
             trace_drops_compact(drops_ref, &v0_pts_ref[start..start + out_chunk.len()], out_chunk, wide);
         });
+        let centers = &v0_hits[vx * vy..];
 
         let mut solids: Vec<SolidCell> = Vec::with_capacity(nx * ny);
         let mut l0 = vec![CELL_BOUNDARY; nx * ny];
         let mut l0_splits: Vec<(f32, f32, [Hit; 4])> = Vec::new();
         for gy in 0..ny {
-            let by = y0 + gy as f32 * hy;
+            let by = corner(gj0 + gy as i64);
             for gx in 0..nx {
                 let idx = gy * nx + gx;
                 let h00 = v0_hits[gy * vx + gx];
                 let h10 = v0_hits[gy * vx + gx + 1];
                 let h01 = v0_hits[(gy + 1) * vx + gx];
                 let h11 = v0_hits[(gy + 1) * vx + gx + 1];
-                if let Some(sc) = try_solid(h00, h10, h01, h11, hx, hy, &min_r2_after, min_r2_all, drops_ref) {
+                let hc = centers[idx];
+                if let Some(sc) = try_solid(h00, h10, h01, h11, hc, hx, hy, &rule, drops_ref) {
                     l0[idx] = solids.len() as u32;
                     solids.push(sc);
                 } else {
                     let base = (l0_splits.len() * 4) as u32;
                     l0[idx] = CELL_SPLIT_BIT | base;
-                    l0_splits.push((x0 + gx as f32 * hx, by, [h00, h10, h01, h11]));
+                    l0_splits.push((corner(gi0 + gx as i64), by, [h00, h10, h01, h11]));
                 }
             }
         }
 
         // Level 1 and Level 2 adaptive refinement on drop boundaries.
         let mut l1_splits = Vec::new();
-        let l1 = refine_level(
-            drops_ref,
-            &min_r2_after,
-            min_r2_all,
-            &l0_splits,
-            hx,
-            hy,
-            true,
-            &mut solids,
-            &mut l1_splits,
-            wide,
-        );
+        let l1 = refine_level(drops_ref, &rule, &l0_splits, hx, hy, true, &mut solids, &mut l1_splits, wide);
 
         let mut no_splits = Vec::new();
-        let l2 = refine_level(
-            drops_ref,
-            &min_r2_after,
-            min_r2_all,
-            &l1_splits,
-            0.5 * hx,
-            0.5 * hy,
-            false,
-            &mut solids,
-            &mut no_splits,
-            wide,
-        );
+        let l2 =
+            refine_level(drops_ref, &rule, &l1_splits, 0.5 * hx, 0.5 * hy, false, &mut solids, &mut no_splits, wide);
 
-        DropGrid { drops, x0, y0, inv_hx, inv_hy, nx, ny, l0, l1, l2, solids }
+        Some(DropGrid { drops, gi0, gj0, inv_h, nx, ny, l0, l1, l2, solids })
     }
 
     /// O(1) lookup in the 3-level solid cache. Returns `None` on drop boundary cells
     /// (resolved in batched SIMD via [`DropGrid::trace_misses`]).
     #[inline(always)]
     pub fn lookup(&self, x: f32, y: f32) -> Option<Hit> {
-        let fx = (x - self.x0) * self.inv_hx;
-        let fy = (y - self.y0) * self.inv_hy;
-        if fx < 0.0 || fy < 0.0 {
+        let fx = x * self.inv_h;
+        let fy = y * self.inv_h;
+        // Also rejects NaN.
+        if !(fx.abs() < 1e15 && fy.abs() < 1e15) {
             return None;
         }
-        let gx = fx as usize;
-        let gy = fy as usize;
-        if gx >= self.nx || gy >= self.ny {
+        let cx = fx.floor();
+        let cy = fy.floor();
+        let gx = cx as i64 - self.gi0;
+        let gy = cy as i64 - self.gj0;
+        if gx < 0 || gy < 0 || gx >= self.nx as i64 || gy >= self.ny as i64 {
             return None;
         }
-        let mut ux = fx - gx as f32;
-        let mut uy = fy - gy as f32;
+        let (gx, gy) = (gx as usize, gy as usize);
+        let mut ux = fx - cx;
+        let mut uy = fy - cy;
         let tag0 = self.l0[gy * self.nx + gx];
         if tag0 == CELL_BOUNDARY {
             return None;
@@ -2393,7 +2477,9 @@ mod tests {
             b.drop(x, y, r, ink, 0.0);
         }
         let wide = Wide::detect();
-        let grid = DropGrid::build(&b, b.drop_prefix_len(), [0.0, 200.0, 0.0, 200.0], 1024, wide);
+        let n = b.drop_prefix_len();
+        let cell = DropGrid::cell_size(&b, n, 200.0, 1024.0);
+        let grid = DropGrid::build(&b, n, [0.0, 200.0, 0.0, 200.0], cell, true, 0.0, wide).unwrap();
         let mut mismatches = 0usize;
         let mut total = 0usize;
         let mut q_err_sum = 0.0f64;
@@ -2414,7 +2500,7 @@ mod tests {
                 }
             }
         }
-        assert!((mismatches as f32 / total as f32) < 0.001, "{mismatches}/{total}");
+        assert_eq!(mismatches, 0, "{mismatches}/{total} samples landed in a different drop");
         let mean_q_err = q_err_sum / matched.max(1) as f64;
         assert!(mean_q_err < 0.01, "mean q error {mean_q_err}");
     }

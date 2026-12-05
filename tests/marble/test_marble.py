@@ -97,13 +97,25 @@ def test_weights_set_each_colors_share():
 
 
 def test_paper_tooth_lightens_ink_in_the_valleys():
-    smooth = dd.Layer(200, 200, density=0.5).marble(pattern="stone", _inch=INCH, tooth=1.0)
-    rough = dd.Layer(200, 200, density=0.5).marble(pattern="stone", _inch=INCH, tooth=0.2)
-    assert rough.numpy()[..., 3].mean() < smooth.numpy()[..., 3].mean() - 0.05
+    def on_white(**kw):
+        white = dd.Layer.from_numpy(np.ones((100, 100, 4), np.float32), density=0.5)
+        return white.marble(pattern="stone", _inch=INCH, **kw).numpy()
+
+    smooth, rough = on_white(tooth=1.0), on_white(tooth=0.2)
+    assert rough[..., :3].mean() > smooth[..., :3].mean() + 0.03
+    assert rough[..., 3].min() > 0.999
     lay = dd.Layer(200, 200, density=0.5)
     f = lay.paper("rough", _inch=INCH)
     lay.marble(pattern="nonpareil", tooth=f["tooth"], absorbency=f["absorbency"], _inch=INCH)
     assert lay.numpy()[..., 3].min() > 0.9
+
+
+def test_ink_on_an_empty_layer_is_opaque():
+    # Opacity and tooth let paper show through; with no paper beneath, the ink is the
+    # sheet. A translucent film would let a viewer's checkerboard or page show through.
+    for kw in ({}, {"opacity": 0.5}, {"tooth": 0.1}):
+        a = dd.Layer(200, 200, density=0.5).marble(pattern="stone", _inch=INCH, **kw).numpy()
+        assert a[..., 3].min() > 0.999, kw
 
 
 def test_same_program_same_pixels_and_scale_independent():
