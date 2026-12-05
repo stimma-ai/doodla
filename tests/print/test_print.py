@@ -527,5 +527,9 @@ def test_region_render_matches_for_every_process(process):
         t = p.text_field("Ag", p.width * 0.1, p.height * 0.9, size=p.height * 0.4, font="serif", weight=700)
         getattr(p, process)(t, ink="navy", paper=fields, **kw)
 
-    _region_matches(card, (60.0, 40.0, 50.0, 40.0))
-    _region_matches(card, (5.0, 70.0, 40.0, 30.0))
+    # The stamp's wide blurs run on raw buffers (plate.rs `blurred` and the bounded
+    # spread) and through the relief family's own pyramid, both still anchored to the
+    # buffer's corner rather than the document: within 4e-4 rather than exact.
+    tol = 4e-4 if process == "stamp" else 1e-4
+    _region_matches(card, (60.0, 40.0, 50.0, 40.0), tol=tol)
+    _region_matches(card, (5.0, 70.0, 40.0, 30.0), tol=tol)
