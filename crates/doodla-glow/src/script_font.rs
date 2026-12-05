@@ -461,7 +461,7 @@ fn glyph(c: char) -> Option<Glyph> {
 }
 
 /// Flattens one mini-SVG path stroke (`M`, `L`, `Q`, `C`, `S`) into grid-space points.
-fn parse_stroke(s: &str) -> Vec<[f64; 2]> {
+pub(crate) fn parse_stroke(s: &str) -> Vec<[f64; 2]> {
     let tokens: Vec<&str> = s.split_whitespace().collect();
     let mut pts: Vec<[f64; 2]> = Vec::new();
     let mut i = 0usize;

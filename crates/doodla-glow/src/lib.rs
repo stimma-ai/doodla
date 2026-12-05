@@ -6,6 +6,7 @@
 //! - `neon_tube`: bent glass tubes with a hot core, glass highlights, painted-out
 //!   crossovers, electrodes, clips and light spilled onto the wall.
 //! - `led_matrix` and `seven_segment`: LED displays.
+//! - `nixie` and `flip_dot`: vintage Nixie cold-cathode tubes and electromagnetic flip-dot boards.
 //! - `laser_beams`: beams fanning through haze.
 //! - `tube_face`: the glass face of a display tube over what is drawn.
 //! - `vector_text`: single-stroke lettering for all of the above.
@@ -15,6 +16,7 @@
 //! toward white while halos keep their color.
 
 pub mod beam;
+pub mod display;
 pub mod font;
 pub mod geom;
 pub mod input;
@@ -35,6 +37,8 @@ pub fn register(reg: &mut Registry) {
         neon::NEON_TUBE,
         led::LED_MATRIX,
         led::SEVEN_SEGMENT,
+        display::NIXIE,
+        display::FLIP_DOT,
         laser::LASER_BEAMS,
         screen::TUBE_FACE,
         font::VECTOR_TEXT,
