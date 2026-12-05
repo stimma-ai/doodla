@@ -19,187 +19,6 @@ pub fn register(reg: &mut Registry) {
 }
 
 const F: &str = "filters";
-const INF: f32 = 1.0e20;
-
-/// One-dimensional squared distance transform (lower envelope of parabolas) of `f`,
-/// writing distances to `d` and the index of the nearest sample to `arg`.
-fn dt1(f: &[f32], d: &mut [f32], arg: &mut [u32], v: &mut Vec<usize>, z: &mut Vec<f32>) {
-    let n = f.len();
-    v.clear();
-    z.clear();
-    v.resize(n, 0);
-    z.resize(n + 1, 0.0);
-    let mut k = 0usize;
-    // Skip leading empty samples so the envelope starts at a real one.
-    let first = match f.iter().position(|&x| x < INF) {
-        Some(i) => i,
-        None => {
-            d.fill(INF);
-            arg.fill(u32::MAX);
-            return;
-        }
-    };
-    v[0] = first;
-    z[0] = f32::NEG_INFINITY;
-    z[1] = f32::INFINITY;
-    for q in first + 1..n {
-        if f[q] >= INF {
-            continue;
-        }
-        loop {
-            let p = v[k];
-            let s = ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * (q as f32 - p as f32));
-            if s <= z[k] && k > 0 {
-                k -= 1;
-                continue;
-            }
-            if s <= z[k] {
-                // k == 0 and the new parabola dominates everywhere.
-                v[0] = q;
-                z[1] = f32::INFINITY;
-                break;
-            }
-            k += 1;
-            v[k] = q;
-            z[k] = s;
-            z[k + 1] = f32::INFINITY;
-            break;
-        }
-    }
-    let mut k = 0usize;
-    for q in 0..n {
-        while z[k + 1] < q as f32 {
-            k += 1;
-        }
-        let p = v[k];
-        d[q] = (q as f32 - p as f32).powi(2) + f[p];
-        arg[q] = p as u32;
-    }
-}
-
-/// Exact Euclidean distance transform: for every pixel, the squared distance to the
-/// nearest seed pixel and that pixel's index (`u32::MAX` when there are no seeds).
-pub(crate) fn edt(seed: &[bool], w: usize, h: usize) -> (Vec<f32>, Vec<u32>) {
-    if w == 0 || h == 0 {
-        return (Vec::new(), Vec::new());
-    }
-    let n = w * h;
-    let mut col_d2 = vec![INF; n];
-    let mut col_qy = vec![u32::MAX; n];
-
-    // Pass 1 (columns): binary 1D distance transform is a 2-pass linear scan.
-    // Process strips of 64 columns in parallel so reads/writes stay contiguous.
-    const STRIP: usize = 64;
-    let cd_ptr = col_d2.as_mut_ptr() as usize;
-    let cq_ptr = col_qy.as_mut_ptr() as usize;
-    let mut strips: Vec<usize> = (0..w).step_by(STRIP).collect();
-    par::chunks_mut(&mut strips, 1, |_, si| {
-        let x0 = si[0];
-        let len = STRIP.min(w - x0);
-        let mut last_y = [u32::MAX; STRIP];
-        for y in 0..h {
-            let row_off = y * w + x0;
-            let srow = &seed[row_off..row_off + len];
-            let drow = unsafe { std::slice::from_raw_parts_mut((cd_ptr as *mut f32).add(row_off), len) };
-            let qrow = unsafe { std::slice::from_raw_parts_mut((cq_ptr as *mut u32).add(row_off), len) };
-            let yu = y as u32;
-            for k in 0..len {
-                if srow[k] {
-                    last_y[k] = yu;
-                    drow[k] = 0.0;
-                    qrow[k] = yu;
-                } else {
-                    let ly = last_y[k];
-                    if ly != u32::MAX {
-                        let dy = (yu - ly) as f32;
-                        drow[k] = dy * dy;
-                        qrow[k] = ly;
-                    }
-                }
-            }
-        }
-        let mut next_y = [u32::MAX; STRIP];
-        for y in (0..h).rev() {
-            let row_off = y * w + x0;
-            let srow = &seed[row_off..row_off + len];
-            let drow = unsafe { std::slice::from_raw_parts_mut((cd_ptr as *mut f32).add(row_off), len) };
-            let qrow = unsafe { std::slice::from_raw_parts_mut((cq_ptr as *mut u32).add(row_off), len) };
-            let yu = y as u32;
-            for k in 0..len {
-                if srow[k] {
-                    next_y[k] = yu;
-                } else {
-                    let ny = next_y[k];
-                    if ny != u32::MAX {
-                        let dy = (ny - yu) as f32;
-                        let d2 = dy * dy;
-                        if d2 < drow[k] {
-                            drow[k] = d2;
-                            qrow[k] = ny;
-                        }
-                    }
-                }
-            }
-        }
-    });
-
-    // Pass 2 (rows): parabola envelope on contiguous rows, reusing scratch per thread.
-    let mut dist = vec![0.0f32; n];
-    let mut near = vec![u32::MAX; n];
-    let dist_ptr = dist.as_mut_ptr() as usize;
-    let near_ptr = near.as_mut_ptr() as usize;
-    let mut bands: Vec<usize> = (0..h).step_by(16).collect();
-    let cd_ref = &col_d2;
-    let cq_ref = &col_qy;
-    par::chunks_mut(&mut bands, 1, |_, bi| {
-        let y0 = bi[0];
-        let y1 = (y0 + 16).min(h);
-        let mut v = Vec::with_capacity(w);
-        let mut z = Vec::with_capacity(w + 1);
-        let mut arg = vec![0u32; w];
-        for y in y0..y1 {
-            let off = y * w;
-            let f = &cd_ref[off..off + w];
-            let qys = &cq_ref[off..off + w];
-            let drow = unsafe { std::slice::from_raw_parts_mut((dist_ptr as *mut f32).add(off), w) };
-            let nrow = unsafe { std::slice::from_raw_parts_mut((near_ptr as *mut u32).add(off), w) };
-            dt1(f, drow, &mut arg, &mut v, &mut z);
-            for x in 0..w {
-                let qx = arg[x];
-                nrow[x] = if qx == u32::MAX || drow[x] >= INF {
-                    u32::MAX
-                } else {
-                    let qy = qys[qx as usize];
-                    qy * w as u32 + qx
-                };
-            }
-        }
-    });
-    (dist, near)
-}
-
-/// Signed distance from a unit pixel's center to a straight edge that covers `a` of
-/// the pixel, for an edge with unit normal `(gx, gy)`: positive when the center is
-/// outside. Exact for straight edges at any angle.
-fn coverage_distance(a: f32, gx: f32, gy: f32) -> f32 {
-    let (mut gx, mut gy) = (gx.abs(), gy.abs());
-    if gx < gy {
-        std::mem::swap(&mut gx, &mut gy);
-    }
-    let a = a.clamp(0.0, 1.0);
-    if gy < 1e-6 {
-        return 0.5 - a;
-    }
-    // A corner of the square is cut off below a1 coverage and above 1 - a1.
-    let a1 = 0.5 * gy / gx;
-    if a < a1 {
-        0.5 * (gx + gy) - (2.0 * gx * gy * a).sqrt()
-    } else if a < 1.0 - a1 {
-        (0.5 - a) * gx
-    } else {
-        -0.5 * (gx + gy) + (2.0 * gx * gy * (1.0 - a)).sqrt()
-    }
-}
 
 /// Signed distance (pixels) from each pixel center to the shape's edge: negative
 /// inside, positive outside, with the edge at half of the local full alpha. Every
@@ -254,117 +73,15 @@ fn signed_distance(l: &Layer) -> SignedDistance {
             }
         });
     }
-    let (_, near_in) = edt(&inside, w, h);
-    let at = |x: isize, y: isize| cov[y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize];
-    // Edge pixels: partly covered, or with a 4-neighbor on the other side.
-    let mut edge = vec![false; n];
-    // Edge point (x, y) and outward normal per edge pixel.
-    let mut pts = vec![[0.0f32; 4]; n];
-    {
-        let edge_ptr = edge.as_mut_ptr() as usize;
-        let pts_ptr = pts.as_mut_ptr() as usize;
-        let mut bands: Vec<usize> = (0..h).step_by(16).collect();
-        par::chunks_mut(&mut bands, 1, |_, bi| {
-            let y0 = bi[0];
-            let y1 = (y0 + 16).min(h);
-            for y in y0..y1 {
-                let erow = unsafe { std::slice::from_raw_parts_mut((edge_ptr as *mut bool).add(y * w), w) };
-                let prow = unsafe { std::slice::from_raw_parts_mut((pts_ptr as *mut [f32; 4]).add(y * w), w) };
-                let yi = y as isize;
-                for x in 0..w {
-                    let xi = x as isize;
-                    let c = at(xi, yi);
-                    if c <= 0.0 || c >= 1.0 {
-                        let target = if c >= 1.0 { 0.0 } else { 1.0 };
-                        let mut n = (0.0f32, 0.0f32);
-                        for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
-                            if xi + dx >= 0
-                                && yi + dy >= 0
-                                && ((xi + dx) as usize) < w
-                                && ((yi + dy) as usize) < h
-                                && at(xi + dx, yi + dy) == target
-                            {
-                                n.0 += dx as f32;
-                                n.1 += dy as f32;
-                            }
-                        }
-                        let mut len = n.0.hypot(n.1);
-                        if len == 0.0 {
-                            // Neighbors on opposite sides cancel: a one-pixel line. Put
-                            // its edge on one side; shrink finds the other side itself.
-                            let Some((dx, dy)) =
-                                [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)].into_iter().find(|&(dx, dy)| {
-                                    xi + dx >= 0
-                                        && yi + dy >= 0
-                                        && ((xi + dx) as usize) < w
-                                        && ((yi + dy) as usize) < h
-                                        && at(xi + dx, yi + dy) == target
-                                })
-                            else {
-                                continue;
-                            };
-                            n = (dx as f32, dy as f32);
-                            len = 1.0;
-                        }
-                        let (nx, ny) = if c >= 1.0 { (n.0 / len, n.1 / len) } else { (-n.0 / len, -n.1 / len) };
-                        let f = if c >= 1.0 { -0.5 } else { 0.5 };
-                        erow[x] = true;
-                        prow[x] = [x as f32 + 0.5 - f * nx, y as f32 + 0.5 - f * ny, nx, ny];
-                        continue;
-                    }
-                    let me = c >= 0.5;
-                    let mut crosses = false;
-                    for dy in -1..=1isize {
-                        for dx in -1..=1isize {
-                            crosses |= (at(xi + dx, yi + dy) >= 0.5) != me;
-                        }
-                    }
-                    if !crosses {
-                        continue;
-                    }
-                    let r2 = std::f32::consts::SQRT_2;
-                    let gx = (at(xi + 1, yi - 1) + r2 * at(xi + 1, yi) + at(xi + 1, yi + 1))
-                        - (at(xi - 1, yi - 1) + r2 * at(xi - 1, yi) + at(xi - 1, yi + 1));
-                    let gy = (at(xi - 1, yi + 1) + r2 * at(xi, yi + 1) + at(xi + 1, yi + 1))
-                        - (at(xi - 1, yi - 1) + r2 * at(xi, yi - 1) + at(xi + 1, yi - 1));
-                    let g = gx.hypot(gy);
-                    if g < 1e-6 {
-                        continue;
-                    }
-                    let (nx, ny) = (-gx / g, -gy / g);
-                    let f = coverage_distance(c, nx, ny);
-                    erow[x] = true;
-                    prow[x] = [x as f32 + 0.5 - f * nx, y as f32 + 0.5 - f * ny, nx, ny];
-                }
-            }
-        });
-    }
-    let (_, near_edge) = edt(&edge, w, h);
-    let normal: Vec<[f32; 2]> = near_edge
+    let (_, near_in) = doodla_core::distance::edt_nearest(w, h, |x, y| inside[y * w + x]);
+    let sdf = doodla_core::distance::signed_distance_with_edges(&cov, w, h, doodla_core::distance::Edge::Coverage);
+    let normal = sdf
+        .nearest
         .iter()
-        .map(|&q| if q == u32::MAX { [0.0, 0.0] } else { [pts[q as usize][2], pts[q as usize][3]] })
+        .map(|&q| if q == u32::MAX { [0.0, 0.0] } else { [sdf.edges[q as usize].nx, sdf.edges[q as usize].ny] })
         .collect();
-    let mut s = vec![0.0f32; n];
-    par::bands_mut(&mut s, w, 16, |y0, band| {
-        for (dy, row) in band.chunks_exact_mut(w).enumerate() {
-            let y = y0 + dy;
-            for x in 0..w {
-                let i = y * w + x;
-                let q = near_edge[i];
-                let sign = if inside[i] { -1.0 } else { 1.0 };
-                if q == u32::MAX {
-                    row[x] = sign * 1.0e6;
-                    continue;
-                }
-                let [ex, ey, nx, ny] = pts[q as usize];
-                let (vx, vy) = (x as f32 + 0.5 - ex, y as f32 + 0.5 - ey);
-                let proj = vx * nx + vy * ny;
-                let tang = (-vx * ny + vy * nx).abs();
-                let d = proj.hypot((tang - 0.5).max(0.0));
-                row[x] = if edge[i] { proj } else { sign * d };
-            }
-        }
-    });
+    // Far from any edge (or with none at all) the distance is effectively infinite.
+    let s = sdf.d.iter().map(|&d| d.clamp(-1.0e6, 1.0e6)).collect();
     SignedDistance { s, near_in, plateau, cov, normal }
 }
 
@@ -998,7 +715,7 @@ fn defringe(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         }
     });
 
-    let (d_in, _) = edt(&outside, w, h);
+    let d_in = doodla_core::distance::edt_sq(w, h, |x, y| outside[y * w + x]);
 
     // Primary clean seeds: interior pixels at full local opacity whose 4 cardinal
     // neighbors are also at full opacity (zero alpha gradient, so free of edge spill),
@@ -1346,45 +1063,6 @@ fn fill_transparent(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn edt_matches_brute_force() {
-        let (w, h) = (23, 17);
-        let mut seed = vec![false; w * h];
-        for &(x, y) in &[(3usize, 4usize), (15, 2), (10, 12), (20, 16)] {
-            seed[y * w + x] = true;
-        }
-        let (d, n) = edt(&seed, w, h);
-        for y in 0..h {
-            for x in 0..w {
-                let mut best = f32::MAX;
-                for yy in 0..h {
-                    for xx in 0..w {
-                        if seed[yy * w + xx] {
-                            best = best.min((x as f32 - xx as f32).powi(2) + (y as f32 - yy as f32).powi(2));
-                        }
-                    }
-                }
-                assert_eq!(d[y * w + x], best, "({x},{y})");
-                let q = n[y * w + x] as usize;
-                let (qx, qy) = (q % w, q / w);
-                assert!(seed[q]);
-                assert_eq!((x as f32 - qx as f32).powi(2) + (y as f32 - qy as f32).powi(2), best);
-            }
-        }
-    }
-
-    #[test]
-    fn coverage_distance_is_exact_for_lines() {
-        // A vertical edge covering 30% of a pixel sits 0.2 past its center.
-        assert!((coverage_distance(0.3, 1.0, 0.0) - 0.2).abs() < 1e-6);
-        // A diagonal edge through the center covers half.
-        let k = std::f32::consts::FRAC_1_SQRT_2;
-        assert!(coverage_distance(0.5, k, k).abs() < 1e-6);
-        // Cutting a corner of area 1/8 along the diagonal: the line is at distance
-        // sqrt(2) / 4 from the center.
-        assert!((coverage_distance(0.125, k, k) - 0.5 * k).abs() < 1e-5);
-    }
 
     #[test]
     fn pull_push_fills_everything_opaque() {
