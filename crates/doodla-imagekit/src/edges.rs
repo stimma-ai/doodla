@@ -1,7 +1,9 @@
 //! Paper edges on a picture: torn, scissor-cut, deckled, pinked and rounded.
 
 use crate::dist::inside_distance;
-use crate::util::{Bounds, alpha_bounds, alpha_of, cover, fbm, over, parse_sides, premul, rgb, seg_dist, smoothstep};
+use crate::util::{
+    Bounds, alpha_bounds, alpha_of, cover, fbm, is_solid_rect, over, parse_sides, premul, rgb, seg_dist, smoothstep,
+};
 use doodla_core::noise::{Noise, octaves_for};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
 use doodla_core::{Layer, Result, par, rng};
@@ -39,7 +41,7 @@ fn trim_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let u = b.min_side();
     let default = match style {
         "torn" => 0.05,
-        "scissor" => 0.012,
+        "scissor" => 0.02,
         "deckle" => 0.018,
         "pinking" => 0.018,
         _ => 0.06,
@@ -104,8 +106,10 @@ fn rounded(layer: &mut Layer, b: Bounds, r: f32, sides: [bool; 4]) {
 /// One side's cut profile: how far the cut sits inside the side at a position along it.
 struct Profile {
     kind: u8,
-    len: f32,
     size: f32,
+    /// Pinking tooth period and inverse Euclidean slope factor for crisp antialiasing.
+    step: f32,
+    inv_slope: f32,
     /// Scissor: segment boundaries and the inset at each segment's two ends.
     segs: Vec<(f32, f32, f32)>,
     /// Deckle: tooth boundaries and heights.
@@ -117,17 +121,22 @@ impl Profile {
         let mut r = rng::rng(seed, 0xed6e + side);
         let mut segs = Vec::new();
         let mut teeth = Vec::new();
+        let mut step = 1.0f32;
+        let mut inv_slope = 1.0f32;
         let k = match kind {
             "scissor" => {
                 let mut s = 0.0f32;
+                let mut prev_b = size * (0.2 + 0.65 * r.f32());
                 while s < len {
-                    let l = ref_len * (0.16 + 0.22 * r.f32());
-                    let a = size * (0.15 + 0.85 * r.f32());
+                    let l = ref_len * (0.18 + 0.24 * r.f32());
+                    // Slight jump where the blades re-open, then a slightly tilted straight stroke.
+                    let a = (prev_b + size * (r.f32() - 0.5) * 0.45).clamp(0.1 * size, 1.0 * size);
                     let b = size * (0.15 + 0.85 * r.f32());
                     segs.push((s, a, b));
+                    prev_b = b;
                     s += l;
                 }
-                segs.push((s, 0.0, 0.0));
+                segs.push((s, prev_b, prev_b));
                 0
             }
             "deckle" => {
@@ -144,13 +153,22 @@ impl Profile {
                 teeth.push((len, 0.0));
                 1
             }
-            _ => 2,
+            _ => {
+                let period = 2.0 * size;
+                let n = (len / period).round().max(1.0);
+                step = len / n;
+                let slope = 2.0 * size / step.max(1e-3);
+                inv_slope = 1.0 / (1.0 + slope * slope).sqrt();
+                2
+            }
         };
-        Self { kind: k, len, size, segs, teeth }
+        Self { kind: k, size, step, inv_slope, segs, teeth }
     }
 
-    /// Inset of the cut at position `s` along the side.
-    fn inset(&self, s: f32) -> f32 {
+    /// Signed distance (pixels, positive inside) from a pixel at distance `d` from the
+    /// side and position `s` along the side.
+    #[inline]
+    fn signed_dist(&self, d: f32, s: f32) -> f32 {
         match self.kind {
             0 => {
                 let i = self.segs.partition_point(|&(s0, _, _)| s0 <= s).clamp(1, self.segs.len() - 1) - 1;
@@ -169,7 +187,7 @@ impl Profile {
                 if i > 0 && s - self.segs[i].0 < ov {
                     v = v.max(at(i - 1, s));
                 }
-                v
+                d - v
             }
             1 => {
                 let i = self.teeth.partition_point(|&(s0, _)| s0 <= s).clamp(1, self.teeth.len() - 1) - 1;
@@ -178,13 +196,14 @@ impl Profile {
                 let ph = ((s - s0) / (s1 - s0).max(1e-3)).clamp(0.0, 1.0);
                 // Rounded scallops with sharp valleys.
                 let bump = (std::f32::consts::PI * ph).sin().max(0.0).powf(0.55);
-                self.size * (1.0 - hgt * bump)
+                d - self.size * (1.0 - hgt * bump)
             }
             _ => {
-                let period = 2.0 * self.size;
-                let n = (self.len / period).round().max(1.0);
-                let ph = (s / (self.len / n)).rem_euclid(1.0);
-                self.size * (1.0 - (2.0 * ph - 1.0).abs())
+                // Start and end at a valley (ph = 0 -> inset = size), so meeting edges
+                // slice every cut corner cleanly at 45 degrees with no square tip.
+                let ph = (s / self.step).rem_euclid(1.0);
+                let inset = self.size * (2.0 * ph - 1.0).abs();
+                (d - inset) * self.inv_slope
             }
         }
     }
@@ -196,12 +215,39 @@ fn cut(layer: &mut Layer, b: Bounds, style: &str, size: f32, sides: [bool; 4], s
     let lens = [bh, bw, bh, bw];
     let profiles: Vec<Option<Profile>> =
         (0..4).map(|k| sides[k].then(|| Profile::new(style, lens[k], size, seed, k as u64, ref_len))).collect();
+    // For hand-cut scissors, snip off each corner where two cut sides meet so corners
+    // do not stay mechanically square.
+    let corner_pairs = [(0usize, 1usize), (1, 2), (2, 3), (3, 0)];
+    type CornerCut = (usize, usize, f32, f32, f32);
+    let corner_cuts: [Option<CornerCut>; 4] = if style == "scissor" {
+        let mut r = rng::rng(seed, 0xc0_4e);
+        std::array::from_fn(|k| {
+            let (a, c) = corner_pairs[k];
+            if sides[a] && sides[c] {
+                let ang = std::f32::consts::FRAC_PI_4 + (r.f32() - 0.5) * 0.5;
+                let depth = size * (1.05 + 0.9 * r.f32());
+                Some((a, c, ang.cos(), ang.sin(), depth))
+            } else {
+                None
+            }
+        })
+    } else {
+        [None; 4]
+    };
     apply_cover(layer, |px, py| {
         let (d, s) = side_dist(&b, px, py);
         let mut e = f32::MAX;
         for k in 0..4 {
-            let inset = profiles[k].as_ref().map_or(0.0, |pr| pr.inset(s[k]));
-            e = e.min(d[k] - inset);
+            let sd = match &profiles[k] {
+                Some(pr) => pr.signed_dist(d[k], s[k]),
+                None => d[k],
+            };
+            e = e.min(sd);
+        }
+        for cc in &corner_cuts {
+            if let Some((a, c, ca, sa, depth)) = *cc {
+                e = e.min(d[a] * ca + d[c] * sa - depth);
+            }
         }
         e
     });
@@ -210,19 +256,11 @@ fn cut(layer: &mut Layer, b: Bounds, style: &str, size: f32, sides: [bool; 4], s
 fn torn(layer: &mut Layer, b: Bounds, depth: f32, sides: [bool; 4], core: doodla_core::Color, seed: u64) {
     let (w, h) = (layer.width, layer.height);
     let all = sides == [true; 4];
-    // Distance into the paper: exact for any outline when every side tears, else per side.
-    let base: Vec<f32> = if all {
-        inside_distance(&alpha_of(layer), w, h, true)
-    } else {
-        let mut d = vec![0.0f32; w * h];
-        par::rows_mut(&mut d, w, |y, row| {
-            for (x, v) in row.iter_mut().enumerate() {
-                let (dd, _) = side_dist(&b, x as f32 + 0.5, y as f32 + 0.5);
-                *v = (0..4).filter(|&k| sides[k]).map(|k| dd[k]).fold(f32::MAX, f32::min);
-            }
-        });
-        d
-    };
+    let solid_rect = all && is_solid_rect(layer, b, 0.5);
+    // Distance into the paper: exact analytic box distance for solid rectangles or partial
+    // sides, and exact Euclidean inside-distance for arbitrary alpha cutouts.
+    let dist_field: Option<Vec<f32>> =
+        if all && !solid_rect { Some(inside_distance(&alpha_of(layer), w, h, true)) } else { None };
     let band = 1.9 * depth;
     let n_meander = Noise::new(rng::hash1(seed, 1));
     let n_core = Noise::new(rng::hash1(seed, 2));
@@ -237,100 +275,230 @@ fn torn(layer: &mut Layer, b: Bounds, depth: f32, sides: [bool; 4], core: doodla
     let o_core = octaves_for(c_core as f64, 3.0);
     let o_jag = octaves_for(c_jag as f64, 3.0);
     let o_fiber = octaves_for(c_fiber as f64, 2.0);
-    // Per pixel: distance to the paper edge and to the image edge (positive inside).
-    let mut edges = vec![[f32::MAX; 2]; w * h];
+    let inv_meander = 1.0 / c_meander as f64;
+    let inv_core = 1.0 / c_core as f64;
+    let inv_jag = 1.0 / c_jag as f64;
+    let inv_jag2 = inv_jag / 0.7;
+    let inv_fiber = 1.0 / c_fiber as f64;
+
     let core_rgb = rgb(core);
+    let dist_ref = dist_field.as_deref();
+    let base_at = |x: usize, y: usize| -> f32 {
+        if let Some(df) = dist_ref {
+            df[y * w + x]
+        } else {
+            let (dd, _) = side_dist(&b, x as f32 + 0.5, y as f32 + 0.5);
+            if all {
+                dd[0].min(dd[1]).min(dd[2]).min(dd[3])
+            } else {
+                let mut m = f32::MAX;
+                for k in 0..4 {
+                    if sides[k] {
+                        m = m.min(dd[k]);
+                    }
+                }
+                m
+            }
+        }
+    };
+
+    // Interior rectangle guaranteed to be deeper than `band` when using analytic box distance.
+    let band_i = (band.ceil() as usize) + 2;
+    let skip_box = if dist_ref.is_none() {
+        let ix0 = if sides[0] { b.x0.saturating_add(band_i) } else { 0 };
+        let iy0 = if sides[1] { b.y0.saturating_add(band_i) } else { 0 };
+        let ix1 = if sides[2] { b.x1.saturating_sub(band_i) } else { w };
+        let iy1 = if sides[3] { b.y1.saturating_sub(band_i) } else { h };
+        (iy0 < iy1 && ix0 < ix1).then_some((ix0, iy0, ix1, iy1))
+    } else {
+        None
+    };
+
+    // Pass 1: evaluate paper & image edges only in the tear band. Zero-initialized so
+    // untouched interior pages are never faulted; active entries use non-zero `pe`.
+    let mut edges = vec![[0.0f32; 2]; w * h];
     par::rows_mut(&mut edges, w, |y, row| {
         let py = y as f64 + 0.5;
-        for (x, e) in row.iter_mut().enumerate() {
-            let d = base[y * w + x];
-            if d > band || d < -2.0 {
-                continue;
-            }
-            let px = x as f64 + 0.5;
-            let m = fbm(&n_meander, px / c_meander as f64, py / c_meander as f64, o_meander);
-            let t = depth * (0.5 + 0.8 * m).clamp(0.06, 1.15);
-            let cm = 0.5 + 0.5 * fbm(&n_core, px / c_core as f64, py / c_core as f64, o_core);
-            let cw = depth * (0.1 + 0.6 * cm * cm);
-            let j1 = 0.1 * depth * fbm(&n_jag, px / c_jag as f64, py / c_jag as f64, o_jag);
-            let j2 = 0.09 * depth * fbm(&n_jag2, px / c_jag as f64 * 0.7, py / c_jag as f64 * 0.7, o_jag);
-            *e = [d - t - j1, d - t - cw - j2];
-        }
-    });
-    let paper: Vec<f32> = edges.iter().map(|e| e[0]).collect();
-    {
-        let src = layer.data.clone();
-        // Composite: image where it survives, white core between, fuzzy fibers at the rim.
-        par::rows_mut(&mut layer.data, w * 4, |y, row| {
-            let py = y as f64 + 0.5;
-            for x in 0..w {
-                let i = y * w + x;
-                let [pe, ie] = edges[i];
-                if pe == f32::MAX {
+        let my = py * inv_meander;
+        let cy = py * inv_core;
+        let jy = py * inv_jag;
+        let j2y = py * inv_jag2;
+        let eval_span = |row: &mut [[f32; 2]], x0: usize, x1: usize| {
+            let cut_lo = -0.11 * depth - 0.5;
+            let keep_hi = 0.85 * depth + 1.2;
+            let lip_hi = 0.15 * depth + 1.0;
+            for x in x0..x1 {
+                let d = base_at(x, y);
+                if d > band || d < -2.0 {
                     continue;
                 }
-                let s = &src[i * 4..i * 4 + 4];
-                let a0 = s[3];
                 let px = x as f64 + 0.5;
-                let fib = 0.5 + 0.5 * fbm(&n_fiber, px / c_fiber as f64, py / c_fiber as f64, o_fiber);
-                // The outermost sliver of paper is thin and fibrous, so partly see-through.
+                let m = fbm(&n_meander, px * inv_meander, my, o_meander);
+                let t = depth * (0.5 + 0.8 * m).clamp(0.06, 1.15);
+                let dt = d - t;
+                // |j1| <= 0.1 * depth, cw in [0.1, 0.7] * depth, |j2| <= 0.09 * depth.
+                if dt <= cut_lo {
+                    // Guaranteed pe <= -0.5 (completely torn off).
+                    row[x] = [-1.0, -1.0];
+                    continue;
+                }
+                if dt >= keep_hi {
+                    // Guaranteed rim == 1, ic == 1, lip == 0 (pixel completely unchanged).
+                    continue;
+                }
+                let j1 = 0.1 * depth * fbm(&n_jag, px * inv_jag, jy, o_jag);
+                let mut pe = dt - j1;
+                if pe == 0.0 {
+                    pe = 1e-12;
+                }
+                if pe <= -0.5 {
+                    row[x] = [pe, pe];
+                    continue;
+                }
+                let cm = 0.5 + 0.5 * fbm(&n_core, px * inv_core, cy, o_core);
+                let cw = depth * (0.1 + 0.6 * cm * cm);
+                let ie_base = dt - cw;
+                if pe >= 0.16 * depth + 0.5 && ie_base >= lip_hi {
+                    // Guaranteed unchanged interior pixel.
+                    continue;
+                }
+                let j2 = 0.09 * depth * fbm(&n_jag2, px * inv_jag2, j2y, o_jag);
+                row[x] = [pe, ie_base - j2];
+            }
+        };
+        if let Some((ix0, iy0, ix1, iy1)) = skip_box {
+            if y >= iy0 && y < iy1 {
+                eval_span(row, 0, ix0);
+                eval_span(row, ix1, w);
+                return;
+            }
+        }
+        eval_span(row, 0, w);
+    });
+
+    // Pass 2: composite in place (zero layer clone!) and skip pixels outside the tear band.
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        let py = y as f64 + 0.5;
+        let fy = py * inv_fiber;
+        let erow = &edges[y * w..(y + 1) * w];
+        let comp_span = |row: &mut [f32], x0: usize, x1: usize| {
+            for x in x0..x1 {
+                let [pe, ie] = erow[x];
+                if pe == 0.0 {
+                    continue;
+                }
+                let s = &mut row[x * 4..x * 4 + 4];
+                let a0 = s[3];
+                if a0 <= 0.0 {
+                    continue;
+                }
+                if pe <= -0.5 {
+                    s.copy_from_slice(&[0.0; 4]);
+                    continue;
+                }
                 let rim = smoothstep(0.0, 0.16 * depth, pe);
-                let pc = cover(pe) * (0.45 + 0.55 * rim.max(fib * 0.8));
                 let ic = cover(ie);
                 let lip = (1.0 - (ie / (0.05 * depth + 0.6)).abs()).clamp(0.0, 1.0);
-                let shade = 0.93 + 0.07 * fib - 0.06 * smoothstep(0.2 * depth, 0.0, ie.max(0.0) - 0.0) * (1.0 - ic);
+                if rim >= 1.0 && ic >= 1.0 {
+                    if lip > 0.0 {
+                        let dark = 1.0 - 0.22 * lip;
+                        s[0] *= dark;
+                        s[1] *= dark;
+                        s[2] *= dark;
+                    }
+                    continue;
+                }
+                let px = x as f64 + 0.5;
+                let fib = 0.5 + 0.5 * fbm(&n_fiber, px * inv_fiber, fy, o_fiber);
+                // The outermost sliver of paper is thin and fibrous, so partly see-through.
+                let pc = cover(pe) * (0.45 + 0.55 * rim.max(fib * 0.8));
+                let shade = 0.93 + 0.07 * fib - 0.06 * smoothstep(0.2 * depth, 0.0, ie.max(0.0)) * (1.0 - ic);
                 let core_c = [core_rgb[0] * shade, core_rgb[1] * shade, core_rgb[2] * shade];
                 let mut out = [0.0f32; 4];
                 let core_a = (pc - ic).max(0.0) * a0;
                 over(&mut out, premul(core_c, core_a));
                 let k = ic.min(pc);
-                let mut img = [s[0] * k, s[1] * k, s[2] * k, s[3] * k];
                 let dark = 1.0 - 0.22 * lip;
-                img[0] *= dark;
-                img[1] *= dark;
-                img[2] *= dark;
-                // Image over core: the core only shows where the image has gone.
+                let img = [s[0] * k * dark, s[1] * k * dark, s[2] * k * dark, s[3] * k];
                 let ka = 1.0 - img[3];
                 for c in 0..4 {
                     out[c] = img[c] + out[c] * ka;
                 }
-                row[x * 4..x * 4 + 4].copy_from_slice(&out);
+                s.copy_from_slice(&out);
             }
-        });
-    }
+        };
+        if let Some((ix0, iy0, ix1, iy1)) = skip_box {
+            if y >= iy0 && y < iy1 {
+                comp_span(row, 0, ix0);
+                comp_span(row, ix1, w);
+                return;
+            }
+        }
+        comp_span(row, 0, w);
+    });
+
     // Loose fibers standing out past the paper edge.
-    fibers(layer, &paper, &base, depth, all, core_rgb, seed);
+    fibers(layer, &edges, &base_at, skip_box, depth, core_rgb, seed);
 }
 
 /// Draws short loose fibers out from the torn paper edge.
-fn fibers(layer: &mut Layer, paper: &[f32], base: &[f32], depth: f32, _all: bool, core: [f32; 3], seed: u64) {
+fn fibers(
+    layer: &mut Layer,
+    edges: &[[f32; 2]],
+    base_at: &(impl Fn(usize, usize) -> f32 + Sync),
+    skip_box: Option<(usize, usize, usize, usize)>,
+    depth: f32,
+    core: [f32; 3],
+    seed: u64,
+) {
     let (w, h) = (layer.width, layer.height);
+    if w < 3 || h < 3 {
+        return;
+    }
     let spacing = (0.07 * depth).max(1.2);
     let prob = (1.0 / spacing).min(1.0);
     let width = 0.022 * depth;
     let (draw_w, alpha_k) = if width < 0.7 { (0.7, width / 0.7) } else { (width, 1.0) };
-    let mut seeds = Vec::new();
-    for y in 1..h.saturating_sub(1) {
-        for x in 1..w.saturating_sub(1) {
-            let i = y * w + x;
-            let pe = paper[i];
-            if pe == f32::MAX || pe.abs() > 0.5 || base[i] < -1.0 {
-                continue;
+    // Discover fiber seeds in parallel per row, then flatten in row order for determinism.
+    type FiberSeed = (f32, f32, f32, f32, u64);
+    let row_seeds: Vec<Vec<FiberSeed>> = par::map(h - 2, |j| {
+        let y = j + 1;
+        let mut s = Vec::new();
+        let edge_val = |idx: usize| -> f32 {
+            let v = edges[idx][0];
+            if v == 0.0 { 1e6 } else { v }
+        };
+        let mut scan_span = |x0: usize, x1: usize| {
+            for x in x0..x1 {
+                let i = y * w + x;
+                let pe = edges[i][0];
+                if pe == 0.0 || pe.abs() > 0.5 || base_at(x, y) < -1.0 {
+                    continue;
+                }
+                let hsh = rng::hash2(seed ^ 0xf1be, x as i64, y as i64);
+                if rng::unit_f32(hsh) >= prob {
+                    continue;
+                }
+                let gx = edge_val(i + 1) - edge_val(i - 1);
+                let gy = edge_val(i + w) - edge_val(i - w);
+                let gl = gx.hypot(gy);
+                if !(gl > 1e-4) || gl > 1e5 {
+                    continue;
+                }
+                s.push((x as f32 + 0.5, y as f32 + 0.5, -gx / gl, -gy / gl, hsh));
             }
-            let hsh = rng::hash2(seed ^ 0xf1be, x as i64, y as i64);
-            if rng::unit_f32(hsh) >= prob {
-                continue;
+        };
+        if let Some((ix0, iy0, ix1, iy1)) = skip_box {
+            if y >= iy0 && y < iy1 {
+                scan_span(1, ix0.min(w - 1));
+                scan_span(ix1.max(1), w - 1);
+                return s;
             }
-            let gx = paper[i + 1].min(1e6) - paper[i - 1].min(1e6);
-            let gy = paper[i + w].min(1e6) - paper[i - w].min(1e6);
-            let gl = gx.hypot(gy);
-            if !(gl > 1e-4) || gl > 1e5 {
-                continue;
-            }
-            seeds.push((x as f32 + 0.5, y as f32 + 0.5, -gx / gl, -gy / gl, hsh));
         }
-    }
-    for (x, y, nx, ny, hsh) in seeds {
+        scan_span(1, w - 1);
+        s
+    });
+    for (x, y, nx, ny, hsh) in row_seeds.into_iter().flatten() {
         let mut r = rng::rng(hsh, 7);
         let len = depth * (0.06 + 0.32 * r.f32().powi(2));
         let ang = ny.atan2(nx) + (r.f32() - 0.5) * 1.7;

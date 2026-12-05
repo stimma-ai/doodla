@@ -4,6 +4,8 @@ real paper from the paper family."""
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from _common import dd, grid, inputs
 
@@ -73,6 +75,304 @@ def word(text: str, size: float, color: str, at=(0.0, 0.0), density: float = D) 
     c.text_align(dd.CENTER, dd.CENTER)
     c.text(text, w / 2, h / 2)
     lay = dd.Layer.from_numpy(c.numpy(), density=density)
+    _native.set_origin(lay, *at)
+    return lay
+
+
+def camera_cutout(width: float, at=(0.0, 0.0), density: float = D) -> dd.Layer:
+    """A procedural vintage film camera cut-out on clean transparency."""
+    w, h = width, width * 0.78
+    u = width / 100.0
+    c = dd.Canvas(w, h, density=density)
+    c.no_stroke()
+
+    # Strap lugs protruding from the left and right edges.
+    c.fill("#98948a")
+    c.rect(2.5 * u, 35.0 * u, 6.0 * u, 8.5 * u, 2.5 * u)
+    c.rect(91.5 * u, 35.0 * u, 6.0 * u, 8.5 * u, 2.5 * u)
+
+    # Top dials & shutter button (non-rectangular top silhouette).
+    c.fill("#b2ada2")
+    c.rect(14.0 * u, 16.5 * u, 13.5 * u, 7.5 * u, 1.5 * u)  # rewind knob
+    c.fill("#d8d4ca")
+    c.rect(15.2 * u, 17.5 * u, 11.0 * u, 3.0 * u, 1.0 * u)
+    c.fill("#9f9a90")
+    c.rect(71.5 * u, 16.0 * u, 11.5 * u, 7.5 * u, 1.5 * u)  # speed dial
+    c.fill("#e24c38")
+    c.rect(84.0 * u, 17.8 * u, 6.0 * u, 6.0 * u, 2.0 * u)   # red shutter release
+
+    # Pentaprism / viewfinder hump.
+    c.fill("#cfcac0")
+    c.polygon([
+        (33.0 * u, 24.0 * u),
+        (38.5 * u, 9.0 * u),
+        (61.5 * u, 9.0 * u),
+        (67.0 * u, 24.0 * u),
+    ])
+    c.fill("#e6e2d9")
+    c.polygon([
+        (39.5 * u, 10.2 * u),
+        (60.5 * u, 10.2 * u),
+        (64.0 * u, 17.5 * u),
+        (36.0 * u, 17.5 * u),
+    ])
+    # Hot shoe accent on prism crest.
+    c.fill("#6f6b64")
+    c.rect(44.5 * u, 7.2 * u, 11.0 * u, 2.8 * u, 0.8 * u)
+
+    # Main camera body: brushed metal top/bottom plates + leatherette grip.
+    c.fill("#d9d5cb")
+    c.rect(6.5 * u, 22.0 * u, 87.0 * u, 50.0 * u, 5.5 * u)
+    # Subtle lower bevel shadow on metal plate.
+    c.fill("#b5b0a5")
+    c.rect(6.5 * u, 64.0 * u, 87.0 * u, 8.0 * u, 4.5 * u)
+    # Dark leatherette wrap across the mid-body.
+    c.fill("#26292e")
+    c.rect(6.5 * u, 32.5 * u, 87.0 * u, 33.5 * u, 1.5 * u)
+    # Subtle leatherette sheen strip.
+    c.fill("#343941")
+    c.rect(8.5 * u, 34.0 * u, 83.0 * u, 2.2 * u, 0.8 * u)
+
+    # Viewfinder window & rangefinder patch on top plate.
+    c.fill("#1d2630")
+    c.rect(14.5 * u, 25.0 * u, 11.0 * u, 5.2 * u, 1.0 * u)
+    c.fill("#84b7d6")
+    c.rect(16.0 * u, 26.0 * u, 4.2 * u, 1.6 * u, 0.5 * u)
+    c.fill("#e6a23c")
+    c.circle(77.5 * u, 27.6 * u, 2.3 * u)
+    # Self-timer lever on left grip.
+    c.fill("#c8c3b8")
+    c.rect(17.0 * u, 42.0 * u, 4.5 * u, 13.5 * u, 2.0 * u)
+    c.fill("#e24c38")
+    c.circle(19.2 * u, 44.5 * u, 1.6 * u)
+
+    # Multi-ring lens assembly (dd.Canvas.circle takes diameter).
+    lcx, lcy = 50.0 * u, 49.5 * u
+    c.fill("#181b1f")
+    c.circle(lcx, lcy, 36.5 * u)
+    c.fill("#d5d1c7")
+    c.circle(lcx, lcy, 33.6 * u)
+    # Knurled dark focus ring.
+    c.fill("#2a2e35")
+    c.circle(lcx, lcy, 29.8 * u)
+    c.fill("#b8b3a8")
+    c.circle(lcx, lcy, 24.4 * u)
+    c.fill("#161b24")
+    c.circle(lcx, lcy, 22.4 * u)
+    # Deep coated glass front element.
+    c.fill("#122b45")
+    c.circle(lcx, lcy, 19.0 * u)
+    c.fill("#1c4a6e")
+    c.circle(lcx - 1.6 * u, lcy - 1.6 * u, 13.8 * u)
+    c.fill("#0b1826")
+    c.circle(lcx, lcy, 8.2 * u)
+    # Lens coating reflections & catchlights.
+    c.fill("#58c4c6")
+    c.ellipse(lcx + 4.0 * u, lcy + 3.8 * u, 6.4 * u, 3.2 * u)
+    c.fill("#d6efff")
+    c.circle(lcx - 4.2 * u, lcy - 4.4 * u, 4.2 * u)
+    c.fill("#ffffff")
+    c.circle(lcx - 4.8 * u, lcy - 5.0 * u, 2.0 * u)
+    c.circle(lcx + 3.4 * u, lcy - 2.6 * u, 1.5 * u)
+
+    lay = dd.Layer.from_numpy(c.numpy(), density=density)
+    _native.set_origin(lay, *at)
+    return lay
+
+
+def emblem_mark(width: float, at=(0.0, 0.0), density: float = D) -> dd.Layer:
+    """A crisp geometric starburst-and-peaks logo mark on clean transparency."""
+    w = h = width
+    u = width / 100.0
+    cx = cy = 50.0 * u
+    c = dd.Canvas(w, h, density=density)
+    c.no_stroke()
+
+    # 14-point scalloped seal crest (non-circular graphic silhouette).
+    pts = []
+    n_pts = 14
+    for i in range(n_pts * 2):
+        ang = -math.pi / 2 + i * math.pi / n_pts
+        r = (47.5 if i % 2 == 0 else 41.2) * u
+        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    c.fill("#1d3557")
+    c.polygon(pts)
+
+    # Warm cream inner badge border & terracotta sky disc (circle takes diameter).
+    c.fill("#f6efe2")
+    c.circle(cx, cy, 2.0 * 35.8 * u)
+    c.fill("#1d3557")
+    c.circle(cx, cy, 2.0 * 32.8 * u)
+    c.fill("#d95d39")
+    c.circle(cx, cy, 2.0 * 29.6 * u)
+
+    # Golden rising sun inside the crest.
+    c.fill("#f2c14e")
+    c.circle(cx, cy - 6.0 * u, 2.0 * 11.4 * u)
+    c.fill("#fae08c")
+    c.circle(cx, cy - 6.0 * u, 2.0 * 6.8 * u)
+
+    # Layered geometric mountain peaks sitting on the horizon chord inside r=29.6.
+    y_hor = 59.0
+    dx_hor = math.sqrt(29.4 ** 2 - (y_hor - 50.0) ** 2)
+    c.fill("#2b4c73")
+    c.polygon([
+        ((50.0 - dx_hor) * u, y_hor * u),
+        (38.5 * u, 37.5 * u),
+        (53.0 * u, 54.5 * u),
+        (64.5 * u, 41.5 * u),
+        ((50.0 + dx_hor) * u, y_hor * u),
+    ])
+    c.fill("#162842")
+    c.polygon([
+        ((50.0 - dx_hor) * u, y_hor * u),
+        (45.5 * u, 44.5 * u),
+        (58.5 * u, 56.0 * u),
+        ((50.0 + dx_hor) * u, y_hor * u),
+    ])
+    # Crisp snow cap on the main peak.
+    c.fill("#f6efe2")
+    c.polygon([
+        (38.5 * u, 37.5 * u),
+        (34.0 * u, 43.8 * u),
+        (37.6 * u, 42.1 * u),
+        (40.2 * u, 44.3 * u),
+        (43.2 * u, 43.0 * u),
+    ])
+
+    # Lower navy circular segment (clipped exactly to the inner disc).
+    a0 = math.asin((y_hor - 50.0) / 29.6)
+    a1 = math.pi - a0
+    arc_pts = [
+        (cx + 29.6 * u * math.cos(a), cy + 29.6 * u * math.sin(a))
+        for a in np.linspace(a0, a1, 32)
+    ]
+    c.fill("#1d3557")
+    c.polygon(arc_pts)
+    # Crisp horizon divider bar.
+    c.fill("#f6efe2")
+    c.rect((50.0 - dx_hor + 1.0) * u, (y_hor - 1.0) * u, (2.0 * dx_hor - 2.0) * u, 2.2 * u, 0.8 * u)
+
+    # 4-point compass star and flanking dots in the lower navy band.
+    scx, scy = cx, 69.2 * u
+    star = []
+    for i in range(8):
+        ang = -math.pi / 2 + i * math.pi / 4
+        r = (6.4 if i % 2 == 0 else 2.1) * u
+        star.append((scx + r * math.cos(ang), scy + r * math.sin(ang)))
+    c.fill("#f2c14e")
+    c.polygon(star)
+    c.fill("#f6efe2")
+    c.circle(36.5 * u, 68.5 * u, 2.0 * 1.9 * u)
+    c.circle(63.5 * u, 68.5 * u, 2.0 * 1.9 * u)
+
+    lay = dd.Layer.from_numpy(c.numpy(), density=density)
+    _native.set_origin(lay, *at)
+    return lay
+
+
+def doodle_cactus(width: float, at=(0.0, 0.0), density: float = D) -> dd.Layer:
+    """A hand-drawn potted cactus doodle built with the stroke engine on clean alpha."""
+    w, h = width, width * 1.15
+    u = width / 100.0
+    lay = dd.Layer(w, h, density=density)
+
+    def poly(pts):
+        return np.array([(x * u, y * u) for x, y in pts], float)
+
+    def oval_pts(cx, cy, rx, ry, n=36, rot=0.0):
+        t = np.linspace(0, 2 * math.pi, n, endpoint=False)
+        cr, sr = math.cos(rot), math.sin(rot)
+        px = rx * np.cos(t)
+        py = ry * np.sin(t)
+        return np.stack([(cx + px * cr - py * sr) * u, (cy + px * sr + py * cr) * u], 1)
+
+    def stroke(op, pts, seed=1, **kw):
+        dd.sheets.call(op, lay, seed=seed, inch=INCH, points=pts, **kw)
+
+    def fill_shape(shape, color, seed=1, **kw):
+        dd.sheets.call("wash", lay, seed=seed, inch=INCH, shape=shape, color=color, **kw)
+
+    ink = "#231b17"
+
+    # Organic branching cactus lobes (drawn behind the pot rim).
+    main_pad = oval_pts(50, 47, 13.5, 24.0)
+    left_arm = oval_pts(31, 46, 9.2, 13.5, rot=-0.42)
+    right_arm = oval_pts(69, 52, 8.8, 12.2, rot=0.48)
+    for sh, col, sd in [
+        (left_arm, "#52945a", 11),
+        (left_arm, "#45824d", 12),
+        (right_arm, "#579b5f", 13),
+        (right_arm, "#45824d", 14),
+        (main_pad, "#4e9156", 15),
+        (main_pad, "#3f7d47", 16),
+    ]:
+        fill_shape(sh, col, seed=sd, grade=0.45, edge=0.55)
+
+    # Gouache highlight and hand-drawn ink outlines on cactus lobes & ribs.
+    stroke("brush", poly([(44, 30), (42, 46), (43, 62)]), seed=51, paint="gouache", color="#9ad18b", size=3.4 * u)
+    for pts, sd in [
+        (np.vstack([left_arm, left_arm[:2]]), 61),
+        (np.vstack([right_arm, right_arm[:2]]), 62),
+        (np.vstack([main_pad, main_pad[:2]]), 63),
+    ]:
+        stroke("pen", pts, seed=sd, nib="brush", color=ink, size=2.5 * u, pressure=0.72)
+
+    for pts, sd in [
+        (poly([(50, 26), (50, 64)]), 71),
+        (poly([(43, 30), (42, 64)]), 72),
+        (poly([(57, 30), (58, 64)]), 73),
+        (poly([(30, 38), (33, 52)]), 74),
+        (poly([(70, 44), (67, 57)]), 75),
+    ]:
+        stroke("pen", pts, seed=sd, nib="fine", color="#2d4c31", size=1.4 * u, pressure=0.55)
+    spines = [
+        [(37, 35), (34, 33)], [(63, 36), (66, 34)], [(37, 54), (34, 53)],
+        [(63, 47), (66, 46)], [(24, 39), (21, 36)], [(76, 45), (79, 42)],
+        [(49, 36), (51, 34)], [(49, 49), (51, 47)], [(49, 59), (51, 57)],
+    ]
+    for i, sp in enumerate(spines):
+        stroke("pen", poly(sp), seed=80 + i, nib="fine", color=ink, size=1.5 * u, pressure=0.7)
+
+    # Terracotta pot body and rim drawn in front of the cactus base.
+    pot_body = poly([(28, 74), (72, 74), (65, 105), (35, 105)])
+    pot_rim = poly([(23, 66), (77, 66), (75, 76), (25, 76)])
+    for sh, col, sd in [
+        (pot_body, "#cf6340", 21),
+        (pot_body, "#bd5231", 22),
+        (pot_rim, "#de734d", 23),
+        (pot_rim, "#c75b38", 24),
+        (pot_rim, "#cf6440", 25),
+    ]:
+        fill_shape(sh, col, seed=sd, grade=0.35, edge=0.45)
+    stroke("brush", poly([(28, 70.5), (46, 70), (62, 70.5)]), seed=52, paint="gouache", color="#f2b89b", size=2.8 * u)
+    for pts, sd in [
+        (poly([(28, 75), (35, 105), (65, 105), (72, 75)]), 64),
+        (poly([(23, 66), (77, 66), (75, 76), (25, 76), (23, 66)]), 65),
+    ]:
+        stroke("pen", pts, seed=sd, nib="brush", color=ink, size=2.5 * u, pressure=0.72)
+
+    # Blooming coral flower perched on top of the main stem.
+    for cx, cy, rx, ry, rot, sd in [
+        (41, 21, 7.5, 5.2, -0.45, 31),
+        (59, 21, 7.5, 5.2, 0.45, 32),
+        (50, 16, 6.8, 8.2, 0.0, 33),
+    ]:
+        p = oval_pts(cx, cy, rx, ry, n=28, rot=rot)
+        fill_shape(p, "#e85d75", seed=sd, grade=0.35, edge=0.5)
+        fill_shape(p, "#dc4863", seed=sd + 10, grade=0.3, edge=0.4)
+    center = oval_pts(50, 21, 4.8, 4.4, n=24)
+    fill_shape(center, "#f4c95d", seed=41, grade=0.25, edge=0.3)
+    stroke(
+        "pen",
+        poly([(37, 24), (35, 18), (43, 16), (47, 10), (53, 10), (57, 16), (65, 18), (63, 24)]),
+        seed=66,
+        nib="brush",
+        color=ink,
+        size=2.4 * u,
+        pressure=0.7,
+    )
+
     _native.set_origin(lay, *at)
     return lay
 
@@ -151,7 +451,7 @@ def every_way():
     page = on("cardstock", ik(portrait(), "shadow", style="contact"))
     ik(page, "paper_clip", x=x0 + 120, y=y0 + 10, angle="94deg", size=150)
     cells.append(("paper clip", page))
-    page = on("cork" if False else "kraft", ik(portrait(), "shadow", style="lifted"))
+    page = on("kraft", ik(portrait(), "shadow", style="lifted"))
     ik(page, "push_pin", x=500, y=y0 + 40, size=60)
     cells.append(("push pin", page))
     # Color
@@ -160,12 +460,28 @@ def every_way():
     add("matched to the Earth", ik(portrait(), "match_color", reference=photo("blue-marble", 300)))
     add("matched to a palette", ik(portrait(), "match_color", palette=["#264653", "#2a9d8f", "#e9c46a", "#f4a261",
                                                                        "#e76f51"]))
-    # Cutouts as stickers
+    # Cutouts and procedural subjects as stickers
     add("sticker, cutout", ik(earth(560, at=(220, 220)), "sticker", border=18))
     t = ik(word("doodla", 190, "#e63946"), "sticker", border=22, gloss=0.5)
     page = desk("cardstock")
     page.paste(image=t, x=500, y=500, angle="-6deg")
     cells.append(("sticker, type", page))
+    cam = ik(camera_cutout(620, at=(190, 260)), "sticker", border=18, gloss=0.6)
+    page = desk("kraft")
+    page.paste(image=cam, x=500, y=500, angle="-4deg")
+    cells.append(("sticker, camera cutout", page))
+    mark = ik(emblem_mark(580, at=(210, 210)), "sticker", border=18, gloss=0.75, peel=0.18)
+    page = desk("cardstock")
+    page.paste(image=mark, x=500, y=500, angle="3deg")
+    cells.append(("sticker, logo mark", page))
+    dood = ik(doodle_cactus(540, at=(230, 190)), "sticker", border=18, gloss=0.35)
+    page = desk("kraft")
+    page.paste(image=dood, x=500, y=500, angle="-3deg")
+    cells.append(("sticker, stroke doodle", page))
+    cam_sh = ik(camera_cutout(620, at=(190, 260)), "shadow", style="drop")
+    page = desk("cardstock")
+    page.paste(image=cam_sh, x=500, y=500, angle="4deg")
+    cells.append(("cutout object, shadow", page))
     return cells
 
 
@@ -191,24 +507,29 @@ def scrapbook(px_width=1600):
     page.paste(image=sc, angle="4deg", shadow="drop")
     ik(page, "tape", x=1150, y=125, angle="9deg", style="masking", length=150, seed=2)
     ik(page, "tape", x=1150, y=470, angle="-7deg", style="masking", length=140, seed=6)
-    # A film strip across the bottom.
+    # A film strip across the bottom left.
     film = ik(photo("pearl-earring", 210, crop=(0.05, 0.25, 0.95, 0.85), at=(140, 640), density=d), "frame",
               style="film", seed=2)
     page.paste(image=film, angle="-3deg", shadow="drop")
     # A stamp, clipped.
-    st = ik(photo("pearl-earring", 150, crop=(0.25, 0.15, 0.85, 0.7), at=(590, 600), density=d), "frame",
+    st = ik(photo("pearl-earring", 150, crop=(0.25, 0.15, 0.85, 0.7), at=(560, 600), density=d), "frame",
             style="stamp")
     page.paste(image=st, angle="-5deg", shadow="drop")
-    ik(page, "paper_clip", x=640, y=595, angle="86deg", size=110, color="#d9a62e")
-    # Stickers.
-    ik(page, "paste", image=ik(earth(210, at=(860, 560), density=d), "sticker", border=9, gloss=0.6))
-    ik(page, "paste", image=ik(word("hello", 110, "#e76f51", at=(930, 770), density=d), "sticker", border=12,
+    ik(page, "paper_clip", x=610, y=595, angle="86deg", size=110, color="#d9a62e")
+    # Non-rectangular cutout stickers: logo mark, stroke doodle, camera, and type.
+    ik(page, "paste", image=ik(emblem_mark(200, at=(770, 560), density=d), "sticker", border=9, gloss=0.65, peel=0.16),
+       angle="6deg")
+    ik(page, "paste", image=ik(doodle_cactus(210, at=(1090, 560), density=d), "sticker", border=10, gloss=0.35),
+       angle="-5deg")
+    ik(page, "paste", image=ik(word("hello", 100, "#e76f51", at=(840, 800), density=d), "sticker", border=11,
                                peel=0.12), angle="-8deg")
+    ik(page, "paste", image=ik(camera_cutout(195, at=(380, 740), density=d), "sticker", border=8, gloss=0.55),
+       angle="8deg")
     # A deckled snapshot pinned to the page.
-    dk = ik(photo("pearl-earring", 200, crop=(0.0, 0.5, 1.0, 1.0), at=(820, 400), density=d), "trim",
+    dk = ik(photo("pearl-earring", 200, crop=(0.0, 0.5, 1.0, 1.0), at=(810, 380), density=d), "trim",
             style="deckle")
     page.paste(image=ik(dk, "frame", style="print", size=10, age=0.2), angle="10deg", shadow="lifted")
-    ik(page, "push_pin", x=930, y=420, size=30, color="#2a9d8f")
+    ik(page, "push_pin", x=920, y=400, size=30, color="#2a9d8f")
     return page
 
 

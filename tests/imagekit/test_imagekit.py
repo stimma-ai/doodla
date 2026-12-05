@@ -62,8 +62,9 @@ def test_trim_cuts_inward_and_keeps_size(style):
     px = lay.numpy()
     assert lay.size == (96, 128)
     assert px[64, 48, 3] > 0.99
-    if style in ("torn", "rounded"):
+    if style in ("torn", "rounded", "pinking", "scissor"):
         assert px[0, 0, 3] < 0.05 and px[-1, -1, 3] < 0.05
+        assert px[0, -1, 3] < 0.05 and px[-1, 0, 3] < 0.05
     if style != "rounded":
         edge = np.concatenate([px[0, :, 3], px[-1, :, 3], px[:, 0, 3], px[:, -1, 3]])
         assert edge.mean() < 0.6
@@ -174,3 +175,56 @@ def test_fixings_draw_where_asked():
         assert px[..., 3].max() > 0.5, op
         x0, y0, x1, y1 = bounds(px, 0.2)
         assert x0 < 100 < x1 or op == "photo_corners", op
+
+
+def test_sticker_gloss_preserves_dark_picture_contrast():
+    # A near-black square: glossy specular sweep should stay localized near the corner
+    # without turning the rest of the picture hazy gray.
+    a = np.ones((128, 128, 4), np.float32)
+    a[..., :3] = 0.04
+    lay = dd.Layer.from_numpy(a)
+    lay.sticker(border=8, gloss=0.7, shadow=0.0, seed=1)
+    px = lay.numpy()
+    h, w = px.shape[:2]
+    # Center and lower-right quadrant remain dark.
+    assert px[h // 2, w // 2, :3].mean() < 0.12
+    assert px[int(h * 0.72), int(w * 0.72), :3].mean() < 0.08
+    # Upper-left corner catches a noticeable specular highlight.
+    assert px[int(h * 0.18), int(w * 0.18), :3].mean() > px[int(h * 0.72), int(w * 0.72), :3].mean() + 0.05
+
+
+def test_film_frame_has_translucent_base_and_edge_marks():
+    lay = picture(160, 108)
+    lay.frame(style="film", seed=3)
+    px = lay.numpy()
+    # Solid strip area (between sprocket holes and window) is slightly translucent (< 0.96).
+    top_strip = px[1 : px.shape[0] // 8, :, 3]
+    solid = top_strip[top_strip > 0.5]
+    assert solid.size > 0
+    assert solid.mean() < 0.95
+
+
+def test_collage_jitter_varies_layout():
+    imgs = [picture(48, 64), picture(64, 48), picture(56, 56), picture(48, 64)]
+    tight = dd.collage(images=imgs, layout="scatter", jitter=0.0, seed=4)
+    loose = dd.collage(images=imgs, layout="scatter", jitter=0.4, seed=4)
+    assert tight.size != loose.size or np.abs(tight.numpy()[:64, :64] - loose.numpy()[:64, :64]).max() > 0.1
+
+
+def test_preview_fidelity_across_densities():
+    def render(density):
+        n = int(round(128 * density))
+        a = np.ones((n, n, 4), np.float32)
+        a[..., :3] = (0.18, 0.35, 0.55)
+        lay = dd.Layer.from_numpy(a, density=density)
+        lay.trim(style="pinking", _inch=100.0, _seed=2)
+        lay.sticker(border=8, gloss=0.6, peel=0.18, _inch=100.0, _seed=2)
+        page = dd.Layer(200, 200, density=density)
+        page.paste(image=lay, x=100, y=100)
+        return page
+
+    lo = render(0.5).numpy()
+    hi = render(1.0).numpy()
+    h, w = lo.shape[:2]
+    hi_ds = hi.reshape(h, 2, w, 2, 4).mean(axis=(1, 3))
+    assert np.abs(lo - hi_ds).mean() < 0.03

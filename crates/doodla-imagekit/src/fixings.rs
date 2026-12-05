@@ -128,12 +128,19 @@ pub fn draw_tape(
         let sd = (hw - v.abs()).min(hl - end_off(v, 1.0) - u).min(u + hl - end_off(v, -1.0));
         (sd, u, v)
     };
-    let ext = hl + hw + 4.0;
-    let rect = [cx - ext, cy - ext, cx + ext, cy + ext];
-    // Shadow: tape is thin, so its shadow is a faint, tight halo below and right.
+    let hx = hl * ca.abs() + hw * sa.abs() + 6.0;
+    let hy = hl * sa.abs() + hw * ca.abs() + 6.0;
+    let rect = [cx - hx, cy - hy, cx + hx, cy + hy];
+    // Shadow: tape is thin, so its shadow is a tight halo below and right.
     let patch = Patch::new(rect, |x, y| cover(shape(x, y).0));
-    let sig = 0.03 * width + 0.4;
-    patch.blurred(sig).shade(layer, 0.012 * width, 0.03 * width, if clear { 0.1 } else { 0.22 }, Color::BLACK);
+    let sig = if clear { 0.024 * width + 0.35 } else { 0.03 * width + 0.4 };
+    patch.blurred(sig).shade(
+        layer,
+        if clear { 0.015 * width } else { 0.012 * width },
+        if clear { 0.038 * width } else { 0.03 * width },
+        if clear { 0.16 } else { 0.22 },
+        Color::BLACK,
+    );
     let ink = {
         let l = 0.3 * base[0] + 0.59 * base[1] + 0.11 * base[2];
         if l > 0.62 { mix3(base, [0.15, 0.12, 0.12], 0.45) } else { mix3(base, [1.0, 1.0, 1.0], 0.75) }
@@ -142,6 +149,9 @@ pub fn draw_tape(
     let c_tex = (0.05 * width).max(0.6) as f64;
     let o_tex = octaves_for(c_tex, 3.0);
     let c_fib = (0.02 * width).max(0.5) as f64;
+    // Sign of +v axis facing the top-left light, for directional glossy rim on clear tape.
+    let v_light = -sa * LIGHT[0] + ca * LIGHT[1];
+    let u_light = ca * LIGHT[0] + sa * LIGHT[1];
     edit(layer, rect, |x, y, px| {
         let (sd, u, v) = shape(x, y);
         let cov = cover(sd);
@@ -155,20 +165,50 @@ pub fn draw_tape(
                 continue;
             }
             let fade = smoothstep(v0, v0 + 0.15 * width, v) * smoothstep(v1, v1 - 0.15 * width, v);
-            let d = (u - u0 - tilt * v) / (0.035 * width);
+            let d = (u - u0 - tilt * v) / (0.032 * width);
             crease += s * fade * d * (-d * d).exp() * 1.6;
         }
         if clear {
-            // Clear tape dulls what is under it a touch and adds a long highlight.
+            // Clear cellophane tape: barely affects dark contrast, catches crisp specular bands,
+            // directional bright/dark refractive edges, serrated end glints, and directional creases.
             let hv = v / hw;
-            let spec = 0.18 * (-((hv + 0.35) / 0.18).powi(2)).exp() + 0.12 * (-((hv - 0.55) / 0.06).powi(2)).exp();
-            let edge = 0.25 * smoothstep(1.2, 0.0, sd);
-            let glint = (crease.abs() * 0.35 + spec + edge) * cov;
-            let dull = 1.0 - 0.06 * cov;
+            let hu = u / hl;
+            // Gently angled diagonal glossy sweep along the tape surface.
+            let sheen_u = hv + 0.22 * hu;
+            let spec_main = 0.23 * (-((sheen_u + 0.34) / 0.14).powi(2)).exp();
+            let spec_sharp = 0.22 * (-((sheen_u - 0.50) / 0.045).powi(2)).exp();
+            let spec_fade = 0.65 + 0.35 * smoothstep(1.0, -0.7, hu * u_light.signum());
+            let spec = (spec_main + spec_sharp) * spec_fade;
+
+            // Long edges: bright specular catch on light-facing side, crisp dark refractive line opposite.
+            let dv_edge = hw - v.abs();
+            let on_long = smoothstep(2.2, 0.0, dv_edge);
+            let side_facing = v.signum() * v_light;
+            let rim_hi = on_long * (0.34 * side_facing.max(0.0) + 0.08);
+            let rim_lo = on_long * (0.14 * (-side_facing).max(0.0));
+
+            // Serrated torn ends catch crisp specular light on the cut teeth + faint frosted scatter.
+            let end_dist = (hl - end_off(v, 1.0) - u).min(u + hl - end_off(v, -1.0));
+            let end_rim = smoothstep(2.4, 0.0, end_dist);
+            let end_frost = smoothstep(0.14 * width, 0.0, end_dist) * 0.08;
+            let end_glint = 0.32 * end_rim + end_frost;
+
+            // Directional crease: bright highlight on light-facing ridge, faint shadow trough opposite.
+            let crease_hi = crease.max(0.0) * 0.42;
+            let crease_lo = (-crease).max(0.0) * 0.14;
+
+            // Subtle refractive darkening + cool translucent tint so the strip reads even on white paper.
+            let body_darken = 1.0 - (0.045 + rim_lo + crease_lo) * cov;
+            let add_spec = ((spec + rim_hi + end_glint + crease_hi) * cov).clamp(0.0, 0.72);
+            let body_tint = 0.032 * cov;
+            let dst_a = px[3];
             for c in 0..3 {
-                px[c] = px[c] * dull + (base[c] * 0.08 * cov + glint) * px[3].max(cov);
+                let base_under = px[c] * body_darken;
+                // Screen-like specular highlight so whites do not blow out and darks catch clean sheen.
+                let hi = add_spec * (dst_a.max(cov) - base_under * 0.75).max(0.0);
+                px[c] = (base_under + base[c] * body_tint * dst_a.max(cov) + hi).min(1.0);
             }
-            px[3] = px[3] + (1.0 - px[3]) * 0.1 * cov;
+            px[3] = (dst_a + (1.0 - dst_a) * (0.12 + 0.45 * (rim_hi + end_glint + spec)).min(0.65) * cov).min(1.0);
             return;
         }
         let tex = if washi {
@@ -322,7 +362,7 @@ fn paper_clip_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let angle = p.angle("angle") as f32;
     let base = rgb(p.color("color"));
     let wd = len / 3.6;
-    let rw = 0.055 * wd;
+    let rw = 0.064 * wd;
     let s = |u: f32, v: f32| [(u - 1.8) * wd, v * wd];
     let prims = [
         Prim::Seg(s(1.08, -0.5), s(3.1, -0.5)),
@@ -365,14 +405,35 @@ fn paper_clip_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
         best
     };
-    let ext = 0.5 * len + wd;
-    let rect = [cx - ext, cy - ext, cx + ext, cy + ext];
+    let hl = 0.5 * len + rw + 4.0;
+    let hw = 0.56 * wd + rw + 4.0;
+    let hx = hl * ca.abs() + hw * sa.abs() + 0.12 * wd;
+    let hy = hl * sa.abs() + hw * ca.abs() + 0.16 * wd;
+    let rect = [cx - hx, cy - hy, cx + hx, cy + hy];
     let patch = Patch::new(rect, |x, y| cover(rw - nearest(x, y).0));
-    patch.blurred(0.05 * wd + 0.4).shade(layer, 0.05 * wd, 0.1 * wd, 0.5, Color::BLACK);
+    // Two-layer shadow: a tight dark contact shadow grounding the wire + a softer lifted shadow.
+    patch.blurred(0.018 * wd + 0.35).shade(layer, 0.032 * wd, 0.062 * wd, 0.62, Color::BLACK);
+    patch.blurred(0.055 * wd + 0.55).shade(layer, 0.085 * wd, 0.145 * wd, 0.38, Color::BLACK);
     let l3 = {
-        let (lx, ly, lz) = (LIGHT[0], LIGHT[1], 1.1f32);
+        let (lx, ly, lz) = (LIGHT[0], LIGHT[1], 1.05f32);
         let n = (lx * lx + ly * ly + lz * lz).sqrt();
         [lx / n, ly / n, lz / n]
+    };
+    let h3 = {
+        let (hx_, hy_, hz_) = (l3[0], l3[1], l3[2] + 1.0);
+        let n = (hx_ * hx_ + hy_ * hy_ + hz_ * hz_).sqrt();
+        [hx_ / n, hy_ / n, hz_ / n]
+    };
+    // Low-saturation or bright-gold wire reads as polished metal; vivid colors read as glossy plastic coating.
+    let cmax = base[0].max(base[1]).max(base[2]);
+    let cmin = base[0].min(base[1]).min(base[2]);
+    let sat = if cmax > 1e-4 { (cmax - cmin) / cmax } else { 0.0 };
+    let metal = if sat < 0.25 {
+        1.0
+    } else if base[0] > 0.6 && base[1] > 0.45 && base[2] < 0.4 {
+        0.85
+    } else {
+        0.25
     };
     paint(layer, rect, |x, y| {
         let (d, du, dv) = nearest(x, y);
@@ -382,16 +443,33 @@ fn paper_clip_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
         let s = (d / rw).min(1.0);
         let l = d.max(1e-6);
-        // Back to page directions.
+        // Cylindrical wire normal in page coordinates.
         let (nx, ny) = ((du * ca - dv * sa) / l * s, (du * sa + dv * ca) / l * s);
         let nz = (1.0 - s * s).max(0.0).sqrt();
         let ndl = nx * l3[0] + ny * l3[1] + nz * l3[2];
-        let diff = ndl.max(0.0);
-        let rz = 2.0 * ndl * nz - l3[2];
-        let spec = rz.max(0.0).powi(30);
-        let env = 0.18 * (1.0 - (ny * 2.5).abs()).max(0.0);
-        let k = 0.3 + 0.7 * diff + env;
-        premul([base[0] * k + 0.8 * spec, base[1] * k + 0.8 * spec, base[2] * k + 0.8 * spec], c)
+        let ndh = (nx * h3[0] + ny * h3[1] + nz * h3[2]).max(0.0);
+        // Reflection vector for view (0, 0, 1).
+        let (rx, ry) = (2.0 * nz * nx, 2.0 * nz * ny);
+        let r_light = rx * LIGHT[0] + ry * LIGHT[1];
+        // Chrome environment bands: bright sky gleam, deep dark horizon band, warm paper bounce on far rim.
+        let env_sky = 0.65 * smoothstep(-0.05, 0.75, r_light);
+        let env_dark = 0.58 * (-((r_light + 0.28) / 0.22).powi(2)).exp();
+        let env_bounce = 0.34 * smoothstep(0.35, 0.92, s) * smoothstep(-0.15, -0.75, r_light);
+        let env = (0.38 + env_sky - env_dark + env_bounce).max(0.14);
+        // Crisp cylindrical specular ribbon + broader metallic sheen.
+        let spec_sharp = ndh.powi(54);
+        let spec_broad = ndh.powi(12);
+        let rim_dark = 1.0 - 0.22 * smoothstep(0.72, 1.0, s);
+        let diffuse = 0.28 + 0.72 * ndl.max(0.0);
+        let k = (diffuse * (1.0 - metal * 0.65) + env * (metal * 0.95 + 0.15)) * rim_dark;
+        let sp_tinted = 0.55 * metal * spec_broad;
+        let sp_white = (0.85 + 0.35 * metal) * spec_sharp + 0.18 * (1.0 - metal) * spec_broad;
+        let col = [
+            (base[0] * (k + sp_tinted) + sp_white).clamp(0.0, 1.0),
+            (base[1] * (k + sp_tinted) + sp_white).clamp(0.0, 1.0),
+            (base[2] * (k + sp_tinted) + sp_white).clamp(0.0, 1.0),
+        ];
+        premul(col, c)
     });
     Ok(Value::None)
 }

@@ -41,3 +41,32 @@ pub fn register(reg: &mut Registry) {
         reg.add(op);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doodla_core::{Color, Layer, par};
+
+    #[test]
+    fn edt_and_place_are_thread_count_deterministic() {
+        let mask: Vec<bool> = (0..130 * 97).map(|i| (i * 37 + 13) % 19 == 0).collect();
+        let d1 = par::with_threads(1, || dist::edt_sq(&mask, 130, 97));
+        let d4 = par::with_threads(4, || dist::edt_sq(&mask, 130, 97));
+        assert_eq!(d1, d4);
+
+        let img = Layer::filled(48, 36, 1.0, Color::parse("#3a6ea5").unwrap());
+        let pl = collage::Placement { cx: 64.0, cy: 64.0, scale: 0.7, angle: 0.25 };
+        let sh = Some((shadow::Style::Drop, Color::parse("black").unwrap()));
+        let p1 = par::with_threads(1, || {
+            let mut dst = Layer::filled(128, 128, 1.0, Color::parse("#f4f1ea").unwrap());
+            collage::place(&mut dst, &img, &pl, sh);
+            dst.data
+        });
+        let p4 = par::with_threads(4, || {
+            let mut dst = Layer::filled(128, 128, 1.0, Color::parse("#f4f1ea").unwrap());
+            collage::place(&mut dst, &img, &pl, sh);
+            dst.data
+        });
+        assert_eq!(p1, p4);
+    }
+}

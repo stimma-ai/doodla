@@ -64,6 +64,70 @@ pub fn alpha_bounds(l: &Layer, thr: f32) -> Option<Bounds> {
     b
 }
 
+/// Pixel bounds of everything with alpha above `thr` and above `0.0` in one pass.
+pub fn alpha_bounds_dual(l: &Layer, thr: f32) -> (Option<Bounds>, Option<Bounds>) {
+    let w = l.width;
+    type RowSpan = Option<(usize, usize)>;
+    let rows: Vec<(RowSpan, RowSpan)> = par::map(l.height, |y| {
+        let r = l.row(y);
+        let mut lo0 = usize::MAX;
+        let mut hi0 = 0usize;
+        let mut lot = usize::MAX;
+        let mut hit = 0usize;
+        for x in 0..w {
+            let a = r[x * 4 + 3];
+            if a > 0.0 {
+                if lo0 == usize::MAX {
+                    lo0 = x;
+                }
+                hi0 = x + 1;
+                if a > thr {
+                    if lot == usize::MAX {
+                        lot = x;
+                    }
+                    hit = x + 1;
+                }
+            }
+        }
+        let r0 = (lo0 != usize::MAX).then_some((lo0, hi0));
+        let rt = (lot != usize::MAX).then_some((lot, hit));
+        (rt, r0)
+    });
+    let mut bt: Option<Bounds> = None;
+    let mut b0: Option<Bounds> = None;
+    for (y, &(rt, r0)) in rows.iter().enumerate() {
+        if let Some((lo, hi)) = rt {
+            bt = Some(match bt {
+                None => Bounds { x0: lo, y0: y, x1: hi, y1: y + 1 },
+                Some(b) => Bounds { x0: b.x0.min(lo), y0: b.y0, x1: b.x1.max(hi), y1: y + 1 },
+            });
+        }
+        if let Some((lo, hi)) = r0 {
+            b0 = Some(match b0 {
+                None => Bounds { x0: lo, y0: y, x1: hi, y1: y + 1 },
+                Some(b) => Bounds { x0: b.x0.min(lo), y0: b.y0, x1: b.x1.max(hi), y1: y + 1 },
+            });
+        }
+    }
+    (bt, b0)
+}
+
+/// Returns true if every pixel inside `b` has alpha >= `thr` and every pixel outside has alpha < `thr`.
+pub fn is_solid_rect(l: &Layer, b: Bounds, thr: f32) -> bool {
+    let w = l.width;
+    let ok = par::map(l.height, |y| {
+        let r = l.row(y);
+        if y < b.y0 || y >= b.y1 {
+            (0..w).all(|x| r[x * 4 + 3] < thr)
+        } else {
+            (0..b.x0).all(|x| r[x * 4 + 3] < thr)
+                && (b.x0..b.x1).all(|x| r[x * 4 + 3] >= thr)
+                && (b.x1..w).all(|x| r[x * 4 + 3] < thr)
+        }
+    });
+    ok.into_iter().all(|v| v)
+}
+
 /// Adds transparent pixels around `l`: `add` is (left, top, right, bottom). The origin
 /// moves so the existing pixels keep their document position.
 pub fn pad(l: &mut Layer, add: [usize; 4]) {
@@ -90,40 +154,77 @@ pub fn pad(l: &mut Layer, add: [usize; 4]) {
 /// surround its content. Returns how many pixels were added on the left and top.
 pub fn ensure_margin(l: &mut Layer, need: [f32; 4]) -> (usize, usize) {
     let b = alpha_bounds(l, 0.0).unwrap_or(Bounds::of(l));
+    ensure_margin_with_bounds(l, b, need)
+}
+
+/// Like [`ensure_margin`], using precomputed `have_bounds` (the `alpha > 0` bounds).
+pub fn ensure_margin_with_bounds(l: &mut Layer, b: Bounds, need: [f32; 4]) -> (usize, usize) {
     let have = [b.x0, b.y0, l.width - b.x1, l.height - b.y1];
     let add: [usize; 4] = std::array::from_fn(|i| (need[i].max(0.0).ceil() as usize).saturating_sub(have[i]));
     pad(l, add);
     (add[0], add[1])
 }
 
-/// The alpha channel of a layer.
+/// The alpha channel of a layer, extracted in parallel.
 pub fn alpha_of(l: &Layer) -> Vec<f32> {
-    l.data.chunks_exact(4).map(|p| p[3]).collect()
+    let (w, h) = (l.width, l.height);
+    let mut out = vec![0.0f32; w * h];
+    let src = &l.data;
+    par::rows_mut(&mut out, w, |y, row| {
+        let s = &src[y * w * 4..(y + 1) * w * 4];
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = s[x * 4 + 3];
+        }
+    });
+    out
 }
 
 /// Bilinear sample of a premultiplied layer at continuous pixel coordinates (pixel
 /// centers at `i + 0.5`); transparent outside.
 #[inline]
 pub fn sample(l: &Layer, x: f32, y: f32) -> [f32; 4] {
+    let (w, h) = (l.width, l.height);
     let fx = x - 0.5;
     let fy = y - 0.5;
+    if fx <= -1.0 || fy <= -1.0 || fx >= w as f32 || fy >= h as f32 {
+        return [0.0; 4];
+    }
     let x0 = fx.floor();
     let y0 = fy.floor();
     let tx = fx - x0;
     let ty = fy - y0;
     let (xi, yi) = (x0 as isize, y0 as isize);
+    if xi >= 0 && yi >= 0 && (xi as usize) + 1 < w && (yi as usize) + 1 < h {
+        let x = xi as usize;
+        let y = yi as usize;
+        let i00 = (y * w + x) * 4;
+        let i01 = i00 + 4;
+        let i10 = i00 + w * 4;
+        let i11 = i10 + 4;
+        let w00 = (1.0 - tx) * (1.0 - ty);
+        let w01 = tx * (1.0 - ty);
+        let w10 = (1.0 - tx) * ty;
+        let w11 = tx * ty;
+        let d = &l.data;
+        return [
+            d[i00] * w00 + d[i01] * w01 + d[i10] * w10 + d[i11] * w11,
+            d[i00 + 1] * w00 + d[i01 + 1] * w01 + d[i10 + 1] * w10 + d[i11 + 1] * w11,
+            d[i00 + 2] * w00 + d[i01 + 2] * w01 + d[i10 + 2] * w10 + d[i11 + 2] * w11,
+            d[i00 + 3] * w00 + d[i01 + 3] * w01 + d[i10 + 3] * w10 + d[i11 + 3] * w11,
+        ];
+    }
     let mut acc = [0.0f32; 4];
     for (dy, wy) in [(0isize, 1.0 - ty), (1, ty)] {
         let yy = yi + dy;
-        if yy < 0 || yy >= l.height as isize || wy <= 0.0 {
+        if yy < 0 || yy >= h as isize || wy <= 0.0 {
             continue;
         }
         for (dx, wx) in [(0isize, 1.0 - tx), (1, tx)] {
             let xx = xi + dx;
-            if xx < 0 || xx >= l.width as isize || wx <= 0.0 {
+            if xx < 0 || xx >= w as isize || wx <= 0.0 {
                 continue;
             }
-            let i = (yy as usize * l.width + xx as usize) * 4;
+            let i = (yy as usize * w + xx as usize) * 4;
             let k = wx * wy;
             for c in 0..4 {
                 acc[c] += l.data[i + c] * k;
@@ -138,11 +239,21 @@ pub fn sample(l: &Layer, x: f32, y: f32) -> [f32; 4] {
 pub fn sample_mask(m: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
     let fx = x - 0.5;
     let fy = y - 0.5;
+    if fx <= -1.0 || fy <= -1.0 || fx >= w as f32 || fy >= h as f32 {
+        return 0.0;
+    }
     let x0 = fx.floor();
     let y0 = fy.floor();
     let tx = fx - x0;
     let ty = fy - y0;
     let (xi, yi) = (x0 as isize, y0 as isize);
+    if xi >= 0 && yi >= 0 && (xi as usize) + 1 < w && (yi as usize) + 1 < h {
+        let i00 = yi as usize * w + xi as usize;
+        let i10 = i00 + w;
+        let a = m[i00] + (m[i00 + 1] - m[i00]) * tx;
+        let b = m[i10] + (m[i10 + 1] - m[i10]) * tx;
+        return a + (b - a) * ty;
+    }
     let at = |i: isize, j: isize| -> f32 {
         if i < 0 || j < 0 || i >= w as isize || j >= h as isize { 0.0 } else { m[j as usize * w + i as usize] }
     };
@@ -208,8 +319,9 @@ pub fn blur_mask(m: &mut [f32], w: usize, h: usize, sigma: f32) {
 pub fn shifted(m: &[f32], w: usize, h: usize, dx: f32, dy: f32) -> Vec<f32> {
     let mut out = vec![0.0f32; w * h];
     par::rows_mut(&mut out, w, |y, row| {
+        let sy = y as f32 + 0.5 - dy;
         for (x, o) in row.iter_mut().enumerate() {
-            *o = sample_mask(m, w, h, x as f32 + 0.5 - dx, y as f32 + 0.5 - dy);
+            *o = sample_mask(m, w, h, x as f32 + 0.5 - dx, sy);
         }
     });
     out
@@ -220,15 +332,22 @@ pub fn shifted(m: &[f32], w: usize, h: usize, dx: f32, dy: f32) -> Vec<f32> {
 pub fn cast(alpha: &[f32], w: usize, h: usize, dx: f32, dy: f32, sigma: f32, opacity: f32) -> Vec<f32> {
     let mut m = if dx == 0.0 && dy == 0.0 { alpha.to_vec() } else { shifted(alpha, w, h, dx, dy) };
     blur_mask(&mut m, w, h, sigma);
-    m.iter_mut().for_each(|v| *v = (*v * opacity).clamp(0.0, 1.0));
+    par::chunks_mut(&mut m, 4096, |_, chunk| {
+        for v in chunk {
+            *v = (*v * opacity).clamp(0.0, 1.0);
+        }
+    });
     m
 }
 
 /// Combines shadow masks as overlapping translucent layers (`1 - prod(1 - m)`).
 pub fn screen_into(acc: &mut [f32], m: &[f32]) {
-    for (a, &b) in acc.iter_mut().zip(m) {
-        *a = 1.0 - (1.0 - *a) * (1.0 - b);
-    }
+    par::chunks_mut(acc, 4096, |i, chunk| {
+        let b = &m[i * 4096..i * 4096 + chunk.len()];
+        for (a, &bv) in chunk.iter_mut().zip(b) {
+            *a = 1.0 - (1.0 - *a) * (1.0 - bv);
+        }
+    });
 }
 
 /// Puts a shadow of color `c` with coverage `mask` underneath the layer's pixels.
@@ -236,17 +355,52 @@ pub fn put_under(l: &mut Layer, mask: &[f32], c: Color) {
     let w = l.width;
     let sc = rgb(c);
     par::rows_mut(&mut l.data, w * 4, |y, row| {
+        let mrow = &mask[y * w..(y + 1) * w];
         for x in 0..w {
-            let m = mask[y * w + x] * c.a;
+            let px = &mut row[x * 4..x * 4 + 4];
+            let k = 1.0 - px[3];
+            if k <= 0.0 {
+                continue;
+            }
+            let m = mrow[x] * c.a;
             if m <= 0.0 {
                 continue;
             }
+            let mk = m * k;
+            px[0] += sc[0] * mk;
+            px[1] += sc[1] * mk;
+            px[2] += sc[2] * mk;
+            px[3] += mk;
+        }
+    });
+}
+
+/// Puts a pre-blurred shadow mask underneath `l`, shifted by `(dx, dy)` and scaled by `opacity`,
+/// without allocating a separate shifted buffer.
+pub fn put_under_shifted(l: &mut Layer, mask: &[f32], dx: f32, dy: f32, opacity: f32, c: Color) {
+    let (w, h) = (l.width, l.height);
+    let sc = rgb(c);
+    let op = opacity * c.a;
+    par::rows_mut(&mut l.data, w * 4, |y, row| {
+        let sy = y as f32 + 0.5 - dy;
+        if sy <= -0.5 || sy >= h as f32 + 0.5 {
+            return;
+        }
+        for x in 0..w {
             let px = &mut row[x * 4..x * 4 + 4];
             let k = 1.0 - px[3];
-            px[0] += sc[0] * m * k;
-            px[1] += sc[1] * m * k;
-            px[2] += sc[2] * m * k;
-            px[3] += m * k;
+            if k <= 0.0 {
+                continue;
+            }
+            let m = (sample_mask(mask, w, h, x as f32 + 0.5 - dx, sy) * op).clamp(0.0, 1.0);
+            if m <= 0.0 {
+                continue;
+            }
+            let mk = m * k;
+            px[0] += sc[0] * mk;
+            px[1] += sc[1] * mk;
+            px[2] += sc[2] * mk;
+            px[3] += mk;
         }
     });
 }
