@@ -791,13 +791,31 @@ fn kuwahara(data: &[f32], w: usize, h: usize, orient: &[[f32; 3]], radius: f32, 
             let (m00, m01, m10, m11) = (tx / a, ty / a, -ty / b, tx / b);
             let ex = ((a * tx).powi(2) + (b * ty).powi(2)).sqrt().ceil() as isize;
             let ey = ((a * ty).powi(2) + (b * tx).powi(2)).sqrt().ceil() as isize;
-            let mut mean = [[0.0f32; 4]; N];
+            // One lane per sector, per channel, so the sector loop vectorizes.
+            let mut mean = [[0.0f32; N]; 4];
             let mut sq = [0.0f32; N];
             let mut wsum = [0.0f32; N];
+            // Each row's span of the ellipse |M d| <= 1, solved exactly.
+            let qa = m00 * m00 + m10 * m10;
+            let qb = m00 * m01 + m10 * m11;
+            let qc = m01 * m01 + m11 * m11;
             for dy in -ey..=ey {
                 let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
-                for dx in -ex..=ex {
-                    let (fx, fy) = (dx as f32, dy as f32);
+                let fy = dy as f32;
+                let disc = (qb * fy).powi(2) - qa * (qc * fy * fy - 1.0);
+                if disc < 0.0 {
+                    continue;
+                }
+                let root = disc.sqrt();
+                let lo = ((-qb * fy - root) / qa).ceil().max(-ex as f32) as isize;
+                let hi = ((-qb * fy + root) / qa).floor().min(ex as f32) as isize;
+                // Above a small radius, a quincunx lattice (every other pixel,
+                // alternating by row) samples the ellipse evenly at half the cost.
+                let step = if radius >= 3.0 { 2 } else { 1 };
+                let start =
+                    if step == 2 && (lo + dy + x as isize + y as isize).rem_euclid(2) != 0 { lo + 1 } else { lo };
+                for dx in (start..=hi).step_by(step) {
+                    let fx = dx as f32;
                     let vx = m00 * fx + m01 * fy;
                     let vy = m10 * fx + m11 * fy;
                     let r2 = vx * vx + vy * vy;
@@ -831,21 +849,22 @@ fn kuwahara(data: &[f32], w: usize, h: usize, orient: &[[f32; 3]], radius: f32, 
                     for v in &wk {
                         sum += v;
                     }
-                    if sum <= 0.0 {
-                        continue;
-                    }
-                    let g = (-3.125 * r2).exp() / sum;
+                    // (The rare all-zero sample adds nothing; avoid dividing by it.)
+                    let sum = sum.max(1e-12);
+                    let g = {
+                        let u = 1.0 - r2;
+                        u * u * u
+                    } / sum;
                     let cs = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+                    let (c0, c1, c2, c3) = (c[0], c[1], c[2], c[3]);
                     for k in 0..N {
                         let wt = wk[k] * g;
-                        if wt == 0.0 {
-                            continue;
-                        }
                         wsum[k] += wt;
                         sq[k] += wt * cs;
-                        for ch in 0..4 {
-                            mean[k][ch] += wt * c[ch];
-                        }
+                        mean[0][k] += wt * c0;
+                        mean[1][k] += wt * c1;
+                        mean[2][k] += wt * c2;
+                        mean[3][k] += wt * c3;
                     }
                 }
             }
@@ -856,7 +875,7 @@ fn kuwahara(data: &[f32], w: usize, h: usize, orient: &[[f32; 3]], radius: f32, 
                     continue;
                 }
                 let inv = 1.0 / wsum[k];
-                let m = [mean[k][0] * inv, mean[k][1] * inv, mean[k][2] * inv, mean[k][3] * inv];
+                let m = [mean[0][k] * inv, mean[1][k] * inv, mean[2][k] * inv, mean[3][k] * inv];
                 let var = (sq[k] * inv - (m[0] * m[0] + m[1] * m[1] + m[2] * m[2])).max(0.0);
                 let alpha = 1.0 / (1.0 + (var.sqrt() * 40.0).powf(q));
                 asum += alpha;
@@ -888,7 +907,7 @@ pub const OIL_PAINT: OpSpec = OpSpec {
         ParamSpec::float("sharpness", 8.0)
             .range(1.0, 16.0)
             .doc("How firmly strokes keep to edges (higher: crisper, flatter)."),
-        ParamSpec::float("relief", 0.5).range(0.0, 3.0).sweep(0.0, 1.5).doc("Height of the paint ridges (impasto)."),
+        ParamSpec::float("relief", 0.35).range(0.0, 3.0).sweep(0.0, 1.5).doc("Height of the paint ridges (impasto)."),
         ParamSpec::float("stroke_length", 3.0).range(0.5, 20.0).doc("Length of the bristle texture, in brush widths."),
         ParamSpec::angle("light", -2.356).doc("Direction the light comes from, for the ridges, in radians."),
         SEED,
@@ -896,54 +915,72 @@ pub const OIL_PAINT: OpSpec = OpSpec {
     run: oil_paint,
 };
 
-/// Bristle texture: value noise smeared along the flow (line integral convolution).
-fn bristles(w: usize, h: usize, orient: &[[f32; 3]], cell: f32, length: f32, seed: u64) -> Vec<f32> {
-    let noise = |x: f32, y: f32| -> f32 {
-        let (gx, gy) = (x / cell, y / cell);
-        let (i, j) = (gx.floor(), gy.floor());
-        let (tx, ty) = (gx - i, gy - j);
-        let (i, j) = (i as i64, j as i64);
-        let v = |a: i64, b: i64| rng::unit_f32(rng::hash2(seed, a, b));
-        let s = |t: f32| t * t * (3.0 - 2.0 * t);
-        let (sx, sy) = (s(tx), s(ty));
-        let top = v(i, j) + (v(i + 1, j) - v(i, j)) * sx;
-        let bot = v(i, j + 1) + (v(i + 1, j + 1) - v(i, j + 1)) * sx;
-        top + (bot - top) * sy
-    };
-    let steps = 10;
-    let ds = length / steps as f32;
-    let tangent = |x: f32, y: f32| {
-        let xi = (x as isize).clamp(0, w as isize - 1) as usize;
-        let yi = (y as isize).clamp(0, h as isize - 1) as usize;
-        let o = orient[yi * w + xi];
-        [o[0], o[1]]
-    };
-    let mut out = vec![0.0f32; w * h];
-    par::rows_mut(&mut out, w, |y, row| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let (x0, y0) = (x as f32 + 0.5, y as f32 + 0.5);
-            let mut acc = noise(x0, y0);
-            let mut n = 1.0;
-            for dir in [1.0f32, -1.0] {
-                let (mut px, mut py) = (x0, y0);
-                let mut prev = tangent(px, py);
-                prev = [prev[0] * dir, prev[1] * dir];
-                for k in 1..=steps {
-                    let mut t = tangent(px, py);
-                    if t[0] * prev[0] + t[1] * prev[1] < 0.0 {
-                        t = [-t[0], -t[1]];
-                    }
-                    px += t[0] * ds;
-                    py += t[1] * ds;
-                    prev = t;
-                    let wgt = 1.0 - k as f32 / (steps + 1) as f32;
-                    acc += noise(px, py) * wgt;
-                    n += wgt;
-                }
-            }
-            *o = acc / n;
+/// Paint height from discrete brush strokes: short straight strokes scattered over
+/// the image, each laid along the local flow, with parallel bristle grooves, ridged
+/// edges and tapered ends. Later strokes lie on top of earlier ones.
+fn stroke_relief(w: usize, h: usize, flow: &[[f32; 3]], brush: f32, length: f32, seed: u64) -> Vec<f32> {
+    struct Stroke {
+        c: [f32; 2],
+        d: [f32; 2],
+        hl: f32,
+        hw: f32,
+        phase: f32,
+        order: u64,
+    }
+    let spacing = brush * 0.9;
+    let (gw, gh) = ((w as f32 / spacing).ceil() as i64 + 1, (h as f32 / spacing).ceil() as i64 + 1);
+    let strokes: Vec<Stroke> = par::map((gw * gh) as usize, |n| {
+        let (i, j) = (n as i64 % gw, n as i64 / gw);
+        let hsh = rng::hash3(seed, i, j, 0x0115);
+        let u = |m: u64| rng::unit_f32(rng::mix64(hsh ^ m));
+        let c = [(i as f32 + u(1)) * spacing, (j as f32 + u(2)) * spacing];
+        let xi = (c[0] as usize).min(w - 1);
+        let yi = (c[1] as usize).min(h - 1);
+        let f = flow[yi * w + xi];
+        // A little wobble in angle, so strokes do not align perfectly.
+        let a = f[1].atan2(f[0]) + (u(3) - 0.5) * 0.35;
+        Stroke {
+            c,
+            d: [a.cos(), a.sin()],
+            hl: length * (0.35 + 0.3 * u(4)),
+            hw: brush * (0.5 + 0.25 * u(5)),
+            phase: u(6) * 100.0,
+            order: rng::mix64(hsh ^ 7),
         }
     });
+    let reach = ((length * 0.65 + brush) / spacing).ceil() as i64 + 1;
+    let groove = (brush / 5.0).max(0.8);
+    let mut out = vec![0.0f32; w * h];
+    par::rows_mut(&mut out, w, |y, row| {
+        let py = y as f32 + 0.5;
+        for (x, o) in row.iter_mut().enumerate() {
+            let px = x as f32 + 0.5;
+            let (ci, cj) = ((px / spacing) as i64, (py / spacing) as i64);
+            let mut best: Option<(u64, f32)> = None;
+            for j in (cj - reach).max(0)..=(cj + reach).min(gh - 1) {
+                for i in (ci - reach).max(0)..=(ci + reach).min(gw - 1) {
+                    let st = &strokes[(j * gw + i) as usize];
+                    let (rx, ry) = (px - st.c[0], py - st.c[1]);
+                    let u = rx * st.d[0] + ry * st.d[1];
+                    let v = -rx * st.d[1] + ry * st.d[0];
+                    // A capsule with slightly rounded ends.
+                    let du = (u.abs() - st.hl).max(0.0);
+                    let rr = (du * du + v * v).sqrt() / st.hw;
+                    if rr >= 1.0 || best.is_some_and(|b| b.0 > st.order) {
+                        continue;
+                    }
+                    // Bristle grooves across the stroke, ridged edges, thinning tail.
+                    let t = v / groove + st.phase;
+                    let g = 0.5 + 0.3 * (t * std::f32::consts::PI).sin() + 0.2 * (t * 2.31 + st.phase * 0.7).sin();
+                    let edge = 0.55 + 0.45 * rr.powi(4);
+                    let tail = 1.0 - 0.5 * smoothstep(-st.hl, st.hl, u);
+                    best = Some((st.order, (0.35 + 0.65 * g) * edge * tail));
+                }
+            }
+            *o = best.map(|b| b.1).unwrap_or(0.4);
+        }
+    });
+    blur::gaussian_planes::<1>(&mut out, w, h, 0.6, 0.6, Edge::Extend);
     out
 }
 
@@ -959,9 +996,23 @@ fn oil_paint(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let orient = orientation(&layer.data, w, h, (r * 0.4).max(1.5));
     let mut out = kuwahara(&layer.data, w, h, &orient, r, q);
     if relief > 0.0 {
-        let tex = bristles(w, h, &orient, (r / 3.0).max(0.7), r * slen, seed);
+        // Strokes follow broad forms: a much smoother flow than the filter's,
+        // easing to a steady diagonal where the image has no clear direction.
+        let broad = orientation(&layer.data, w, h, (r * 2.0).max(3.0));
+        let d0 = [std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2];
+        let flow: Vec<[f32; 3]> = broad
+            .iter()
+            .map(|&[tx, ty, an]| {
+                let (tx, ty) = if tx * d0[0] + ty * d0[1] < 0.0 { (-tx, -ty) } else { (tx, ty) };
+                let k = smoothstep(0.05, 0.4, an);
+                let (vx, vy) = (tx * k + d0[0] * (1.0 - k), ty * k + d0[1] * (1.0 - k));
+                let l = (vx * vx + vy * vy).sqrt().max(1e-6);
+                [vx / l, vy / l, an]
+            })
+            .collect();
+        let tex = stroke_relief(w, h, &flow, r * 1.6, r * slen, seed);
         let (lx, ly) = (la.cos(), la.sin());
-        let k = relief * 6.0 * (r / 3.0).max(0.7);
+        let k = relief * 2.5;
         par::rows_mut(&mut out, w * 4, |y, row| {
             let (yu, yd) = (y.saturating_sub(1), (y + 1).min(h - 1));
             for x in 0..w {

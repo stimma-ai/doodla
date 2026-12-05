@@ -808,9 +808,15 @@ fn lens_flare(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 // Starburst: thin rays fading outward.
                 let th = dy.atan2(dx);
                 let mut burst = 0.0;
-                for (a, amp, reach) in &rays {
-                    let dd = ((th - a + PI).rem_euclid(TAU) - PI).abs();
-                    burst += amp * (-(dd * rr.max(1.0) / (diag * 0.001 + 0.5)).powi(2)).exp() * (-rn / reach).exp();
+                let ray_w = diag * 0.001 + 0.5;
+                if rn < 0.7 {
+                    for (a, amp, reach) in &rays {
+                        let dd = ((th - a + PI).rem_euclid(TAU) - PI).abs();
+                        let perp = dd * rr.max(1.0) / ray_w;
+                        if perp < 3.5 {
+                            burst += amp * (-perp * perp).exp() * (-rn / reach).exp();
+                        }
+                    }
                 }
                 burst *= 0.3;
                 for c in 0..3 {

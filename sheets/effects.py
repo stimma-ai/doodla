@@ -1,7 +1,8 @@
-"""Showcase sheet for the effects family: distortions, stylize, light, layer styles.
+"""Showcase for the effects family: distortions, stylize, light, layer styles.
 
-Run with ``uv run --no-sync python sheets/effects.py [section ...]``; sheets are
-written to ``out/sheets/effects-<section>.png``.
+``./dev sheet effects`` writes one sheet per group to
+``out/sheets/effects-<group>.png``; ``python sheets/effects.py [group ...]`` writes
+some of them.
 """
 
 from __future__ import annotations
@@ -15,6 +16,47 @@ from PIL import Image, ImageDraw, ImageFont
 import doodla as dd
 
 ROOT = Path(__file__).resolve().parents[1]
+
+TITLE = "effects: distort, stylize, light, layer styles"
+
+_STYLES = ("drop_shadow", "inner_shadow", "outer_glow", "inner_glow", "outline", "bevel", "color_overlay",
+           "gradient_overlay", "pattern_overlay", "long_shadow", "neon")
+_STYLIZE = ("dither", "pixelate", "mosaic", "crystallize", "find_edges", "gray_emboss", "oil_paint", "cartoon",
+            "pointillize", "solarize", "glitch", "crt", "vhs")
+_LIGHT = ("bloom", "glow", "halation", "light_leak", "vignette", "chromatic_aberration", "light_rays",
+          "anamorphic_streaks", "soft_focus", "lens_flare")
+
+
+def _flow_field():
+    n = 128
+    y, x = (np.mgrid[0:n, 0:n] + 0.5) / n
+    return dd.Field((0.5 + 0.25 * np.sin(7 * x + 3 * np.cos(5 * y)) * np.cos(4 * y)).astype(np.float32),
+                    extent=(0.0, 0.0, 1000.0, 1000.0))
+
+
+#: Standard inputs for sweeps and benchmarks: styles read alpha, so they get shapes.
+INPUTS = {**{n: "shapes" for n in _STYLES}, **{n: "pearl-earring" for n in _STYLIZE}}
+
+#: Arguments for sweeps and benchmarks.
+ARGS = {
+    "liquify": {"flow": _flow_field(), "distance": 40},
+    "gradient_overlay": {"colors": ["#ffe08a", "#f08a24", "#a8321a"]},
+    "dither": {"palette": None},
+}
+
+#: Benchmark targets at 1024 x 1024, in milliseconds: distortions 30, bloom and
+#: layer styles 40, oil paint 200, other heavy stylize filters 150.
+TARGETS = {
+    **{n: 40.0 for n in _STYLES},
+    **{n: 40.0 for n in _LIGHT},
+    "oil_paint": 200.0,
+    "cartoon": 150.0,
+    "dither": 150.0,
+    "mosaic": 60.0,
+    "crystallize": 60.0,
+    "pointillize": 60.0,
+    "vhs": 60.0,
+}
 OUT = ROOT / "out" / "sheets"
 DOC = 1000.0
 CELL = 400

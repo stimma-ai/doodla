@@ -888,18 +888,24 @@ fn trace(w: usize, h: usize, vec: &[[f32; 2]], dist: &[f32], max_dist: f32) -> V
         };
         [l(0), l(1)]
     };
+    // Trace every other pixel corner; the displacement is smooth, so interpolate it.
+    let off = half_res(w, h, |x, y| {
+        let (xi, yi) = ((x as usize).min(w - 1), (y as usize).min(h - 1));
+        let (mut px, mut py) = (x as f32, y as f32);
+        let ds = -dist[yi * w + xi] / steps as f32;
+        for _ in 0..steps {
+            let v = look(px, py);
+            let m = look(px + v[0] * ds * 0.5, py + v[1] * ds * 0.5);
+            px += m[0] * ds;
+            py += m[1] * ds;
+        }
+        [px - x as f32, py - y as f32]
+    });
     let mut map = vec![[0.0f32; 2]; w * h];
     par::rows_mut(&mut map, w, |y, row| {
         for (x, out) in row.iter_mut().enumerate() {
-            let (mut px, mut py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let ds = -dist[y * w + x] / steps as f32;
-            for _ in 0..steps {
-                let v = look(px, py);
-                let m = look(px + v[0] * ds * 0.5, py + v[1] * ds * 0.5);
-                px += m[0] * ds;
-                py += m[1] * ds;
-            }
-            *out = [px, py];
+            let o = off[y * w + x];
+            *out = [x as f32 + 0.5 + o[0], y as f32 + 0.5 + o[1]];
         }
     });
     map
