@@ -4,7 +4,7 @@
 //! and band-limits its detail to the pixel size so a preview and a final match.
 
 use crate::util::{fast_floor_i64, field_value, smoothstep};
-use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use doodla_core::noise::{Noise, NoiseKind};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
 use doodla_core::rng::{hash2, mix64, unit_f32};
 use doodla_core::{Error, Field, Result};
@@ -75,6 +75,63 @@ pub struct Fractal {
     xf: [[f64; 4]; 17],
     /// Each octave's own noise (seed and period), computed once.
     octs: [Noise; 17],
+    /// Per octave, the share of its swing a pixel's average keeps (see
+    /// [`Fractal::seen_at`]); 1 for every octave until a pixel size is given.
+    shares: [f32; 17],
+}
+
+/// The share of an octave's swing that survives averaging over pixels when one of its
+/// cells spans `px` pixels, as `Noise::fbm2_px` weighs octaves: `exp(-soft / (2 px^2))`,
+/// eased to exactly zero below 2% and exactly one from 256 pixels up.
+// TODO(consolidate): the core's `noise::pixel_share` is private; use it once exported.
+fn pixel_share(px: f64, soft: f32) -> f32 {
+    if px >= 256.0 {
+        return 1.0;
+    }
+    if !(px > 0.0) {
+        return 0.0;
+    }
+    let p = px as f32;
+    let g = (-soft / (2.0 * p * p)).exp();
+    ((g - 0.02) * (1.0 / 0.98)).max(0.0)
+}
+
+/// Mean of one octave after the style's own fold (`|n|`, ridges), over the plane:
+/// what an octave too fine to draw averages to. Measured once per kind and style.
+fn style_mean(kind: NoiseKind, style: Style) -> f32 {
+    use std::sync::OnceLock;
+    static MEANS: OnceLock<[[f32; 4]; 4]> = OnceLock::new();
+    let m = MEANS.get_or_init(|| {
+        let kinds = [NoiseKind::Value, NoiseKind::Gradient, NoiseKind::Simplex, NoiseKind::Cellular];
+        kinds.map(|kind| {
+            let n = Noise::new(0x6d65_616e);
+            let (mut abs, mut ridge, mut count) = (0.0f64, 0.0f64, 0.0f64);
+            for j in 0..256 {
+                for i in 0..256 {
+                    let v = n.sample2(kind, i as f64 * 0.173 + 0.11, j as f64 * 0.191 + 0.37);
+                    let r = 1.0 - v.abs() as f64;
+                    abs += v.abs() as f64;
+                    ridge += r * r;
+                    count += 1.0;
+                }
+            }
+            let (abs, ridge) = ((abs / count) as f32, (ridge / count) as f32);
+            [kind.mean(), 2.0 * abs - 1.0, abs, ridge]
+        })
+    });
+    let k = match kind {
+        NoiseKind::Value => 0,
+        NoiseKind::Gradient => 1,
+        NoiseKind::Simplex => 2,
+        NoiseKind::Cellular => 3,
+    };
+    let st = match style {
+        Style::Fbm => 0,
+        Style::Billow => 1,
+        Style::Turbulence => 2,
+        Style::Ridged => 3,
+    };
+    m[k][st]
 }
 
 /// The four corner gradients (or values) of the lattice cell an octave last sampled.
@@ -162,11 +219,33 @@ impl Fractal {
 
     fn new(base: Noise, kind: NoiseKind, style: Style, octaves: f32, gain: f32) -> Self {
         let tiled = base.period[0] > 0 || base.period[1] > 0;
-        let mut f = Self { base, kind, style, octaves, gain, xf: octave_frames(base.seed, tiled), octs: [base; 17] };
+        let mut f = Self {
+            base,
+            kind,
+            style,
+            octaves,
+            gain,
+            xf: octave_frames(base.seed, tiled),
+            octs: [base; 17],
+            shares: [1.0; 17],
+        };
         for o in 0..17 {
             f.octs[o] = f.octave(o as u32);
         }
         f
+    }
+
+    /// The same fractal as pixels show it when one first-octave cell spans `cell_px`
+    /// pixels, as `Noise::fbm2_px` draws it: each octave keeps the share of its swing a
+    /// pixel's average keeps, octaves finer than that give way to their mean, and the
+    /// sum stays normalized over every octave. A preview then has the mean and variance
+    /// of the final averaged down to its pixels.
+    pub fn seen_at(mut self, cell_px: f64) -> Self {
+        let soft = self.kind.softening();
+        for (o, s) in self.shares.iter_mut().enumerate() {
+            *s = pixel_share(cell_px / (1u64 << o) as f64, soft);
+        }
+        self
     }
 
     fn octave(&self, o: u32) -> Noise {
@@ -190,13 +269,22 @@ impl Fractal {
     pub fn at_cached(&self, x: f64, y: f64, z: Option<f64>, cache: &mut NoiseCache) -> f32 {
         let full = self.octaves.floor() as u32;
         let frac = self.octaves - full as f32;
-        let (mut sum, mut norm, mut amp, mut freq) = (0.0f32, 0.0f32, 1.0f32, 1.0f64);
+        let (mut sum, mut norm, mut rest, mut amp, mut freq) = (0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f64);
         for o in 0..=full {
             let w = if o < full { 1.0 } else { frac };
             if w <= 0.0 {
                 break;
             }
             let k = (o as usize).min(16);
+            let share = self.shares[k];
+            norm += w * amp;
+            if share <= 0.0 {
+                rest += w * amp;
+                amp *= self.gain;
+                freq *= 2.0;
+                continue;
+            }
+            rest += w * amp * (1.0 - share);
             let n = &self.octs[k];
             let [c, sn, ox, oy] = self.xf[k];
             let (px, py) = (x * freq, y * freq);
@@ -216,10 +304,12 @@ impl Fractal {
                     r * r
                 }
             };
-            sum += w * amp * v;
-            norm += w * amp;
+            sum += w * amp * share * v;
             amp *= self.gain;
             freq *= 2.0;
+        }
+        if rest > 0.0 {
+            sum += rest * style_mean(self.kind, self.style);
         }
         let v = if norm > 0.0 { sum / norm } else { 0.0 };
         match self.style {
@@ -270,13 +360,25 @@ impl Fractal {
         }
 
         let inv_norm = 1.0 / norm;
+        // What the octaves too fine for the pixels leave behind: their mean.
+        let mut rest = 0.0f32;
+        let mut amp = 1.0f32;
+        for o in 0..=full {
+            let wt = if o < full { 1.0 } else { frac };
+            if wt <= 0.0 {
+                break;
+            }
+            rest += wt * amp * (1.0 - self.shares[(o as usize).min(16)]);
+            amp *= self.gain;
+        }
+        let rest = if rest > 0.0 { rest * style_mean(self.kind, self.style) * inv_norm } else { 0.0 };
         let pre_scale = match self.style {
             Style::Fbm | Style::Billow => {
-                row.fill(0.5);
+                row.fill(0.5 + 0.5 * rest);
                 0.5 * inv_norm
             }
             Style::Turbulence | Style::Ridged => {
-                row.fill(0.0);
+                row.fill(rest);
                 inv_norm
             }
         };
@@ -291,13 +393,18 @@ impl Fractal {
                 break;
             }
             let k = (o as usize).min(16);
+            if self.shares[k] <= 0.0 {
+                amp *= self.gain;
+                freq *= 2.0;
+                continue;
+            }
             let n = &self.octs[k];
             let [c, sn, ox, oy] = self.xf[k];
             let px0 = (c * u_start - sn * v_start) * freq + ox;
             let dpx = (c * du - sn * dv) * freq;
             let py0 = (sn * u_start + c * v_start) * freq + oy;
             let dpy = (sn * du + c * dv) * freq;
-            let oct_scale = wt * amp * pre_scale;
+            let oct_scale = wt * amp * self.shares[k] * pre_scale;
             let p0 = n.period[0];
             let p1 = n.period[1];
 
@@ -502,7 +609,7 @@ fn noise_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         _ => Style::Fbm,
     };
     let gain = p.f("roughness") as f32;
-    let octaves = octaves_for(p.len("scale"), p.i("octaves") as f32);
+    let octaves = p.i("octaves") as f32;
     let seed = p.seed("seed");
     let stretch = p.f("stretch");
     let angle = p.angle("angle");
@@ -523,9 +630,13 @@ fn noise_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         // Rotate into the feature frame, shrink the along-axis frequency by stretch.
         ([c / (scale * stretch), s / (scale * stretch), -s / scale, c / scale], Noise::new(seed))
     };
-    let main = Fractal::new(noise, kind, style, octaves, gain);
     let (w, h) = (field.width, field.height);
     let (dw, dh) = (ext.w / w as f64, ext.h / h as f64);
+    // One first-octave cell in field samples; a pixel average damps each axis apart, so
+    // a stretched cell counts as the quadratic mean of its sides.
+    let (across, along) = (scale / dw.max(1e-12), scale * stretch / dw.max(1e-12));
+    let cell_px = (2.0 / (1.0 / (across * across) + 1.0 / (along * along))).sqrt();
+    let main = Fractal::new(noise, kind, style, octaves, gain).seen_at(cell_px);
     // Sample at document positions so a region of the canvas matches the same area of
     // the whole. Tiled noise repeats over the full document canvas.
     let (x0, y0) = if tile { (ext.x - canvas.x, ext.y - canvas.y) } else { (ext.x, ext.y) };
@@ -548,6 +659,7 @@ fn noise_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 octaves.min(4.0),
                 0.5,
             )
+            .seen_at(cell_px)
         };
         let (wx, wy) = (warper(0x51), warper(0x52));
         doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
@@ -1081,6 +1193,61 @@ mod tests {
             panic!()
         };
         assert!(f.data.iter().zip(&f2.data).any(|(a, b)| (a - b).abs() > 0.05));
+    }
+
+    /// The `noise` field over a 256-unit square at `density`, as numbers.
+    fn noise_at(density: f64, style: &str, kind: &str) -> (Vec<f32>, usize) {
+        let mut reg = Registry::new();
+        crate::register(&mut reg);
+        let env = Env { density, extent: Rect::new(0.0, 0.0, 256.0, 256.0), seed: 7, ..Default::default() };
+        let args = vec![
+            ("scale".into(), Value::Float(48.0)),
+            ("octaves".into(), Value::Int(6)),
+            ("style".into(), Value::Str(style.into())),
+            ("kind".into(), Value::Str(kind.into())),
+        ];
+        let Value::Field(f) = reg.call("noise", Target::None, args, env).unwrap() else { panic!() };
+        (f.data.clone(), f.width)
+    }
+
+    #[test]
+    fn low_density_noise_matches_the_final_downsampled() {
+        // A preview must look like the final averaged down to its pixels: the same mean
+        // and about the same variance (dropped octaves are not renormalized).
+        let mean_var = |f: &[f32]| {
+            let m = f.iter().map(|&v| v as f64).sum::<f64>() / f.len() as f64;
+            (m, f.iter().map(|&v| (v as f64 - m).powi(2)).sum::<f64>() / f.len() as f64)
+        };
+        for (style, kind) in
+            [("fbm", "gradient"), ("ridged", "gradient"), ("billow", "value"), ("turbulence", "simplex")]
+        {
+            let (fine, n) = noise_at(4.0, style, kind);
+            for density in [1.0, 0.5, 0.25] {
+                let k = (4.0 / density) as usize;
+                let m = n / k;
+                let mut down = vec![0.0f32; m * m];
+                for (j, row) in down.chunks_exact_mut(m).enumerate() {
+                    for (i, o) in row.iter_mut().enumerate() {
+                        let mut acc = 0.0f64;
+                        for b in 0..k {
+                            for a in 0..k {
+                                acc += fine[(j * k + b) * n + i * k + a] as f64;
+                            }
+                        }
+                        *o = (acc / (k * k) as f64) as f32;
+                    }
+                }
+                let (m_want, v_want) = mean_var(&down);
+                let (m_got, v_got) = mean_var(&noise_at(density, style, kind).0);
+                let sd = v_want.sqrt();
+                assert!((m_got - m_want).abs() < 0.05 * sd, "{style} {kind} at {density}: mean {m_got} vs {m_want}");
+                // Turbulence clamps its sum after folding, which no per-octave band
+                // limit undoes: at a quarter of the density it keeps about 20% more
+                // variance (it was 43% when the dropped octaves were renormalized).
+                let tol = if style == "turbulence" { 0.25 } else { 0.07 };
+                assert!((v_got / v_want - 1.0).abs() < tol, "{style} {kind} at {density}: var {v_got} vs {v_want}");
+            }
+        }
     }
 
     #[test]

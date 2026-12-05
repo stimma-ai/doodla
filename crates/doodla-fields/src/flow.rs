@@ -6,7 +6,7 @@
 
 use crate::generate::Fractal;
 use crate::util::{Line, fast_floor_i32, fast_floor_i64, field_value, lines_value, on_grid, parse_lines};
-use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use doodla_core::noise::{Noise, NoiseKind};
 use doodla_core::op::{DefaultValue, Object, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value};
 use doodla_core::rng::rng;
 use doodla_core::{Error, Field, Result};
@@ -250,7 +250,7 @@ fn curl_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     } else {
         (Noise::new(seed), ext.x / scale, ext.y / scale, (ext.w / scale) / w as f64, (ext.h / scale) / h as f64)
     };
-    let fr = Fractal::fbm(base, NoiseKind::Gradient, octaves_for(p.len("scale"), p.i("octaves") as f32), 0.5);
+    let fr = Fractal::fbm(base, NoiseKind::Gradient, p.i("octaves") as f32, 0.5).seen_at(scale * kx.min(ky));
     let z = p.is_set("z").then(|| p.f("z"));
     // The potential on the grid plus one sample all round, so every derivative is a
     // central difference: edges match the same place in a larger render, and a tiled
