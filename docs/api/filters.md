@@ -2,20 +2,882 @@
 
 # filters
 
-[`blur`](#blur)
+[`add_noise`](#add_noise) [`alpha_from_luminance`](#alpha_from_luminance) [`black_and_white`](#black_and_white) [`blur`](#blur) [`box_blur`](#box_blur) [`brightness_contrast`](#brightness_contrast) [`channel_mixer`](#channel_mixer) [`clarity`](#clarity) [`closing`](#closing) [`color_balance`](#color_balance) [`convolve`](#convolve) [`curves`](#curves) [`defringe`](#defringe) [`denoise`](#denoise) [`dilate`](#dilate) [`duotone`](#duotone) [`dust`](#dust) [`erode`](#erode) [`exposure`](#exposure) [`feather`](#feather) [`fill_transparent`](#fill_transparent) [`gradient_map`](#gradient_map) [`grain`](#grain) [`grow`](#grow) [`high_pass`](#high_pass) [`hue_saturation`](#hue_saturation) [`invert`](#invert) [`invert_alpha`](#invert_alpha) [`lens_blur`](#lens_blur) [`levels`](#levels) [`lut`](#lut) [`match_color`](#match_color) [`median`](#median) [`motion_blur`](#motion_blur) [`opening`](#opening) [`posterize`](#posterize) [`remove_dust`](#remove_dust) [`salt_and_pepper`](#salt_and_pepper) [`selective_color`](#selective_color) [`sepia`](#sepia) [`sharpen`](#sharpen) [`shrink`](#shrink) [`smart_sharpen`](#smart_sharpen) [`spin_blur`](#spin_blur) [`surface_blur`](#surface_blur) [`temperature`](#temperature) [`threshold`](#threshold) [`threshold_alpha`](#threshold_alpha) [`tone_map`](#tone_map) [`tritone`](#tritone) [`vibrance`](#vibrance) [`zoom_blur`](#zoom_blur)
+
+### `add_noise`
+
+*filter*. Adds digital noise, independent at every pixel. For sized, photographic noise use grain.
+
+```python
+layer.add_noise(strength=0.08, distribution='gaussian', monochrome=False, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `0.08` | 0 to 2 | Standard deviation of the noise (0..1 of full range). |
+| `distribution` | `'gaussian'` \| `'uniform'` | `'gaussian'` |  | gaussian or uniform. |
+| `monochrome` | bool | `False` |  | The same noise in every channel (gray noise) instead of colored. |
+| `seed` | seed | `None` |  | Noise pattern; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `addNoise`.
+
+### `alpha_from_luminance`
+
+*filter*. Makes brightness into transparency: white becomes opaque and black transparent, or the reverse with invert=True (dark ink on white paper becomes ink on transparency). The paper color is removed from partly covered pixels.
+
+```python
+layer.alpha_from_luminance(invert=False, color=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `invert` | bool | `False` |  | Dark becomes opaque instead of light. |
+| `color` | color | `None` |  | Paint the result this color instead of keeping the image's colors. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `alphaFromLuminance`.
+
+### `black_and_white`
+
+*filter*. Converts to black and white from luminance, then brightens (positive) or darkens (negative) the gray of each hue family, like shooting through a colored lens filter: blues=-0.5, reds=0.3 darkens skies and lifts skin.
+
+```python
+layer.black_and_white(reds=0.0, yellows=0.0, greens=0.0, cyans=0.0, blues=0.0, magentas=0.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `reds` | float | `0.0` | -1 to 2 | Gray of red areas: -1 darker to 1 lighter. |
+| `yellows` | float | `0.0` | -1 to 2 | Gray of yellow areas. |
+| `greens` | float | `0.0` | -1 to 2 | Gray of green areas. |
+| `cyans` | float | `0.0` | -1 to 2 | Gray of cyan areas. |
+| `blues` | float | `0.0` | -1 to 2 | Gray of blue areas. |
+| `magentas` | float | `0.0` | -1 to 2 | Gray of magenta areas. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `blackAndWhite`.
 
 ### `blur`
 
-*filter*. Gaussian blur. The radius is the standard deviation, as in CSS blur(); pass a Field to blur some places more than others.
+*filter*. Gaussian blur. The radius is the standard deviation, as in CSS blur(); pass a Field to blur some places more than others (depth of field from a mask).
 
 ```python
-layer.blur(radius=4.0, linear=True, edges='transparent', *, mask=None, amount=1.0)
+layer.blur(radius=4.0, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length or Field | `4.0` | 0 to 100000 | Blur radius (Gaussian standard deviation) in document units, or a Field of radii. |
 | `linear` | bool | `True` |  | Blur in linear light, like real defocus. False blurs the encoded values. |
-| `edges` | `'transparent'` \| `'extend'` \| `'wrap'` | `'transparent'` |  | What lies beyond the layer edge: transparent, extend (repeat the edge) or wrap (for tiles). |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `box_blur`
+
+*filter*. Box blur: the plain average of a square around each pixel. passes=3 approaches a Gaussian; one pass gives the hard-edged look of a cheap blur.
+
+```python
+layer.box_blur(radius=4.0, passes=1, linear=True, edges='auto', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `4.0` | 0 to 100000 | Half the box width, in document units. |
+| `passes` | int | `1` | 1 to 6 | How many times to apply the box. |
+| `linear` | bool | `True` |  | Blur in linear light. |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `boxBlur`.
+
+### `brightness_contrast`
+
+*filter*. Brightness lifts or lowers the midtones while black stays black and white stays white; contrast steepens tones around the pivot with a smooth S-curve (positive) or flattens them toward it (negative, -1 is flat gray).
+
+```python
+layer.brightness_contrast(brightness=0.0, contrast=0.0, pivot=0.5, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `brightness` | float | `0.0` | -1 to 1 | -1 to 1; 0 changes nothing. |
+| `contrast` | float | `0.0` | -1 to 1 | -1 to 1; 0 changes nothing. |
+| `pivot` | float | `0.5` | 0.01 to 0.99 | Tone that contrast leaves fixed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `brightnessContrast`.
+
+### `channel_mixer`
+
+*filter*. Rebuilds each output channel from a mix of the input channels: red=(from_red, from_green, from_blue[, constant]). Mixing runs in linear light like real light through filters. monochrome=True uses red's mix for all three.
+
+```python
+layer.channel_mixer(red=None, green=None, blue=None, monochrome=False, linear=True, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `red` | any | `None` |  | Output red as (r, g, b) weights, optionally a fourth constant; default (1, 0, 0). |
+| `green` | any | `None` |  | Output green weights; default (0, 1, 0). |
+| `blue` | any | `None` |  | Output blue weights; default (0, 0, 1). |
+| `monochrome` | bool | `False` |  | Use the red mix for every channel (a black-and-white conversion). |
+| `linear` | bool | `True` |  | Mix in linear light; False mixes encoded values. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `channelMixer`.
+
+### `clarity`
+
+*filter*. Local contrast: deepens the midtone contrast of mid-sized detail (texture, clouds, faces) without halos at strong edges. Negative values soften for a dreamy glow.
+
+```python
+layer.clarity(strength=0.5, radius=25.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `0.5` | -1 to 3 | -1 softens, 0 does nothing, 1 is strong. |
+| `radius` | length | `25.0` | 0 to 10000 | Size of the detail to bring out, in document units. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `closing`
+
+*filter*. Closing (dilate, then erode): fills dark specks, small holes and thin gaps narrower than the radius, keeping larger shapes as they were.
+
+```python
+layer.closing(radius=2.0, shape='disc', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `2.0` | 0 to 500 | Radius of the neighborhood in document units. |
+| `shape` | `'disc'` \| `'square'` | `'disc'` |  | Neighborhood shape: disc (round corners) or square. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `color_balance`
+
+*filter*. Shifts the color of shadows, midtones and highlights separately. Each is (red, green, blue) in -1..1: positive pushes toward that color, negative toward its opposite (cyan, magenta, yellow). E.g. shadows=(-0.2, 0, 0.25), highlights=(0.2, 0.05, -0.2) for teal shadows and warm highlights.
+
+```python
+layer.color_balance(shadows=None, midtones=None, highlights=None, preserve_luminosity=True, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `shadows` | any | `None` |  | (red, green, blue) shift for dark tones. |
+| `midtones` | any | `None` |  | (red, green, blue) shift for middle tones. |
+| `highlights` | any | `None` |  | (red, green, blue) shift for bright tones. |
+| `preserve_luminosity` | bool | `True` |  | Keep each pixel's brightness while shifting its color. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `colorBalance`.
+
+### `convolve`
+
+*filter*. Convolves with a custom kernel, a 2D list of weights such as [[0, -1, 0], [-1, 5, -1], [0, -1, 0]] (sharpen) or [[-1, -1, 0], [-1, 0, 1], [0, 1, 1]] (emboss, with bias=0.5). The sum is divided by divisor and bias is added.
+
+```python
+layer.convolve(kernel, divisor=0.0, bias=0.0, alpha=False, edges='auto', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `kernel` | any | required |  | Odd-sized 2D list or array of weights, rows top to bottom (up to 63 x 63). |
+| `divisor` | float | `0.0` | -1e+06 to 1e+06 | Divides the weighted sum; 0 means the kernel's own sum (or 1 when that is 0). |
+| `bias` | float | `0.0` | -1 to 1 | Added after dividing (0.5 centers zero-sum kernels on gray). |
+| `alpha` | bool | `False` |  | Convolve alpha too (right for blurring shapes); False changes color only and keeps alpha. |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `curves`
+
+*filter*. Tone curves: smooth monotone curves through (input, output) points in 0..1, e.g. points=[(0, 0), (0.25, 0.18), (0.75, 0.84), (1, 1)] for more contrast. red, green and blue curves apply after the main curve.
+
+```python
+layer.curves(points=None, red=None, green=None, blue=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `points` | points | `None` |  | Main curve for all channels: (input, output) pairs in 0..1. |
+| `red` | points | `None` |  | Curve for red only. |
+| `green` | points | `None` |  | Curve for green only. |
+| `blue` | points | `None` |  | Curve for blue only. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `defringe`
+
+*filter*. Removes the halo of old background color around a cut-out: edge pixels take the color of the solid interior nearby. Give matte= (the old background color) to subtract it exactly instead.
+
+```python
+layer.defringe(width=1.5, matte=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `width` | length | `1.5` | 0 to 1000 | Width of the fringe to recolor, in document units. |
+| `matte` | color | `None` |  | The background the cut-out was on; when given, it is unmixed from edge pixels. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `denoise`
+
+*filter*. Removes noise and grain while keeping edges and texture: each pixel is averaged with others nearby whose surroundings look alike. The noise level is measured from the image.
+
+```python
+layer.denoise(strength=0.5, color=0.5, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `0.5` | 0 to 1 | 0 to 1: how aggressively to smooth. |
+| `color` | float | `0.5` | 0 to 1 | Extra smoothing of color noise (blotches), 0 to 1. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `dilate`
+
+*filter*. Dilation: each pixel takes the brightest value (per channel, alpha included) in its neighborhood, so light areas and shapes on transparency grow.
+
+```python
+layer.dilate(radius=2.0, shape='disc', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `2.0` | 0 to 500 | Radius of the neighborhood in document units. |
+| `shape` | `'disc'` \| `'square'` | `'disc'` |  | Neighborhood shape: disc (round corners) or square. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `duotone`
+
+*filter*. Maps shadows to one color and highlights to another, blending through OKLab, like a two-ink print.
+
+```python
+layer.duotone(dark='#1c2340', light='#f6d7a7', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `dark` | color | `'#1c2340'` |  | Color for black. |
+| `light` | color | `'#f6d7a7'` |  | Color for white. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `dust`
+
+*filter*. Adds dust specks, fibers and long scratches like an old film scan or a dusty print. White marks read as dust on a negative; black as dust on a slide or print.
+
+```python
+layer.dust(density=4.0, size=1.5, fibers=0.15, scratches=2, color='white', opacity=0.85, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `density` | float | `4.0` | 0 to 1000 | Specks per square inch. |
+| `size` | length | `1.5` | 0 to 1000 | Typical speck size in document units (a few are much larger). |
+| `fibers` | float | `0.15` | 0 to 1 | Share of specks that are curly hairs and fibers. |
+| `scratches` | int | `2` | 0 to 100 | Long scratches running down the frame. |
+| `color` | color | `'white'` |  | Color of the dust. |
+| `opacity` | float | `0.85` | 0 to 1 | Strongest speck opacity. |
+| `seed` | seed | `None` |  | Pattern; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `erode`
+
+*filter*. Erosion: each pixel takes the darkest value (per channel, alpha included) in its neighborhood, so dark areas grow and shapes on transparency shrink.
+
+```python
+layer.erode(radius=2.0, shape='disc', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `2.0` | 0 to 500 | Radius of the neighborhood in document units. |
+| `shape` | `'disc'` \| `'square'` | `'disc'` |  | Neighborhood shape: disc (round corners) or square. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `exposure`
+
+*filter*. Photographic exposure: multiplies light by 2^stops in linear light, then adds offset and applies gamma. Values above 1 are kept (see tone_map).
+
+```python
+layer.exposure(stops=0.0, offset=0.0, gamma=1.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `stops` | float | `0.0` | -20 to 20 | Exposure change in stops; +1 doubles the light. |
+| `offset` | float | `0.0` | -1 to 1 | Added to linear light after the multiply (lifts or crushes blacks). |
+| `gamma` | float | `1.0` | 0.05 to 20 | Gamma on the result; above 1 lifts midtones. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `feather`
+
+*filter*. Softens the edges of shapes on transparency: alpha is blurred while the colors inside stay sharp.
+
+```python
+layer.feather(radius=4.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `4.0` | 0 to 100000 | Softness of the edge (Gaussian radius), in document units. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `fill_transparent`
+
+*filter*. Fills transparent pixels with color spread smoothly from their visible neighbors, making them opaque. With distance=, fills only that far from the visible pixels (an edge bleed for print or texture padding).
+
+```python
+layer.fill_transparent(distance=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `distance` | length | `None` | 0 to 1e+06 | How far to fill, in document units; everything when not given. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `fillTransparent`.
+
+### `gradient_map`
+
+*filter*. Recolors by brightness through a gradient: the darkest tones take the first color, the brightest the last. Colors with alpha make those tones transparent.
+
+```python
+layer.gradient_map(colors, positions=None, space='oklab', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `colors` | any | required |  | Two or more colors, dark to light. |
+| `positions` | any | `None` |  | Optional stop positions in 0..1, one per color (evenly spaced by default). |
+| `space` | `'oklab'` \| `'srgb'` \| `'linear'` | `'oklab'` |  | Space the gradient blends in. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `gradientMap`.
+
+### `grain`
+
+*filter*. Film grain: clumpy, sized grain strongest in the midtones, like a photographic emulsion. size is in document units, so previews and finals match.
+
+```python
+layer.grain(strength=0.35, size=1.2, chroma=0.0, shadows=0.45, highlights=0.3, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `0.35` | 0 to 2 | How visible the grain is. |
+| `size` | length | `1.2` | 0 to 1000 | Grain size in document units. |
+| `chroma` | float | `0.0` | 0 to 1 | 0 is monochrome grain; 1 gives each color channel its own grain, as color film does. |
+| `shadows` | float | `0.45` | 0 to 2 | Grain in the shadows relative to the midtones. |
+| `highlights` | float | `0.3` | 0 to 2 | Grain in the highlights relative to the midtones. |
+| `seed` | seed | `None` |  | Grain pattern; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `grow`
+
+*filter*. Grows shapes on transparency outward by a distance, with round corners and smooth edges; new pixels take the color of the nearest edge. Good for outlines, stickers and bleed.
+
+```python
+layer.grow(distance=4.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `distance` | length | `4.0` | 0 to 100000 | How far to grow, in document units. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `high_pass`
+
+*filter*. Keeps only detail finer than the radius, on middle gray. Blend the result over the original with overlay or soft light to sharpen, or use it to find edges and texture.
+
+```python
+layer.high_pass(radius=3.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `3.0` | 0 to 10000 | Detail coarser than this is removed, in document units. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `highPass`.
+
+### `hue_saturation`
+
+*filter*. Shifts hue, scales saturation and lifts or lowers lightness, for every color or only a hue range (colors='blues', or hue_center and hue_width). Changes keep perceived lightness and stay in gamut.
+
+```python
+layer.hue_saturation(hue=0.0, saturation=0.0, lightness=0.0, colors='all', hue_center=None, hue_width=1.0471975511965979, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `hue` | angle | `0.0` | -7 to 7 | Hue rotation in radians (or '30deg'). |
+| `saturation` | float | `0.0` | -1 to 4 | -1 removes color, 0 keeps it, 1 doubles it. |
+| `lightness` | float | `0.0` | -1 to 1 | -1 to 1: toward black or white. |
+| `colors` | `'all'` \| `'reds'` \| `'yellows'` \| `'greens'` \| `'cyans'` \| `'blues'` \| `'magentas'` | `'all'` |  | Which colors to change. |
+| `hue_center` | angle | `None` | -7 to 7 | Center of a custom hue range (0 red, 2.09 green, 4.19 blue); overrides colors. |
+| `hue_width` | angle | `1.0471975511965979` | 0 to 6.3 | Width of the custom hue range. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `hueSaturation`.
+
+### `invert`
+
+*filter*. Inverts colors (a photographic negative). Alpha is kept; see invert_alpha for the alpha channel.
+
+```python
+layer.invert(, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `invert_alpha`
+
+*filter*. Swaps opaque and transparent: shapes become holes in a filled layer. Pixels that had no color take color.
+
+```python
+layer.invert_alpha(color='black', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `color` | color | `'black'` |  | Color for pixels that were fully transparent. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `invertAlpha`.
+
+### `lens_blur`
+
+*filter*. Camera defocus: every point spreads into the shape of the lens aperture, and bright highlights bloom into crisp bokeh discs. Pass a Field of radii for depth of field.
+
+```python
+layer.lens_blur(radius=8.0, blades=0, rotation=0.0, highlights=1.0, threshold=0.85, linear=True, edges='auto', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length or Field | `8.0` | 0 to 100000 | Radius of the aperture disc in document units, or a Field of radii. |
+| `blades` | int | `0` | 0 to 16 | Aperture blades: 0 for a round disc, or 3 to 16 for a polygon. |
+| `rotation` | angle | `0.0` | -100 to 100 | Rotation of a bladed aperture, in radians. |
+| `highlights` | float | `1.0` | 0 to 20 | How much brighter highlights become in their bokeh discs (0 leaves them as they are). |
+| `threshold` | float | `0.85` | 0 to 1 | Brightness above which a pixel counts as a highlight. |
+| `linear` | bool | `True` |  | Blur in linear light, like real optics. |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `lensBlur`.
+
+### `levels`
+
+*filter*. Remaps tones: input black and white points become output black and white, with gamma bending the midtones (above 1 brightens).
+
+```python
+layer.levels(black=0.0, white=1.0, gamma=1.0, out_black=0.0, out_white=1.0, channel='rgb', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `black` | float | `0.0` | 0 to 1 | Input value that becomes out_black. |
+| `white` | float | `1.0` | 0 to 1 | Input value that becomes out_white. |
+| `gamma` | float | `1.0` | 0.05 to 20 | Midtone gamma; above 1 lifts the midtones. |
+| `out_black` | float | `0.0` | 0 to 1 | Darkest output value. |
+| `out_white` | float | `1.0` | 0 to 1 | Brightest output value. |
+| `channel` | `'rgb'` \| `'red'` \| `'green'` \| `'blue'` | `'rgb'` |  | Which channels to change. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `lut`
+
+*filter*. Applies a color lookup table in the .cube format (a film look, a grade): pass the file's path or its text. 3D tables use tetrahedral interpolation.
+
+```python
+layer.lut(cube, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `cube` | str | required |  | Path to a .cube file, or the text of one. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `match_color`
+
+*filter*. Moves this layer's colors toward a reference image's or a palette's: the mean, spread and correlation of color in OKLab are carried over with the smallest overall change.
+
+```python
+layer.match_color(reference=None, palette=None, lightness=True, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `reference` | layer | `None` |  | An image whose color to take. |
+| `palette` | any | `None` |  | A list of colors whose mix to take, when there is no reference image. |
+| `lightness` | bool | `True` |  | Also match lightness and contrast; False matches color only. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `matchColor`.
+
+### `median`
+
+*filter*. Median filter: replaces each pixel with the middle value of its round neighborhood. Removes specks and noise while keeping edges; large radii give a flat, painted look.
+
+```python
+layer.median(radius=2.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `2.0` | 0 to 200 | Neighborhood radius in document units. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `motion_blur`
+
+*filter*. Motion blur: streaks every point along a straight line, as if the camera moved during the exposure.
+
+```python
+layer.motion_blur(distance=20.0, angle=0.0, linear=True, edges='auto', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `distance` | length | `20.0` | 0 to 100000 | Length of the streak in document units. |
+| `angle` | angle | `0.0` | -100 to 100 | Direction of motion in radians (0 is horizontal). |
+| `linear` | bool | `True` |  | Blur in linear light. |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `motionBlur`.
+
+### `opening`
+
+*filter*. Opening (erode, then dilate): removes bright specks and thin bright lines smaller than the radius, keeping larger shapes as they were.
+
+```python
+layer.opening(radius=2.0, shape='disc', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `2.0` | 0 to 500 | Radius of the neighborhood in document units. |
+| `shape` | `'disc'` \| `'square'` | `'disc'` |  | Neighborhood shape: disc (round corners) or square. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `posterize`
+
+*filter*. Reduces each channel to a few evenly spaced levels, for flat poster color.
+
+```python
+layer.posterize(levels=4, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `levels` | int | `4` | 2 to 256 | Levels per channel. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `remove_dust`
+
+*filter*. Removes dust, specks and thin scratches: pixels that stand out from the median of their neighborhood by more than the threshold are replaced; everything else is left untouched.
+
+```python
+layer.remove_dust(radius=3.0, threshold=0.08, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `3.0` | 0 to 100 | Largest speck size to remove, in document units. |
+| `threshold` | float | `0.08` | 0 to 1 | How far (0..1) a pixel must stand out to count as dust. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `removeDust`.
+
+### `salt_and_pepper`
+
+*filter*. Sets a random fraction of pixels to pure white or black, like transmission errors or a dusty sensor.
+
+```python
+layer.salt_and_pepper(density=0.02, salt=0.5, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `density` | float | `0.02` | 0 to 1 | Fraction of pixels hit. |
+| `salt` | float | `0.5` | 0 to 1 | Share of hits that are white (the rest are black). |
+| `seed` | seed | `None` |  | Pattern; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `saltAndPepper`.
+
+### `selective_color`
+
+*filter*. Adjusts the cyan, magenta, yellow and black ink in one family of colors only (reds, blues, whites, neutrals, ...), like a printer correcting one color.
+
+```python
+layer.selective_color(colors='reds', cyan=0.0, magenta=0.0, yellow=0.0, black=0.0, relative=True, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `colors` | `'reds'` \| `'yellows'` \| `'greens'` \| `'cyans'` \| `'blues'` \| `'magentas'` \| `'whites'` \| `'neutrals'` \| `'blacks'` | `'reds'` |  | Which family of colors to adjust. |
+| `cyan` | float | `0.0` | -1 to 1 | Add (positive) or remove cyan. |
+| `magenta` | float | `0.0` | -1 to 1 | Add or remove magenta. |
+| `yellow` | float | `0.0` | -1 to 1 | Add or remove yellow. |
+| `black` | float | `0.0` | -1 to 1 | Add or remove black. |
+| `relative` | bool | `True` |  | Scale changes by the ink already there (gentler); False adds absolute amounts. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `selectiveColor`.
+
+### `sepia`
+
+*filter*. Warm brown toning like an aged photographic print. Use amount= to keep some of the original color.
+
+```python
+layer.sepia(warmth=0.5, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `warmth` | float | `0.5` | 0 to 1 | 0 is a cool gray-brown, 1 a deep red-brown. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `sharpen`
+
+*filter*. Unsharp mask: exaggerates the difference between the image and a blurred copy, crisping detail at the scale of the radius. threshold leaves low-contrast texture (skin, sky noise) alone.
+
+```python
+layer.sharpen(strength=1.0, radius=1.0, threshold=0.0, luminance=True, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `1.0` | 0 to 20 | How much to boost detail; 1 doubles it. |
+| `radius` | length | `1.0` | 0 to 10000 | Scale of the detail to sharpen, in document units. |
+| `threshold` | float | `0.0` | 0 to 1 | Differences smaller than this (0..1) are not sharpened. |
+| `luminance` | bool | `True` |  | Sharpen brightness only (no color fringes); False sharpens each channel. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `shrink`
+
+*filter*. Shrinks shapes on transparency inward by a distance, keeping smooth edges and rounding convex corners.
+
+```python
+layer.shrink(distance=2.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `distance` | length | `2.0` | 0 to 100000 | How far to shrink, in document units. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `smart_sharpen`
+
+*filter*. Deconvolution sharpening: estimates the image before a Gaussian blur of the given radius and restores it, recovering soft focus and blurred type with fewer halos than sharpen.
+
+```python
+layer.smart_sharpen(radius=1.5, strength=1.0, iterations=10, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `1.5` | 0 to 50 | Radius of the blur to undo, in document units. |
+| `strength` | float | `1.0` | 0 to 3 | How much of the restored detail to apply. |
+| `iterations` | int | `10` | 1 to 100 | More iterations restore more detail (and more noise). |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `smartSharpen`.
+
+### `spin_blur`
+
+*filter*. Spin blur: smears every point along a circle around a center, like a spinning wheel or a twisted camera.
+
+```python
+layer.spin_blur(angle=0.2, x=None, y=None, linear=True, edges='auto', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `angle` | angle | `0.2` | 0 to 6.3 | Total arc each point sweeps, in radians (or '10deg'). |
+| `x` | length | `None` |  | Center x in document units (default: layer center). |
+| `y` | length | `None` |  | Center y in document units (default: layer center). |
+| `linear` | bool | `True` |  | Blur in linear light. |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `spinBlur`.
+
+### `surface_blur`
+
+*filter*. Edge-preserving blur: smooths flat areas and gentle texture while keeping edges and outlines crisp, for a smooth, painted or retouched-skin look.
+
+```python
+layer.surface_blur(radius=6.0, threshold=0.1, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `radius` | length | `6.0` | 0 to 10000 | How far smoothing reaches, in document units. |
+| `threshold` | float | `0.1` | 0.001 to 1 | Tone difference (0..1) treated as an edge; larger smooths more. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `surfaceBlur`.
+
+### `temperature`
+
+*filter*. White balance in linear light: warmth tints toward candlelight (positive) or blue sky (negative) along the blackbody colors; tint moves between green (negative) and magenta (positive). Brightness is kept.
+
+```python
+layer.temperature(warmth=0.3, tint=0.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `warmth` | float | `0.3` | -1 to 1 | -1 (cool) to 1 (warm). |
+| `tint` | float | `0.0` | -1 to 1 | -1 (green) to 1 (magenta). |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `threshold`
+
+*filter*. Turns each pixel black or white by its brightness. softness widens the cut into a smooth ramp.
+
+```python
+layer.threshold(level=0.5, softness=0.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `level` | float | `0.5` | 0 to 1 | Brightness at the cut. |
+| `softness` | float | `0.0` | 0 to 1 | Width of the ramp around the cut. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `threshold_alpha`
+
+*filter*. Makes alpha hard: pixels above the level become opaque and the rest transparent. softness keeps a smooth ramp across the cut.
+
+```python
+layer.threshold_alpha(level=0.5, softness=0.0, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `level` | float | `0.5` | 0 to 1 | Alpha at the cut. |
+| `softness` | float | `0.0` | 0 to 1 | Width of the ramp around the cut. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `thresholdAlpha`.
+
+### `tone_map`
+
+*filter*. Compresses bright light (values above 1, from glows, exposure or HDR images) into the displayable range with a film-like shoulder. Hue is kept and the brightest areas fade toward white, as on film.
+
+```python
+layer.tone_map(stops=0.0, white=4.0, method='filmic', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `stops` | float | `0.0` | -20 to 20 | Exposure before mapping, in stops. |
+| `white` | float | `4.0` | 1 to 1000 | Linear light value that maps to white. |
+| `method` | `'filmic'` \| `'soft'` \| `'clip'` | `'filmic'` |  | filmic (S-shaped, punchy), soft (gentle shoulder) or clip. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `toneMap`.
+
+### `tritone`
+
+*filter*. Maps shadows, midtones and highlights to three colors, blending through OKLab.
+
+```python
+layer.tritone(dark='#16182c', mid='#b0485a', light='#fbe7c0', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `dark` | color | `'#16182c'` |  | Color for black. |
+| `mid` | color | `'#b0485a'` |  | Color for middle gray. |
+| `light` | color | `'#fbe7c0'` |  | Color for white. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `vibrance`
+
+*filter*. Smart saturation: boosts muted colors more than vivid ones and treats skin tones gently. Negative values mute the most vivid colors first.
+
+```python
+layer.vibrance(strength=0.5, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `0.5` | -1 to 2 | -1 to 1 (up to 2 for extreme). |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `zoom_blur`
+
+*filter*. Zoom blur: streaks every point along the line toward a center, like zooming the lens during the exposure. Streaks grow with distance from the center.
+
+```python
+layer.zoom_blur(strength=0.15, x=None, y=None, linear=True, edges='auto', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `strength` | float | `0.15` | 0 to 4 | Length of the streaks as a fraction of the distance from the center. |
+| `x` | length | `None` |  | Center x in document units (default: layer center). |
+| `y` | length | `None` |  | Center y in document units (default: layer center). |
+| `linear` | bool | `True` |  | Blur in linear light. |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `zoomBlur`.

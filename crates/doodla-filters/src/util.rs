@@ -54,6 +54,24 @@ pub fn map_rgb_xy(layer: &mut Layer, f: impl Fn(usize, usize, [f32; 3]) -> [f32;
     });
 }
 
+/// Like [`map_rgb`] for a smooth color function that does not depend on position:
+/// on large layers `f` is baked into a 49 x 49 x 49 table (built in parallel) and
+/// looked up with tetrahedral interpolation; colors outside 0..1 still go through
+/// `f` exactly.
+pub fn map_rgb_smooth(layer: &mut Layer, f: impl Fn([f32; 3]) -> [f32; 3] + Sync + Send) {
+    const N: usize = 49;
+    if layer.width * layer.height < 4 * N * N * N {
+        map_rgb(layer, f);
+        return;
+    }
+    let k = 1.0 / (N - 1) as f32;
+    let data = doodla_core::par::map(N * N * N, |i| {
+        f([(i % N) as f32 * k, ((i / N) % N) as f32 * k, (i / (N * N)) as f32 * k])
+    });
+    let cube = crate::lut::Cube { size3: N, size1: 0, min: [0.0; 3], max: [1.0; 3], data };
+    map_rgb(layer, |c| if c.iter().all(|v| (0.0..=1.0).contains(v)) { cube.apply(c) } else { f(c) });
+}
+
 /// Applies `f` to the straight, encoded color of every visible pixel; alpha is kept.
 pub fn map_rgb(layer: &mut Layer, f: impl Fn([f32; 3]) -> [f32; 3] + Sync + Send) {
     map_rgb_xy(layer, |_, _, c| f(c));

@@ -246,7 +246,7 @@ fn lens_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         // Very large discs run on a reduced copy: the disc edge is still crisp at that
         // scale, and the cost stays bounded.
         let mut f = 1usize;
-        while hi / f as f32 > 48.0 {
+        while hi / f as f32 > 32.0 {
             f *= 2;
         }
         if f == 1 {

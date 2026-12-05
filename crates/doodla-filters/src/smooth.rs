@@ -294,82 +294,102 @@ pub const DENOISE: OpSpec = OpSpec {
     run: denoise,
 };
 
-/// One row of the accumulators: weighted color sums, weight sums, largest weight.
-type RowRefs<'a> = (&'a mut [f32], (&'a mut [f32], &'a mut [f32]));
-
-/// Non-local means over a 9 x 9 search window with 5 x 5 patches. Patches whose mean
-/// squared difference per channel is within `expect` (what noise alone gives) count
-/// fully; beyond it weights fall off with scale `h2`.
-pub(crate) fn nl_means(src: &[f32], w: usize, h: usize, h2: f32, expect: f32) -> Vec<f32> {
-    const S: isize = 4;
-    const P: usize = 2;
-    let n = w * h;
-    let mut acc = vec![0.0f32; n * 4];
-    let mut wsum = vec![0.0f32; n];
-    let mut wmax = vec![0.0f32; n];
-    let inv_h2 = 1.0 / h2.max(1e-12);
-    let idx = |x: isize, y: isize| -> usize {
-        (y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize
-    };
-    for dy in 0..=S {
-        for dx in -S..=S {
-            if dy == 0 && dx <= 0 {
-                continue;
-            }
-            // Squared difference between each pixel and its neighbor at (dx, dy).
-            let mut d = vec![0.0f32; n];
-            par::rows_mut(&mut d, w, |y, row| {
-                for x in 0..w {
-                    let a = (y * w + x) * 4;
-                    let b = idx(x as isize + dx, y as isize + dy) * 4;
-                    let mut s = 0.0;
-                    for c in 0..4 {
-                        let e = src[a + c] - src[b + c];
-                        s += e * e;
-                    }
-                    row[x] = s;
-                }
-            });
-            let dist = box_mean1(d, w, h, P);
-            // Patch distance -> weight, used for p (neighbor p + o) and for p + o
-            // (neighbor p), which see the same patch pair.
-            let wt = |v: f32| (-((v * 0.25 - expect).max(0.0)) * inv_h2).exp();
-            let (dist, accp, ws, wm) = (&dist, &mut acc, &mut wsum, &mut wmax);
-            // Rows are written in parallel with their own weight sums.
-            let mut packed: Vec<RowRefs> = accp.chunks_mut(w * 4).zip(ws.chunks_mut(w).zip(wm.chunks_mut(w))).collect();
-            par::chunks_mut(&mut packed, 1, |y, item| {
-                let (arow, (wrow, mrow)) = &mut item[0];
-                let y = y as isize;
-                for x in 0..w as isize {
-                    let xi = x as usize;
-                    // Forward: this pixel's patch against (x + dx, y + dy).
-                    let wf = wt(dist[y as usize * w + xi]);
-                    let q = idx(x + dx, y + dy) * 4;
-                    // Backward: the pixel at (x - dx, y - dy) compared with this one.
-                    let (bx, by) = (x - dx, y - dy);
-                    let wb = if bx >= 0 && by >= 0 && (bx as usize) < w {
-                        wt(dist[by as usize * w + bx as usize])
-                    } else {
-                        0.0
-                    };
-                    let qb = idx(bx, by) * 4;
-                    for c in 0..4 {
-                        arow[xi * 4 + c] += wf * src[q + c] + wb * src[qb + c];
-                    }
-                    wrow[xi] += wf + wb;
-                    mrow[xi] = mrow[xi].max(wf).max(wb);
-                }
-            });
-        }
+/// `exp(-x)` for `x >= 0`, accurate to about 1e-5 relative, much cheaper than `exp`.
+#[inline]
+pub(crate) fn exp_neg(x: f32) -> f32 {
+    if x > 80.0 {
+        return 0.0;
     }
-    let mut out = vec![0.0f32; n * 4];
-    par::rows_mut(&mut out, w * 4, |y, row| {
-        for x in 0..w {
-            let i = y * w + x;
-            let wc = wmax[i].max(1e-3);
-            let t = wsum[i] + wc;
-            for c in 0..4 {
-                row[x * 4 + c] = (acc[i * 4 + c] + wc * src[i * 4 + c]) / t;
+    let t = -x * std::f32::consts::LOG2_E;
+    let i = t.round();
+    let f = t - i;
+    // 2^f on [-0.5, 0.5].
+    let p = 1.0
+        + f * (std::f32::consts::LN_2
+            + f * (0.240_226_5 + f * (0.055_504_11 + f * (0.009_618_129 + f * 0.001_333_355))));
+    p * f32::from_bits((((i as i32) + 127).max(0) as u32) << 23)
+}
+
+/// Non-local means over a 7 x 7 search window with 5 x 5 patches. Patches whose mean
+/// squared difference per channel is within `expect` (what noise alone gives) count
+/// fully; beyond it weights fall off with scale `h2`. Works in bands of rows so all
+/// temporaries stay in cache.
+pub(crate) fn nl_means(src: &[f32], w: usize, h: usize, h2: f32, expect: f32) -> Vec<f32> {
+    const S: isize = 3;
+    const P: usize = 2;
+    const BAND: usize = 16;
+    let inv_h2 = 1.0 / h2.max(1e-12);
+    let norm = 1.0 / (4 * (2 * P + 1) * (2 * P + 1)) as f32;
+    let (wi, hi) = (w as isize, h as isize);
+    let pix =
+        move |x: isize, y: isize| -> usize { (y.clamp(0, hi - 1) as usize * w + x.clamp(0, wi - 1) as usize) * 4 };
+    let mut out = vec![0.0f32; w * h * 4];
+    par::bands_mut(&mut out, w * 4, BAND, |y0, band| {
+        let rows = band.len() / (w * 4);
+        let ext = rows + 2 * P;
+        let mut acc = vec![0.0f32; rows * w * 4];
+        let mut wsum = vec![0.0f32; rows * w];
+        let mut wmax = vec![0.0f32; rows * w];
+        let mut diff = vec![0.0f32; ext * w];
+        let mut hs = vec![0.0f32; ext * w];
+        for dy in -S..=S {
+            for dx in -S..=S {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                for r in 0..ext {
+                    let y = y0 as isize + r as isize - P as isize;
+                    let drow = &mut diff[r * w..(r + 1) * w];
+                    for (x, d) in drow.iter_mut().enumerate() {
+                        let a = pix(x as isize, y);
+                        let b = pix(x as isize + dx, y + dy);
+                        let mut s = 0.0;
+                        for c in 0..4 {
+                            let e = src[a + c] - src[b + c];
+                            s += e * e;
+                        }
+                        *d = s;
+                    }
+                    // Horizontal patch sums, edges extended.
+                    let hrow = &mut hs[r * w..(r + 1) * w];
+                    let at = |x: isize| drow[x.clamp(0, wi - 1) as usize];
+                    let mut run: f32 = (-(P as isize)..=P as isize).map(at).sum();
+                    for x in 0..w {
+                        hrow[x] = run;
+                        let xi = x as isize;
+                        run += at(xi + P as isize + 1) - at(xi - P as isize);
+                    }
+                }
+                for r in 0..rows {
+                    let y = (y0 + r) as isize;
+                    for x in 0..w {
+                        let mut d = 0.0;
+                        for k in 0..=2 * P {
+                            d += hs[(r + k) * w + x];
+                        }
+                        let wt = exp_neg((d * norm - expect).max(0.0) * inv_h2);
+                        let q = pix(x as isize + dx, y + dy);
+                        let i = r * w + x;
+                        for c in 0..4 {
+                            acc[i * 4 + c] += wt * src[q + c];
+                        }
+                        wsum[i] += wt;
+                        if wt > wmax[i] {
+                            wmax[i] = wt;
+                        }
+                    }
+                }
+            }
+        }
+        for r in 0..rows {
+            for x in 0..w {
+                let i = r * w + x;
+                let s = ((y0 + r) * w + x) * 4;
+                let wc = wmax[i].max(1e-3);
+                let t = 1.0 / (wsum[i] + wc);
+                for c in 0..4 {
+                    band[i * 4 + c] = (acc[i * 4 + c] + wc * src[s + c]) * t;
+                }
             }
         }
     });
@@ -509,6 +529,15 @@ mod tests {
         }
         let o = guided1(&d, w, h, 4, 0.01);
         assert!(o[5 * w + 18] < 0.05 && o[5 * w + 21] > 0.95);
+    }
+
+    #[test]
+    fn exp_neg_is_accurate() {
+        for i in 0..2000 {
+            let x = i as f32 * 0.01;
+            let (a, b) = (exp_neg(x), (-x).exp());
+            assert!((a - b).abs() <= 2e-5 * b + 1e-30, "{x}: {a} {b}");
+        }
     }
 
     #[test]

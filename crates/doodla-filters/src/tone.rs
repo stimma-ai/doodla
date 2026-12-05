@@ -7,7 +7,7 @@
 
 use crate::util::{self, LUMA, Lut1, hue_band, hue_sat, hue_weights, luma, map_rgb, smoothstep};
 use doodla_core::color::{
-    Oklab, linear_to_oklab, linear_to_srgb, oklab_to_linear, srgb_to_linear, srgb_to_linear_fast,
+    Oklab, linear_to_srgb_fast as linear_to_srgb, oklab_to_linear, srgb_to_linear, srgb_to_linear_fast,
 };
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value};
 use doodla_core::{Color, Error, Result};
@@ -290,9 +290,33 @@ fn brightness_contrast(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 // ---------------------------------------------------------------------------
 // Hue, saturation, vibrance
 
+/// Cube root by bit-level estimate and two Halley steps (relative error ~1e-9).
+#[inline]
+fn cbrt_fast(x: f32) -> f32 {
+    if x == 0.0 {
+        return 0.0;
+    }
+    let a = x.abs();
+    let mut y = f32::from_bits(a.to_bits() / 3 + 709_921_077);
+    for _ in 0..2 {
+        let y3 = y * y * y;
+        y *= (y3 + 2.0 * a) / (2.0 * y3 + a);
+    }
+    y.copysign(x)
+}
+
+/// Encoded RGB to OKLab (the standard OKLab matrices, with a fast cube root).
 #[inline]
 fn to_lab(c: [f32; 3]) -> Oklab {
-    linear_to_oklab(srgb_to_linear_fast(c[0]), srgb_to_linear_fast(c[1]), srgb_to_linear_fast(c[2]))
+    let (r, g, b) = (srgb_to_linear_fast(c[0]), srgb_to_linear_fast(c[1]), srgb_to_linear_fast(c[2]));
+    let l = cbrt_fast(0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b);
+    let m = cbrt_fast(0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b);
+    let s = cbrt_fast(0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b);
+    Oklab {
+        l: 0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        a: 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        b: 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    }
 }
 
 #[inline]
@@ -305,13 +329,13 @@ fn from_lab(o: Oklab) -> [f32; 3] {
 /// fits in 0..1, so saturation boosts do not clip into hue shifts.
 #[inline]
 fn from_lab_gamut(o: Oklab) -> [f32; 3] {
-    let fits = |c: &[f32; 3]| c.iter().all(|&v| (-1e-4..=1.0001).contains(&v));
+    let fits = |c: &[f32; 3]| c.iter().all(|&v| (-2e-3..=1.002).contains(&v));
     let c = oklab_to_linear(o);
     if fits(&c) || !(0.0..=1.0).contains(&o.l) {
         return [linear_to_srgb(c[0]), linear_to_srgb(c[1]), linear_to_srgb(c[2])];
     }
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..12 {
+    for _ in 0..8 {
         let mid = 0.5 * (lo + hi);
         let t = oklab_to_linear(Oklab { l: o.l, a: o.a * mid, b: o.b * mid });
         if fits(&t) {
@@ -378,7 +402,7 @@ fn hue_saturation(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let sel = hue_selector(p.s("colors"), center, (p.angle("hue_width") as f32).to_degrees());
     let (ch, sh) = (hue.cos(), hue.sin());
     let layer = ctx.layer()?;
-    map_rgb(layer, |c| {
+    util::map_rgb_smooth(layer, |c| {
         let w = sel(c);
         if w <= 0.0 {
             return c;
@@ -417,9 +441,12 @@ fn vibrance(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let o = to_lab(c);
         let chroma = o.a.hypot(o.b);
         let n = (chroma / 0.25).clamp(0.0, 1.0);
-        let hue = o.b.atan2(o.a).to_degrees();
-        // Skin sits around 40..75 degrees of OKLCH hue at modest chroma.
-        let skin = hue_band(hue.rem_euclid(360.0), 57.0, 12.0, 35.0) * (1.0 - smoothstep(0.08, 0.16, chroma));
+        // Skin sits around 40..75 degrees of OKLCH hue at modest chroma; compare
+        // directions by their cosine instead of computing the hue angle.
+        let (sc, ss) = (57f32.to_radians().cos(), 57f32.to_radians().sin());
+        let cosang = if chroma > 1e-6 { (o.a * sc + o.b * ss) / chroma } else { 0.0 };
+        let skin = smoothstep(35f32.to_radians().cos(), 12f32.to_radians().cos(), cosang)
+            * (1.0 - smoothstep(0.08, 0.16, chroma));
         let k = if s >= 0.0 {
             1.0 + s * (1.0 - n) * (1.0 - n) * 1.6 * (1.0 - 0.6 * skin)
         } else {
@@ -584,7 +611,7 @@ fn channel_mixer(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let b = if mono { r } else { mix_row(op, "blue", p.get("blue"), [0.0, 0.0, 1.0, 0.0])? };
     let lin = p.b("linear");
     let layer = ctx.layer()?;
-    map_rgb(layer, |c| {
+    util::map_rgb_smooth(layer, |c| {
         let i = if lin { [srgb_to_linear_fast(c[0]), srgb_to_linear_fast(c[1]), srgb_to_linear_fast(c[2])] } else { c };
         let m = |w: [f32; 4]| w[0] * i[0] + w[1] * i[1] + w[2] * i[2] + w[3];
         let o = [m(r), m(g), m(b)];
@@ -616,7 +643,7 @@ pub const BLACK_AND_WHITE: OpSpec = OpSpec {
 fn black_and_white(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let k: [f32; 6] = std::array::from_fn(|i| p.f(util::HUES[i].0) as f32);
     let layer = ctx.layer()?;
-    map_rgb(layer, |c| {
+    util::map_rgb_smooth(layer, |c| {
         let lin = [srgb_to_linear_fast(c[0]), srgb_to_linear_fast(c[1]), srgb_to_linear_fast(c[2])];
         let y = LUMA[0] * lin[0] + LUMA[1] * lin[1] + LUMA[2] * lin[2];
         let w = hue_weights(c);
@@ -900,7 +927,7 @@ fn selective_color(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let adj = [p.f("cyan") as f32, p.f("magenta") as f32, p.f("yellow") as f32];
     let k = p.f("black") as f32;
     let rel = p.b("relative");
-    map_rgb(ctx.layer()?, |c| {
+    util::map_rgb_smooth(ctx.layer()?, |c| {
         let max = c[0].max(c[1]).max(c[2]);
         let min = c[0].min(c[1]).min(c[2]);
         let w = match fam {
@@ -1105,7 +1132,7 @@ fn match_color(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let t = transfer_map(sc, dc);
     let (ms, md) = (src.mean, dst.mean);
     let t32 = t.map(|r| r.map(|v| v as f32));
-    map_rgb(layer, |c| {
+    util::map_rgb_smooth(layer, |c| {
         let o = to_lab(c);
         let d = [o.l - ms[0] as f32, o.a - ms[1] as f32, o.b - ms[2] as f32];
         let mut n = [0.0f32; 3];
@@ -1210,6 +1237,15 @@ fn tone_map(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_lab_matches_core() {
+        for c in [[0.2f32, 0.5, 0.9], [1.0, 0.0, 0.0], [0.01, 0.02, 0.0], [1.3, 0.4, -0.1]] {
+            let a = to_lab(c);
+            let b = Color::rgb(c[0], c[1], c[2]).to_oklab();
+            assert!((a.l - b.l).abs() < 1e-4 && (a.a - b.a).abs() < 1e-4 && (a.b - b.b).abs() < 1e-4, "{c:?}");
+        }
+    }
 
     #[test]
     fn spline_is_monotone_and_passes_points() {

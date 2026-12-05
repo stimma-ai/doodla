@@ -230,8 +230,10 @@ pub(crate) fn max_filter1(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32>
 /// Dilation with a fractional radius: a blend of the two whole radii around it, so
 /// results change smoothly with the radius.
 fn dilate_frac(src: &[f32], w: usize, h: usize, r: f32, shape: &str) -> Vec<f32> {
-    let r0 = r.floor().max(0.0) as usize;
-    let t = r - r0 as f32;
+    // Within a tenth of a pixel of a whole radius the blend is invisible; skip it.
+    let rr = if (r - r.round()).abs() < 0.1 { r.round() } else { r };
+    let r0 = rr.floor().max(0.0) as usize;
+    let t = rr - r0 as f32;
     let a = dilate_buf::<4>(src, w, h, r0, shape);
     if t < 1e-3 {
         return a;

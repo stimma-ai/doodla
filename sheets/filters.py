@@ -70,6 +70,9 @@ def film_cube(n: int = 17) -> str:
     return "\n".join(lines) + "\n"
 
 
+ARGS["lut"] = {"cube": film_cube()}
+
+
 def night_lights(px: int, doc: float = 1000.0) -> dd.Layer:
     """Point lights on a dark street: the classic bokeh subject."""
     rng = np.random.default_rng(4)
