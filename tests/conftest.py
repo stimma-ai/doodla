@@ -43,6 +43,10 @@ def assert_golden(img, name: str, tol: float = 2.0 / 255, mean_tol: float = 0.5 
 
     path = GOLDEN_DIR / f"{name}.png"
     px = _pixels(img)
+    bad = ~np.isfinite(px)
+    if bad.any():
+        y, x, c = np.argwhere(bad)[0]
+        pytest.fail(f"{name}: {int(bad.sum())} samples are not finite numbers (first at x={x}, y={y}, channel {c})")
     layer = img if isinstance(img, dd.Layer) else dd.Layer.from_numpy(px)
     if os.environ.get("DOODLA_BLESS") == "1":
         path.parent.mkdir(parents=True, exist_ok=True)

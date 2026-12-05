@@ -7,6 +7,7 @@
 //! triangular lattice repeats; 3D simplex noise ignores `period`.
 
 use crate::rng::{mix64, unit_f32};
+use crate::simd::MulAdd;
 
 const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 const K_Y: u64 = 0xd6e8_feb8_6659_fd93;
@@ -57,12 +58,12 @@ fn fade(t: f32) -> f32 {
 
 #[inline(always)]
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    (b - a).mul_add(t, a)
+    (b - a).madd(t, a)
 }
 
 #[inline(always)]
 fn split(x: f64) -> (i64, f32) {
-    let f = x.floor();
+    let f = crate::simd::fast_floor(x);
     (f as i64, (x - f) as f32)
 }
 
@@ -114,13 +115,13 @@ fn hash_xyz(hxy: u64, zm: u64) -> u64 {
 #[inline(always)]
 fn grad2_dot(h: u64, dx: f32, dy: f32) -> f32 {
     let gr = GRAD2[(h >> 61) as usize];
-    gr[0].mul_add(dx, gr[1] * dy)
+    gr[0].madd(dx, gr[1] * dy)
 }
 
 #[inline(always)]
 fn grad3_dot(h: u64, dx: f32, dy: f32, dz: f32) -> f32 {
     let gr = GRAD3[(h >> 60) as usize];
-    gr[0].mul_add(dx, gr[1].mul_add(dy, gr[2] * dz))
+    gr[0].madd(dx, gr[1].madd(dy, gr[2] * dz))
 }
 
 const GRAD2: [[f32; 2]; 8] = [
@@ -289,8 +290,8 @@ impl Noise {
         let sk = seed_key(self.seed);
         if px <= 0 && py <= 0 {
             let s = (x + y) * F2;
-            let fi = (x + s).floor();
-            let fj = (y + s).floor();
+            let fi = crate::simd::fast_floor(x + s);
+            let fj = crate::simd::fast_floor(y + s);
             let t = (fi + fj) * G2;
             let x0 = (x - (fi - t)) as f32;
             let y0 = (y - (fj - t)) as f32;
@@ -351,8 +352,8 @@ impl Noise {
         let (mi, ni) = (m as i64, n_p as i64);
         let two_ni = 2 * ni;
         let s = (tx + ty) * F2;
-        let fi = (tx + s).floor();
-        let fj = (ty + s).floor();
+        let fi = crate::simd::fast_floor(tx + s);
+        let fj = crate::simd::fast_floor(ty + s);
         let t = (fi + fj) * G2;
         let x0 = (tx - (fi - t)) as f32;
         let y0 = (ty - (fj - t)) as f32;
@@ -388,7 +389,8 @@ impl Noise {
         const F3: f64 = 1.0 / 3.0;
         const G3: f32 = 1.0 / 6.0;
         let s = (x + y + z) * F3;
-        let (fi, fj, fk) = ((x + s).floor(), (y + s).floor(), (z + s).floor());
+        let ff = crate::simd::fast_floor;
+        let (fi, fj, fk) = (ff(x + s), ff(y + s), ff(z + s));
         let t = (fi + fj + fk) * G3 as f64;
         let x0 = (x - (fi - t)) as f32;
         let y0 = (y - (fj - t)) as f32;
@@ -449,7 +451,7 @@ impl Noise {
                 let h = hash_xy(hx[di], ymj);
                 let px = (di as i32 - 1) as f32 - fx + unit_f32(h);
                 let py = dy_base + unit_f32(h.rotate_left(24));
-                let d = px.mul_add(px, py * py);
+                let d = px.madd(px, py * py);
                 if d < best0 {
                     best1 = best0;
                     best0 = d;
@@ -503,7 +505,7 @@ impl Noise {
                     );
                     let px = di as f32 - fx + unit_f32(h);
                     let py = dj as f32 - fy + unit_f32(h.rotate_left(24));
-                    let d = px.mul_add(px, py * py);
+                    let d = px.madd(px, py * py);
                     if d < b0 {
                         b1 = b0;
                         b0 = d;
@@ -538,7 +540,7 @@ impl Noise {
                 let h = hash_xy(hx[di], ymj);
                 let px = (di as i32 - 1) as f32 - fx + unit_f32(h);
                 let py = dy_base + unit_f32(h.rotate_left(24));
-                let d = px.mul_add(px, py * py);
+                let d = px.madd(px, py * py);
                 if d < best0 {
                     best0 = d;
                 }
@@ -573,7 +575,7 @@ impl Noise {
                     let px = dx_base + unit_f32(h);
                     let py = dy_base + unit_f32(h.rotate_left(21));
                     let pz = (dk as i32 - 1) as f32 - fz + unit_f32(h.rotate_left(42));
-                    let d = px.mul_add(px, py.mul_add(py, pz * pz));
+                    let d = px.madd(px, py.madd(py, pz * pz));
                     if d < best0 {
                         best1 = best0;
                         best0 = d;
@@ -610,7 +612,7 @@ impl Noise {
                         let px = di as f32 - f[0] + unit_f32(h);
                         let py = dj as f32 - f[1] + unit_f32(h.rotate_left(21));
                         let pz = dk as f32 - f[2] + unit_f32(h.rotate_left(42));
-                        let d = px.mul_add(px, py.mul_add(py, pz * pz));
+                        let d = px.madd(px, py.madd(py, pz * pz));
                         if d < b0 {
                             b1 = b0;
                             b0 = d;
@@ -670,7 +672,7 @@ impl Noise {
                 let mut fy = y;
                 for o in 0..full {
                     let n = self.octave(o);
-                    sum = n.$call(fx, fy).mul_add(amp, sum);
+                    sum = n.$call(fx, fy).madd(amp, sum);
                     norm += amp;
                     amp *= gain;
                     fx *= 2.0;
@@ -679,7 +681,7 @@ impl Noise {
                 if frac > 0.0 {
                     let w = frac * amp;
                     let n = self.octave(full);
-                    sum = n.$call(fx, fy).mul_add(w, sum);
+                    sum = n.$call(fx, fy).madd(w, sum);
                     norm += w;
                 }
                 if norm > 0.0 { sum / norm } else { 0.0 }
@@ -697,7 +699,7 @@ impl Noise {
                 let mut fy = y;
                 for o in 0..full {
                     let n = self.octave(o);
-                    sum = (n.worley2_f1(fx, fy) * 2.0 - 1.0).mul_add(amp, sum);
+                    sum = (n.worley2_f1(fx, fy) * 2.0 - 1.0).madd(amp, sum);
                     norm += amp;
                     amp *= gain;
                     fx *= 2.0;
@@ -706,7 +708,7 @@ impl Noise {
                 if frac > 0.0 {
                     let w = frac * amp;
                     let n = self.octave(full);
-                    sum = (n.worley2_f1(fx, fy) * 2.0 - 1.0).mul_add(w, sum);
+                    sum = (n.worley2_f1(fx, fy) * 2.0 - 1.0).madd(w, sum);
                     norm += w;
                 }
                 if norm > 0.0 { sum / norm } else { 0.0 }
@@ -728,7 +730,7 @@ impl Noise {
         let mut fz = z;
         for o in 0..full {
             let n = self.octave(o);
-            sum = n.sample3(kind, fx, fy, fz).mul_add(amp, sum);
+            sum = n.sample3(kind, fx, fy, fz).madd(amp, sum);
             norm += amp;
             amp *= gain;
             fx *= 2.0;
@@ -738,7 +740,7 @@ impl Noise {
         if frac > 0.0 {
             let w = frac * amp;
             let n = self.octave(full);
-            sum = n.sample3(kind, fx, fy, fz).mul_add(w, sum);
+            sum = n.sample3(kind, fx, fy, fz).madd(w, sum);
             norm += w;
         }
         if norm > 0.0 { sum / norm } else { 0.0 }
@@ -853,5 +855,15 @@ mod tests {
             assert!((w[0] - b[0]).abs() < 1e-4 && (w[1] - b[1]).abs() < 1e-4, "({x}, {y}): {w:?} vs {b:?}");
             assert!((n.worley2_f1(x, y) - b[0]).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn fast_floor_is_exact() {
+        let ff = crate::simd::fast_floor;
+        for x in [0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 2.999_999_9, -2.000_000_1, 1e15 + 0.5, -1e15 - 0.5, 4.6e15, -1e300] {
+            assert_eq!(ff(x), x.floor(), "{x}");
+        }
+        assert!(ff(f64::NAN).is_nan());
+        assert_eq!(ff(f64::NEG_INFINITY), f64::NEG_INFINITY);
     }
 }

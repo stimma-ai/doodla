@@ -37,6 +37,7 @@ use crate::color::{Color, ColorMode};
 use crate::error::{Error, Result};
 use crate::field::Field;
 use crate::layer::{Layer, Rect};
+use crate::simd::MulAdd;
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -1035,7 +1036,7 @@ fn apply_mix(layer: &mut Layer, orig: &Layer, mask: Option<&MixMask>, amount: Op
                     let t = (arow[x] * s * mrow[x].clamp(0.0, 1.0)).clamp(0.0, 1.0);
                     let o = x * 4;
                     for c in 0..4 {
-                        out[o + c] = (out[o + c] - orig_row[o + c]).mul_add(t, orig_row[o + c]);
+                        out[o + c] = (out[o + c] - orig_row[o + c]).madd(t, orig_row[o + c]);
                     }
                 }
             });
@@ -1056,7 +1057,7 @@ fn apply_mix(layer: &mut Layer, orig: &Layer, mask: Option<&MixMask>, amount: Op
                                 let o = x * 4;
                                 let t = mrow[o + 3].clamp(0.0, 1.0) * a;
                                 for c in 0..4 {
-                                    out[o + c] = (out[o + c] - orig_row[o + c]).mul_add(t, orig_row[o + c]);
+                                    out[o + c] = (out[o + c] - orig_row[o + c]).madd(t, orig_row[o + c]);
                                 }
                             }
                         });
@@ -1072,7 +1073,7 @@ fn apply_mix(layer: &mut Layer, orig: &Layer, mask: Option<&MixMask>, amount: Op
                                 let o = x * 4;
                                 let t = (arow[x] * s * mrow[o + 3].clamp(0.0, 1.0)).clamp(0.0, 1.0);
                                 for c in 0..4 {
-                                    out[o + c] = (out[o + c] - orig_row[o + c]).mul_add(t, orig_row[o + c]);
+                                    out[o + c] = (out[o + c] - orig_row[o + c]).madd(t, orig_row[o + c]);
                                 }
                             }
                         });
@@ -1119,7 +1120,7 @@ fn take_mix_args(spec: &OpSpec, args: &mut Vec<(String, Value)>) -> Result<(Opti
                 mask = match v {
                     Value::None => None,
                     Value::Field(f) => {
-                        check_field(&f).map_err(|m| Error::value(format!("{}: mask: {m}", spec.name)))?;
+                        check_field(&f, true).map_err(|m| Error::value(format!("{}: mask: {m}", spec.name)))?;
                         Some(MixMask::Field(f))
                     }
                     Value::Layer(l) => {
@@ -1138,7 +1139,7 @@ fn take_mix_args(spec: &OpSpec, args: &mut Vec<(String, Value)>) -> Result<(Opti
                 amount = match v {
                     Value::None => None,
                     Value::Field(f) => {
-                        check_field(&f).map_err(|m| Error::value(format!("{}: amount: {m}", spec.name)))?;
+                        check_field(&f, true).map_err(|m| Error::value(format!("{}: amount: {m}", spec.name)))?;
                         Some(Scalar::Field { field: f, scale: 1.0 })
                     }
                     v => match v.as_f64() {
@@ -1297,7 +1298,7 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
         };
     }
     if let Value::Field(f) = &v {
-        check_field(f).map_err(|m| Error::value(format!("{}: {m}", who())))?;
+        check_field(f, false).map_err(|m| Error::value(format!("{}: {m}", who())))?;
     }
     if let Value::Layer(l) = &v {
         check_layer(l).map_err(|m| Error::value(format!("{}: {m}", who())))?;
@@ -1456,9 +1457,10 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
     })
 }
 
-/// Checks that a Field can be sampled: at least one sample, a finite positive extent,
-/// and only finite values.
-pub fn check_field(f: &Field) -> std::result::Result<(), String> {
+/// Checks that a Field can be sampled: at least one sample and a finite positive
+/// extent, and with `finite`, only finite values (masks and amounts need them; some
+/// ops read NaN samples in their own Field parameters as "no data").
+pub fn check_field(f: &Field, finite: bool) -> std::result::Result<(), String> {
     if f.width == 0 || f.height == 0 || f.data.len() != f.width * f.height {
         return Err(format!("the Field is empty ({} x {} samples)", f.width, f.height));
     }
@@ -1466,8 +1468,10 @@ pub fn check_field(f: &Field) -> std::result::Result<(), String> {
     if !(rect_finite(e) && e.w > 0.0 && e.h > 0.0) {
         return Err("the Field's extent must be finite with a positive size".into());
     }
-    if let Some(bad) = f.data.iter().find(|v| !v.is_finite()) {
-        return Err(format!("the Field must contain only finite numbers, got {bad}"));
+    if finite {
+        if let Some(bad) = f.data.iter().find(|v| !v.is_finite()) {
+            return Err(format!("the Field must contain only finite numbers, got {bad}"));
+        }
     }
     Ok(())
 }

@@ -54,10 +54,35 @@ def _time(fn, prepare, runs: int, budget: float) -> float:
     return best * 1000.0
 
 
+def make_object(obj_type: str, base, module=None):
+    """A fresh engine object of ``obj_type`` for timing its methods: from the family
+    sheet module's ``OBJECTS[obj_type](base)`` when given, else from the constructor
+    op of the same name with standard arguments."""
+    make = getattr(module, "OBJECTS", {}).get(obj_type) if module else None
+    if make is not None:
+        return make(base)
+    if not sheets._has(obj_type):
+        raise LookupError(f"no '{obj_type}' constructor op to make an object with; add OBJECTS['{obj_type}'] "
+                          f"to the family's sheet module")
+    args, obj = sheets.working_args(obj_type, base, module)
+    return obj
+
+
 def time_op(op: str, px: int, module=None, runs: int = 5, budget: float = 4.0) -> float:
-    """Best time in milliseconds of one op on a ``px``-square standard input."""
+    """Best time in milliseconds of one op on a ``px``-square standard input.
+    Methods run on a fresh object for every run (made outside the timing)."""
     spec = sheets.spec(op)
     base = sheets.input_for(op, px, module)
+    if spec["kind"] == "method":
+        obj_type = op.partition(".")[0]
+        kw = dict(getattr(module, "ARGS", {}).get(op, {}) if module else {})
+        kw.update({p["name"]: v for p in spec["params"] if p["required"] and p["name"] not in kw
+                   for v in [sheets._standard_value(p, base, spec["kind"])] if v is not None})
+        missing = [p["name"] for p in spec["params"] if p["required"] and p["name"] not in kw]
+        if missing:
+            raise sheets.NeedsInput(f"{op} needs {', '.join(missing)}; give a value in ARGS in "
+                                    f"sheets/{spec['family']}.py")
+        return _time(lambda o: sheets.call(op, o, **kw), lambda: make_object(obj_type, base, module), runs, budget)
     args, _ = sheets.working_args(op, base, module)
     if spec["kind"] in ("filter", "material"):
         return _time(lambda layer: sheets.call(op, layer, **args), base.copy, runs, budget)
@@ -81,9 +106,13 @@ def run_family(family: str, sizes=SIZES, ops: list[str] | None = None) -> dict:
         "ops": {},
         "programs": {},
     }
+    known = {s["name"] for s in sheets.specs(family)} | set(getattr(mod, "PROGRAMS", {}) if mod else {})
+    unknown = [o for o in (ops or []) if o not in known]
+    if unknown:
+        raise ValueError(f"{family} has no op or program named {', '.join(map(repr, unknown))}")
     for spec in sheets.specs(family):
         name = spec["name"]
-        if spec["kind"] == "method" or (ops and name not in ops):
+        if ops and name not in ops:
             continue
         entry = {"kind": spec["kind"], "target_ms": target_for(spec, mod), "ms": {}}
         for px in sizes:

@@ -12,6 +12,7 @@
 use crate::field::Field;
 use crate::layer::Layer;
 use crate::simd;
+use crate::simd::MulAdd;
 
 /// What lies beyond the edge of the image while blurring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -54,7 +55,7 @@ pub fn gaussian_layer(layer: &mut Layer, sigma_x: f32, sigma_y: f32, edge: Edge,
     }
     let fx = reduce_factor(sigma_x, w);
     let fy = reduce_factor(sigma_y, h);
-    if edge == Edge::Wrap && (w % fx != 0 || h % fy != 0) {
+    if edge == Edge::Wrap && (!w.is_multiple_of(fx) || !h.is_multiple_of(fy)) {
         if linear {
             convert_rows(&mut layer.data, w, true);
         }
@@ -98,7 +99,7 @@ pub fn gaussian_planes<const C: usize>(data: &mut [f32], w: usize, h: usize, sig
     let sigma_y = clamp_sigma(sigma_y, h);
     let fx = reduce_factor(sigma_x, w);
     let fy = reduce_factor(sigma_y, h);
-    if edge == Edge::Wrap && (w % fx != 0 || h % fy != 0) {
+    if edge == Edge::Wrap && (!w.is_multiple_of(fx) || !h.is_multiple_of(fy)) {
         gaussian_wrap_fractional::<C>(data, w, h, sigma_x, sigma_y, fx, fy);
         return;
     }
@@ -217,7 +218,7 @@ fn map_rows<const C: usize>(src: &[f32], w: usize, h: usize, map: &AxisMap) -> V
             let mut acc = [0.0f32; C];
             for (i, wt) in map.taps(o) {
                 for c in 0..C {
-                    acc[c] = srow[i * C + c].mul_add(wt, acc[c]);
+                    acc[c] = srow[i * C + c].madd(wt, acc[c]);
                 }
             }
             row[o * C..o * C + C].copy_from_slice(&acc);
@@ -234,7 +235,7 @@ fn map_cols<const C: usize>(src: &[f32], w: usize, map: &AxisMap, out: &mut [f32
         for (i, wt) in map.taps(o) {
             let srow = &src[i * rl..(i + 1) * rl];
             for (d, &v) in row.iter_mut().zip(srow) {
-                *d = v.mul_add(wt, *d);
+                *d = v.madd(wt, *d);
             }
         }
     });
@@ -416,9 +417,9 @@ fn expand<const C: usize>(
                     let p11 = c1.map_or(&zero[..], |c| &rb[c * C..c * C + C]);
                     let o = x * C;
                     for c in 0..C {
-                        let top = (p01[c] - p00[c]).mul_add(s, p00[c]);
-                        let bot = (p11[c] - p10[c]).mul_add(s, p10[c]);
-                        row[o + c] = (bot - top).mul_add(t, top);
+                        let top = (p01[c] - p00[c]).madd(s, p00[c]);
+                        let bot = (p11[c] - p10[c]).madd(s, p10[c]);
+                        row[o + c] = (bot - top).madd(t, top);
                     }
                 }
             };
@@ -426,9 +427,9 @@ fn expand<const C: usize>(
             for (idx, &(c0, c1, s)) in tx_in.iter().enumerate() {
                 let o = (x_lo + idx) * C;
                 for c in 0..C {
-                    let top = (ra[c1 + c] - ra[c0 + c]).mul_add(s, ra[c0 + c]);
-                    let bot = (rb[c1 + c] - rb[c0 + c]).mul_add(s, rb[c0 + c]);
-                    row[o + c] = (bot - top).mul_add(t, top);
+                    let top = (ra[c1 + c] - ra[c0 + c]).madd(s, ra[c0 + c]);
+                    let bot = (rb[c1 + c] - rb[c0 + c]).madd(s, rb[c0 + c]);
+                    row[o + c] = (bot - top).madd(t, top);
                 }
             }
             slow(row, x_hi..w);
@@ -452,9 +453,9 @@ fn expand<const C: usize>(
                 };
                 let o = x * C;
                 for c in 0..C {
-                    let top = (p01[c] - p00[c]).mul_add(s, p00[c]);
-                    let bot = (p11[c] - p10[c]).mul_add(s, p10[c]);
-                    row[o + c] = (bot - top).mul_add(t, top);
+                    let top = (p01[c] - p00[c]).madd(s, p00[c]);
+                    let bot = (p11[c] - p10[c]).madd(s, p10[c]);
+                    row[o + c] = (bot - top).madd(t, top);
                 }
             }
         }

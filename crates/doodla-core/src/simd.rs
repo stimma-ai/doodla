@@ -27,6 +27,41 @@ pub fn has_avx2_fma() -> bool {
     }
 }
 
+/// Multiply-add as a plain multiply and add. `f32::mul_add` always fuses, which on a
+/// CPU without FMA (the portable x86-64 baseline this crate builds for) is a libm call
+/// per element; scalar code uses this instead and keeps fused operations inside the
+/// runtime-detected AVX2 + FMA paths.
+pub(crate) trait MulAdd {
+    /// `self * a + b`.
+    fn madd(self, a: Self, b: Self) -> Self;
+}
+
+impl MulAdd for f32 {
+    #[inline(always)]
+    fn madd(self, a: f32, b: f32) -> f32 {
+        self * a + b
+    }
+}
+
+impl MulAdd for f64 {
+    #[inline(always)]
+    fn madd(self, a: f64, b: f64) -> f64 {
+        self * a + b
+    }
+}
+
+/// `x.floor()` without a libm call on the SSE2 baseline (which has no floor
+/// instruction). Exact for every input, including huge values and NaN.
+#[inline(always)]
+pub(crate) fn fast_floor(x: f64) -> f64 {
+    if x.abs() < 4.5e15 {
+        let t = x as i64 as f64;
+        if t > x { t - 1.0 } else { t }
+    } else {
+        x // already a whole number (or NaN / infinite)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // sRGB <-> linear polynomial coefficients (Chebyshev minimax, max f32 err < 5e-7)
 
@@ -56,12 +91,12 @@ pub(crate) fn srgb_to_linear_unit(x: f32) -> f32 {
         x * (1.0 / 12.92)
     } else {
         let s = (x + 0.055).sqrt();
-        let p = S2L_C6.mul_add(s, S2L_C5);
-        let p = p.mul_add(s, S2L_C4);
-        let p = p.mul_add(s, S2L_C3);
-        let p = p.mul_add(s, S2L_C2);
-        let p = p.mul_add(s, S2L_C1);
-        p.mul_add(s, S2L_C0)
+        let p = S2L_C6.madd(s, S2L_C5);
+        let p = p.madd(s, S2L_C4);
+        let p = p.madd(s, S2L_C3);
+        let p = p.madd(s, S2L_C2);
+        let p = p.madd(s, S2L_C1);
+        p.madd(s, S2L_C0)
     }
 }
 
@@ -72,13 +107,13 @@ pub(crate) fn linear_to_srgb_unit(x: f32) -> f32 {
         x * 12.92
     } else {
         let q = x.sqrt().sqrt();
-        let p = L2S_C7.mul_add(q, L2S_C6);
-        let p = p.mul_add(q, L2S_C5);
-        let p = p.mul_add(q, L2S_C4);
-        let p = p.mul_add(q, L2S_C3);
-        let p = p.mul_add(q, L2S_C2);
-        let p = p.mul_add(q, L2S_C1);
-        p.mul_add(q, L2S_C0)
+        let p = L2S_C7.madd(q, L2S_C6);
+        let p = p.madd(q, L2S_C5);
+        let p = p.madd(q, L2S_C4);
+        let p = p.madd(q, L2S_C3);
+        let p = p.madd(q, L2S_C2);
+        let p = p.madd(q, L2S_C1);
+        p.madd(q, L2S_C0)
     }
 }
 
@@ -313,7 +348,7 @@ fn convolve_sym_h_scalar<const C: usize>(padded: &[f32], out: &mut [f32], n: usi
             let l = (i + rad - d) * C;
             let r = (i + rad + d) * C;
             for c in 0..C {
-                acc[c] = (padded[l + c] + padded[r + c]).mul_add(w, acc[c]);
+                acc[c] = (padded[l + c] + padded[r + c]).madd(w, acc[c]);
             }
         }
         out[i * C..i * C + C].copy_from_slice(&acc);
@@ -440,7 +475,7 @@ fn convolve_sym_v_row_scalar(padded: &[f32], sf: usize, center_row: usize, out: 
         let t_row = &padded[(center_row - d) * sf..(center_row - d + 1) * sf];
         let b_row = &padded[(center_row + d) * sf..(center_row + d + 1) * sf];
         for i in 0..sf {
-            out[i] = (t_row[i] + b_row[i]).mul_add(w, out[i]);
+            out[i] = (t_row[i] + b_row[i]).madd(w, out[i]);
         }
     }
 }
@@ -530,7 +565,7 @@ fn resample_v_row_scalar(src: &[f32], row_len: usize, start_row: usize, weights:
         }
         let srow = &src[(start_row + k) * row_len..(start_row + k + 1) * row_len];
         for i in 0..row_len {
-            out[i] = srow[i].mul_add(w, out[i]);
+            out[i] = srow[i].madd(w, out[i]);
         }
     }
 }
@@ -603,10 +638,10 @@ fn resample_h4_row_scalar(srow: &[f32], out: &mut [f32], start: &[usize], weight
         let mut acc = [0.0f32; 4];
         for (k, &w) in wslice.iter().enumerate() {
             let base = (s + k) * 4;
-            acc[0] = srow[base].mul_add(w, acc[0]);
-            acc[1] = srow[base + 1].mul_add(w, acc[1]);
-            acc[2] = srow[base + 2].mul_add(w, acc[2]);
-            acc[3] = srow[base + 3].mul_add(w, acc[3]);
+            acc[0] = srow[base].madd(w, acc[0]);
+            acc[1] = srow[base + 1].madd(w, acc[1]);
+            acc[2] = srow[base + 2].madd(w, acc[2]);
+            acc[3] = srow[base + 3].madd(w, acc[3]);
         }
         out[o * 4..o * 4 + 4].copy_from_slice(&acc);
     }
@@ -1201,7 +1236,7 @@ pub(crate) fn mix_const_slice(out: &mut [f32], orig: &[f32], t: f32) {
 
 fn mix_const_slice_scalar(out: &mut [f32], orig: &[f32], t: f32) {
     for (o, &b) in out.iter_mut().zip(orig) {
-        *o = (*o - b).mul_add(t, b);
+        *o = (*o - b).madd(t, b);
     }
 }
 
@@ -1258,7 +1293,7 @@ fn mix_rgba_mask_row_scalar(out: &mut [f32], orig: &[f32], mask: &[f32], amount:
         let t = m.clamp(0.0, 1.0) * amount;
         let base = x * 4;
         for c in 0..4 {
-            out[base + c] = (out[base + c] - orig[base + c]).mul_add(t, orig[base + c]);
+            out[base + c] = (out[base + c] - orig[base + c]).madd(t, orig[base + c]);
         }
     }
 }

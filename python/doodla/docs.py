@@ -102,6 +102,19 @@ def _sig(fn) -> str:
     return str(sig.replace(parameters=params, return_annotation=inspect.Signature.empty))
 
 
+def _snake(name: str) -> str:
+    out = []
+    for i, c in enumerate(name):
+        if c.isupper() and i and (name[i - 1].islower() or name[i - 1].isdigit()):
+            out.append("_")
+        out.append(c.lower())
+    return "".join(out)
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
 def p5_markdown() -> str:
     """The canvas verbs page: everything ``Canvas`` adds beyond plain layers and ops."""
     from .canvas import Canvas
@@ -116,22 +129,32 @@ def p5_markdown() -> str:
              "The canvas `p` a program receives (and `dd.Canvas`) speaks p5: the same verbs, the same style state, "
              "top-left origin with y down, radians, 0 to 255 color. Every name works in `snake_case` and "
              "`camelCase`. Filters and materials from the other pages are methods on the canvas too.", ""]
+    constants = sorted(n for n in names if n.isupper())
     seen = set()
     rows = []
-    for n in sorted(names, key=lambda n: (any(c.isupper() for c in n), n)):
-        attr = getattr(Canvas, n)
+    for n in names:
+        # Constants get their own table; camelCase spellings are aliases of a snake_case verb.
+        if n.isupper() or (n != n.lower() and "_" not in n and _snake(n) in names):
+            continue
+        attr = inspect.getattr_static(Canvas, n)
         key = n.lower().replace("_", "")
         if key in seen:
             continue
         seen.add(key)
-        if callable(attr):
-            rows.append(f"| `{n}{_sig(attr)}` | {_first_para(attr.__doc__)} |")
+        if isinstance(attr, property):
+            rows.append(f"| `{n}` | {_cell(_first_para(attr.__doc__))} |")
+        elif callable(getattr(Canvas, n)):
+            rows.append(f"| `{n}{_sig(getattr(Canvas, n))}` | {_cell(_first_para(getattr(Canvas, n).__doc__))} |")
         else:
-            rows.append(f"| `{n}` | {_first_para(getattr(attr, '__doc__', ''))} |")
+            rows.append(f"| `{n}` | |")
     if rows:
         lines += ["| verb | |", "|---|---|"] + sorted(rows)
     else:
         lines.append("*No drawing verbs are bound yet.*")
+    if constants:
+        lines += ["", "## Constants", "",
+                  "Available as `p.NAME` and `dd.NAME`, as in p5.", "",
+                  ", ".join(f"`{c}`" for c in constants)]
     lines += ["", "## Program extras", "",
               "| | |", "|---|---|",
               "| `p.layer(name, blend='normal', opacity=1.0)` | A named layer, composited over the canvas in "
@@ -164,7 +187,9 @@ def index_markdown(families: dict[str, list[dict]]) -> str:
 
 
 def write(out: Path = DOCS) -> list[Path]:
-    """Writes every page and returns their paths. Pages for families that no
+    """Writes every page and returns their paths: one per family with ops, the p5
+    page and the index. The output depends only on the registry and the Python
+    surface, so running it twice gives no diff. Generated pages for families that no
     longer have ops are removed."""
     out.mkdir(parents=True, exist_ok=True)
     families: dict[str, list[dict]] = {}
@@ -172,16 +197,16 @@ def write(out: Path = DOCS) -> list[Path]:
         families.setdefault(s["family"], []).append(s)
     families = dict(sorted(families.items()))
     written = []
-    for fam, specs in families.items():
-        p = out / f"{fam}.md"
-        p.write_text(family_markdown(fam, specs))
+    pages = {f"{fam}.md": family_markdown(fam, specs) for fam, specs in families.items()}
+    pages["p5.md"] = p5_markdown()
+    pages["README.md"] = index_markdown(families)
+    for name, text in pages.items():
+        p = out / name
+        text = text.rstrip("\n") + "\n"
+        # Write only changed pages, so running twice leaves no diff and no new mtimes.
+        if not p.is_file() or p.read_text() != text:
+            p.write_text(text)
         written.append(p)
-    p = out / "p5.md"
-    p.write_text(p5_markdown())
-    written.append(p)
-    p = out / "README.md"
-    p.write_text(index_markdown(families))
-    written.append(p)
     keep = {w.name for w in written}
     for old in out.glob("*.md"):
         if old.name not in keep and old.read_text().startswith(HEADER[:20]):

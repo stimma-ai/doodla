@@ -47,12 +47,15 @@ def test_canvas_validation_and_region_propagation():
     @dd.program(size=(400, 300))
     def prog(p):
         seen["env_canvas"] = _ops.ENV.get().get("_canvas")
-        seen["extent"] = p.extent
+        seen.setdefault("extents", []).append(p.extent)
         p.blur(0)
 
     dd.render(prog, density=1, region=(150, 100, 60, 40))
     assert seen["env_canvas"] == pytest.approx((0.0, 0.0, 400.0, 300.0))
-    assert seen["extent"][2] < 400.0 and seen["extent"][3] < 300.0
+    # The first pass draws only the region and its margin (blur declares no reach yet,
+    # so a second pass renders the whole document).
+    first = seen["extents"][0]
+    assert first[2] < 400.0 and first[3] < 300.0
 
 
 def test_mask_and_amount_combinations():

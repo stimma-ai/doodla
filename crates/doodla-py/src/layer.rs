@@ -64,7 +64,7 @@ impl PyLayer {
         check_density(density)?;
         if w == 0 || h == 0 {
             return Err(PyValueError::new_err(format!(
-                "a Layer needs at least one pixel, got an array of shape {shape:?}"
+                "a Layer needs at least one pixel, got an empty array of shape {shape:?}"
             )));
         }
         if w.checked_mul(h).is_none_or(|n| n > doodla_core::layer::MAX_LAYER_PIXELS) {
@@ -216,7 +216,9 @@ impl PyField {
         };
         let (h, w) = (*h, *w);
         if w == 0 || h == 0 {
-            return Err(PyValueError::new_err(format!("a Field needs at least one sample, got shape {shape:?}")));
+            return Err(PyValueError::new_err(format!(
+                "a Field needs at least one sample, got an empty array of shape {shape:?}"
+            )));
         }
         let (x, y, ew, eh) = extent.unwrap_or((0.0, 0.0, w as f64, h as f64));
         if !([x, y, ew, eh].iter().all(|v| v.is_finite()) && ew > 0.0 && eh > 0.0) {

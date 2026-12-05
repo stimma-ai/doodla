@@ -87,8 +87,8 @@ impl Field {
     /// Bilinear sample at continuous grid coordinates.
     #[inline]
     pub fn sample_grid(&self, gx: f64, gy: f64) -> f32 {
-        let x0 = gx.floor();
-        let y0 = gy.floor();
+        let x0 = crate::simd::fast_floor(gx);
+        let y0 = crate::simd::fast_floor(gy);
         let tx = (gx - x0) as f32;
         let ty = (gy - y0) as f32;
         let (i, j) = (x0 as isize, y0 as isize);
@@ -100,8 +100,8 @@ impl Field {
     /// Bicubic (Catmull-Rom) sample at a document position.
     pub fn sample_bicubic(&self, x: f64, y: f64) -> f32 {
         let (gx, gy) = self.to_grid(x, y);
-        let x0 = gx.floor();
-        let y0 = gy.floor();
+        let x0 = crate::simd::fast_floor(gx);
+        let y0 = crate::simd::fast_floor(gy);
         let wx = catmull_rom((gx - x0) as f32);
         let wy = catmull_rom((gy - y0) as f32);
         let (i, j) = (x0 as isize, y0 as isize);

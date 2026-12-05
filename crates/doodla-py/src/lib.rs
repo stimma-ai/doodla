@@ -23,6 +23,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<convert::PyObject_>()?;
     m.add_function(wrap_pyfunction!(dispatch::call_op, m)?)?;
     m.add_function(wrap_pyfunction!(dispatch::ops, m)?)?;
+    m.add_function(wrap_pyfunction!(dispatch::parse_color, m)?)?;
     m.add_function(wrap_pyfunction!(layer::load_image, m)?)?;
     m.add_function(wrap_pyfunction!(render::composite, m)?)?;
     m.add_function(wrap_pyfunction!(render::crop, m)?)?;

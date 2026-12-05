@@ -151,7 +151,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--dpi", type=float)
     s.add_argument("--density", type=float, help="pixels per document unit")
     s.add_argument("--seed", type=int)
-    s.add_argument("--t", type=float, default=0.0, help="time in seconds")
+    s.add_argument("--t", type=float, help="time in seconds (default: the program's t prop)")
     s.add_argument("--region", metavar="X,Y,W,H", help="render only this rectangle (document units)")
     s.add_argument("--only", metavar="LAYER", help="render one named layer on transparency")
     s.add_argument("--bits", type=int, default=8, choices=(8, 16), help="PNG bits per channel")

@@ -490,7 +490,7 @@ def sweep(op: str, steps: int = 5, px: int = 320, module: ModuleType | None = No
         if name in fixed:
             continue
         if p["choices"]:
-            vals = list(p["choices"])[: max(steps, 6)]
+            vals = list(p["choices"])
         elif p["kind"] in ("float", "length", "angle", "scalar", "int"):
             lo_hi = sweep_range(p)
             if lo_hi is None:
@@ -511,7 +511,10 @@ def sweep(op: str, steps: int = 5, px: int = 320, module: ModuleType | None = No
             except Exception as e:  # noqa: BLE001 - a failing cell is shown, not fatal
                 cells.append(None)
                 labels.append(f"{name}={_fmt(v)}: {type(e).__name__}")
-        rows.append((name, cells, labels))
+        # Every choice of an enum is shown; long rows wrap onto continuation rows.
+        per = max(steps, 6)
+        for k in range(0, len(cells), per):
+            rows.append((name if k == 0 else "", cells[k:k + per], labels[k:k + per]))
     ncols = max([len(r[1]) for r in rows] + [1])
     cells, labels, rnames = [], [], []
     if s["kind"] in ("filter", "material"):

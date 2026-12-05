@@ -11,7 +11,9 @@ are its **props**::
         ...
 
 Prop types: ``str``, ``int``, ``float``, ``bool``, ``dd.Color``, ``dd.Image``,
-and lists of those. ``seed`` and ``t`` are always available, declared or not.
+and lists of those. A ``dd.Color`` prop arrives as a ``dd.Color`` value (the same
+class ``p.color()`` returns), whether it was given as a name, hex string, gray
+number or ``(r, g, b[, a])``. ``seed`` and ``t`` are always available, declared or not.
 ``dd.props(card)`` returns the schema as plain data.
 """
 
@@ -28,7 +30,8 @@ import typing
 from pathlib import Path
 from typing import Any
 
-from ._native import Layer, load_image
+from ._native import Layer, load_image, parse_color
+from .families.vector import Color  # noqa: F401 - one class: the color prop type and p.color()'s value
 
 POINTS_PER_INCH = 72.0
 _UNITS = {"in": 72.0, "mm": 72.0 / 25.4, "cm": 72.0 / 2.54, "pt": 1.0, "pc": 12.0}
@@ -42,11 +45,6 @@ PAPER = {
     "legal": (612.0, 1008.0),
     "tabloid": (792.0, 1224.0),
 }
-
-
-class Color:
-    """Annotation for a color prop. Values are any color argument the canvas
-    accepts: ``"#1b1b3a"``, ``"tomato"``, ``(27, 27, 58)``, a gray number."""
 
 
 class Prop:
@@ -203,9 +201,15 @@ class Program:
 
     def resolve(self, props: dict | None, seed: int | None = None, t: float | None = None) -> dict:
         """Prop values for a render: defaults overridden by ``props`` (checked and
-        converted), plus ``seed`` and ``t``."""
+        converted), plus ``seed`` and ``t`` when given. A required prop (one without a
+        default) must be in ``props``."""
         by_name = {e["name"]: e for e in self.schema}
         values = {e["name"]: e["default"] for e in self.schema}
+        missing = [e["name"] for e in self.schema if e["required"] and e["name"] not in (props or {})]
+        if missing:
+            raise TypeError(f"{self.name} needs the prop{'s' if len(missing) > 1 else ''} "
+                            f"{', '.join(repr(m) for m in missing)}, which {'have' if len(missing) > 1 else 'has'} "
+                            f"no default")
         for k, v in (props or {}).items():
             if k not in by_name:
                 close = difflib.get_close_matches(k, list(by_name), n=1)
@@ -217,8 +221,13 @@ class Program:
         if t is not None:
             values["t"] = float(t)
         for e in self.schema:
-            if e["type"] == "image" and isinstance(values[e["name"]], (str, Path)):
-                values[e["name"]] = coerce(e, values[e["name"]])
+            v = values[e["name"]]
+            if e["name"] in (props or {}) or v is None:
+                continue
+            # Defaults get the same conversion as given values: files become images,
+            # color names become Color values.
+            if e["type"] in ("image", "color") or (e["type"] in ("list[image]", "list[color]") and isinstance(v, list)):
+                values[e["name"]] = coerce(e, v)
         return values
 
 
@@ -285,9 +294,11 @@ def _coerce_one(kind: str, v: Any, name: str) -> Any:
     if kind == "bool":
         return _parse_bool(v)
     if kind == "color":
+        if isinstance(v, Color):
+            return v
         if isinstance(v, str) and "," in v:
-            return tuple(float(x) for x in v.split(","))
-        return v
+            v = tuple(float(x) for x in v.split(","))
+        return Color(*parse_color(v))
     if kind == "image":
         if isinstance(v, Layer):
             return v

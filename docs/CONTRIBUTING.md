@@ -24,10 +24,11 @@ with did-you-mean errors, unit conversion (`"2mm"`, `"0.5in"`, `"3px"`), `mask=`
 `amount=`, and releasing the GIL are all generated or handled by the dispatcher.
 
 ```rust
-use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
+use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Reach, Registry, Value};
 
 pub fn register(reg: &mut Registry) {
     reg.add(VIGNETTE);
+    reg.set_reach("vignette", Reach::Local);
 }
 
 pub const VIGNETTE: OpSpec = OpSpec {
@@ -90,6 +91,20 @@ Rules that keep ops fast, deterministic and resolution independent:
   `tile=True`, the area that scatter/pack/Voronoi cover). Outside a region render,
   `ctx.canvas` equals `ctx.extent`; during `render(..., region=...)`, `render.py` passes
   the full document rectangle via `_canvas` so region renders match the full render.
+- Declare how far the op reads around each pixel, right after `reg.add(...)`, so
+  `render(..., region=...)` can draw just enough margin and still match the full
+  render pixel for pixel. Without a declaration a region render of any program that
+  calls the op renders the whole document and crops it (correct, but slow):
+  - `reg.set_reach("invert", Reach::Local)`: each pixel depends only on the same
+    document point (color and tone, and materials or fields computed from document
+    coordinates through `ctx.canvas`).
+  - `reg.set_reach("blur", Reach::Lengths(&[("radius", 3.5)], 2.0))`: up to 3.5 times
+    the `radius` length (in pixels; a Field's largest value) plus 2 pixels.
+  - `reg.set_reach("glow", Reach::Fn(glow_reach))`: computed from the bound `Params`, in
+    pixels; return `f64::INFINITY` when the result depends on the whole layer (for
+    example `edges="wrap"`, or anything normalized over the image).
+  The harness test `tests/harness/test_region_matches.py` shows how to check a
+  declaration: a region must equal the same crop of a full render.
 - Guard derived counts and allocations before allocating or iterating. The dispatcher
   already rejects `NaN` and `±Inf` on every numeric parameter (and `amount=`, `_size`,
   `_canvas`, `_density`, `_inch`) with an error naming the op and parameter, so ops do

@@ -191,8 +191,14 @@ def look(img: Any, grid: bool = True, region: tuple | None = None, only: str | N
 
             ox, oy = layer.extent[:2]
             d = layer.density
-            layer = _native.crop(layer, max(0, int(math.floor((x - ox) * d))), max(0, int(math.floor((y - oy) * d))),
-                                 max(1, int(math.ceil(w * d))), max(1, int(math.ceil(h * d))))
+            x0, y0 = max(0, math.floor((x - ox) * d)), max(0, math.floor((y - oy) * d))
+            x1 = min(layer.width, math.ceil((x + w - ox) * d))
+            y1 = min(layer.height, math.ceil((y + h - oy) * d))
+            if x1 <= x0 or y1 <= y0:
+                ex = layer.extent
+                raise ValueError(f"region {tuple(region)} lies outside the image ({ex[0]:g}, {ex[1]:g}, "
+                                 f"{ex[2]:g} x {ex[3]:g})")
+            layer = _native.crop(layer, x0, y0, x1 - x0, y1 - y0)
     pic = _fit(_to_pil(layer, backdrop), enlarge=region is not None)
     if facts and image is not None and region is None:
         pic = _with_facts(pic, layer, image)

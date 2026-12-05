@@ -163,7 +163,7 @@ print(img.facts)
   schema (name, type, default, optional range and choices via `dd.prop(...)`).
   `seed` and `t` are always available.
 - `dd.render(program_or_path, props=None, *, width=None, height=None,
-  dpi=None, density=None, seed=None, t=0.0, region=None, only=None)` returns
+  dpi=None, density=None, seed=None, t=None, region=None, only=None)` returns
   an `Image` with `.save()`, `.numpy()`, `.facts`, `.layers`.
 - `dd.Canvas(w, h, density=1)` for direct imperative use without a program.
 - Layers: `g = p.layer("border")` (also `create_graphics`) returns a surface

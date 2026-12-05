@@ -3,6 +3,7 @@
 use crate::color::Color;
 use crate::error::{Error, Result};
 use crate::layer::Layer;
+use crate::simd::MulAdd;
 
 /// PNG export options.
 #[derive(Clone, Copy, Debug)]
@@ -152,14 +153,14 @@ pub fn encode_jpeg(layer: &Layer, opts: JpegOptions) -> Result<Vec<u8>> {
             for x in 0..w {
                 let p = &srow[x * 4..x * 4 + 4];
                 let k = 1.0 - p[3].clamp(0.0, 1.0);
-                let r = p[0].mul_add(1.0, bg[0] * k).clamp(0.0, 1.0);
-                let g = p[1].mul_add(1.0, bg[1] * k).clamp(0.0, 1.0);
-                let b = p[2].mul_add(1.0, bg[2] * k).clamp(0.0, 1.0);
+                let r = p[0].madd(1.0, bg[0] * k).clamp(0.0, 1.0);
+                let g = p[1].madd(1.0, bg[1] * k).clamp(0.0, 1.0);
+                let b = p[2].madd(1.0, bg[2] * k).clamp(0.0, 1.0);
                 let o = x * 3;
                 let mx = x + ox;
-                row[o] = r.mul_add(255.0, m0[mx & 63]).min(255.0) as u8;
-                row[o + 1] = g.mul_add(255.0, m1[(mx + 19) & 63]).min(255.0) as u8;
-                row[o + 2] = b.mul_add(255.0, m2[(mx + 41) & 63]).min(255.0) as u8;
+                row[o] = r.madd(255.0, m0[mx & 63]).min(255.0) as u8;
+                row[o + 1] = g.madd(255.0, m1[(mx + 19) & 63]).min(255.0) as u8;
+                row[o + 2] = b.madd(255.0, m2[(mx + 41) & 63]).min(255.0) as u8;
             }
         });
     } else {
@@ -172,9 +173,9 @@ pub fn encode_jpeg(layer: &Layer, opts: JpegOptions) -> Result<Vec<u8>> {
                 let g = (p[1] + bg[1] * k).clamp(0.0, 1.0);
                 let b = (p[2] + bg[2] * k).clamp(0.0, 1.0);
                 let o = x * 3;
-                row[o] = r.mul_add(255.0, 0.5).min(255.0) as u8;
-                row[o + 1] = g.mul_add(255.0, 0.5).min(255.0) as u8;
-                row[o + 2] = b.mul_add(255.0, 0.5).min(255.0) as u8;
+                row[o] = r.madd(255.0, 0.5).min(255.0) as u8;
+                row[o + 1] = g.madd(255.0, 0.5).min(255.0) as u8;
+                row[o + 2] = b.madd(255.0, 0.5).min(255.0) as u8;
             }
         });
     }
@@ -240,10 +241,10 @@ pub fn encode_png(layer: &Layer, opts: PngOptions) -> Result<Vec<u8>> {
                     let o = x * 4;
                     let v = unpremul_rgba(&srow[o..o + 4]);
                     let mx = x + ox;
-                    row[o] = v[0].mul_add(255.0, m0[mx & 63]).min(255.0) as u8;
-                    row[o + 1] = v[1].mul_add(255.0, m1[(mx + 19) & 63]).min(255.0) as u8;
-                    row[o + 2] = v[2].mul_add(255.0, m2[(mx + 41) & 63]).min(255.0) as u8;
-                    row[o + 3] = v[3].mul_add(255.0, m3[(mx + 29) & 63]).min(255.0) as u8;
+                    row[o] = v[0].madd(255.0, m0[mx & 63]).min(255.0) as u8;
+                    row[o + 1] = v[1].madd(255.0, m1[(mx + 19) & 63]).min(255.0) as u8;
+                    row[o + 2] = v[2].madd(255.0, m2[(mx + 41) & 63]).min(255.0) as u8;
+                    row[o + 3] = v[3].madd(255.0, m3[(mx + 29) & 63]).min(255.0) as u8;
                 }
             });
         } else {
@@ -252,10 +253,10 @@ pub fn encode_png(layer: &Layer, opts: PngOptions) -> Result<Vec<u8>> {
                 for x in 0..w {
                     let o = x * 4;
                     let v = unpremul_rgba(&srow[o..o + 4]);
-                    row[o] = v[0].mul_add(255.0, 0.5).min(255.0) as u8;
-                    row[o + 1] = v[1].mul_add(255.0, 0.5).min(255.0) as u8;
-                    row[o + 2] = v[2].mul_add(255.0, 0.5).min(255.0) as u8;
-                    row[o + 3] = v[3].mul_add(255.0, 0.5).min(255.0) as u8;
+                    row[o] = v[0].madd(255.0, 0.5).min(255.0) as u8;
+                    row[o + 1] = v[1].madd(255.0, 0.5).min(255.0) as u8;
+                    row[o + 2] = v[2].madd(255.0, 0.5).min(255.0) as u8;
+                    row[o + 3] = v[3].madd(255.0, 0.5).min(255.0) as u8;
                 }
             });
         }
@@ -266,10 +267,10 @@ pub fn encode_png(layer: &Layer, opts: PngOptions) -> Result<Vec<u8>> {
                 let o = x * 4;
                 let v = unpremul_rgba(&srow[o..o + 4]);
                 let bo = x * 8;
-                let q0 = v[0].mul_add(65535.0, 0.5) as u16;
-                let q1 = v[1].mul_add(65535.0, 0.5) as u16;
-                let q2 = v[2].mul_add(65535.0, 0.5) as u16;
-                let q3 = v[3].mul_add(65535.0, 0.5) as u16;
+                let q0 = v[0].madd(65535.0, 0.5) as u16;
+                let q1 = v[1].madd(65535.0, 0.5) as u16;
+                let q2 = v[2].madd(65535.0, 0.5) as u16;
+                let q3 = v[3].madd(65535.0, 0.5) as u16;
                 row[bo..bo + 2].copy_from_slice(&q0.to_be_bytes());
                 row[bo + 2..bo + 4].copy_from_slice(&q1.to_be_bytes());
                 row[bo + 4..bo + 6].copy_from_slice(&q2.to_be_bytes());

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import dis
 import linecache
+import math
 import os
 import time
 import traceback
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +74,12 @@ class Image:
         """Pixels per document unit."""
         return self.layer.density
 
+    @property
+    def origin(self) -> tuple[float, float]:
+        """Document position of the top-left pixel: ``(0, 0)`` for a full render,
+        the region's corner for ``region=``, and possibly negative with ``expand=True``."""
+        return tuple(self.layer.extent[:2])
+
     def numpy(self, premultiplied: bool = False) -> np.ndarray:
         """Float32 RGBA pixels, shape ``(h, w, 4)``, sRGB, straight alpha unless
         ``premultiplied``."""
@@ -118,6 +126,11 @@ def save_layer(layer: Layer, path: str | os.PathLike, bits: int = 8, dither: boo
     return path
 
 
+#: Canvas verbs that read back pixels already drawn. On a region render they would see
+#: only the region, so a program that calls them renders the whole document instead.
+_READS_PIXELS = frozenset({"get", "copy", "load_pixels", "loadPixels", "pixels", "numpy", "_get_pixel", "save"})
+
+
 class _Surface(Canvas):
     """The canvas a program draws on. Adds named layers and per-layer timing to
     whatever drawing surface ``Canvas`` provides."""
@@ -150,14 +163,17 @@ class _Surface(Canvas):
         if not 0.0 <= opacity <= 1.0:
             raise ValueError(f"layer opacity must be between 0 and 1, got {opacity}")
         ex = self.extent
-        g = _new_surface(ex[2], ex[3], self.density, state, name, doc=self._doc, origin=(ex[0], ex[1]))
+        g = _new_surface(ex[2], ex[3], self.density, state, name, doc=self._doc, origin=(ex[0], ex[1]),
+                         document=getattr(self, "_document", None))
         state["layers"][name] = (g, blend, float(opacity))
         return g
 
     def create_graphics(self, w: float, h: float) -> "_Surface":
         """An offscreen surface ``w x h`` document units at the canvas density. It is
         not composited automatically; draw it with ``p.image(g, x, y)``."""
-        return _new_surface(w, h, self.density, self._state, None)
+        state = self._state
+        state["offscreen"] = state.get("offscreen", 0) + 1
+        return _new_surface(w, h, self.density, state, None, seed_key=f"(offscreen {state['offscreen']})")
 
     createGraphics = create_graphics
 
@@ -175,13 +191,20 @@ class _Surface(Canvas):
         return self._state["inch"]
 
     def __getattribute__(self, name: str):
-        attr = object.__getattribute__(self, name)
-        if name[:1] == "_" or not callable(attr) or isinstance(attr, type):
-            return attr
+        if name[:1] == "_" and name != "_get_pixel":
+            return object.__getattribute__(self, name)
         state = object.__getattribute__(self, "_state")
+        if state["region"] and name in _READS_PIXELS:
+            state["reach"].append(float("inf"))
+        attr = object.__getattribute__(self, name)
+        if not callable(attr) or isinstance(attr, type):
+            return attr
         key = object.__getattribute__(self, "_key")
 
         def timed(*args, **kwargs):
+            if state["region"] and name == "image" and args and _is_region_surface(args[0], state):
+                # Drawing a region-sized surface by its document size would stretch it.
+                state["reach"].append(float("inf"))
             if state["depth"]:
                 return attr(*args, **kwargs)
             state["depth"] += 1
@@ -195,26 +218,69 @@ class _Surface(Canvas):
         return timed
 
 
+def _is_region_surface(obj: Any, state: dict) -> bool:
+    """Whether ``obj`` is this render's region-sized canvas or one of its named layers."""
+    return isinstance(obj, _Surface) and object.__getattribute__(obj, "_state") is state and \
+        getattr(obj, "_document", None) is not None
+
+
+def _surface_seed(seed: int, key: str) -> int:
+    """The seed for a surface's ``random()`` and ``noise()``: the program seed for the
+    canvas, and a stable mix of the seed and the layer's name for every other surface,
+    so layers do not repeat each other's random numbers."""
+    if key == "canvas":
+        return seed
+    return (int(seed) * 1_000_003 + zlib.crc32(key.encode())) % (1 << 31)
+
+
 def _new_surface(w: float, h: float, density: float, state: dict, key: str | None,
-                 doc: tuple[float, float] | None = None, origin: tuple[float, float] | None = None) -> _Surface:
+                 doc: tuple[float, float] | None = None, origin: tuple[float, float] | None = None,
+                 document: tuple | None = None, seed_key: str | None = None) -> _Surface:
     s = _Surface(w, h, density=density)
     if origin is not None and origin != (0.0, 0.0):
         _native.set_origin(s, *origin)
     object.__setattr__(s, "_state", state)
     object.__setattr__(s, "_key", key if key is not None else "(offscreen)")
     object.__setattr__(s, "_doc", doc or (float(w), float(h)))
+    if document is not None:
+        # The whole document this region surface is part of (read by background(image)).
+        object.__setattr__(s, "_document", tuple(document))
+    seed = _surface_seed(state["seed"], seed_key or key or "(offscreen)")
+    for verb in ("random_seed", "noise_seed"):
+        fn = getattr(Canvas, verb, None)
+        if fn is not None:
+            fn(s, seed)
     return s
 
 
-#: Extra pixels rendered around a region so ops that spread (blur, glow) see what
-#: lies just outside it.
+def time_into(target: Any, call):
+    """Runs ``call()`` and, inside a program render, adds its time to the named layer
+    ``target`` draws into (when it is one), so per-layer timings include ops called
+    with a layer as an argument, not only methods called on it."""
+    state = getattr(target, "_state", None) if isinstance(target, _Surface) else None
+    if state is None or state["depth"]:
+        return call()
+    key = object.__getattribute__(target, "_key")
+    state["depth"] += 1
+    t0 = time.perf_counter()
+    try:
+        return call()
+    finally:
+        state["depth"] -= 1
+        state["time"][key] = state["time"].get(key, 0.0) + time.perf_counter() - t0
+
+
+#: Pixels rendered around a region before the first pass. Ops declare how far they
+#: read (their reach); when the program needs more, the region is rendered again with
+#: enough margin, or the whole document is rendered and cropped.
 REGION_MARGIN = 64
 
 
 def _on_grid(layer: Layer, x: float, y: float, w: int, h: int, d: float) -> Layer:
-    """``layer`` on the ``w x h`` pixel grid whose top-left is document ``(x, y)``.
-    Ops such as frames and shadows move a layer's origin, so layers are matched by
-    document position, never by pixel index."""
+    """``layer`` on the ``w x h`` pixel grid whose top-left is document ``(x, y)``,
+    transparent where it does not reach. Ops such as frames and shadows grow a layer
+    and move its origin, so layers are matched by document position, never by pixel
+    index."""
     ex = layer.extent
     dx, dy = round((ex[0] - x) * d), round((ex[1] - y) * d)
     if (dx, dy) == (0, 0) and (layer.width, layer.height) == (w, h):
@@ -223,6 +289,25 @@ def _on_grid(layer: Layer, x: float, y: float, w: int, h: int, d: float) -> Laye
     _native.set_origin(out, x, y)
     _native.composite(out, layer, "normal", 1.0, dx, dy)
     return out
+
+
+def _bounds_px(layers: list[Layer], d: float) -> tuple[int, int, int, int]:
+    """The smallest rectangle of whole document pixels holding every layer:
+    ``(x0, y0, x1, y1)`` in pixels from the document's top-left."""
+    x0 = y0 = None
+    x1 = y1 = 0
+    for g in layers:
+        gx, gy = round(g.extent[0] * d), round(g.extent[1] * d)
+        x0 = gx if x0 is None else min(x0, gx)
+        y0 = gy if y0 is None else min(y0, gy)
+        x1, y1 = max(x1, gx + g.width), max(y1, gy + g.height)
+    return x0 or 0, y0 or 0, x1, y1
+
+
+def _px(v: float) -> int:
+    """Pixels for a document length at a density, rounded like the native layers
+    (halves up), at least one."""
+    return max(1, int(math.floor(v + 0.5)))
 
 
 def _resolve_density(prog: Program, width, height, dpi, density) -> float:
@@ -286,54 +371,162 @@ inspect_VARKW = 0x08
 
 def render(program: Program | str | os.PathLike, props: dict | None = None, *, width: int | None = None,
            height: int | None = None, dpi: float | None = None, density: float | None = None,
-           seed: int | None = None, t: float = 0.0, region: tuple | None = None, only: str | None = None,
-           facts: bool = True) -> Image:
+           seed: int | None = None, t: float | None = None, region: tuple | None = None, only: str | None = None,
+           expand: bool = False, facts: bool = True) -> Image:
     """Renders a program (or a path ``"card.py"`` / ``"card.py:name"``) and returns
     an ``Image``.
 
     Size: ``width=`` and/or ``height=`` in pixels, ``dpi=``, or ``density=``
     (pixels per document unit); by default the long edge is 1024 pixels.
-    ``seed`` and ``t`` override the props of those names. ``region=(x, y, w, h)``
-    in document units renders only that rectangle (plus a small margin, so blurs
-    near its edge match the full render). ``only="name"`` returns one named
-    layer alone, on transparency. ``facts=False`` skips measuring.
+    ``seed`` and ``t``, when given, override the props of those names.
+    ``region=(x, y, w, h)`` in document units renders only that rectangle, with
+    exactly the pixels the same area of a full render has: ops that spread (blur,
+    glow) get as much surrounding margin as they declare they need, and a program
+    whose ops do not declare it is rendered whole and cropped. ``only="name"``
+    returns one named layer alone, on transparency. ``facts=False`` skips measuring.
+
+    The image is exactly the document rectangle (or the region): anything an op
+    draws beyond it (a frame, a shadow, a sticker border that grows the canvas) is
+    clipped. ``expand=True`` returns everything that was drawn, overflow included;
+    then ``image.origin`` is the document position of its top-left corner (negative
+    when it reaches above or left of the document).
     """
     t_start = time.perf_counter()
     prog = load_program(program)
     d = _resolve_density(prog, width, height, dpi, density)
-    if not d > 0:
-        raise ValueError("density must be positive")
+    if not (d > 0 and math.isfinite(d)):
+        raise ValueError(f"density must be a positive finite number, got {d}")
     values = prog.resolve(props, seed=seed, t=t)
-    state: dict[str, Any] = {"layers": {}, "time": {}, "depth": 0, "seed": values["seed"], "t": values["t"],
-                             "inch": prog.inch, "blend_modes": list(_native.blend_modes())}
+    full_w, full_h = _px(prog.width * d), _px(prog.height * d)
+
+    if expand and region is not None:
+        raise ValueError("expand=True returns the whole drawing; it cannot be combined with region=")
     crop_px = None
+    passes = 0
     if region is None:
-        canvas = _new_surface(prog.width, prog.height, d, state, "canvas")
+        canvas, state, t_program = _run(prog, values, d, None)
     else:
         x, y, w, h = (float(v) for v in region)
-        if not (w > 0 and h > 0):
-            raise ValueError("region needs a positive width and height: (x, y, w, h) in document units")
-        full_w, full_h = round(prog.width * d), round(prog.height * d)
-        rx0, ry0 = max(0, int(np.floor(x * d))), max(0, int(np.floor(y * d)))
-        rx1, ry1 = min(full_w, int(np.ceil((x + w) * d))), min(full_h, int(np.ceil((y + h) * d)))
+        if not all(math.isfinite(v) for v in (x, y, w, h)) or not (w > 0 and h > 0):
+            raise ValueError("region needs finite numbers and a positive width and height: (x, y, w, h) in "
+                             "document units")
+        rx0, ry0 = max(0, math.floor(x * d)), max(0, math.floor(y * d))
+        rx1, ry1 = min(full_w, math.ceil((x + w) * d)), min(full_h, math.ceil((y + h) * d))
         if rx1 <= rx0 or ry1 <= ry0:
             raise ValueError(f"region {tuple(region)} lies outside the {prog.width:g} x {prog.height:g} document")
-        fx0, fy0 = max(0, rx0 - REGION_MARGIN), max(0, ry0 - REGION_MARGIN)
-        fx1, fy1 = min(full_w, rx1 + REGION_MARGIN), min(full_h, ry1 + REGION_MARGIN)
+        margin = REGION_MARGIN
+        while True:
+            passes += 1
+            pad = (max(0, rx0 - margin), max(0, ry0 - margin), min(full_w, rx1 + margin), min(full_h, ry1 + margin))
+            canvas, state, t_program = _run(prog, values, d, pad)
+            need = sum(state["reach"]) * d
+            if pad == (0, 0, full_w, full_h) or need <= margin:
+                break
+            margin = max(full_w, full_h) if not math.isfinite(need) else int(math.ceil(need)) + 1
+        crop_px = (rx0, ry0, rx1, ry1)
+
+    t0 = time.perf_counter()
+    named = {name: g for name, (g, _, _) in state["layers"].items()}
+    if only is not None and only not in named:
+        import difflib
+
+        close = difflib.get_close_matches(only, list(named), n=1)
+        hint = f" Did you mean '{close[0]}'?" if close else ""
+        raise ValueError(f"no layer named '{only}'.{hint} Layers: {', '.join(named) or 'none'}")
+    # The output grid in document pixels: the region, the document, or (expand) all ink.
+    if crop_px is not None:
+        gx0, gy0, gx1, gy1 = crop_px
+    elif expand:
+        gx0, gy0, gx1, gy1 = _bounds_px([canvas, *named.values()], d)
+        gx0, gy0 = min(gx0, 0), min(gy0, 0)
+        gx1, gy1 = max(gx1, full_w), max(gy1, full_h)
+    else:
+        gx0, gy0, gx1, gy1 = 0, 0, full_w, full_h
+    grid = (gx0 / d, gy0 / d, gx1 - gx0, gy1 - gy0, d)
+    if only is not None:
+        out = Layer.copy(_on_grid(named[only], *grid))
+    else:
+        out = Layer.copy(_on_grid(canvas, *grid))
+        for g, blend, opacity in state["layers"].values():
+            ex = g.extent
+            _native.composite(out, g, blend, opacity, round((ex[0] - grid[0]) * d), round((ex[1] - grid[1]) * d))
+    t_composite = time.perf_counter() - t0
+
+    warnings = [f"prop '{n}' is never used by the program" for n in _unused_props(prog)]
+    layers_out = {name: Layer.copy(_on_grid(g, *grid)) for name, g in named.items()}
+
+    t0 = time.perf_counter()
+    facts_out: dict[str, Any] = {}
+    if facts:
+        facts_out = _facts.collect(out, {} if only else layers_out, prog.size)
+        for name, f in facts_out["layers"].items():
+            if f.get("empty"):
+                warnings.append(f"layer '{name}' drew nothing")
+        if facts_out["canvas"].get("empty") and not named:
+            warnings.append("the program drew nothing")
+        if expand:
+            facts_out["canvas"]["origin"] = [round(v, 4) for v in out.extent[:2]]
+    t_facts = time.perf_counter() - t0
+
+    timings = {
+        "program_ms": round(t_program * 1000, 2),
+        "layers_ms": {k: round(v * 1000, 2) for k, v in state["time"].items()},
+        "composite_ms": round(t_composite * 1000, 2),
+        "facts_ms": round(t_facts * 1000, 2),
+        "total_ms": round((time.perf_counter() - t_start) * 1000, 2),
+    }
+    if passes > 1:
+        timings["region_passes"] = passes
+    if facts:
+        facts_out["timings"] = timings
+        facts_out["warnings"] = warnings
+    return Image(out, layers_out, facts_out, timings, warnings, prog, values, prog.size)
+
+
+def _fresh_props(values: dict) -> dict:
+    """An independent copy of the prop values for one run, so a program that changes
+    a list or draws on an image prop cannot change later renders or the caller's
+    objects."""
+    return {k: _fresh(v) for k, v in values.items()}
+
+
+def _fresh(v: Any) -> Any:
+    if isinstance(v, Layer):
+        return Layer.copy(v)
+    if isinstance(v, list):
+        return [_fresh(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _fresh(x) for k, x in v.items()}
+    if isinstance(v, set):
+        return set(v)
+    return v  # numbers, strings, colors and tuples cannot be changed in place
+
+
+def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] | None):
+    """Runs the program once on a fresh canvas: the whole document, or the pixel
+    rectangle ``pad``. Returns the canvas, the render state and the program time."""
+    from . import _ops
+
+    state: dict[str, Any] = {"layers": {}, "time": {}, "depth": 0, "seed": values["seed"], "t": values["t"],
+                             "inch": prog.inch, "blend_modes": list(_native.blend_modes()), "reach": [],
+                             "region": pad is not None}
+    if pad is None:
+        canvas = _new_surface(prog.width, prog.height, d, state, "canvas")
+    else:
+        fx0, fy0, fx1, fy1 = pad
         canvas = _new_surface((fx1 - fx0) / d, (fy1 - fy0) / d, d, state, "canvas", doc=prog.size,
-                              origin=(fx0 / d, fy0 / d))
-        crop_px = (rx0 / d, ry0 / d, rx1 - rx0, ry1 - ry0)
-    for verb in ("random_seed", "noise_seed"):
-        fn = getattr(Canvas, verb, None)
-        if fn is not None:
-            fn(canvas, values["seed"])
+                              origin=(fx0 / d, fy0 / d), document=(0.0, 0.0, float(prog.width), float(prog.height)))
     import inspect
 
     sig = inspect.signature(prog.fn)
     accepts_any = any(p.kind is p.VAR_KEYWORD for p in sig.parameters.values())
-    call_args = {k: v for k, v in values.items() if accepts_any or k in sig.parameters}
-    token = _ops.ENV.set({"_seed": int(values["seed"]), "_inch": float(prog.inch), "_like": canvas,
-                          "_canvas": (0.0, 0.0, float(prog.width), float(prog.height))})
+    call_args = {k: v for k, v in _fresh_props(values).items() if accepts_any or k in sig.parameters}
+    env = {"_seed": int(values["seed"]), "_inch": float(prog.inch), "_like": canvas,
+           "_canvas": (0.0, 0.0, float(prog.width), float(prog.height))}
+    if pad is not None:
+        env["_track"] = state["reach"]
+    token = _ops.ENV.set(env)
+    timer = _ops.TIMER.set(time_into)
     t0 = time.perf_counter()
     try:
         prog.fn(canvas, **call_args)
@@ -345,58 +538,6 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
             raise
         raise err from e
     finally:
+        _ops.TIMER.reset(timer)
         _ops.ENV.reset(token)
-    t_program = time.perf_counter() - t0
-
-    t0 = time.perf_counter()
-    named = {name: g for name, (g, _, _) in state["layers"].items()}
-    if only is not None:
-        if only not in named:
-            import difflib
-
-            close = difflib.get_close_matches(only, list(named), n=1)
-            hint = f" Did you mean '{close[0]}'?" if close else ""
-            raise ValueError(f"no layer named '{only}'.{hint} Layers: {', '.join(named) or 'none'}")
-        cx, cy = canvas.extent[:2]
-        out = Layer.copy(_on_grid(named[only], cx, cy, canvas.width, canvas.height, d))
-    elif named:
-        out = Layer.copy(canvas)
-        ox, oy = out.extent[:2]
-        for g, blend, opacity in state["layers"].values():
-            gx, gy = g.extent[:2]
-            _native.composite(out, g, blend, opacity, round((gx - ox) * d), round((gy - oy) * d))
-    else:
-        out = Layer.copy(canvas)
-    t_composite = time.perf_counter() - t0
-
-    warnings = [f"prop '{n}' is never used by the program" for n in _unused_props(prog)]
-    layers_out = {name: Layer.copy(g) for name, g in named.items()}
-    if crop_px is not None:
-        out = _on_grid(out, *crop_px, d)
-        layers_out = {n: _on_grid(g, *crop_px, d) for n, g in layers_out.items()}
-    else:
-        ox, oy = out.extent[:2]
-        layers_out = {n: _on_grid(g, ox, oy, out.width, out.height, d) for n, g in layers_out.items()}
-
-    t0 = time.perf_counter()
-    facts_out: dict[str, Any] = {}
-    if facts:
-        facts_out = _facts.collect(out, {} if only else layers_out, prog.size)
-        for name, f in facts_out["layers"].items():
-            if f.get("empty"):
-                warnings.append(f"layer '{name}' drew nothing")
-        if facts_out["canvas"].get("empty") and not named:
-            warnings.append("the program drew nothing")
-    t_facts = time.perf_counter() - t0
-
-    timings = {
-        "program_ms": round(t_program * 1000, 2),
-        "layers_ms": {k: round(v * 1000, 2) for k, v in state["time"].items()},
-        "composite_ms": round(t_composite * 1000, 2),
-        "facts_ms": round(t_facts * 1000, 2),
-        "total_ms": round((time.perf_counter() - t_start) * 1000, 2),
-    }
-    if facts:
-        facts_out["timings"] = timings
-        facts_out["warnings"] = warnings
-    return Image(out, layers_out, facts_out, timings, warnings, prog, values, prog.size)
+    return canvas, state, time.perf_counter() - t0

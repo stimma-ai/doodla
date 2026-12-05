@@ -24,6 +24,18 @@ _CLASSES: dict[str, type] = {}
 #: ``_canvas``, and ``_like``, the canvas fields fill by default). Empty outside a render.
 ENV: contextvars.ContextVar[dict] = contextvars.ContextVar("doodla_env", default={})
 
+#: Inside a program render, ``timer(surface, call)`` runs ``call`` and adds its time to
+#: the named layer it draws into. None outside a render.
+TIMER: contextvars.ContextVar = contextvars.ContextVar("doodla_timer", default=None)
+
+
+def _surface_in(kwargs: dict) -> Any:
+    """The first argument that is a program's drawing surface, if any."""
+    for v in kwargs.values():
+        if isinstance(v, _native.Layer) and "_state" in getattr(v, "__dict__", ()):
+            return v
+    return None
+
 
 #: Keywords every filter and material accepts, handled once by the dispatcher.
 _MIX_PARAMS = [
@@ -107,6 +119,14 @@ def _bind_into(name: str, names: tuple[str, ...], args: tuple, kwargs: dict) -> 
                     raise TypeError(f"{name}() got multiple values for argument '{k}'")
         for k, v in zip(names, args):
             kwargs[k] = v._handle if isinstance(v, Object) else v
+    elif len(kwargs) > 1:
+        # Two spellings of one parameter (``radius=`` and ``Radius=``).
+        seen: dict[str, str] = {}
+        for k in kwargs:
+            key = snake(k)
+            if key in seen:
+                raise TypeError(f"{name}() got multiple values for argument '{key}' ('{seen[key]}' and '{k}')")
+            seen[key] = k
 
 
 def _wrap(value: Any) -> Any:
@@ -148,6 +168,7 @@ def _function(spec: dict):
     grid_keys = tuple((g, f"_{g}") for g, _ in grid_params)
     call_op = _native.call_op
     env_get = ENV.get
+    timer_get = TIMER.get
 
     def function(*args, **kwargs):
         explicit_size = False
@@ -165,6 +186,11 @@ def _function(spec: dict):
             for k, v in e.items():
                 if k not in kwargs and not (explicit_size and k == "_canvas"):
                     kwargs[k] = v
+        timer = timer_get()
+        if timer is not None:
+            into = _surface_in(kwargs)
+            if into is not None:
+                return _wrap(timer(into, lambda: call_op(name, None, **kwargs)))
         return _wrap(call_op(name, None, **kwargs))
 
     params = _sig_params(spec) + [_P(g, _P.KEYWORD_ONLY, default=None) for g, _ in grid_params]
@@ -192,6 +218,7 @@ def _object_method(spec: dict):
     names = tuple(p["name"] for p in spec["params"])
     call_op = _native.call_op
     env_get = ENV.get
+    timer_get = TIMER.get
 
     def method(self, *args, **kwargs):
         _bind_into(name, names, args, kwargs)
@@ -200,6 +227,11 @@ def _object_method(spec: dict):
             for k, v in e.items():
                 if k != "_like" and k not in kwargs:
                     kwargs[k] = v
+        timer = timer_get()
+        if timer is not None:
+            into = _surface_in(kwargs)
+            if into is not None:
+                return _wrap(timer(into, lambda: call_op(name, self._handle, **kwargs)))
         return _wrap(call_op(name, self._handle, **kwargs))
 
     method.__signature__ = inspect.Signature([_P("self", _P.POSITIONAL_OR_KEYWORD)] + _sig_params(spec))
@@ -217,6 +249,17 @@ def install(namespace: dict) -> list[str]:
     """Adds every op to ``Layer``, to ``namespace`` (the ``doodla`` module) and to
     generated object classes. Returns the public names added to the namespace."""
     exported: list[str] = []
+    owners: dict[tuple[str, str], dict] = {}
+
+    def claim(where: str, n: str, spec: dict) -> None:
+        """Fails when two ops would get the same Python name, naming both families."""
+        other = owners.get((where, n))
+        if other is not None and other is not spec:
+            raise RuntimeError(
+                f"ops '{other['name']}' (family '{other['family']}') and '{spec['name']}' (family "
+                f"'{spec['family']}') would both be {where}.{n}; op names must be unique")
+        owners[(where, n)] = spec
+
     for spec in _native.ops():
         name = spec["name"]
         _SPECS[name] = spec
@@ -224,7 +267,12 @@ def install(namespace: dict) -> list[str]:
         kind = spec["kind"]
         if kind in ("filter", "material"):
             for n in {name, camel(name)}:
-                setattr(_native.Layer, n, _named(_layer_method(spec), n, f"Layer.{n}"))
+                claim("Layer", n, spec)
+                if n in _native.Layer.__dict__ and not hasattr(getattr(_native.Layer, n), "__wrapped_op__"):
+                    raise RuntimeError(f"op '{name}' (family '{spec['family']}') would replace Layer.{n}")
+                fn = _named(_layer_method(spec), n, f"Layer.{n}")
+                fn.__wrapped_op__ = name
+                setattr(_native.Layer, n, fn)
         elif kind == "method":
             obj, _, meth = name.partition(".")
             cls_name = "".join(p.title() for p in obj.split("_"))
@@ -235,9 +283,11 @@ def install(namespace: dict) -> list[str]:
                 namespace[cls_name] = cls
                 exported.append(cls_name)
             for n in {meth, camel(meth)}:
+                claim(cls_name, n, spec)
                 setattr(cls, n, _named(_object_method(spec), n, f"{cls_name}.{n}"))
         else:
             for n in {name, camel(name)}:
+                claim("doodla", n, spec)
                 if n in namespace:
                     raise RuntimeError(f"op '{name}' would shadow doodla.{n}")
                 namespace[n] = _named(_function(spec), n, n)

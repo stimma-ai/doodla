@@ -2,7 +2,57 @@
 
 # fields
 
-[`contrast`](#contrast) [`facts`](#facts) [`noise`](#noise) [`seam_error`](#seam_error)
+[`along_path`](#along_path) [`cells`](#cells) [`colorize`](#colorize) [`contrast`](#contrast) [`curl_flow`](#curl_flow) [`delaunay`](#delaunay) [`direction_flow`](#direction_flow) [`distance`](#distance) [`facts`](#facts) [`field_blur`](#field_blur) [`field_clamp`](#field_clamp) [`field_combine`](#field_combine) [`field_contours`](#field_contours) [`field_curve`](#field_curve) [`field_from_layer`](#field_from_layer) [`field_gradient`](#field_gradient) [`field_invert`](#field_invert) [`field_levels`](#field_levels) [`field_mix`](#field_mix) [`field_normalize`](#field_normalize) [`field_remap`](#field_remap) [`field_seamless`](#field_seamless) [`field_sharpen`](#field_sharpen) [`field_slope`](#field_slope) [`field_smoothstep`](#field_smoothstep) [`field_threshold`](#field_threshold) [`field_warp`](#field_warp) [`flow.add`](#flowadd) [`flow.angle`](#flowangle) [`flow.fields`](#flowfields) [`flow.magnitude`](#flowmagnitude) [`flow.normalize`](#flownormalize) [`flow.rotate`](#flowrotate) [`flow.scale`](#flowscale) [`flow.streamlines`](#flowstreamlines) [`flow.trace`](#flowtrace) [`flow_from_fields`](#flow_from_fields) [`noise`](#noise) [`pack_circles`](#pack_circles) [`pattern`](#pattern) [`place`](#place) [`ramp`](#ramp) [`scatter`](#scatter) [`seam_error`](#seam_error) [`symmetry`](#symmetry) [`voronoi`](#voronoi)
+
+### `along_path`
+
+*constructor*. Places a motif evenly along a path, the way borders are built: returns {'edges': (n, 6) transforms, 'corners': (m, 6) transforms}. Each side between corners gets a whole number of motifs, centered, so corners stay symmetric. Corner transforms sit on the corner with x along the side arriving there.
+
+```python
+dd.along_path(path, spacing=20.0, closed=None, corner_angle=0.5, align=True, stretch=False, offset=0.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `path` | any | required |  | The path: an (n, 2) array or list of (x, y). For a rectangle border: its four corners clockwise. |
+| `spacing` | length | `20.0` | 1e-06 to 1e+09 | Distance between motifs, in document units (adjusted per side to fit). |
+| `closed` | bool | `None` |  | Join the last point to the first (default: closed unless open ends are far apart). |
+| `corner_angle` | angle | `0.5` | 0 to 3.14159 | A turn sharper than this (radians or '30deg') is a corner. |
+| `align` | bool | `True` |  | Rotate motifs to follow the path; False keeps them upright. |
+| `stretch` | bool | `False` |  | Scale each motif along the path so neighbors meet exactly (for chains and links). |
+| `offset` | length | `0.0` |  | Shift motifs sideways, in document units; positive is to the right of travel (inside a clockwise shape). |
+
+Also available as `alongPath`.
+
+### `cells`
+
+*field*. Cellular (Voronoi) field: random cells about scale across. Measure picks what each point gets: distance to the cell edge, distance to the cell center, a random id per cell, or crackle (thin dark seams).
+
+```python
+dd.cells(scale=60.0, measure='edge', jitter=1.0, tile=False, seed=None, *, like=None, size=None, density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `scale` | length | `60.0` | 1e-06 to 1e+09 | Typical cell size, in document units. |
+| `measure` | `'edge'` \| `'center'` \| `'id'` \| `'crackle'` | `'edge'` |  | edge: 0 on cell borders rising to 1 inside; center: 0 at cell centers rising outward; id: a random 0..1 per cell; crackle: 1 with thin 0 seams. |
+| `jitter` | float | `1.0` | 0 to 1 | 0 is a regular square grid of cells, 1 fully random. |
+| `tile` | bool | `False` |  | Repeat seamlessly across the canvas (scale is adjusted to fit). |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+
+### `colorize`
+
+*constructor*. Turns a field into a Layer through a color ramp: 0 takes the first color, 1 the last, interpolated in OKLab by default.
+
+```python
+dd.colorize(field, colors, space='oklab')
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `colors` | any | required |  | Two or more colors, e.g. ['#10243e', '#f2c14e', 'white']; or (value, color) pairs to place them. |
+| `space` | `'oklab'` \| `'srgb'` \| `'linear'` | `'oklab'` |  | Where colors are interpolated. |
 
 ### `contrast`
 
@@ -18,6 +68,66 @@ dd.contrast(layer=None, behind=None, region=None, against=None)
 | `behind` | layer | `None` |  | What lies behind the layer, e.g. the canvas without the text. |
 | `region` | any | `None` |  | (x, y, w, h): only measure here; with against=, the first region. |
 | `against` | any | `None` |  | (x, y, w, h): a second region of the same layer to compare with region. |
+
+### `curl_flow`
+
+*field*. A swirling Flow made from noise (curl noise): smooth eddies that never converge, the classic flow-field look. Vectors have typical length 1.
+
+```python
+dd.curl_flow(scale=200.0, octaves=2, z=None, tile=False, seed=None, *, like=None, size=None, density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `scale` | length | `200.0` | 1e-06 to 1e+09 | Size of the eddies, in document units. |
+| `octaves` | int | `2` | 1 to 8 | Detail: more octaves add smaller eddies. |
+| `z` | float | `None` |  | Third coordinate in units of scale; move it to animate. |
+| `tile` | bool | `False` |  | Repeat seamlessly across the canvas. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+
+Also available as `curlFlow`.
+
+### `delaunay`
+
+*constructor*. Delaunay triangulation of points: a list of triangles, each a (3, 2) array. The triangles avoid slivers as far as the points allow.
+
+```python
+dd.delaunay(points)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `points` | any | required |  | (n, 2) or (n, 3) array of points. |
+
+### `direction_flow`
+
+*field*. A Flow pointing the same way everywhere. Add it to another flow to give that flow a drift.
+
+```python
+dd.direction_flow(angle=0.0, speed=1.0, *, like=None, size=None, density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `angle` | angle | `0.0` |  | Direction; 0 points right, pi/2 down. |
+| `speed` | float | `1.0` |  | Length of every vector. |
+
+Also available as `directionFlow`.
+
+### `distance`
+
+*field*. Exact distance field in document units: how far each point is from a shape. The shape is a Layer (its alpha), a Field (above threshold), or polylines. Signed makes it negative inside. The basis of outlines, glows, offsets and bevels.
+
+```python
+dd.distance(source, signed=False, closed=None, threshold=0.5, *, like=None, size=None, density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `source` | any | required |  | A Layer, a Field, an (n, 2) polyline, or a list of polylines. |
+| `signed` | bool | `False` |  | Negative inside the shape, positive outside. Polylines need closed=True. |
+| `closed` | bool | `None` |  | Treat polylines as closed shapes (default: closed when the first and last points meet). |
+| `threshold` | float | `0.5` | 0 to 1 | For a Field source, values above this are inside. |
 
 ### `facts`
 
@@ -35,12 +145,431 @@ dd.facts(layer=None, background='transparent', threshold=0.04, colors=5, tile=Fa
 | `colors` | int | `5` | 1 to 12 | Most dominant colors to report. |
 | `tile` | bool | `False` |  | Also report seam_error, for layers meant to repeat. |
 
-### `noise`
+### `field_blur`
 
-*field*. Fractal noise field with values in 0..1. Scale sets the size of the largest features; finer octaves are added down to the pixel size.
+*constructor*. Gaussian blur of a field. The radius is the standard deviation in document units.
 
 ```python
-dd.noise(scale=100.0, octaves=5, roughness=0.5, kind='gradient', tile=False, seed=None, *, like=None, size=None, density=None)
+dd.field_blur(field, radius=4.0, edges='extend')
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `radius` | length | `4.0` | 0 to 1e+09 | Blur radius in document units. |
+| `edges` | `'transparent'` \| `'extend'` \| `'wrap'` | `'extend'` |  | Beyond the edge: transparent (zero), extend, or wrap (for tiles). |
+
+Also available as `fieldBlur`.
+
+### `field_clamp`
+
+*constructor*. Limits values to lo..hi.
+
+```python
+dd.field_clamp(field, lo=0.0, hi=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `lo` | float | `0.0` |  | Lowest value. |
+| `hi` | float | `1.0` |  | Highest value. |
+
+Also available as `fieldClamp`.
+
+### `field_combine`
+
+*constructor*. Combines a field with a number or another field, sample by sample: add, subtract, multiply, divide, min, max, pow, screen, overlay, difference or average. Python operators (+ - * / **) use this.
+
+```python
+dd.field_combine(field, other=0.0, mode='add')
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `other` | number or Field | `0.0` |  | A number or a Field. |
+| `mode` | `'add'` \| `'subtract'` \| `'multiply'` \| `'divide'` \| `'min'` \| `'max'` \| `'pow'` \| `'screen'` \| `'overlay'` \| `'difference'` \| `'average'` | `'add'` |  | How to combine. |
+
+Also available as `fieldCombine`.
+
+### `field_contours`
+
+*constructor*. Contour lines where the field crosses given levels, as clean polylines in document units: a list of {'level': v, 'lines': [(n, 2) arrays]}. Closed loops repeat their first point at the end.
+
+```python
+dd.field_contours(field, levels=10, min_length=0.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `levels` | any | `10` |  | How many evenly spaced levels between the field's min and max, or a list of exact levels. |
+| `min_length` | length | `0.0` | 0 to 1e+09 | Drop lines shorter than this, in document units (removes specks). |
+
+Also available as `fieldContours`.
+
+### `field_curve`
+
+*constructor*. Reshapes values through a smooth curve that passes through the given (input, output) points, like a curves adjustment. The curve never overshoots between points.
+
+```python
+dd.field_curve(field, points)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `points` | points | required |  | (input, output) pairs, e.g. [(0, 0), (0.5, 0.8), (1, 1)]. Inputs outside the points hold the end values. |
+
+Also available as `fieldCurve`.
+
+### `field_from_layer`
+
+*constructor*. A field from one channel of a layer (an image or a drawing): luminance, lightness, alpha, red, green or blue, on the layer's grid.
+
+```python
+dd.field_from_layer(layer, channel='luminance')
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `layer` | layer | required |  | The layer to read. |
+| `channel` | `'luminance'` \| `'lightness'` \| `'alpha'` \| `'red'` \| `'green'` \| `'blue'` | `'luminance'` |  | luminance (physical brightness), lightness (perceived, even steps), alpha, or one color channel. Transparent areas read as 0. |
+
+Also available as `fieldFromLayer`.
+
+### `field_gradient`
+
+*constructor*. The gradient of a field as a Flow: arrows point uphill, as long as the slope (value per document unit). Rotate it 90 degrees to follow the contours instead.
+
+```python
+dd.field_gradient(field)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+
+Also available as `fieldGradient`.
+
+### `field_invert`
+
+*constructor*. 1 minus the field: swaps high and low.
+
+```python
+dd.field_invert(field)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+
+Also available as `fieldInvert`.
+
+### `field_levels`
+
+*constructor*. Levels, as in a photo editor: values at or below black become 0, at or above white become 1, and gamma bends the middle (above 1 brightens).
+
+```python
+dd.field_levels(field, black=0.0, white=1.0, gamma=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `black` | float | `0.0` |  | Input value that becomes 0. |
+| `white` | float | `1.0` |  | Input value that becomes 1. |
+| `gamma` | float | `1.0` | 0.01 to 100 | Midtone bend; 1 is straight, above 1 brightens. |
+
+Also available as `fieldLevels`.
+
+### `field_mix`
+
+*constructor*. Blends from field (t=0) to other (t=1). t may be a Field, which makes one field show through another.
+
+```python
+dd.field_mix(field, other=0.0, t=0.5)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `other` | number or Field | `0.0` |  | A number or a Field. |
+| `t` | number or Field | `0.5` |  | Blend amount, 0..1, a number or a Field. |
+
+Also available as `fieldMix`.
+
+### `field_normalize`
+
+*constructor*. Stretches the field so its lowest value becomes 0 and its highest 1.
+
+```python
+dd.field_normalize(field)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+
+Also available as `fieldNormalize`.
+
+### `field_remap`
+
+*constructor*. Maps values from one range to another, linearly: from_lo..from_hi becomes lo..hi. The source range defaults to the field's own min..max.
+
+```python
+dd.field_remap(field, lo=0.0, hi=1.0, from_lo=None, from_hi=None, clamp=False)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `lo` | float | `0.0` |  | Value the bottom of the source range maps to. |
+| `hi` | float | `1.0` |  | Value the top of the source range maps to. |
+| `from_lo` | float | `None` |  | Bottom of the source range; default the field's minimum. |
+| `from_hi` | float | `None` |  | Top of the source range; default the field's maximum. |
+| `clamp` | bool | `False` |  | Hold values outside the source range at lo and hi. |
+
+Also available as `fieldRemap`.
+
+### `field_seamless`
+
+*constructor*. Makes any field repeat seamlessly by cross-fading each edge with the opposite one. Prefer tile=True on generators when they offer it; use this for everything else.
+
+```python
+dd.field_seamless(field, overlap=0.25)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `overlap` | float | `0.25` | 0.01 to 0.5 | Width of the cross-fade at each edge, as a fraction of the size. |
+
+Also available as `fieldSeamless`.
+
+### `field_sharpen`
+
+*constructor*. Unsharp mask: pushes each value away from its blurred surroundings, crisping edges and detail.
+
+```python
+dd.field_sharpen(field, radius=2.0, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `radius` | length | `2.0` | 0 to 1e+09 | Size of the detail to sharpen, in document units. |
+| `amount` | float | `1.0` | 0 to 100 | Strength; 1 doubles the detail. |
+
+Also available as `fieldSharpen`.
+
+### `field_slope`
+
+*constructor*. How steep the field is at each point: the length of its gradient, in value per document unit times scale. Bright on edges and slopes, dark on flats.
+
+```python
+dd.field_slope(field, scale=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `scale` | float | `1.0` | 0 to 1e+09 | Multiplier, for bringing small slopes into 0..1. |
+
+Also available as `fieldSlope`.
+
+### `field_smoothstep`
+
+*constructor*. 0 below lo, 1 above hi, an S-curve between: a soft threshold.
+
+```python
+dd.field_smoothstep(field, lo=0.4, hi=0.6)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `lo` | float | `0.4` |  | Where the rise starts. |
+| `hi` | float | `0.6` |  | Where the rise ends. |
+
+Also available as `fieldSmoothstep`.
+
+### `field_threshold`
+
+*constructor*. 1 where the field is above level, 0 below; softness widens the edge (in field values) for smooth, antialiased masks.
+
+```python
+dd.field_threshold(field, level=0.5, softness=0.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `level` | number or Field | `0.5` |  | The cut, a number or a Field. |
+| `softness` | float | `0.0` | 0 to 1e+09 | Width of the soft edge, in field values. |
+
+Also available as `fieldThreshold`.
+
+### `field_warp`
+
+*constructor*. Pushes a field along a Flow: each point takes the value from distance upstream. With curl_flow this swirls; with a field's gradient it bulges.
+
+```python
+dd.field_warp(field, flow, distance=10.0, steps=4)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `field` | field | required |  | The input field. |
+| `flow` | object | required |  | The Flow that moves things. |
+| `distance` | number or Field | `10.0` |  | How far to push, in document units per unit of flow; a number or a Field. |
+| `steps` | int | `4` | 1 to 64 | Integration steps; more follow curved flow more faithfully. |
+
+Also available as `fieldWarp`.
+
+### `flow.add`
+
+*method*. A new Flow: this one plus weight times another (e.g. curl plus a drift).
+
+```python
+flow.add(other, weight=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `other` | object | required |  | The Flow to add. |
+| `weight` | number or Field | `1.0` |  | Multiplier for the other flow; a number or a Field. |
+
+Also available as `flowAdd`.
+
+### `flow.angle`
+
+*method*. The direction of each vector in radians (-pi..pi), as a Field.
+
+```python
+flow.angle()
+```
+
+Also available as `flowAngle`.
+
+### `flow.fields`
+
+*method*. The x and y components as two Fields, [x, y].
+
+```python
+flow.fields()
+```
+
+Also available as `flowFields`.
+
+### `flow.magnitude`
+
+*method*. The length of each vector, as a Field.
+
+```python
+flow.magnitude()
+```
+
+Also available as `flowMagnitude`.
+
+### `flow.normalize`
+
+*method*. A new Flow with every vector set to length 1 (still where the flow is zero).
+
+```python
+flow.normalize()
+```
+
+Also available as `flowNormalize`.
+
+### `flow.rotate`
+
+*method*. A new Flow with every vector turned by angle. Turning a gradient by 90 degrees makes it run along contour lines.
+
+```python
+flow.rotate(angle=1.5707963267948966)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `angle` | angle or Field | `1.5707963267948966` |  | Turn in radians (or '90deg'); a number or a Field. |
+
+Also available as `flowRotate`.
+
+### `flow.scale`
+
+*method*. A new Flow with every vector multiplied by a number or a Field (to slow it in places).
+
+```python
+flow.scale(by=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `by` | number or Field | `1.0` |  | Multiplier; a number or a Field. |
+
+Also available as `flowScale`.
+
+### `flow.streamlines`
+
+*method*. Evenly spaced lines that follow the flow without crossing or crowding, as a list of (n, 2) point arrays in document units: the basis of flow-field drawings.
+
+```python
+flow.streamlines(spacing=12.0, separation=0.5, step=None, min_length=None, max_length=None, mask=None, region=None, seed=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `spacing` | length or Field | `12.0` | 0.001 to 1e+09 | Distance between neighboring lines, in document units; a Field of lengths varies it (dense here, sparse there). |
+| `separation` | float | `0.5` | 0.05 to 1 | How close a line may run to another before it stops, as a fraction of spacing. |
+| `step` | length | `None` | 1e-06 to 1e+09 | Distance between points along a line; default spacing / 4. |
+| `min_length` | length | `None` | 0 to 1e+09 | Shorter lines are dropped; default 2 times spacing. |
+| `max_length` | length | `None` | 0 to 1e+09 | Lines stop at this length; default unlimited. |
+| `mask` | field | `None` |  | Lines only where this Field is above 0.5. |
+| `region` | any | `None` |  | (x, y, w, h) to fill; default the flow's extent. |
+| `seed` | seed | `None` |  | Random seed for where the first lines start. |
+
+Also available as `flowStreamlines`.
+
+### `flow.trace`
+
+*method*. Follows the flow from each given start point, like dropping particles; returns one polyline per point. Lines may cross.
+
+```python
+flow.trace(points, length=100.0, step=2.0, both_ways=False)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `points` | any | required |  | Start points, an (n, 2) array or list of (x, y). |
+| `length` | length | `100.0` | 0 to 1e+09 | Length of each line, in document units. |
+| `step` | length | `2.0` | 1e-06 to 1e+09 | Distance between points along a line. |
+| `both_ways` | bool | `False` |  | Also trace backward from each point, so it sits mid-line. |
+
+Also available as `flowTrace`.
+
+### `flow_from_fields`
+
+*constructor*. A Flow from two fields giving the x and y components of each vector.
+
+```python
+dd.flow_from_fields(x, y)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `x` | field | required |  | X component. |
+| `y` | field | required |  | Y component (resampled onto x's grid). |
+
+Also available as `flowFromFields`.
+
+### `noise`
+
+*field*. Fractal noise field with values in 0..1. Scale sets the size of the largest features; finer octaves are added down to the pixel size. Style shapes it (fbm clouds, ridged mountains, billow puffs, turbulence), warp swirls it, stretch and angle make grain.
+
+```python
+dd.noise(scale=100.0, octaves=5, roughness=0.5, kind='gradient', style='fbm', warp=0.0, stretch=1.0, angle=0.0, z=None, tile=False, seed=None, *, like=None, size=None, density=None)
 ```
 
 | parameter | type | default | range | |
@@ -49,7 +578,104 @@ dd.noise(scale=100.0, octaves=5, roughness=0.5, kind='gradient', tile=False, see
 | `octaves` | int | `5` | 1 to 16 | Most octaves of detail; fewer are used when finer ones would be smaller than a pixel. |
 | `roughness` | float | `0.5` | 0 to 1 | How much of each octave's strength the next finer octave keeps. |
 | `kind` | `'gradient'` \| `'value'` \| `'simplex'` \| `'cellular'` | `'gradient'` |  | gradient (smooth hills), value (softer, boxier), simplex (smooth, even), or cellular (cells). |
+| `style` | `'fbm'` \| `'ridged'` \| `'billow'` \| `'turbulence'` | `'fbm'` |  | fbm (soft clouds), ridged (sharp crests), billow (rounded puffs), or turbulence (creases at zero). |
+| `warp` | length | `0.0` | 0 to 1e+09 | Domain warp: how far, in document units, the noise is pushed around by more noise. Gives swirls and marbling. |
+| `stretch` | float | `1.0` | 1 to 50 | How many times longer features are along angle than across it (wood grain, brushed metal). |
+| `angle` | angle | `0.0` |  | Direction features are stretched along. With tile=True, stretch follows x or y, whichever is nearer. |
+| `z` | float | `None` |  | A third coordinate in units of scale. Move it slowly (e.g. z=t) to animate; unset means flat 2D noise. |
 | `tile` | bool | `False` |  | Repeat seamlessly across the canvas (scale is adjusted to fit). |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+
+### `pack_circles`
+
+*field*. Packs non-overlapping circles into the canvas, largest first, as an (n, 3) array of x, y, r. A size Field picks each circle's target radius (0 smallest, 1 largest); a mask keeps circles inside a shape.
+
+```python
+dd.pack_circles(min_radius=3.0, max_radius=40.0, size=None, mask=None, padding=1.0, inside=True, attempts=None, region=None, seed=None, *, like=None, size=None, density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `min_radius` | length | `3.0` | 1e-06 to 1e+09 | Smallest circle radius, in document units. |
+| `max_radius` | length | `40.0` | 1e-06 to 1e+09 | Largest circle radius. |
+| `size` | field | `None` |  | 0..1 Field: target radius from min (0) to max (1). Default: as large as fits. |
+| `mask` | field | `None` |  | Circles stay where this Field is above 0.5 (e.g. a shape's alpha). |
+| `padding` | length | `1.0` | 0 to 1e+09 | Gap between circles, in document units. |
+| `inside` | bool | `True` |  | Keep circles entirely inside the region. |
+| `attempts` | int | `None` | 1 to 1e+07 | Random tries; default scales with how many small circles fit. |
+| `region` | any | `None` |  | (x, y, w, h) to fill; default the canvas. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+
+Also available as `packCircles`.
+
+### `pattern`
+
+*field*. A crisp, antialiased 0..1 pattern: stripes, dots, grid, checkers, waves, rings or spiral. 1 on the marks, 0 between.
+
+```python
+dd.pattern(kind='stripes', spacing=40.0, thickness=None, angle=0.0, x=None, y=None, amplitude=0.5, wavelength=None, arms=1, softness=0.0, *, like=None, size=None, density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `kind` | `'stripes'` \| `'dots'` \| `'grid'` \| `'checkers'` \| `'waves'` \| `'rings'` \| `'spiral'` | `'stripes'` |  | stripes, dots, grid, checkers, waves, rings or spiral. |
+| `spacing` | length | `40.0` | 1e-06 to 1e+09 | Distance between repeats, in document units. |
+| `thickness` | float | `None` | 0 to 1 | Mark width as a fraction of spacing (dot diameter for dots). Default 0.5, or 0.1 for grid. |
+| `angle` | angle | `0.0` |  | Direction the stripes, waves or grid run. |
+| `x` | length | `None` |  | Origin x (center of rings and spiral); default the canvas center. |
+| `y` | length | `None` |  | Origin y; default the canvas center. |
+| `amplitude` | float | `0.5` | 0 to 10 | Wave height as a fraction of spacing. |
+| `wavelength` | length | `None` | 1e-06 to 1e+09 | Wave length; default 4 times spacing. |
+| `arms` | int | `1` | 1 to 64 | Number of spiral arms. |
+| `softness` | length | `0.0` | 0 to 1e+09 | Edge blur in document units; 0 is crisp (antialiased to the pixel). |
+
+### `place`
+
+*constructor*. Copies a polyline motif by each transform (from along_path, symmetry or your own (n, 6) array) and returns all the copies as a list of (n, 2) arrays, ready to draw.
+
+```python
+dd.place(motif, transforms)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `motif` | any | required |  | A polyline or a list of polylines, drawn around (0, 0). |
+| `transforms` | any | required |  | (n, 6) transforms [a, b, c, d, e, f]. |
+
+### `ramp`
+
+*field*. A 0..1 ramp: linear (along angle), radial (out from a center), angular (around a center), square or diamond (out from a center). Repeat makes bands.
+
+```python
+dd.ramp(kind='linear', angle=0.0, x=None, y=None, radius=None, repeat='none', *, like=None, size=None, density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `kind` | `'linear'` \| `'radial'` \| `'angular'` \| `'square'` \| `'diamond'` | `'linear'` |  | linear, radial, angular, square or diamond. |
+| `angle` | angle | `0.0` |  | Direction of a linear ramp (0 runs left to right), or where an angular ramp starts. |
+| `x` | length | `None` |  | Center x in document units; default the canvas center. |
+| `y` | length | `None` |  | Center y in document units; default the canvas center. |
+| `radius` | length | `None` | 1e-09 to 1e+09 | Where the ramp reaches 1: radius from the center, or a linear ramp's length. Default reaches the canvas edges. |
+| `repeat` | `'none'` \| `'repeat'` \| `'mirror'` | `'none'` |  | Beyond 1: none holds at 1, repeat starts over, mirror goes back down. |
+
+### `scatter`
+
+*field*. Points spread over the canvas, as an (n, 3) array of x, y and r (half the local spacing). poisson: random but evenly spaced (blue noise); jitter: a grid nudged randomly; grid; hex; sunflower: a golden-angle spiral disc; random: uniform.
+
+```python
+dd.scatter(kind='poisson', spacing=20.0, density=None, jitter=0.7, count=None, margin=0.0, region=None, seed=None, *, like=None, size=None, density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `kind` | `'poisson'` \| `'jitter'` \| `'grid'` \| `'hex'` \| `'sunflower'` \| `'random'` | `'poisson'` |  | How points are arranged. |
+| `spacing` | length or Field | `20.0` | 1e-06 to 1e+09 | Distance between neighbors, in document units; poisson also takes a Field of lengths. |
+| `density` | field | `None` |  | 0..1 Field of where points go. poisson spaces points wider where it is low; grid, hex and sunflower keep points where it is above 0.5; jitter and random keep each point with that probability. |
+| `jitter` | float | `0.7` | 0 to 1 | For jitter: how far points wander from their grid spot, as a fraction of spacing. |
+| `count` | int | `None` | 1 to 1e+07 | For random and sunflower: how many points (default fills the area at spacing). |
+| `margin` | length | `0.0` |  | Keep points this far inside the region, in document units. |
+| `region` | any | `None` |  | (x, y, w, h) to fill; default the canvas. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 
 ### `seam_error`
@@ -65,3 +691,37 @@ dd.seam_error(source=None)
 | `source` | any | `None` |  | A Layer or a Field (or call it as layer.seam_error()). |
 
 Also available as `seamError`.
+
+### `symmetry`
+
+*constructor*. Transforms that repeat a motif with a symmetry: rotate (n-fold), mirror, kaleidoscope (n mirrors), the seven frieze groups (a strip along x) or the seventeen wallpaper groups (a plane). Returns (n, 6) transforms; draw the motif around (0, 0), off-center, and repeat it.
+
+```python
+dd.symmetry(group='kaleidoscope', n=6, x=0.0, y=0.0, cell=100.0, ratio=1.0, skew=1.309, angle=0.0, region=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `group` | `'rotate'` \| `'mirror'` \| `'kaleidoscope'` \| `'p1_frieze'` \| `'p11g'` \| `'p1m1'` \| `'p2_frieze'` \| `'p2mg'` \| `'p11m'` \| `'p2mm'` \| `'p1'` \| `'p2'` \| `'pm'` \| `'pg'` \| `'cm'` \| `'pmm'` \| `'pmg'` \| `'pgg'` \| `'cmm'` \| `'p4'` \| `'p4m'` \| `'p4g'` \| `'p3'` \| `'p3m1'` \| `'p31m'` \| `'p6'` \| `'p6m'` | `'kaleidoscope'` |  | rotate, mirror, kaleidoscope; friezes p1_frieze, p11g, p1m1, p2_frieze, p2mg, p11m, p2mm; wallpapers p1, p2, pm, pg, cm, pmm, pmg, pgg, cmm, p4, p4m, p4g, p3, p3m1, p31m, p6, p6m. |
+| `n` | int | `6` | 1 to 360 | Copies around the center for rotate and kaleidoscope. |
+| `x` | length | `0.0` |  | Center of a rosette, or origin of the lattice, in document units. |
+| `y` | length | `0.0` |  | Center y. |
+| `cell` | length | `100.0` | 1e-06 to 1e+09 | Repeat distance of friezes and wallpapers, in document units. |
+| `ratio` | float | `1.0` | 0.05 to 20 | Height of a cell relative to its width, for groups with rectangular or oblique cells. |
+| `skew` | angle | `1.309` | 0.1 to 3.05 | Angle between the cell sides of the oblique groups p1 and p2. |
+| `angle` | angle | `0.0` |  | Rotates the whole arrangement about the center. |
+| `region` | any | `None` |  | (x, y, w, h) to cover with friezes and wallpapers; required for them. |
+
+### `voronoi`
+
+*field*. Voronoi cells of points, clipped to the canvas: a list of polygons ((n, 2) arrays), one per point, in the points' order. relax evens out the cells (Lloyd's method).
+
+```python
+dd.voronoi(points, relax=0, region=None, *, like=None, size=None, density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `points` | any | required |  | (n, 2) or (n, 3) array of points (e.g. from scatter). |
+| `relax` | int | `0` | 0 to 50 | Times to move each point to its cell's center and recompute. |
+| `region` | any | `None` |  | (x, y, w, h) to clip to; default the canvas. |

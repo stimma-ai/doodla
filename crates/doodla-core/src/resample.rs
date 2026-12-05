@@ -9,6 +9,7 @@
 use crate::field::Field;
 use crate::layer::Layer;
 use crate::simd;
+use crate::simd::MulAdd;
 
 /// One output sample's taps: first source index and weights.
 struct Taps {
@@ -94,7 +95,7 @@ fn resample_h_field(src: &[f32], w: usize, h: usize, nw: usize) -> Vec<f32> {
             let ws = &t.weights[o * t.count..(o + 1) * t.count];
             let mut acc = 0.0f32;
             for (k, &wgt) in ws.iter().enumerate() {
-                acc = srow[s + k].mul_add(wgt, acc);
+                acc = srow[s + k].madd(wgt, acc);
             }
             row[o] = acc;
         }

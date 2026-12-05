@@ -208,3 +208,12 @@ pub fn ops(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
 fn reg_reach(spec: &OpSpec) -> Reach {
     registry().reach(spec)
 }
+
+/// Parses any color argument (name, hex string, gray number, or 1 to 4 numbers in
+/// 0..255) into straight-alpha `(r, g, b, a)` in 0..255.
+#[pyfunction]
+pub fn parse_color(v: &Bound<'_, PyAny>) -> PyResult<(f64, f64, f64, f64)> {
+    let c = doodla_core::op::to_color(&to_value(v)?).map_err(to_pyerr)?;
+    let k = |x: f32| (x as f64 * 255.0 * 1e4).round() / 1e4;
+    Ok((k(c.r), k(c.g), k(c.b), k(c.a)))
+}
