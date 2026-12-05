@@ -352,7 +352,7 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ci = |v: f64, o: f64, n: usize| (((v - o) / cell).floor() as isize).clamp(0, n as isize - 1);
     // Candidates with their target radius, largest targets first so a size field's
     // big circles claim their space before small ones crowd it.
-    let mut cands: Vec<(f64, f64, f64)> = (0..attempts)
+    let cands: Vec<(f64, f64, f64)> = (0..attempts)
         .map(|_| {
             let (x, y) = (region.x + r.f64() * region.w, region.y + r.f64() * region.h);
             let target = match &size {
