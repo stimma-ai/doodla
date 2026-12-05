@@ -4,7 +4,7 @@
 //! and the radius of the disc it owns, so `for x, y, r in pts: p.circle(x, y, 2 * r)`
 //! draws them without overlaps.
 
-use crate::distance::edt_dist;
+use crate::distance::{Raster, raster_distance};
 use crate::util::{Line, lines_value, parse_lines, parse_rect, rows_value};
 use doodla_core::op::{Array, DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value};
 use doodla_core::rng::rng;
@@ -457,32 +457,17 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     } else {
         ((4.0 * region.w * region.h / (std::f64::consts::PI * rmin * rmin)) as usize).clamp(4000, 400_000)
     };
-    // Distance to the outside of the mask, on a coarse raster.
-    let mask_dist: Option<Field> = mask.as_ref().map(|m| {
-        let cell = (rmin / 2.0).max(region.w.max(region.h) / 1024.0);
-        let (w, h) = ((region.w / cell).ceil().max(1.0) as usize, (region.h / cell).ceil().max(1.0) as usize);
-        let mut f = Field::new(w, h, region);
-        let dx_px = region.w / w as f64;
-        let dy_px = region.h / h as f64;
-        let rows: Vec<Vec<bool>> = doodla_core::par::map(h, |y| {
-            let py = region.y + (y as f64 + 0.5) * dy_px;
-            let mut row = vec![false; w];
-            for (x, o) in row.iter_mut().enumerate() {
-                *o = m.sample(region.x + (x as f64 + 0.5) * dx_px, py) <= 0.5;
-            }
-            row
-        });
-        let outside: Vec<bool> = rows.concat();
-        let d2 = edt_dist(&outside, w, h);
-        let cell_f = cell as f32;
-        doodla_core::par::rows_mut(&mut f.data, w, |y, row| {
-            let base = y * w;
-            for x in 0..w {
-                row[x] = if outside[base + x] { -1.0 } else { (d2[base + x].sqrt() - 0.5) * cell_f };
-            }
-        });
-        f
-    });
+    // Distance into the mask (to its 0.5 level), exact on the mask's own grid; negative
+    // outside the mask.
+    let mask_dist: Option<Field> = match &mask {
+        Some(m) => {
+            let mut f = Field::new(m.width, m.height, m.extent);
+            raster_distance(ctx, &mut f, &Raster::Level(m, 0.5), true)?;
+            f.data.iter_mut().for_each(|d| *d = -*d);
+            Some(f)
+        }
+        None => None,
+    };
     // Circles are registered in every hash cell their disc touches, using a flat linked list.
     let cell = (2.0 * rmin + pad).max((rmin * rmax).sqrt() + pad).max(region.w.max(region.h) / 2048.0);
     let inv_cell = 1.0 / cell;

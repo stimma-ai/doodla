@@ -7,6 +7,7 @@
 pub mod blend;
 pub mod blur;
 pub mod color;
+pub mod distance;
 pub mod error;
 pub mod field;
 pub mod image;
