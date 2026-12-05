@@ -18,7 +18,9 @@ pub mod screen;
 pub mod separate;
 pub mod texture;
 
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Scalar, Value};
+use doodla_core::op::{
+    DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Scalar, Value,
+};
 use doodla_core::rng::{hash, unit_f64};
 use doodla_core::{Color, Error, Field, Layer, Rect, Result};
 use inks::InkArg;
@@ -34,6 +36,92 @@ pub fn register(reg: &mut Registry) {
         [LETTERPRESS, RISO, SCREENPRINT, OFFSET, NEWSPRINT, PHOTOCOPY, STAMP, WOODBLOCK, LINOCUT, HALFTONE, SEPARATE]
     {
         reg.add(op);
+    }
+    reg.set_reach("letterpress", Reach::Fn(|p| process_reach(p, Process::Letterpress)));
+    reg.set_reach("riso", Reach::Fn(|p| process_reach(p, Process::Riso)));
+    reg.set_reach("screenprint", Reach::Fn(|p| process_reach(p, Process::Screenprint)));
+    reg.set_reach("offset_print", Reach::Fn(|p| process_reach(p, Process::Offset)));
+    reg.set_reach("newsprint", Reach::Fn(|p| process_reach(p, Process::Newsprint)));
+    reg.set_reach("photocopy", Reach::Fn(|p| process_reach(p, Process::Photocopy)));
+    reg.set_reach("stamp", Reach::Fn(|p| process_reach(p, Process::Stamp)));
+    reg.set_reach("woodblock", Reach::Fn(|p| process_reach(p, Process::Woodblock)));
+    reg.set_reach("linocut", Reach::Fn(|p| process_reach(p, Process::Linocut)));
+    // The screen is anchored to the document; edges read their neighbors.
+    reg.set_reach("halftone", Reach::Lengths(&[], 2.0));
+    reg.set_reach("separate", Reach::Fn(|p| if p.is_set("inks") { 0.0 } else { f64::INFINITY }));
+}
+
+/// How far a process reads around each pixel, in pixels: the plate's registration
+/// (shift, misregistration and the small turn that comes with it), then the widest
+/// neighborhood the process blurs or shades over. Anything that depends on the whole
+/// image (automatic inks, a mirrored reverse side, a turn about the sheet's corner)
+/// reaches everywhere.
+fn process_reach(p: &Params, process: Process) -> f64 {
+    let spec = process_spec(process);
+    let mm = p.inch() * p.density() / 25.4;
+    let num = |name: &str| if spec.param(name).is_some() { p.f(name) } else { 0.0 };
+    // Inks chosen from the whole image.
+    if matches!(p.get("art"), Value::Layer(_))
+        && matches!(process, Process::Riso | Process::Screenprint)
+        && matches!(inks::parse(p.get("ink")), Ok(InkArg::Auto))
+    {
+        return f64::INFINITY;
+    }
+    // The reverse side, mirrored about the sheet's middle.
+    if num("show_through") > 0.0 && !has(p, spec, "back") {
+        return f64::INFINITY;
+    }
+    // A turn pivots on the document origin, so it moves far corners far.
+    if p.angle("rotate") != 0.0 {
+        return f64::INFINITY;
+    }
+    let phys = physical(process);
+    let mis = opt_len(p, "misregister", phys.misregister_mm * mm);
+    // The random turn that comes with misregistration moves a point by at most about
+    // 1.2 times the drift across the sheet's diagonal.
+    let register = p.len("shift_x").abs() + p.len("shift_y").abs() + mis * (1.0 + 1.2 * std::f64::consts::SQRT_2);
+    let mut near: f64 = 3.0 * plate::edge_softening_mm(process) * mm;
+    let mut wider = |r_mm: f64| near = near.max(3.0 * r_mm * mm);
+    wider(0.045); // absorbent stock wicking the edges
+    wider(0.18); // squash rims
+    if p.s("screen") == "auto" {
+        wider(1.5); // where the art is tones
+    }
+    match process {
+        Process::Woodblock | Process::Linocut => wider(1.6), // gouge marks near the image
+        Process::Photocopy => wider(1.4),                    // hollow solids
+        Process::Stamp => near += (0.45 + 0.55 * num("double")) * mm, // the slipped second impression
+        Process::Newsprint => wider(0.3),                    // the given reverse side, soaked through
+        _ => {}
+    }
+    // Relief: the impression or the ink film, its shadow and the occlusion around it.
+    let relief = match process {
+        Process::Letterpress => {
+            let depth = opt_len(p, "deboss", 0.12 * mm);
+            if depth > 0.0 {
+                0.7 * depth + 0.03 * mm + 0.5 * depth + 2.3 * depth + 18.0 * depth + 0.3 * mm
+            } else {
+                0.0
+            }
+        }
+        Process::Screenprint if num("ridge") > 0.0 => 0.2 * mm + 2.3 * 0.05 * mm,
+        _ => 0.0,
+    };
+    register + near + relief + 3.0
+}
+
+fn process_spec(process: Process) -> &'static OpSpec {
+    match process {
+        Process::Letterpress => &LETTERPRESS,
+        Process::Riso => &RISO,
+        Process::Screenprint => &SCREENPRINT,
+        Process::Offset => &OFFSET,
+        Process::Newsprint => &NEWSPRINT,
+        Process::Photocopy => &PHOTOCOPY,
+        Process::Stamp => &STAMP,
+        Process::Woodblock => &WOODBLOCK,
+        Process::Linocut => &LINOCUT,
+        Process::Clean => &HALFTONE,
     }
 }
 
@@ -350,6 +438,7 @@ fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64, can
             "auto" => phys.line_art,
             name => ScreenKind::from_name(name),
         },
+        tones_screen: (p.s("screen") == "auto").then_some(phys.tones),
         dot: Dot::from_name(p.s("dot")),
         cell_px: px_per_inch / p.f("lpi"),
         angle: if p.is_set("angle") { p.angle("angle") } else { phys.angle_deg * DEG },
@@ -415,18 +504,7 @@ fn ink_key(c: Color) -> i64 {
 const SPOT_ANGLES: [f64; 6] = [0.0, 30.0, -30.0, -45.0, 15.0, -15.0];
 
 fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
-    let spec = match process {
-        Process::Letterpress => &LETTERPRESS,
-        Process::Riso => &RISO,
-        Process::Screenprint => &SCREENPRINT,
-        Process::Offset => &OFFSET,
-        Process::Newsprint => &NEWSPRINT,
-        Process::Photocopy => &PHOTOCOPY,
-        Process::Stamp => &STAMP,
-        Process::Woodblock => &WOODBLOCK,
-        Process::Linocut => &LINOCUT,
-        Process::Clean => &HALFTONE,
-    };
+    let spec = process_spec(process);
     let px_per_inch = ctx.inch * ctx.density;
     let density = ctx.density;
     let canvas_hint = if ctx.canvas.w > 0.0 && ctx.canvas.h > 0.0 { ctx.canvas } else { ctx.extent };
@@ -468,7 +546,10 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
         (Value::Layer(img), InkArg::Auto) if separate::has_color(img) => match process {
             Process::Offset | Process::Newsprint => {
                 cmyk = true;
-                inks::process_inks().into_iter().zip(separate::cmyk(img, 1.0, alpha).into_iter().map(Arc::new)).collect()
+                inks::process_inks()
+                    .into_iter()
+                    .zip(separate::cmyk(img, 1.0, alpha).into_iter().map(Arc::new))
+                    .collect()
             }
             Process::Riso | Process::Screenprint => {
                 let count = if process == Process::Riso { 2 } else { 3 };
@@ -513,7 +594,6 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
         _ => 0.0,
     };
     let separated = n > 1 || cmyk;
-    let auto_screen = p.s("screen") == "auto";
     let plates: Vec<(Plate, Arc<Field>)> = arts
         .into_iter()
         .enumerate()
@@ -521,9 +601,6 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
             let mut pl = base.clone();
             pl.ink = ink;
             pl.angle = angles[i];
-            if auto_screen && separate::continuous_tone(&art) {
-                pl.screen = physical(process).tones;
-            }
             if from_image {
                 pl.prepress_gain = usual_gain;
             }
@@ -596,6 +673,7 @@ fn halftone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         process: Process::Clean,
         ink,
         screen: ScreenKind::from_name(p.s("screen")),
+        tones_screen: None,
         dot: Dot::from_name(p.s("dot")),
         cell_px,
         angle: p.angle("angle"),
@@ -833,6 +911,43 @@ mod tests {
         let target = doodla_core::color::srgb_to_linear(0.5);
         // Black ink is not perfectly black, so the print is a touch lighter.
         assert!((mean_lin - target).abs() < 0.04, "{mean_lin} vs {target}");
+    }
+
+    #[test]
+    fn reach_is_bounded_unless_the_whole_image_decides() {
+        let env = Env { inch: 100.0, density: 3.0, seed: 3, ..Default::default() };
+        let reach = |op: &str, args: Vec<(&str, Value)>| {
+            let spec = [LETTERPRESS, RISO, SCREENPRINT, OFFSET, NEWSPRINT, PHOTOCOPY, STAMP, WOODBLOCK, LINOCUT]
+                .into_iter()
+                .find(|s| s.name == op)
+                .unwrap();
+            let args = args.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            let p = doodla_core::op::bind(&spec, args, &env).unwrap();
+            let process = match op {
+                "letterpress" => Process::Letterpress,
+                "riso" => Process::Riso,
+                "screenprint" => Process::Screenprint,
+                "offset_print" => Process::Offset,
+                "newsprint" => Process::Newsprint,
+                "photocopy" => Process::Photocopy,
+                "stamp" => Process::Stamp,
+                "woodblock" => Process::Woodblock,
+                _ => Process::Linocut,
+            };
+            process_reach(&p, process)
+        };
+        let art = || ("art", Value::Field(square_art(16)));
+        // 300 pixels per inch: about 12 pixels per millimeter.
+        for op in ["letterpress", "riso", "screenprint", "offset_print", "photocopy", "stamp", "woodblock", "linocut"] {
+            let r = reach(op, vec![art()]);
+            assert!(r.is_finite() && r < 200.0, "{op}: {r}");
+        }
+        let photo = Value::Layer(Arc::new(Layer::filled(8, 8, 1.0, Color::rgb(0.9, 0.3, 0.5))));
+        assert!(reach("riso", vec![("art", photo.clone())]).is_infinite(), "automatic inks read the whole image");
+        assert!(reach("riso", vec![("art", photo), ("ink", Value::Str("cmyk".into()))]).is_finite());
+        assert!(reach("newsprint", vec![art()]).is_infinite(), "the mirrored reverse side");
+        assert!(reach("newsprint", vec![art(), ("show_through", Value::Float(0.0))]).is_finite());
+        assert!(reach("offset_print", vec![art(), ("rotate", Value::Float(0.01))]).is_infinite());
     }
 
     #[test]

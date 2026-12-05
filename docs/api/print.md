@@ -6,7 +6,7 @@
 
 ### `halftone`
 
-*filter*. Turns the layer into a clean halftone: one ink from its tones (mono), or a CMYK separation with rosettes. Without paper= the background stays clear.
+*filter*. Turns the layer into a clean halftone: one ink from its tones (mono), or a CMYK separation with rosettes. Without paper= the background stays clear. Halftone an image: img.halftone(), or img.halftone(lpi=40, mode='cmyk', paper='white') for color.
 
 ```python
 layer.halftone(lpi=25.0, angle=0.7853981633974483, dot='round', screen='halftone', mode='mono', ink='black', paper=None, grain=None, gain=0.0, *, mask=None, amount=1.0)
@@ -28,19 +28,19 @@ layer.halftone(lpi=25.0, angle=0.7853981633974483, dot='round', screen='halftone
 
 ### `letterpress`
 
-*material*. Letterpress: relief type and cuts pressed into soft paper. Ink squashes into a darker rim at the edges, solids are slightly salty, and the impression is shaded by raking light.
+*material*. Letterpress: relief type and cuts pressed into soft paper. Ink squashes into a darker rim at the edges, solids are slightly salty, and the impression is shaded by raking light. Type on cotton paper in one call: layer.letterpress(dd.text_field('Hello', 40, 120, size=72), paper='cotton_rag').
 
 ```python
-layer.letterpress(art, ink='auto', screen='solid', lpi=100.0, angle=0.7853981633974483, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.14, mottle=0.25, streaks=0.0, banding=0.0, pressure=0.62, tooth=0.6, absorbency=0.25, paper=None, opacity=0.1, strength=1.0, seed=None, squash=0.5, deboss=None, light=-2.356194490192345, *, mask=None, amount=1.0)
+layer.letterpress(art, ink='auto', screen='auto', lpi=100.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.14, mottle=0.25, streaks=0.0, banding=0.0, pressure=0.62, tooth=0.6, absorbency=0.25, paper=None, opacity=0.1, strength=1.0, seed=None, squash=0.5, deboss=None, light=-2.356194490192345, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
-| `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
+| `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': solid for line art, halftone for a photograph or tints. |
 | `lpi` | float | `100.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
-| `angle` | angle | `0.7853981633974483` |  | Screen angle. |
+| `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Halftone dot shape. |
 | `grain` | length | `None` | 0 to 1e+09 | Size of stochastic screen grains (default 0.08 mm). |
 | `misregister` | length | `None` | 0 to 1e+09 | How far plates drift from true register, at random per ink (default 0). |
@@ -54,7 +54,7 @@ layer.letterpress(art, ink='auto', screen='solid', lpi=100.0, angle=0.7853981633
 | `pressure` | float | `0.62` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.6` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.25` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.1` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -69,16 +69,16 @@ layer.letterpress(art, ink='auto', screen='solid', lpi=100.0, angle=0.7853981633
 *material*. Linocut: dense, slightly mottled solids with hand-burnishing marks, crisp carved edges, and gouge marks in cleared areas.
 
 ```python
-layer.linocut(art, ink='auto', screen='solid', lpi=40.0, angle=0.7853981633974483, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.3, streaks=0.0, banding=0.0, pressure=0.62, tooth=0.5, absorbency=0.25, paper=None, opacity=0.25, strength=1.05, seed=None, chatter=0.4, burnish=0.4, *, mask=None, amount=1.0)
+layer.linocut(art, ink='auto', screen='auto', lpi=40.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.3, streaks=0.0, banding=0.0, pressure=0.62, tooth=0.5, absorbency=0.25, paper=None, opacity=0.25, strength=1.05, seed=None, chatter=0.4, burnish=0.4, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
-| `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
+| `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': solid for line art, a line screen for a photograph or tints. |
 | `lpi` | float | `40.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
-| `angle` | angle | `0.7853981633974483` |  | Screen angle. |
+| `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Halftone dot shape. |
 | `grain` | length | `None` | 0 to 1e+09 | Size of stochastic screen grains (default 0.1 mm). |
 | `misregister` | length | `None` | 0 to 1e+09 | How far plates drift from true register, at random per ink (default 0). |
@@ -92,7 +92,7 @@ layer.linocut(art, ink='auto', screen='solid', lpi=40.0, angle=0.785398163397448
 | `pressure` | float | `0.62` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.5` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.25` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.25` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.05` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -106,16 +106,16 @@ layer.linocut(art, ink='auto', screen='solid', lpi=40.0, angle=0.785398163397448
 *material*. Newspaper printing: coarse halftone dots that spread into gray, absorbent stock, weak blacks, and the reverse side showing through. A color image prints in CMYK.
 
 ```python
-layer.newsprint(art, ink='auto', screen='halftone', lpi=75.0, angle=0.7853981633974483, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.22, mottle=0.2, streaks=0.12, banding=0.06, pressure=0.82, tooth=0.45, absorbency=0.6, paper=None, opacity=0.0, strength=0.85, seed=None, show_through=0.15, back=None, *, mask=None, amount=1.0)
+layer.newsprint(art, ink='auto', screen='auto', lpi=75.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.22, mottle=0.2, streaks=0.12, banding=0.06, pressure=0.82, tooth=0.45, absorbency=0.6, paper=None, opacity=0.0, strength=0.85, seed=None, show_through=0.15, back=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': process black; a color image prints in CMYK. |
-| `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'halftone'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
+| `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': halftone. |
 | `lpi` | float | `75.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
-| `angle` | angle | `0.7853981633974483` |  | Screen angle. |
+| `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Halftone dot shape. |
 | `grain` | length | `None` | 0 to 1e+09 | Size of stochastic screen grains (default 0.06 mm). |
 | `misregister` | length | `None` | 0 to 1e+09 | How far plates drift from true register, at random per ink (default 0.15 mm). |
@@ -129,7 +129,7 @@ layer.newsprint(art, ink='auto', screen='halftone', lpi=75.0, angle=0.7853981633
 | `pressure` | float | `0.82` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.45` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.6` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.0` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `0.85` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -143,16 +143,16 @@ layer.newsprint(art, ink='auto', screen='halftone', lpi=75.0, angle=0.7853981633
 *material*. Offset lithography: clean, fine halftones in transparent process inks. A color image prints as a CMYK separation with rosettes.
 
 ```python
-layer.offset_print(art, ink='auto', screen='halftone', lpi=150.0, angle=0.7853981633974483, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.12, mottle=0.06, streaks=0.03, banding=0.02, pressure=0.95, tooth=0.25, absorbency=0.1, paper=None, opacity=0.0, strength=1.0, seed=None, *, mask=None, amount=1.0)
+layer.offset_print(art, ink='auto', screen='auto', lpi=150.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.12, mottle=0.06, streaks=0.03, banding=0.02, pressure=0.95, tooth=0.25, absorbency=0.1, paper=None, opacity=0.0, strength=1.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': process black; a color image prints in CMYK. |
-| `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'halftone'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
+| `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': halftone. |
 | `lpi` | float | `150.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
-| `angle` | angle | `0.7853981633974483` |  | Screen angle. |
+| `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Halftone dot shape. |
 | `grain` | length | `None` | 0 to 1e+09 | Size of stochastic screen grains (default 0.03 mm). |
 | `misregister` | length | `None` | 0 to 1e+09 | How far plates drift from true register, at random per ink (default 0.03 mm). |
@@ -166,7 +166,7 @@ layer.offset_print(art, ink='auto', screen='halftone', lpi=150.0, angle=0.785398
 | `pressure` | float | `0.95` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.25` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.1` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.0` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -180,16 +180,16 @@ Also available as `offsetPrint`.
 *material*. Photocopy: hard contrast, grainy toner, stray specks, bands across the sheet, hollow solids and a dark burn along the paper edge.
 
 ```python
-layer.photocopy(art, ink='auto', screen='stochastic', lpi=85.0, angle=0.7853981633974483, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.0, mottle=0.2, streaks=0.25, banding=0.45, pressure=0.82, tooth=0.3, absorbency=0.0, paper=None, opacity=0.6, strength=1.0, seed=None, contrast=0.7, toner=0.4, burn=None, hollow=0.4, *, mask=None, amount=1.0)
+layer.photocopy(art, ink='auto', screen='auto', lpi=85.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.0, mottle=0.2, streaks=0.25, banding=0.45, pressure=0.82, tooth=0.3, absorbency=0.0, paper=None, opacity=0.6, strength=1.0, seed=None, contrast=0.7, toner=0.4, burn=None, hollow=0.4, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
-| `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'stochastic'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
+| `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': stochastic grain. |
 | `lpi` | float | `85.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
-| `angle` | angle | `0.7853981633974483` |  | Screen angle. |
+| `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Halftone dot shape. |
 | `grain` | length | `None` | 0 to 1e+09 | Size of stochastic screen grains (default 0.06 mm). |
 | `misregister` | length | `None` | 0 to 1e+09 | How far plates drift from true register, at random per ink (default 0). |
@@ -203,7 +203,7 @@ layer.photocopy(art, ink='auto', screen='stochastic', lpi=85.0, angle=0.78539816
 | `pressure` | float | `0.82` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.3` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.0` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.6` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -216,19 +216,19 @@ layer.photocopy(art, ink='auto', screen='stochastic', lpi=85.0, angle=0.78539816
 
 ### `riso`
 
-*material*. Risograph: grainy, translucent, slightly fluorescent spot inks with uneven solids, roller marks and loose registration. Print one ink per call, or pass a color image to split it into two inks.
+*material*. Risograph: grainy, translucent, slightly fluorescent spot inks with uneven solids, roller marks and loose registration. Print one ink per call, or pass a color image to split it into two inks. A two-color riso of a photo: layer.riso(photo, paper='recycled'), or name the inks with ink=['pink', 'teal'].
 
 ```python
-layer.riso(art, ink='auto', screen='stochastic', lpi=60.0, angle=0.7853981633974483, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.45, streaks=0.4, banding=0.25, pressure=0.72, tooth=0.5, absorbency=0.2, paper=None, opacity=0.04, strength=1.0, seed=None, *, mask=None, amount=1.0)
+layer.riso(art, ink='auto', screen='auto', lpi=60.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.45, streaks=0.4, banding=0.25, pressure=0.72, tooth=0.5, absorbency=0.2, paper=None, opacity=0.04, strength=1.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': blue; a color image is split into the two inks that suit it best. |
-| `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'stochastic'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
+| `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': stochastic grain. |
 | `lpi` | float | `60.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
-| `angle` | angle | `0.7853981633974483` |  | Screen angle. |
+| `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Halftone dot shape. |
 | `grain` | length | `None` | 0 to 1e+09 | Size of stochastic screen grains (default 0.12 mm). |
 | `misregister` | length | `None` | 0 to 1e+09 | How far plates drift from true register, at random per ink (default 0.35 mm). |
@@ -242,7 +242,7 @@ layer.riso(art, ink='auto', screen='stochastic', lpi=60.0, angle=0.7853981633974
 | `pressure` | float | `0.72` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.5` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.2` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.04` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -251,19 +251,19 @@ layer.riso(art, ink='auto', screen='stochastic', lpi=60.0, angle=0.7853981633974
 
 ### `screenprint`
 
-*material*. Screen print: a thick, opaque ink film with a faint mesh texture, slightly raised edges and the odd pinhole. Light inks cover dark stock.
+*material*. Screen print: a thick, opaque ink film with a faint mesh texture, slightly raised edges and the odd pinhole. Light inks cover dark stock. A poster in three inks: layer.screenprint(poster, ink=['#f2c14e', '#e4572e', '#1d3557'], paper='cardstock'), where poster is a Layer with the design in color.
 
 ```python
-layer.screenprint(art, ink='auto', screen='solid', lpi=45.0, angle=0.39269908169872414, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.12, streaks=0.1, banding=0.0, pressure=0.85, tooth=0.3, absorbency=0.05, paper=None, opacity=0.9, strength=1.1, seed=None, mesh=200.0, pinholes=0.3, ridge=0.5, light=-2.356194490192345, *, mask=None, amount=1.0)
+layer.screenprint(art, ink='auto', screen='auto', lpi=45.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.12, streaks=0.1, banding=0.0, pressure=0.85, tooth=0.3, absorbency=0.05, paper=None, opacity=0.9, strength=1.1, seed=None, mesh=200.0, pinholes=0.3, ridge=0.5, light=-2.356194490192345, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black; a color image is split into three spot inks. |
-| `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
+| `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': solid for line art, halftone for a photograph or tints. |
 | `lpi` | float | `45.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
-| `angle` | angle | `0.39269908169872414` |  | Screen angle. |
+| `angle` | angle | `None` |  | Screen angle (default 22.5deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Halftone dot shape. |
 | `grain` | length | `None` | 0 to 1e+09 | Size of stochastic screen grains (default 0.1 mm). |
 | `misregister` | length | `None` | 0 to 1e+09 | How far plates drift from true register, at random per ink (default 0.12 mm). |
@@ -277,7 +277,7 @@ layer.screenprint(art, ink='auto', screen='solid', lpi=45.0, angle=0.39269908169
 | `pressure` | float | `0.85` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.3` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.05` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.9` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.1` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -308,16 +308,16 @@ dd.separate(image, inks=None, count=2, black=1.0)
 *material*. Rubber stamp: uneven hand pressure, partial contact, ink pooled at the edges and slightly feathered into the paper.
 
 ```python
-layer.stamp(art, ink='auto', screen='solid', lpi=60.0, angle=0.7853981633974483, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.55, streaks=0.0, banding=0.0, pressure=0.52, tooth=0.6, absorbency=0.35, paper=None, opacity=0.08, strength=1.0, seed=None, squash=0.4, rock=0.55, double=0.0, *, mask=None, amount=1.0)
+layer.stamp(art, ink='auto', screen='auto', lpi=60.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.55, streaks=0.0, banding=0.0, pressure=0.52, tooth=0.6, absorbency=0.35, paper=None, opacity=0.08, strength=1.0, seed=None, squash=0.4, rock=0.55, double=0.0, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': red. |
-| `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
+| `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': solid for line art, halftone for a photograph or tints. |
 | `lpi` | float | `60.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
-| `angle` | angle | `0.7853981633974483` |  | Screen angle. |
+| `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Halftone dot shape. |
 | `grain` | length | `None` | 0 to 1e+09 | Size of stochastic screen grains (default 0.08 mm). |
 | `misregister` | length | `None` | 0 to 1e+09 | How far plates drift from true register, at random per ink (default 0). |
@@ -331,7 +331,7 @@ layer.stamp(art, ink='auto', screen='solid', lpi=60.0, angle=0.7853981633974483,
 | `pressure` | float | `0.52` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.6` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.35` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.08` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -346,16 +346,16 @@ layer.stamp(art, ink='auto', screen='solid', lpi=60.0, angle=0.7853981633974483,
 *material*. Woodblock (woodcut) print: wood grain in the solids, ragged carved edges, and stray gouge marks catching ink in carved-out areas.
 
 ```python
-layer.woodblock(art, ink='auto', screen='solid', lpi=40.0, angle=0.7853981633974483, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.35, streaks=0.0, banding=0.0, pressure=0.6, tooth=0.55, absorbency=0.35, paper=None, opacity=0.15, strength=1.0, seed=None, wood=0.85, wood_angle=0.0, chatter=0.5, *, mask=None, amount=1.0)
+layer.woodblock(art, ink='auto', screen='auto', lpi=40.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.35, streaks=0.0, banding=0.0, pressure=0.6, tooth=0.55, absorbency=0.35, paper=None, opacity=0.15, strength=1.0, seed=None, wood=0.85, wood_angle=0.0, chatter=0.5, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
-| `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
+| `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': solid for line art, a line screen for a photograph or tints. |
 | `lpi` | float | `40.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
-| `angle` | angle | `0.7853981633974483` |  | Screen angle. |
+| `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Halftone dot shape. |
 | `grain` | length | `None` | 0 to 1e+09 | Size of stochastic screen grains (default 0.1 mm). |
 | `misregister` | length | `None` | 0 to 1e+09 | How far plates drift from true register, at random per ink (default 0). |
@@ -369,7 +369,7 @@ layer.woodblock(art, ink='auto', screen='solid', lpi=40.0, angle=0.7853981633974
 | `pressure` | float | `0.6` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.55` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.35` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.15` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |

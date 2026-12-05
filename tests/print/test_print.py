@@ -487,3 +487,46 @@ def test_paper_by_name_lays_the_stock_once():
     layer.letterpress(square(96, 0.6, 0.9), ink="black", paper="cotton_rag", _inch=25.0, _seed=3)
     second = layer.numpy()
     assert np.abs(second[30:40, 30:40] - first[30:40, 30:40]).max() < 1e-6, "the first plate survives"
+
+
+# ---------------------------------------------------------------------------
+# Region renders: every process declares how far it reads, and a region must have
+# exactly the pixels of the same area of the full render.
+
+def _region_matches(prog, region, density=2.0, tol=1e-4):
+    full = dd.render(prog, density=density, facts=False).numpy(premultiplied=True)
+    part = dd.render(prog, density=density, region=region, facts=False)
+    x, y = region[:2]
+    x0, y0 = int(np.floor(x * density)), int(np.floor(y * density))
+    want = full[y0:y0 + part.height, x0:x0 + part.width]
+    got = part.numpy(premultiplied=True)
+    assert got.shape == want.shape
+    np.testing.assert_allclose(got, want, atol=tol)
+
+
+def test_every_print_op_declares_its_reach():
+    reach = {o["name"]: o["reach"] for o in dd.ops() if o["family"] == "print"}
+    assert all(r != "unknown" for r in reach.values()), reach
+
+
+@pytest.mark.parametrize("process", PROCESSES)
+def test_region_render_matches_for_every_process(process):
+    @dd.program(size=("2in", "1.5in"))
+    def card(p, seed: int = 6):
+        fields = p.paper("cotton_rag")
+        g = p.create_graphics(p.width, p.height)
+        g.no_stroke()
+        g.fill(0)
+        g.circle(p.width * 0.3, p.height * 0.4, p.height * 0.5)
+        g.rect(p.width * 0.5, p.height * 0.1, p.width * 0.4, p.height * 0.3)
+        kw = {"show_through": 0} if process == "newsprint" else {}
+        getattr(p, process)(g, ink="red", paper=fields, **kw)
+        photo = p.create_graphics(p.width, p.height)
+        photo.image(inputs.photo("pearl-earring", 256), p.width * 0.45, p.height * 0.45, p.width * 0.5,
+                    p.height * 0.5)
+        getattr(p, process)(photo, ink="black", paper=fields, **kw)
+        t = p.text_field("Ag", p.width * 0.1, p.height * 0.9, size=p.height * 0.4, font="serif", weight=700)
+        getattr(p, process)(t, ink="navy", paper=fields, **kw)
+
+    _region_matches(card, (60.0, 40.0, 50.0, 40.0))
+    _region_matches(card, (5.0, 70.0, 40.0, 30.0))

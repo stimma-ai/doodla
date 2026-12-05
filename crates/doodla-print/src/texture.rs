@@ -272,3 +272,45 @@ pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disc_carries_its_area_at_any_size() {
+        for r in [0.05f32, 0.2, 0.45, 0.6, 1.0, 3.0] {
+            let n = 64;
+            let mut sum = 0.0f64;
+            for j in 0..n * 8 {
+                for i in 0..n * 8 {
+                    // Pixel centers on a fine grid around the disc, each standing for 1/64 px.
+                    let (x, y) = ((i as f32 + 0.5) / 8.0 - 32.0, (j as f32 + 0.5) / 8.0 - 32.0);
+                    sum += disc(r, (x * x + y * y).sqrt()) as f64 / 64.0;
+                }
+            }
+            let want = std::f64::consts::PI * (r * r) as f64;
+            assert!((sum - want).abs() < 0.02 * want.max(0.05), "r {r}: {sum} vs {want}");
+        }
+    }
+
+    #[test]
+    fn noise_drops_fine_octaves_without_boosting_coarse_ones() {
+        // The same noise at a quarter of the density keeps its coarse features at the
+        // same strength and reports what it dropped.
+        let fine = Fbm::new(7, 32.0, 4.0);
+        let coarse = Fbm::new(7, 8.0, 4.0);
+        assert_eq!(fine.missing_std(), 0.0);
+        assert!(coarse.missing_std() > 0.0);
+        let (mut a, mut b) = (0.0f64, 0.0f64);
+        for j in 0..64 {
+            for i in 0..64 {
+                let (x, y) = (i as f64 * 4.0 + 2.0, j as f64 * 4.0 + 2.0);
+                let low = Fbm::new(7, 32.0, 1.0).at(x, y) as f64 / octave_norm(4.0, 0.5) as f64;
+                a += (fine.at(x, y) as f64 - low).powi(2);
+                b += (coarse.at(x / 4.0, y / 4.0) as f64 - low).powi(2);
+            }
+        }
+        assert!(b <= a + 1e-9, "coarse {b} should be closer to the first octave than fine {a}");
+    }
+}

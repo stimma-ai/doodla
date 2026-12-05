@@ -58,32 +58,6 @@ pub fn darkness(layer: &Layer) -> Field {
     f
 }
 
-/// Whether a coverage field holds tones (a photograph, a tint, a gradient) rather
-/// than line art: a good share of its inked area is smooth and neither paper nor
-/// solid. The antialiased edges of type and shapes are steep, so they do not count.
-pub fn continuous_tone(f: &Field) -> bool {
-    let (w, h) = (f.width, f.height);
-    if w < 2 || h < 2 {
-        return false;
-    }
-    let step = ((w * h) as f64 / 65536.0).sqrt().max(1.0) as usize;
-    let (mut inked, mut smooth) = (0usize, 0usize);
-    for y in (0..h - 1).step_by(step) {
-        for x in (0..w - 1).step_by(step) {
-            let v = f.data[y * w + x];
-            if !(v > 0.06) {
-                continue;
-            }
-            inked += 1;
-            let flat = |u: f32| (u - v).abs() < 0.05;
-            if v < 0.94 && flat(f.data[y * w + x + 1]) && flat(f.data[(y + 1) * w + x]) {
-                smooth += 1;
-            }
-        }
-    }
-    inked > 0 && smooth * 8 > inked
-}
-
 /// Whether a layer holds visible color (rather than grays only).
 pub fn has_color(layer: &Layer) -> bool {
     let n = layer.width * layer.height;

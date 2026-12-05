@@ -59,8 +59,11 @@ pub struct Plate {
     pub process: Process,
     /// Ink color at full strength on white stock (straight sRGB).
     pub ink: Color,
-    /// Screen kind.
+    /// Screen kind (for line art, when `tones_screen` is set).
     pub screen: ScreenKind,
+    /// With `screen='auto'`: the screen for the parts of the art that are tones
+    /// (photographs, tints, gradients), chosen area by area.
+    pub tones_screen: Option<ScreenKind>,
     /// Halftone dot shape.
     pub dot: Dot,
     /// Halftone cell size.
@@ -194,6 +197,11 @@ fn edge_style(p: Process) -> EdgeStyle {
         Process::Woodblock => e(0.05, 0.24, 0.35),
         Process::Linocut => e(0.035, 0.14, 0.25),
     }
+}
+
+/// How far a process softens the edges of line art, in millimeters.
+pub(crate) fn edge_softening_mm(p: Process) -> f64 {
+    edge_style(p).soften_mm
 }
 
 #[inline]
@@ -385,6 +393,48 @@ impl Noises {
     }
 }
 
+/// How much each pixel belongs to tones (a photograph, a tint, a gradient) rather than
+/// line work, 0..1: the share of the inked art within about 1.5 mm that is smooth
+/// and neither paper nor solid. Antialiased edges of type are steep, so they do not
+/// count. `None` when the art is line work throughout.
+fn tone_map(raw: &[f32], w: usize, h: usize, mm: f64) -> Option<Vec<f32>> {
+    if w < 2 || h < 2 {
+        return None;
+    }
+    // A smooth gradient changes more per pixel at a low density; allow for it.
+    let flat = (0.25 / mm as f32).clamp(0.05, 0.2);
+    let mut ind = vec![0.0f32; w * h];
+    let mut inked = vec![0.0f32; w * h];
+    let mut any = false;
+    for y in 0..h {
+        let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
+        for x in 0..w {
+            let v = raw[y * w + x];
+            if !(v > 0.06) {
+                continue;
+            }
+            inked[y * w + x] = 1.0;
+            if v < 0.94 {
+                let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                let ok = |u: f32| (u - v).abs() < flat;
+                if ok(raw[y * w + x0]) && ok(raw[y * w + x1]) && ok(raw[y0 * w + x]) && ok(raw[y1 * w + x]) {
+                    ind[y * w + x] = 1.0;
+                    any = true;
+                }
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    let sigma = (1.5 * mm).max(1.0);
+    let ind = blurred(&ind, w, h, sigma);
+    let inked = blurred(&inked, w, h, sigma);
+    let wt: Vec<f32> =
+        ind.iter().zip(&inked).map(|(&a, &b)| if b > 0.02 { smoothstep(0.1, 0.3, a / b) } else { 0.0 }).collect();
+    wt.iter().any(|&v| v > 0.0).then_some(wt)
+}
+
 /// Half-width of the contact ramp once unresolved surface detail widens it.
 #[inline]
 fn contact_half(sigma: f32) -> f32 {
@@ -468,17 +518,11 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     let nz = Noises::new(p, w, h, (ox, oy));
     let mm = p.mm;
 
-    // 1. Tone on the plate, moved by registration, through the tone curve.
-    let screened = matches!(p.screen, ScreenKind::Halftone | ScreenKind::Lines | ScreenKind::Stochastic);
-    let contrast = p.x.contrast;
-    let gain = if screened { p.gain } else { 0.0 };
-    let prepress = if screened { p.prepress_gain } else { 0.0 };
-    // `raw` keeps the art's own coverage for the antialiased edges of line art: the
-    // tone curves (dot gain, the photocopier's contrast) act on the flat tones on
-    // either side of an edge, not on the edge's antialiasing, which would make it
-    // bolder or thinner at a low density only.
-    let snap = p.process == Process::Photocopy && contrast > 0.0;
-    let curved = gain != 0.0 || prepress != 0.0 || snap;
+    // 1. Tone on the plate, moved by registration, through the tone curve. `raw`
+    // keeps the art's own coverage for the antialiased edges of line art: the tone
+    // curves (dot gain, the photocopier's contrast) act on the flat tones on either
+    // side of an edge, not on the edge's antialiasing, which would make it bolder or
+    // thinner at a low density only.
     let mut raw = vec![0.0f32; n];
     par::rows_mut(&mut raw, w, |y, row| {
         for (x, t) in row.iter_mut().enumerate() {
@@ -487,6 +531,18 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
             *t = sample_art(art, dx, dy);
         }
     });
+    // Where the art is tones rather than line work, for `screen='auto'`.
+    let tone_weight = match p.tones_screen {
+        Some(k) if k != p.screen => tone_map(&raw, w, h, mm),
+        _ => None,
+    };
+    let is_screen = |k: ScreenKind| matches!(k, ScreenKind::Halftone | ScreenKind::Lines | ScreenKind::Stochastic);
+    let screened = is_screen(p.screen) || (tone_weight.is_some() && p.tones_screen.is_some_and(is_screen));
+    let contrast = p.x.contrast;
+    let gain = if screened { p.gain } else { 0.0 };
+    let prepress = if screened { p.prepress_gain } else { 0.0 };
+    let snap = p.process == Process::Photocopy && contrast > 0.0;
+    let curved = gain != 0.0 || prepress != 0.0 || snap;
     let curve = |mut v: f32| {
         if snap {
             // The curve acts on perceived darkness, not linear coverage, so the
@@ -560,13 +616,14 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
         };
         c + (line - c) * edge
     };
-    match p.screen {
-        ScreenKind::Solid => solid(tone, &mut cov, w, h, p, &xf, &nz, (ox, oy)),
+    let run_screen = |kind: ScreenKind, cov: &mut [f32]| match kind {
+        // Line art keeps its own edges: no dot gain, no tone curve.
+        ScreenKind::Solid => solid(if screened { edge_src } else { tone }, cov, w, h, p, &xf, &nz, (ox, oy)),
         ScreenKind::Halftone | ScreenKind::Lines => {
-            let dot = if p.screen == ScreenKind::Lines { Dot::Line } else { p.dot };
+            let dot = if kind == ScreenKind::Lines { Dot::Line } else { p.dot };
             let am = Am::new(dot, p.cell_px, p.angle);
             let f = |x: f32, y: f32, t: f32| am.coverage(x, y, t);
-            par::rows_mut(&mut cov, w, |y, row| {
+            par::rows_mut(cov, w, |y, row| {
                 for (x, c) in row.iter_mut().enumerate() {
                     *c = screen_at(x, y, p.cell_px, &f);
                 }
@@ -575,13 +632,24 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
         ScreenKind::Stochastic => {
             let fm = Fm::new(p.grain_px, p.plate_seed);
             let f = |x: f32, y: f32, t: f32| fm.coverage(x, y, t);
-            par::rows_mut(&mut cov, w, |y, row| {
+            par::rows_mut(cov, w, |y, row| {
                 for (x, c) in row.iter_mut().enumerate() {
                     *c = screen_at(x, y, 3.0 * p.grain_px, &f);
                 }
             });
         }
         ScreenKind::Continuous => cov.copy_from_slice(tone),
+    };
+    run_screen(p.screen, &mut cov);
+    if let (Some(wt), Some(kind)) = (&tone_weight, p.tones_screen) {
+        let mut tc = vec![0.0f32; n];
+        run_screen(kind, &mut tc);
+        par::rows_mut(&mut cov, w, |y, row| {
+            for (x, c) in row.iter_mut().enumerate() {
+                let k = wt[y * w + x];
+                *c += (tc[y * w + x] - *c) * k;
+            }
+        });
     }
 
     // 3. Neighborhood buffers some processes read.
@@ -1406,6 +1474,7 @@ mod tests {
             process,
             ink,
             screen: ScreenKind::Solid,
+            tones_screen: None,
             dot: Dot::Round,
             cell_px: 8.0,
             angle: 0.7,
@@ -1448,6 +1517,22 @@ mod tests {
         assert!(px[1] > px[0] + 0.3 && px[1] > px[2] + 0.3, "{px:?}");
         let expect = |a: f32, b: f32| doodla_core::color::linear_to_srgb(srgb_to_linear(a) * srgb_to_linear(b));
         assert!((px[1] - expect(0.9, 0.7)).abs() < 0.01);
+    }
+
+    #[test]
+    fn opaque_ink_covers_only_its_share_and_film_stays_in_range() {
+        // Half a pixel of opaque black on white is half white, half black in light.
+        let mut px = [1.0f32, 1.0, 1.0, 1.0];
+        overprint(&mut px, 0.5, 1.0, [0.0f32.max(1e-5).ln(); 3], [0.0; 3], (1.0f32 - 0.999).ln());
+        assert!((px[0] - 0.5).abs() < 1e-3, "{px:?}");
+        // No film deposits nothing, even on clear stock.
+        let mut clear = [0.0f32; 4];
+        overprint(&mut clear, 0.5, 0.0, [0.0; 3], [1.0; 3], (1.0f32 - 0.999).ln());
+        assert_eq!(clear, [0.0; 4]);
+        // A thick opaque white film on black never goes past white.
+        let mut black = [0.0f32, 0.0, 0.0, 1.0];
+        overprint(&mut black, 1.0, 3.0, [0.0; 3], [1.0; 3], (1.0f32 - 0.999).ln());
+        assert!(black.iter().all(|&v| v <= 1.0 + 1e-6), "{black:?}");
     }
 
     #[test]
