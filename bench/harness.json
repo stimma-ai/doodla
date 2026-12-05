@@ -1,0 +1,19 @@
+{
+  "family": "harness",
+  "ops": {},
+  "programs": {
+    "layered": {
+      "kind": "program",
+      "ms": {
+        "1024": 61.34,
+        "2048": 282.17
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 32
+}

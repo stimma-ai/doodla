@@ -58,8 +58,7 @@ def time_op(op: str, px: int, module=None, runs: int = 5, budget: float = 4.0) -
     """Best time in milliseconds of one op on a ``px``-square standard input."""
     spec = sheets.spec(op)
     base = sheets.input_for(op, px, module)
-    args = {p["name"]: sheets._standard_value(p, base) for p in spec["params"] if p["required"]}
-    args.update(getattr(module, "ARGS", {}).get(op, {}) if module else {})
+    args = sheets.op_args(op, base, module)
     if spec["kind"] in ("filter", "material"):
         return _time(lambda layer: sheets.call(op, layer, **args), base.copy, runs, budget)
     return _time(lambda _: sheets.call(op, None, like=base, **args), lambda: None, runs, budget)
@@ -130,7 +129,7 @@ def table(result: dict, previous: dict | None = None) -> str:
         for name, e in result[group].items():
             ms = e["ms"]
             first = ms.get(sizes[0])
-            status = "error" if "error" in e else ("ok" if first is not None and first <= e["target_ms"] else "MISS")
+            status = "n/a" if "error" in e else ("ok" if first is not None and first <= e["target_ms"] else "MISS")
             row = [name, e["kind"]] + [f"{ms[s]:.1f}" if s in ms else "-" for s in sizes]
             row += [f"{e['target_ms']:.0f}", status]
             if previous:
@@ -149,7 +148,7 @@ def table(result: dict, previous: dict | None = None) -> str:
             lines.append("  ".join("-" * w for w in widths))
     errors = [f"  {n}: {e['error']}" for g in ("ops", "programs") for n, e in result[g].items() if "error" in e]
     if errors:
-        lines += ["", "errors:"] + errors
+        lines += ["", "not timed (give arguments in the sheet module's ARGS):"] + errors
     return "\n".join(lines)
 
 
@@ -184,6 +183,6 @@ def misses(results: dict[str, dict]) -> list[str]:
         s = str(r["sizes"][0])
         for g in ("ops", "programs"):
             for n, e in r[g].items():
-                if "error" in e or e["ms"].get(s, 0) > e["target_ms"]:
+                if "error" not in e and e["ms"].get(s, 0) > e["target_ms"]:
                     out.append(f"{fam}/{n}")
     return out

@@ -300,17 +300,28 @@ def call(op: str, target: Layer | None = None, /, *, seed: int = 1, inch: float 
     return _native.call_op(op, None, **kwargs, _like=like or target, **env)
 
 
-def run_op(op: str, base: Layer, args: dict | None = None, seed: int = 1) -> Any:
+def op_args(op: str, base: Layer, module: ModuleType | None = None, args: dict | None = None) -> dict:
+    """Arguments to run ``op`` on ``base`` for sheets and benchmarks: required
+    parameters filled by kind, the input layer for a constructor whose first
+    parameter takes one, then the family's ``ARGS`` and ``args``."""
+    s = spec(op)
+    kw = {p["name"]: _standard_value(p, base) for p in s["params"] if p["required"]}
+    if s["kind"] == "constructor" and s["params"]:
+        first = s["params"][0]
+        if first["kind"] in ("layer", "field", "any") and first["default"] is None and first["name"] not in kw:
+            kw[first["name"]] = base
+    if module is not None:
+        kw.update(getattr(module, "ARGS", {}).get(op, {}))
+    kw.update(args or {})
+    return kw
+
+
+def run_op(op: str, base: Layer, args: dict | None = None, seed: int = 1, module: ModuleType | None = None) -> Any:
     """Runs ``op`` on a copy of ``base`` with its required parameters filled in and
     ``args`` applied. Returns the changed Layer, or the op's result for fields and
     constructors."""
     s = spec(op)
-    kw = {p["name"]: _standard_value(p, base) for p in s["params"] if p["required"]}
-    if s["kind"] == "constructor":
-        # Constructors that take a layer get the standard input.
-        kw.update({p["name"]: base for p in s["params"] if p["kind"] == "layer" and p["default"] is None
-                   and p["name"] not in kw and p is s["params"][0]})
-    kw.update(args or {})
+    kw = op_args(op, base, module, args)
     if s["kind"] in ("filter", "material"):
         out = base.copy()
         call(op, out, seed=seed, **kw)
