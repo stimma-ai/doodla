@@ -4,10 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # Only the newest commit on a branch matters: a new push cancels the run in flight.
+# Manual runs have their own group, so a busy branch can still be checked end to end.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
