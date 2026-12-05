@@ -35,6 +35,7 @@ pub mod light;
 pub mod materials;
 mod ops;
 mod ops_materials;
+mod reach;
 mod shadow;
 pub mod surface;
 

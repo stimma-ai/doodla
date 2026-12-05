@@ -493,6 +493,7 @@ pub struct Params {
     values: Vec<Value>,
     density: f64,
     seed: u64,
+    inch: f64,
 }
 
 impl Params {
@@ -622,6 +623,11 @@ impl Params {
     /// Pixels per document unit for this call.
     pub fn density(&self) -> f64 {
         self.density
+    }
+
+    /// Document units per inch for this call (for reach of lengths that default to a physical size).
+    pub fn inch(&self) -> f64 {
+        self.inch
     }
 }
 
@@ -1237,7 +1243,7 @@ pub fn bind(spec: &OpSpec, args: Vec<(String, Value)>, env: &Env) -> Result<Para
         }
     }
 
-    Ok(Params { op: spec.name, params: spec.params, values: out, density: env.density, seed: env.seed })
+    Ok(Params { op: spec.name, params: spec.params, values: out, density: env.density, seed: env.seed, inch: env.inch })
 }
 
 /// The value a parameter takes when it is not given.

@@ -2,7 +2,62 @@
 
 # relief
 
-[`deboss`](#deboss) [`emboss`](#emboss) [`foil`](#foil) [`relief`](#relief) [`relief_height`](#relief_height) [`spot_gloss`](#spot_gloss)
+[`chrome`](#chrome) [`clay`](#clay) [`deboss`](#deboss) [`emboss`](#emboss) [`enamel`](#enamel) [`foil`](#foil) [`gel`](#gel) [`holo_foil`](#holo_foil) [`inflate`](#inflate) [`plastic`](#plastic) [`relief`](#relief) [`relief_height`](#relief_height) [`spot_gloss`](#spot_gloss) [`wax_seal`](#wax_seal)
+
+### `chrome`
+
+*material*. Raises the shape in mirror-polished metal (chrome, gold, brass, gunmetal): beveled badges and lettering reflecting a sky, a crisp horizon and the ground, with a soft shadow beneath.
+
+```python
+layer.chrome(shape, metal='chrome', profile='round', bevel=None, depth=None, roughness=0.02, environment='horizon', horizon=None, sheen_angle=0.0, shadow=0.45, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
+| `metal` | `'chrome'` \| `'gold'` \| `'brass'` \| `'gunmetal'` \| `'silver'` \| `'copper'` | `'chrome'` |  | The metal: chrome, gold, brass, gunmetal, silver or copper. |
+| `profile` | `'flat'` \| `'round'` \| `'chisel'` \| `'pillow'` \| `'ridge'` \| `'cove'` | `'round'` |  | Edge cross-section: round, flat, chisel, pillow, ridge or cove (see relief_height). |
+| `bevel` | length | `None` | 0 to 100000 | Width of the bevel; default about 0.9 mm. |
+| `depth` | length | `None` | 0 to 100000 | Height of the metal; default the bevel. |
+| `roughness` | float | `0.02` | 0 to 1 | 0 a perfect mirror, higher brushed or worn. |
+| `environment` | `'horizon'` \| `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'horizon'` |  | What the metal reflects: horizon (sky, a crisp horizon and ground), studio, softbox, window, dark or sky. |
+| `horizon` | length | `None` |  | Document y where the horizon crosses flat faces; default the middle of the shape. |
+| `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
+| `shadow` | float | `0.45` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
+| `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
+| `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
+| `light_color` | color | `'white'` |  | Color of the key light. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `clay`
+
+*material*. Models the shape in matte clay or plasticine: a soft rounded body with lumps, thumb dents and fingerprints, and a contact shadow.
+
+```python
+layer.clay(shape, color='#e2603a', puff=0.8, fingerprints=0.6, texture=1.0, ridge=None, seed=None, environment='studio', shadow=0.6, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
+| `color` | color | `'#e2603a'` |  | Clay color. |
+| `puff` | float | `0.8` | 0.05 to 4 | How rounded and thick the body is. |
+| `fingerprints` | float | `0.6` | 0 to 1 | Strength of fingerprints. |
+| `texture` | float | `1.0` | 0 to 3 | Lumps, dents and tool marks. |
+| `ridge` | length | `None` | 0 to 100000 | Spacing of fingerprint ridges; default about 0.45 mm. |
+| `seed` | seed | `None` |  | Seed for fingerprints and lumps. |
+| `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
+| `shadow` | float | `0.6` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
+| `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
+| `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
+| `light_color` | color | `'white'` |  | Color of the key light. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 ### `deboss`
 
@@ -62,6 +117,34 @@ layer.emboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
+### `enamel`
+
+*material*. Turns the artwork under the shape into an enamel pin: a raised metal rim and metal lines between the colors, with glossy enamel filling each cell. Draw the flat-colored design first, then call enamel with its outline.
+
+```python
+layer.enamel(shape, metal='gold', lines=None, line_width=None, rim=None, depth=None, style='soft', gloss=0.9, environment='studio', shadow=0.5, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
+| `metal` | `'gold'` \| `'silver'` \| `'black_nickel'` \| `'copper'` \| `'rose_gold'` | `'gold'` |  | Metal of the rim and lines. |
+| `lines` | any | `None` |  | Where the metal lines run, a Layer (alpha) or coverage Field; default along every edge between colors in the artwork. |
+| `line_width` | length | `None` | 0 to 100000 | Width of the metal lines; default about 0.35 mm. |
+| `rim` | length | `None` | 0 to 100000 | Width of the outer metal rim; default about 0.6 mm. |
+| `depth` | length | `None` | 0 to 100000 | Height of the metal; default about 0.5 mm. |
+| `style` | `'soft'` \| `'hard'` | `'soft'` |  | soft: enamel sits below the metal in a curved meniscus; hard: polished flush with it. |
+| `gloss` | float | `0.9` | 0 to 1 | Gloss of the enamel. |
+| `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
+| `shadow` | float | `0.5` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
+| `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
+| `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
+| `light_color` | color | `'white'` |  | Color of the key light. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
 ### `foil`
 
 *material*. Foil stamping: metal foil pressed into the sheet in the shape, reflecting a studio, with fine surface texture, a slight deboss, bright edges and optional wear.
@@ -84,6 +167,121 @@ layer.foil(shape, metal='gold', color=None, finish='bright', texture=1.0, paper=
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in the reflection: studio, softbox, window, dark or sky. |
 | `sheen_angle` | angle | `0.0` |  | Turns the studio, moving the sheen across the foil. |
 | `seed` | seed | `None` |  | Seed for texture and wear. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
+| `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
+| `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
+| `light_color` | color | `'white'` |  | Color of the key light. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `gel`
+
+*material*. Lays a clear raised shape of gel, resin or glass on the layer: what is beneath shows through, bent at the edges and colored by the tint, with an inner shadow, bright rim highlights and a tinted shadow.
+
+```python
+layer.gel(shape, tint='#ffffff', saturation=1.0, refraction=1.0, profile='dome', bevel=None, puff=0.7, frost=0.0, environment='studio', sheen_angle=0.0, shadow=0.5, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
+| `tint` | color | `'#ffffff'` |  | Color of the material; white is clear. |
+| `saturation` | float | `1.0` | 0 to 8 | How deeply the tint colors what shows through where the material is thick. |
+| `refraction` | float | `1.0` | 0 to 4 | How far the edges bend what is beneath. |
+| `profile` | `'dome'` \| `'round'` \| `'flat'` \| `'chisel'` \| `'pillow'` | `'dome'` |  | dome: swollen right across like a drop of gel; or a bevel profile with a flat top. |
+| `bevel` | length | `None` | 0 to 100000 | Bevel width for the bevel profiles; default about 0.8 mm. |
+| `puff` | float | `0.7` | 0.05 to 4 | Height relative to the shape's half-width (or bevel). |
+| `frost` | float | `0.0` | 0 to 1 | Blur of the scene seen through it. |
+| `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
+| `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
+| `shadow` | float | `0.5` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
+| `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
+| `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
+| `light_color` | color | `'white'` |  | Color of the key light. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `holo_foil`
+
+*material*. Holographic or iridescent foil stamping: colors that sweep with angle and position, from a diffraction rainbow, a pearly thin film or an oil-slick film, optionally broken into a fine diffraction pattern.
+
+```python
+layer.holo_foil(shape, style='rainbow', pattern='smooth', cell=None, strength=1.0, finish='bright', texture=0.5, paper=None, deboss=None, wear=0.0, edge=0.6, environment='studio', sheen_angle=0.0, seed=None, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
+| `style` | `'rainbow'` \| `'pearl'` \| `'oil'` | `'rainbow'` |  | rainbow: diffraction bands; pearl: soft pastel thin film; oil: deep oil-slick colors. |
+| `pattern` | `'smooth'` \| `'lines'` \| `'mosaic'` \| `'sparkle'` | `'smooth'` |  | A fine pattern in the film: smooth, lines (rainbow stripes), mosaic (cells at different angles) or sparkle (glitter). |
+| `cell` | length | `None` | 0 to 100000 | Size of the pattern; default about 0.8 mm. |
+| `strength` | float | `1.0` | 0 to 1 | Strength of the color over plain silver. |
+| `finish` | `'mirror'` \| `'bright'` \| `'satin'` \| `'matte'` | `'bright'` |  | Surface finish: mirror, bright, satin or matte. |
+| `texture` | float | `0.5` | 0 to 4 | Fine surface texture. |
+| `paper` | field | `None` |  | The sheet's surface height (paper()['height']); the foil then follows its tooth. |
+| `deboss` | length | `None` | 0 to 100000 | How far the die presses in; default about 0.05 mm. |
+| `wear` | float | `0.0` | 0 to 1 | Imperfect adhesion at the edges and in pinholes. |
+| `edge` | float | `0.6` | 0 to 4 | Light catching the stamped edges. |
+| `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
+| `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
+| `seed` | seed | `None` |  | Seed for texture, pattern and wear. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
+| `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
+| `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
+| `light_color` | color | `'white'` |  | Color of the key light. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `holoFoil`.
+
+### `inflate`
+
+*material*. Inflates the shape like a balloon: puffy, rounded 3D type with soft shading, a broad highlight and a contact shadow, in matte, glossy or metallic.
+
+```python
+layer.inflate(shape, color='#ff4f9a', finish='glossy', puff=1.0, environment='studio', sheen_angle=0.0, shadow=0.6, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
+| `color` | color | `'#ff4f9a'` |  | Body color. |
+| `finish` | `'glossy'` \| `'matte'` \| `'metallic'` | `'glossy'` |  | glossy plastic, matte rubber or a metallic foil balloon. |
+| `puff` | float | `1.0` | 0.05 to 4 | How far it swells: 1 makes every stroke a round tube. |
+| `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
+| `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
+| `shadow` | float | `0.6` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
+| `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
+| `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
+| `light_color` | color | `'white'` |  | Color of the key light. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `plastic`
+
+*material*. Raises the shape in glossy molded plastic: a saturated body color with a soft clear-coat highlight and a shadow beneath.
+
+```python
+layer.plastic(shape, color='#d8262e', profile='round', bevel=None, depth=None, gloss=0.85, environment='studio', sheen_angle=0.0, shadow=0.5, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
+| `color` | color | `'#d8262e'` |  | Body color. |
+| `profile` | `'flat'` \| `'round'` \| `'chisel'` \| `'pillow'` \| `'ridge'` \| `'cove'` | `'round'` |  | Edge cross-section: round, flat, chisel, pillow, ridge or cove (see relief_height). |
+| `bevel` | length | `None` | 0 to 100000 | Width of the rounded edge; default about 1.2 mm. |
+| `depth` | length | `None` | 0 to 100000 | Height; default most of the bevel. |
+| `gloss` | float | `0.85` | 0 to 1 | 0 satin to 1 high gloss. |
+| `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
+| `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
+| `shadow` | float | `0.5` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
 | `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
@@ -133,7 +331,7 @@ dd.relief_height(shape, profile='flat', width=None, depth=None, soften=0.0, offs
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
-| `profile` | `'flat'` \| `'round'` \| `'chisel'` \| `'pillow'` \| `'ridge'` \| `'cove'` | `'flat'` |  | Edge cross-section: flat (soft shoulders, flat top), round (quarter round), chisel (straight bevel, sharp ridge), pillow (inflated dome), ridge (raised line along the outline), cove (concave). |
+| `profile` | `'flat'` \| `'round'` \| `'chisel'` \| `'pillow'` \| `'ridge'` \| `'cove'` | `'flat'` |  | Edge cross-section: flat (soft shoulders, flat top), round (quarter round), chisel (straight bevel, sharp ridge), pillow (inflated dome over the width), ridge (raised line along the outline), cove (concave). |
 | `width` | length | `None` | 0 to 100000 | How far in from the edge the full height is reached; default about 1.2 mm. |
 | `depth` | length | `None` | -100000 to 100000 | Full height; negative pushes down. Default about 0.4 mm. |
 | `soften` | length | `0.0` | 0 to 100000 | Extra Gaussian softening of the heights. |
@@ -169,3 +367,32 @@ layer.spot_gloss(shape, thickness=None, edge_width=None, shine=1.0, roughness=0.
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 Also available as `spotGloss`.
+
+### `wax_seal`
+
+*material*. Pours and presses a sealing-wax seal: a pool of wax with a soft irregular edge, a ring squeezed up around the die, and the die's design standing up in the pressed face.
+
+```python
+layer.wax_seal(design=None, x=None, y=None, radius=None, color='#8c1c22', irregular=0.5, gloss=0.5, seed=None, environment='studio', shadow=0.55, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `design` | any | `None` |  | The stamp's design, a Layer (alpha) or coverage Field placed where it should appear, e.g. a letter from text_field(). |
+| `x` | length | `None` |  | Center x; default the middle of the design (or of the canvas). |
+| `y` | length | `None` |  | Center y; default the middle of the design (or of the canvas). |
+| `radius` | length | `None` | 0 to 100000 | Radius of the pool of wax; default just larger than the design. |
+| `color` | color | `'#8c1c22'` |  | Wax color. |
+| `irregular` | float | `0.5` | 0 to 1 | How unevenly the wax ran out. |
+| `gloss` | float | `0.5` | 0 to 1 | 0 dull to 1 glossy wax. |
+| `seed` | seed | `None` |  | Seed for the shape of the pool. |
+| `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
+| `shadow` | float | `0.55` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
+| `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
+| `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
+| `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
+| `light_color` | color | `'white'` |  | Color of the key light. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `waxSeal`.

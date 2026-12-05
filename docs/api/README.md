@@ -102,7 +102,7 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 | [marble](marble.md) | `bath.blow`, `bath.comb`, `bath.drop`, `bath.info`, `bath.pattern`, `bath.rings`, `bath.rock`, `bath.spiral`, `bath.sprinkle`, `bath.stir`, `bath.stylus`, `bath.tine`, `bath.vortex`, `marble`, `marble_bath` |
 | [paper](paper.md) | `age`, `crumple`, `curl`, `fold`, `paper`, `paper_edge`, `perforate`, `punch`, `ruling`, `watermark`, `wrinkle` |
 | [print](print.md) | `halftone`, `letterpress`, `linocut`, `newsprint`, `offset_print`, `photocopy`, `riso`, `screenprint`, `separate`, `stamp`, `woodblock` |
-| [relief](relief.md) | `deboss`, `emboss`, `foil`, `relief`, `relief_height`, `spot_gloss` |
+| [relief](relief.md) | `chrome`, `clay`, `deboss`, `emboss`, `enamel`, `foil`, `gel`, `holo_foil`, `inflate`, `plastic`, `relief`, `relief_height`, `spot_gloss`, `wax_seal` |
 | [smoke](smoke.md) | `clouds`, `fog`, `smoke`, `smoke_area`, `smoke_line`, `smoke_path`, `smoke_point`, `smoke_ring` |
 | [strokes](strokes.md) | `airbrush`, `brush`, `charcoal`, `crayon`, `erase`, `hatch`, `hatch_lines`, `highlighter`, `marker`, `pastel`, `pen`, `pencil`, `smudge`, `wash`, `watercolor` |
 | [text](text.md) | `font`, `font.info`, `fonts`, `register_font`, `text`, `text_field`, `text_layout`, `text_on_circle`, `text_on_path`, `text_paths` |

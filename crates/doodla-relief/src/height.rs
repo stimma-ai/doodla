@@ -20,7 +20,9 @@ pub enum Profile {
     Round,
     /// A straight bevel; wide enough, it meets itself in a sharp ridge like a chiseled letter.
     Chisel,
-    /// A soft dome with sloped sides and no plateau, as if inflated.
+    /// A soft dome, steep at the silhouette, that reaches full height `width` in from
+    /// the edge; shapes wider than twice the width keep a plateau (see the `inflate`
+    /// op for a dome right across any shape).
     Pillow,
     /// A rounded ridge running along the outline, half inside and half outside; flat elsewhere.
     Ridge,

@@ -483,6 +483,7 @@ pub const WAX_SEAL: OpSpec = OpSpec {
         ParamSpec::length("radius", 0.0)
             .optional()
             .range(0.0, 1.0e5)
+            .sweep(120.0, 360.0)
             .doc("Radius of the pool of wax; default just larger than the design."),
         ParamSpec::color("color", "#8c1c22").doc("Wax color."),
         ParamSpec::float("irregular", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc("How unevenly the wax ran out."),

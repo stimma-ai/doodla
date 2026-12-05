@@ -882,7 +882,7 @@ pub(crate) fn lighting_margin_px(
     let tan_e = if horiz > 1e-4 && l[2] > 0.0 { l[2] / horiz } else { 1.0 };
     let depth_px = (depth_doc.abs() * density * s.strength as f64) as f32;
     let shadow_reach = if s.shadow > 0.0 {
-        (depth_px / tan_e.max(0.05)).min(256.0) + (s.shadow_softness * density) as f32 * 2.0
+        (depth_px / tan_e.max(0.05)).min(1.0e5) + (s.shadow_softness * density) as f32 * 2.0
     } else {
         0.0
     };

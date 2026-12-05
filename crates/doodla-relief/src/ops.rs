@@ -19,6 +19,7 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.add(DEBOSS);
     reg.add(FOIL);
     reg.add(SPOT_GLOSS);
+    crate::reach::register(reg);
 }
 
 // ---------------------------------------------------------------------------
@@ -229,7 +230,7 @@ pub const RELIEF_HEIGHT: OpSpec = OpSpec {
     params: &[
         P_SHAPE,
         ParamSpec::choice("profile", &Profile::NAMES, "flat").doc(
-            "Edge cross-section: flat (soft shoulders, flat top), round (quarter round), chisel (straight bevel, sharp ridge), pillow (inflated dome), ridge (raised line along the outline), cove (concave).",
+            "Edge cross-section: flat (soft shoulders, flat top), round (quarter round), chisel (straight bevel, sharp ridge), pillow (inflated dome over the width), ridge (raised line along the outline), cove (concave).",
         ),
         ParamSpec::length("width", 0.0).optional().range(0.0, 1.0e5).doc("How far in from the edge the full height is reached; default about 1.2 mm."),
         ParamSpec::length("depth", 0.0).optional().range(-1.0e5, 1.0e5).doc("Full height; negative pushes down. Default about 0.4 mm."),
