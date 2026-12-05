@@ -66,7 +66,7 @@ CELL = 400
 # Inputs
 
 
-def _photo_array(px: int, name: str | None = None) -> np.ndarray:
+def _photo_array(px: int, name: str | None = "pearl-earring") -> np.ndarray:
     """A photograph as straight RGBA floats: the standard test photo when there is
     one, else a procedural stand-in."""
     try:
@@ -94,7 +94,7 @@ def _photo_array(px: int, name: str | None = None) -> np.ndarray:
     return a
 
 
-def photo(px: int = CELL, name: str | None = None) -> dd.Layer:
+def photo(px: int = CELL, name: str | None = "pearl-earring") -> dd.Layer:
     return dd.Layer.from_numpy(_photo_array(px, name), density=px / DOC)
 
 
