@@ -171,11 +171,12 @@ fn rock(bath: &Bath, p: [f32; 2]) -> ([f32; 2], f32) {
     let mut boost = 1.0;
     for r in &bath.rocks {
         let u = (p[0] * r.n[0] + p[1] * r.n[1]) / r.spacing;
-        let f = u - u.floor();
-        // Ink piles up against the leading edge of each band and thins behind it; the
-        // pattern inside a band slips a little as the paper rolls.
-        boost *= 1.0 + r.strength * (0.9 * f * f * f - 0.32 + 0.35 * smoothstep(0.93, 1.0, f));
-        let slip = r.strength * r.spacing * 0.1 * (f - 0.5);
+        let ph = std::f32::consts::TAU * (u - u.floor());
+        // The paper rolls on in stops and starts: the ink film is squeezed into
+        // darker ridges and stretched thin between them, and the pattern slips with
+        // it. Both are smooth, so the bands have no seams.
+        boost *= 1.0 + r.strength * (0.42 * ph.cos() + 0.18 * (2.0 * ph).cos());
+        let slip = r.strength * r.spacing * 0.09 * (ph.sin() + 0.25 * (2.0 * ph).sin());
         p = [p[0] - slip * r.n[0], p[1] - slip * r.n[1]];
     }
     (p, boost)

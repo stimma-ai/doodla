@@ -123,3 +123,12 @@ def test_deterministic_across_threads():
 def test_golden_nonpareil():
     lay = dd.Layer(200, 200, density=0.64).marble(pattern="nonpareil", _inch=INCH, _seed=4)
     assert_golden(lay, "marble-nonpareil")
+
+
+def test_bath_repr_and_preview():
+    b = dd.marble_bath(width=300, height=200, _inch=INCH).pattern("chevron")
+    assert repr(b).startswith("<doodla Bath:") and "300 x 200" in repr(b)
+    lay = b.preview(width=150, veins=0.3)
+    assert lay.size == (150, 100) and lay.numpy()[..., 3].mean() > 0.9
+    with pytest.raises(ValueError, match="no size"):
+        dd.marble_bath().preview()

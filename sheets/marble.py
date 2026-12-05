@@ -4,6 +4,7 @@ real paper stock."""
 
 import math
 
+import numpy as np
 from _common import dd, grid
 
 from doodla import _native
@@ -148,7 +149,8 @@ def tools(px):
 def suminagashi(px):
     u = INCH
     cells, labels = [], []
-    lay = square(6, px)
+    # Washi is translucent: back it with white.
+    lay = dd.Layer.from_numpy(np.ones((px, px, 4), np.float32), density=px / (6 * INCH))
     lay.paper("washi", _inch=INCH, _seed=2)
     lay.marble(pattern="suminagashi", colors=SUMI, _inch=INCH, _seed=12, variation=0.5)
     cells.append(lay)
