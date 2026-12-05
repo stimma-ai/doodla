@@ -238,7 +238,8 @@ fn arrange(dims: &[(f64, f64)], k: &Knobs) -> Vec<Placement> {
         }
         "fan" => {
             let step = rot.min(2.6 / (n.max(2) - 1) as f64);
-            let radius = 1.5 * k.size;
+            // Cards pivot about a point below the hand, a little under a card's length away.
+            let radius = 0.85 * k.size;
             (0..n)
                 .map(|i| {
                     let t = (i as f64 - 0.5 * (n - 1) as f64) * step + sym(&mut r, 0.25 * j * step);
@@ -293,7 +294,7 @@ fn collage_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if !(size > 0.0) {
         return Err(Error::value("collage: size must be positive"));
     }
-    let default_rot = [14.0f64, 9.0, 2.5, 10.0][layout].to_radians();
+    let default_rot = [14.0f64, 9.0, 2.5, 13.0][layout].to_radians();
     let knobs = Knobs {
         layout,
         size,

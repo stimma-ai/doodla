@@ -52,10 +52,10 @@ impl Shadow {
     /// The style's defaults for an object whose shorter side is `size` pixels.
     pub fn defaults(style: Style, size: f32) -> Shadow {
         let (angle, d, b, o) = match style {
-            Style::Drop => (1.22, 0.022, 0.03, 0.42),
-            Style::Contact => (1.3, 0.012, 0.035, 0.6),
+            Style::Drop => (1.2, 0.03, 0.035, 0.5),
+            Style::Contact => (1.3, 0.016, 0.04, 0.85),
             Style::Long => (std::f32::consts::FRAC_PI_4, 0.6, 0.002, 0.3),
-            Style::Lifted => (1.25, 0.02, 0.035, 0.5),
+            Style::Lifted => (1.3, 0.025, 0.035, 0.6),
         };
         Shadow { style, angle, distance: d * size, blur: b * size + 0.5, opacity: o }
     }
@@ -91,9 +91,11 @@ impl Shadow {
             Style::Drop => (1.0, self.blur),
             Style::Contact => (1.0, self.blur * 1.4),
             Style::Long => (1.0, self.blur),
-            Style::Lifted => (1.5, self.blur * 1.4),
+            Style::Lifted => (2.0, self.blur * 1.6),
         };
-        let r = 3.0 * sig + 2.0;
+        // A lifted shadow is also cast from a slightly bigger outline.
+        let grow = if self.style == Style::Lifted { 0.5 * self.distance } else { 0.0 };
+        let r = 3.0 * sig + 2.0 + grow;
         [r + (-dx * k).max(0.0), r + (-dy * k).max(0.0), r + (dx * k).max(0.0), r + (dy * k).max(0.0)]
     }
 
@@ -105,23 +107,39 @@ impl Shadow {
         match self.style {
             Style::Drop => cast(alpha, w, h, dx, dy, sig, op),
             Style::Contact => {
-                let mut m = cast(alpha, w, h, 0.15 * dx, 0.15 * dy, 0.15 * sig + 0.4, 0.85 * op);
-                screen_into(&mut m, &cast(alpha, w, h, 0.5 * dx, 0.5 * dy, 0.55 * sig, 0.45 * op));
-                screen_into(&mut m, &cast(alpha, w, h, dx, dy, 1.4 * sig, 0.22 * op));
+                let mut m = cast(alpha, w, h, 0.3 * dx, 0.3 * dy, 0.1 * sig + 0.6, op);
+                screen_into(&mut m, &cast(alpha, w, h, 0.6 * dx, 0.6 * dy, 0.45 * sig, 0.55 * op));
+                screen_into(&mut m, &cast(alpha, w, h, dx, dy, 1.3 * sig, 0.28 * op));
                 m
             }
             // Drawn by the effects family's `long_shadow` in `apply`; as a mask, the
             // silhouette cast like a drop shadow.
             Style::Long => cast(alpha, w, h, dx, dy, sig, op),
             Style::Lifted => {
-                let tight = cast(alpha, w, h, 0.25 * dx, 0.25 * dy, 0.3 * sig + 0.4, 0.75 * op);
-                let mut lifted = cast(alpha, w, h, 1.5 * dx, 1.5 * dy, 1.4 * sig, op);
+                // Flat along the middle of each edge; at the corners the print curls up,
+                // so its shadow there is cast from higher: farther out, wider and softer.
+                let tight = cast(alpha, w, h, 0.2 * dx, 0.2 * dy, 0.25 * sig + 0.4, 0.8 * op);
+                let (cx, cy) = (0.5 * (b.x0 + b.x1) as f32, 0.5 * (b.y0 + b.y1) as f32);
+                let grown = scaled_about(alpha, w, h, cx, cy, 1.0 + 0.9 * self.distance / b.min_side().max(1.0));
+                let mut lifted = cast(&grown, w, h, 2.0 * dx, 2.0 * dy, 1.6 * sig, 0.85 * op);
                 screen_into(&mut lifted, &tight);
-                let lift = lift_weights(b, w, h, 1.5 * dx, 1.5 * dy);
+                let lift = lift_weights(b, w, h, 2.0 * dx, 2.0 * dy);
                 tight.iter().zip(&lifted).zip(&lift).map(|((&t, &l), &(bot, top))| t + (l - t) * bot.max(top)).collect()
             }
         }
     }
+}
+
+/// The mask scaled by `k` about `(cx, cy)` (pixels), bilinear.
+fn scaled_about(m: &[f32], w: usize, h: usize, cx: f32, cy: f32, k: f32) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * h];
+    par::rows_mut(&mut out, w, |y, row| {
+        let sy = cy + (y as f32 + 0.5 - cy) / k;
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = crate::util::sample_mask(m, w, h, cx + (x as f32 + 0.5 - cx) / k, sy);
+        }
+    });
+    out
 }
 
 /// How much each pixel is near a lifted corner of `b` (offset by `(dx, dy)` so the

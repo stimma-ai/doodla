@@ -129,8 +129,8 @@ def every_way():
     add("frame instant", ik(photo("pearl-earring", small, crop=(0, 0.08, 1, 0.92), at=sat), "frame", style="instant"),
         "kraft")
     add("frame print, aged", ik(photo("pearl-earring", small, at=sat), "frame", style="print"), "kraft")
-    film_at = (180.0, 330.0)
-    add("frame film", ik(photo("pearl-earring", 300, crop=(0, 0.1, 1, 0.77), at=film_at), "frame", style="film"))
+    # 36 x 24 mm: a full frame of 35mm film.
+    add("frame film", ik(photo("pearl-earring", 600, crop=(0, 0.15, 1, 0.713), at=(200, 300)), "frame", style="film"))
     add("frame slide", ik(photo("pearl-earring", 420, crop=(0, 0.12, 1, 0.81), at=(290, 330)), "frame",
                           style="slide"))
     add("frame stamp", ik(photo("pearl-earring", 440, at=(280, 220)), "frame", style="stamp"), "kraft")
@@ -152,7 +152,7 @@ def every_way():
     ik(page, "paper_clip", x=x0 + 120, y=y0 + 10, angle="94deg", size=150)
     cells.append(("paper clip", page))
     page = on("cork" if False else "kraft", ik(portrait(), "shadow", style="lifted"))
-    ik(page, "push_pin", x=500, y=y0 + 40, size=40)
+    ik(page, "push_pin", x=500, y=y0 + 40, size=60)
     cells.append(("push pin", page))
     # Color
     add("duotone", ik(portrait(), "duotone"))
@@ -162,7 +162,10 @@ def every_way():
                                                                        "#e76f51"]))
     # Cutouts as stickers
     add("sticker, cutout", ik(earth(560, at=(220, 220)), "sticker", border=18))
-    add("sticker, type", ik(word("doodla", 200, "#e63946", at=(110, 360)), "sticker", border=22, gloss=0.5))
+    t = ik(word("doodla", 190, "#e63946"), "sticker", border=22, gloss=0.5)
+    page = desk("cardstock")
+    page.paste(image=t, x=500, y=500, angle="-6deg")
+    cells.append(("sticker, type", page))
     return cells
 
 
@@ -199,8 +202,8 @@ def scrapbook(px_width=1600):
     ik(page, "paper_clip", x=640, y=595, angle="86deg", size=110, color="#d9a62e")
     # Stickers.
     ik(page, "paste", image=ik(earth(210, at=(860, 560), density=d), "sticker", border=9, gloss=0.6))
-    ik(page, "paste", image=ik(word("hello", 110, "#e76f51", at=(970, 780), density=d), "sticker", border=12,
-                               peel=0.2), angle="-8deg")
+    ik(page, "paste", image=ik(word("hello", 110, "#e76f51", at=(930, 770), density=d), "sticker", border=12,
+                               peel=0.12), angle="-8deg")
     # A deckled snapshot pinned to the page.
     dk = ik(photo("pearl-earring", 200, crop=(0.0, 0.5, 1.0, 1.0), at=(820, 400), density=d), "trim",
             style="deckle")
@@ -214,28 +217,29 @@ def scrapbook(px_width=1600):
 
 
 def swatches(pal, w, h):
-    """The palette as a strip of swatches sized by weight, with the roles marked."""
+    """The palette as stacked bands, tallest for the most common color, each with its
+    hex value, share of the picture and role."""
     from PIL import Image, ImageDraw
 
     from doodla.sheets import _font
 
     im = Image.new("RGB", (w, h), (244, 242, 238))
     dr = ImageDraw.Draw(im)
-    x = 0.0
+    n = len(pal["colors"])
+    font = _font(max(11, h // 16))
+    roles = {pal["lightest"]: "lightest", pal["darkest"]: "darkest", pal["accent"]: "accent"}
     tot = sum(pal["weights"])
-    font = _font(max(10, h // 9))
-    roles = {pal["lightest"]: "light", pal["darkest"]: "dark", pal["accent"]: "accent"}
-    for c, wt in zip(pal["colors"], pal["weights"]):
-        cw = max(w * 0.07, w * wt / tot)
-        x1 = min(w, x + cw)
-        rgb = tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
-        dr.rectangle([round(x), 0, round(x1), h], fill=rgb)
+    heights = [0.5 / n + 0.5 * wt / tot for wt in pal["weights"]]
+    y = 0.0
+    for c, wt, hh in zip(pal["colors"], pal["weights"], heights):
+        y1 = y + hh * h
+        rgb = tuple(int(c[i : i + 2], 16) for i in (1, 3, 5))
+        dr.rectangle([0, round(y), w, round(y1)], fill=rgb)
         lum = 0.3 * rgb[0] + 0.59 * rgb[1] + 0.11 * rgb[2]
         ink = (20, 20, 20) if lum > 140 else (240, 240, 240)
-        dr.text((x + 6, h - h // 4), c, fill=ink, font=font)
-        if c in roles:
-            dr.text((x + 6, 6), roles[c], fill=ink, font=font)
-        x = x1
+        text = f"{c}  {100 * wt / tot:.0f}%" + (f"  {roles[c]}" if c in roles else "")
+        dr.text((10, (y + y1) / 2), text, fill=ink, font=font, anchor="lm")
+        y = y1
     return np.asarray(im, np.float32) / 255
 
 
@@ -275,14 +279,14 @@ def palettes():
 # Collage
 
 
-def crops(n_side=200):
+def crops(n_side=200, density=1.6):
     """A dozen pictures: crops of the photographs and the scene."""
     out = []
     for c in [(0.1, 0.1, 0.9, 0.6), (0.25, 0.3, 0.75, 0.6), (0.4, 0.45, 0.9, 0.85), (0.0, 0.5, 1.0, 1.0)]:
-        out.append(photo("pearl-earring", n_side, crop=c))
+        out.append(photo("pearl-earring", n_side, crop=c, density=density))
     for c in [(0, 0, 1, 1), (0.1, 0.4, 0.6, 0.8), (0.4, 0.1, 0.9, 0.5), (0.2, 0.55, 0.9, 0.95)]:
-        out.append(photo("blue-marble", n_side, crop=c))
-    sc = inputs.scene(round(n_side * D * 2)).numpy()
+        out.append(photo("blue-marble", n_side, crop=c, density=density))
+    sc = inputs.scene(round(n_side * density * 2)).numpy()
     for (y0, y1, x0, x1) in [(0.0, 0.7, 0.0, 1.0), (0.3, 0.8, 0.0, 0.6), (0.35, 0.95, 0.4, 1.0), (0.5, 1.0, 0.1, 0.9)]:
         h, w = sc.shape[:2]
         a = np.ascontiguousarray(sc[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)])
