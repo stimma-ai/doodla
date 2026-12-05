@@ -4,8 +4,9 @@
 //! takes its color from. The sampler is sharp when magnifying (Catmull-Rom bicubic)
 //! and does not alias when minifying: the map's local Jacobian gives each output
 //! pixel's footprint in the source, which is filtered by trilinear lookups in a
-//! prefiltered pyramid, with up to eight lookups spread along the long axis of an
-//! anisotropic footprint. Jacobians are taken from one-sided differences, choosing
+//! prefiltered pyramid, with up to sixteen lookups spread along the long axis of an
+//! anisotropic footprint (so a strip squeezed along one axis is not blurred along
+//! the other). Jacobians are taken from one-sided differences, choosing
 //! the smaller side, so seams in a map (kaleidoscope folds, wrap-around) stay sharp.
 //!
 // TODO(consolidate): the pyramid sampler is general and could live in doodla-core.
@@ -68,13 +69,26 @@ struct Level {
 }
 
 /// Most lookups spread along an anisotropic footprint.
-const MAX_ANISO: f32 = 4.0;
+const MAX_ANISO: f32 = 16.0;
 
 /// A source image prepared for filtered lookups at any scale.
 pub struct Sampler {
     levels: Vec<Level>,
     ex: Edges,
     ey: Edges,
+    /// Pixels of padding before level 0's first column and row in the coarser levels,
+    /// so their texels line up with the document's pixel lattice.
+    phase: (f32, f32),
+}
+
+/// How a footprint with axes `major >= minor` (pixels) is filtered: the number of
+/// lookups spread along the major axis and the footprint width of each lookup.
+#[inline]
+fn footprint_plan(major: f32, minor: f32) -> (f32, f32) {
+    let minor = minor.max(1.0);
+    let ratio = major / minor;
+    let n = if ratio <= 1.4 { 1.0 } else { ratio.round().clamp(2.0, MAX_ANISO) };
+    (n, (major / n).max(minor))
 }
 
 #[inline]
@@ -88,8 +102,43 @@ impl Sampler {
     /// A sampler over `data` (`w x h` premultiplied RGBA) with `levels` pyramid levels
     /// in total (at least 1).
     pub fn new(data: Vec<f32>, w: usize, h: usize, ex: Edges, ey: Edges, levels: usize) -> Self {
-        let mut s = Self { levels: vec![Level { w, h, data }], ex, ey };
-        while s.levels.len() < levels.max(1) {
+        Self::with_phase(data, w, h, ex, ey, levels, (0, 0))
+    }
+
+    /// Like [`Sampler::new`], with the coarser levels built as if `phase` more pixels
+    /// (filled by the edge modes) came before the first column and row. A phase of the
+    /// layer's document pixel modulo the coarsest texel size makes every level's texels
+    /// line up with the document, so a region render filters exactly like a full one.
+    pub fn with_phase(
+        data: Vec<f32>,
+        w: usize,
+        h: usize,
+        ex: Edges,
+        ey: Edges,
+        levels: usize,
+        phase: (usize, usize),
+    ) -> Self {
+        let mut s = Self { levels: vec![Level { w, h, data }], ex, ey, phase: (phase.0 as f32, phase.1 as f32) };
+        if levels <= 1 || w == 0 || h == 0 {
+            return s;
+        }
+        let first = if phase == (0, 0) {
+            s.downsample(&s.levels[0])
+        } else {
+            let (px, py) = phase;
+            let (pw, ph) = (w + px, h + py);
+            let l0 = &s.levels[0];
+            let mut padded = vec![0.0f32; pw * ph * 4];
+            par::rows_mut(&mut padded, pw * 4, |j, row| {
+                for i in 0..pw {
+                    let p = s.fetch(l0, i as isize - px as isize, j as isize - py as isize);
+                    row[i * 4..i * 4 + 4].copy_from_slice(&p);
+                }
+            });
+            s.downsample(&Level { w: pw, h: ph, data: padded })
+        };
+        s.levels.push(first);
+        while s.levels.len() < levels {
             let last = s.levels.last().unwrap();
             if last.w <= 1 && last.h <= 1 {
                 break;
@@ -131,6 +180,19 @@ impl Sampler {
         Level { w: w2, h: h2, data: out }
     }
 
+    /// `v` brought into `0..n` for the repeating edge modes; unchanged otherwise.
+    #[inline]
+    fn fold(e: Edges, v: f32, n: f32) -> f32 {
+        match e {
+            Edges::Wrap => v.rem_euclid(n),
+            Edges::Mirror => {
+                let m = v.rem_euclid(2.0 * n);
+                if m >= n { 2.0 * n - m } else { m }
+            }
+            _ => v,
+        }
+    }
+
     /// Width and height of the full-resolution source.
     pub fn size(&self) -> (usize, usize) {
         (self.levels[0].w, self.levels[0].h)
@@ -151,8 +213,17 @@ impl Sampler {
     /// (pixel centers at `i + 0.5`).
     #[inline]
     pub fn bilinear(&self, lvl: usize, x: f32, y: f32) -> [f32; 4] {
-        let l = &self.levels[lvl.min(self.levels.len() - 1)];
-        let s = 1.0 / (1u32 << lvl.min(self.levels.len() - 1)) as f32;
+        let lvl = lvl.min(self.levels.len() - 1);
+        let l = &self.levels[lvl];
+        let s = 1.0 / (1u32 << lvl) as f32;
+        // Coarser levels of an odd-sized image have a padded last texel, so their own
+        // width is not the image's period: wrap and mirror at full resolution first.
+        let (x, y) = if lvl > 0 {
+            let (w0, h0) = (self.levels[0].w as f32, self.levels[0].h as f32);
+            (Self::fold(self.ex, x, w0) + self.phase.0, Self::fold(self.ey, y, h0) + self.phase.1)
+        } else {
+            (x, y)
+        };
         let gx = x * s - 0.5;
         let gy = y * s - 0.5;
         let x0 = gx.floor();
@@ -251,11 +322,8 @@ impl Sampler {
         if major2 <= 1.0404 || self.levels.len() == 1 {
             return self.bicubic(x, y);
         }
-        let major = major2.sqrt();
-        let minor = minor2.sqrt().max(1.0);
-        let ratio = major / minor;
-        let n = if ratio <= 1.4 { 1.0 } else { ratio.round().clamp(2.0, MAX_ANISO) };
-        let lod = (major / n).max(minor).log2();
+        let (n, width) = footprint_plan(major2.sqrt(), minor2.sqrt());
+        let lod = width.log2();
         if n <= 1.0 {
             return self.at_lod(x, y, lod);
         }
@@ -358,6 +426,7 @@ fn jacobian(m: &[[f32; 2]], w: usize, h: usize, x: usize, y: usize) -> ([f32; 2]
 /// Warps `layer` in place with a precomputed map (one source position per output
 /// pixel, row-major; NaN for none). See [`warp_fn`].
 pub fn warp_map(layer: &mut Layer, opts: WarpOpts, m: &[[f32; 2]]) {
+    let (ox, oy) = crate::util::doc_px_origin(layer);
     let (w, h) = (layer.width, layer.height);
     if w == 0 || h == 0 {
         return;
@@ -375,21 +444,34 @@ pub fn warp_map(layer: &mut Layer, opts: WarpOpts, m: &[[f32; 2]]) {
             if la2 <= 1.0404 && lb2 <= 1.0404 {
                 continue;
             }
-            let la = la2.sqrt();
-            let lb = lb2.sqrt();
-            let (major, minor) = (la.max(lb), la.min(lb).max(1.0));
-            let n = (major / minor).ceil().clamp(1.0, MAX_ANISO);
-            hi = hi.max((major / n).max(minor));
+            let (la, lb) = (la2.sqrt(), lb2.sqrt());
+            hi = hi.max(footprint_plan(la.max(lb), la.min(lb)).1);
         }
         hi
     });
     let foot = rows_max.into_iter().fold(1.0f32, f32::max);
     let levels = if foot <= 1.02 { 1 } else { foot.log2().ceil() as usize + 2 };
     let mut src = std::mem::take(&mut layer.data);
+    // An image whose colors all lie within their alpha keeps that through the warp:
+    // the bicubic's negative lobes must not leave color on a pixel with less alpha.
+    let in_gamut = par::map(h, |y| {
+        src[y * w * 4..(y + 1) * w * 4].chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
+    })
+    .into_iter()
+    .all(|b| b);
     if opts.linear {
         color::to_linear_premul(&mut src);
     }
-    let sampler = Sampler::new(src, w, h, opts.edges_x, opts.edges_y, levels);
+    let tile = 1i64 << (levels - 1).min(30);
+    let phase = (ox.rem_euclid(tile) as usize, oy.rem_euclid(tile) as usize);
+    let sampler = Sampler::with_phase(src, w, h, opts.edges_x, opts.edges_y, levels, phase);
+    let settle = |p: &mut [f32; 4]| {
+        p[3] = p[3].clamp(0.0, 1.0);
+        let hi = if in_gamut { p[3] } else { f32::INFINITY };
+        for c in &mut p[..3] {
+            *c = c.clamp(0.0, hi);
+        }
+    };
     let mut out = vec![0.0f32; w * h * 4];
     if levels == 1 {
         par::rows_mut(&mut out, w * 4, |y, row| {
@@ -399,10 +481,7 @@ pub fn warp_map(layer: &mut Layer, opts: WarpOpts, m: &[[f32; 2]]) {
                     continue;
                 }
                 let mut p = sampler.bicubic(s[0], s[1]);
-                p[3] = p[3].clamp(0.0, 1.0);
-                for c in &mut p[..3] {
-                    *c = c.max(0.0);
-                }
+                settle(&mut p);
                 row[x * 4..x * 4 + 4].copy_from_slice(&p);
             }
         });
@@ -415,10 +494,7 @@ pub fn warp_map(layer: &mut Layer, opts: WarpOpts, m: &[[f32; 2]]) {
                 }
                 let (a, b) = jacobian(m, w, h, x, y);
                 let mut p = sampler.footprint(s[0], s[1], a[0], a[1], b[0], b[1]);
-                p[3] = p[3].clamp(0.0, 1.0);
-                for c in &mut p[..3] {
-                    *c = c.max(0.0);
-                }
+                settle(&mut p);
                 row[x * 4..x * 4 + 4].copy_from_slice(&p);
             }
         });
@@ -465,6 +541,33 @@ mod tests {
             for x in 2..30 {
                 let p = l.pixel(x, y);
                 assert!((p[0] - 0.5).abs() < 0.03, "{x},{y}: {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn phased_pyramid_matches_the_uncropped_one() {
+        // A crop starting at document pixel (6, 10), phased to the document, filters
+        // exactly like the whole image at the same document points.
+        let (w, h) = (64usize, 48usize);
+        let img: Vec<f32> = (0..w * h * 4).map(|i| ((i * 7919) % 1013) as f32 / 1013.0).collect();
+        let (cx, cy, cw, ch) = (6usize, 10usize, 40usize, 30usize);
+        let mut crop = vec![0.0f32; cw * ch * 4];
+        for y in 0..ch {
+            crop[y * cw * 4..(y + 1) * cw * 4]
+                .copy_from_slice(&img[((y + cy) * w + cx) * 4..((y + cy) * w + cx + cw) * 4]);
+        }
+        let full = Sampler::new(img, w, h, Edges::Extend, Edges::Extend, 4);
+        let part = Sampler::with_phase(crop, cw, ch, Edges::Extend, Edges::Extend, 4, (cx % 8, cy % 8));
+        for k in 0..200 {
+            let x = 10.0 + (k * 37 % 200) as f32 * 0.1;
+            let y = 8.0 + (k * 53 % 140) as f32 * 0.1;
+            for (ax, ay, bx, by) in [(3.0, 0.5, -0.5, 2.0), (6.0, 1.0, 0.0, 1.0), (1.5, 1.5, -1.5, 1.5)] {
+                let a = full.footprint(x + cx as f32, y + cy as f32, ax, ay, bx, by);
+                let b = part.footprint(x, y, ax, ay, bx, by);
+                for c in 0..4 {
+                    assert!((a[c] - b[c]).abs() < 1e-5, "{x},{y}: {a:?} vs {b:?}");
+                }
             }
         }
     }

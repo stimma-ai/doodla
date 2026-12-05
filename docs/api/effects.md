@@ -313,7 +313,7 @@ layer.gradient_overlay(colors=None, angle=1.5707963267948966, kind='linear', fit
 | `colors` | any | `None` |  | Two or more colors, first to last, e.g. ['#ffe08a', '#c86b12']; default white to black. |
 | `angle` | angle | `1.5707963267948966` |  | Direction from the first color to the last, in radians (default: top to bottom). |
 | `kind` | `'linear'` \| `'radial'` | `'linear'` |  | linear, or radial (first color at the center). |
-| `fit` | `'shape'` \| `'layer'` | `'shape'` |  | Span the shape's bounds or the whole layer. |
+| `fit` | `'shape'` \| `'layer'` | `'shape'` |  | Span the shape's bounds, or the whole document (layer). |
 | `space` | `'oklab'` \| `'srgb'` \| `'linear'` | `'oklab'` |  | Interpolation space: oklab (even, vivid), srgb, or linear light. |
 | `opacity` | float | `1.0` | 0 to 1 | Opacity of the effect. |
 | `blend` | `'normal'` \| `'multiply'` \| `'screen'` \| `'overlay'` \| `'darken'` \| `'lighten'` \| `'color_dodge'` \| `'color_burn'` \| `'hard_light'` \| `'soft_light'` \| `'difference'` \| `'exclusion'` \| `'add'` \| `'hue'` \| `'saturation'` \| `'color'` \| `'luminosity'` | `'normal'` |  | How the effect mixes with the layer's own colors. |
@@ -619,7 +619,7 @@ layer.mosaic(size=20.0, grout=2.0, grout_color='#d9d3c7', jitter=0.35, variation
 *filter*. Turns the shape into a glowing neon sign: a bright tube along its outline (or the whole shape lit) with a white-hot core and a wide colored glow. Best over a dark background. Grows the layer's extent if the glow reaches past its edge.
 
 ```python
-layer.neon(color='#ff2fd0', width=4.0, glow=24.0, intensity=1.0, tube=True, fill=0.0, *, mask=None, amount=1.0)
+layer.neon(color='#ff2fd0', width=4.0, glow=24.0, intensity=1.0, tube=True, fill=0.0, effect_only=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -630,6 +630,7 @@ layer.neon(color='#ff2fd0', width=4.0, glow=24.0, intensity=1.0, tube=True, fill
 | `intensity` | float | `1.0` | 0 to 10 | Brightness of the glow. |
 | `tube` | bool | `True` |  | Light a tube along the outline (true) or the whole shape (false). |
 | `fill` | float | `0.0` | 0 to 1 | Opacity of the original shape kept beneath the light. |
+| `effect_only` | bool | `False` |  | Return only the light, on a transparent layer, ignoring `fill`. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -716,7 +717,7 @@ layer.outline(width=4.0, color='black', position='outside', corners='round', opa
 *filter*. Fills the shape with a repeating pattern: a built-in one (stripes, dots, checks, grid, grain) in `color`, or any Layer tiled.
 
 ```python
-layer.pattern_overlay(pattern='stripes', tile=None, size=None, angle=0.785, color='black', opacity=0.35, blend='normal', effect_only=False, *, mask=None, amount=1.0)
+layer.pattern_overlay(pattern='stripes', tile=None, size=None, angle=0.785, color='black', opacity=0.35, blend='normal', effect_only=False, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -729,6 +730,7 @@ layer.pattern_overlay(pattern='stripes', tile=None, size=None, angle=0.785, colo
 | `opacity` | float | `0.35` | 0 to 1 | Opacity of the pattern. |
 | `blend` | `'normal'` \| `'multiply'` \| `'screen'` \| `'overlay'` \| `'darken'` \| `'lighten'` \| `'color_dodge'` \| `'color_burn'` \| `'hard_light'` \| `'soft_light'` \| `'difference'` \| `'exclusion'` \| `'add'` \| `'hue'` \| `'saturation'` \| `'color'` \| `'luminosity'` | `'normal'` |  | How the effect mixes with the layer's own colors. |
 | `effect_only` | bool | `False` |  | Return only the effect, on a transparent layer, instead of combining it with the layer. |
+| `linear` | bool | `True` |  | Average a scaled-down tile in linear light (true), like real light, or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 

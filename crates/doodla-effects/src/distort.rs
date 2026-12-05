@@ -1,11 +1,11 @@
 //! Distortions: every op moves pixels through a coordinate map and resamples with
 //! [`crate::warp`], so edges stay sharp when magnified and never alias when shrunk.
 
-use crate::util::{center, doc_to_px, half_min, len_or};
+use crate::util::{center, doc_px_origin, doc_to_px, frame_px, half_min, len_or};
 use crate::warp::{Edges, WarpOpts, warp_fn, warp_map};
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
-use doodla_core::{Error, Layer, Result, par};
+use doodla_core::{Error, Layer, Rect, Result, par};
 use std::f32::consts::{PI, TAU};
 
 /// Adds the distortion ops.
@@ -52,9 +52,11 @@ fn opts(p: &Params) -> WarpOpts {
     WarpOpts::new(Edges::from_name(p.s("edges")), p.b("linear"))
 }
 
-fn sweep_center(p: &Params, layer: &Layer) -> (f32, f32, f32) {
-    let (cx, cy) = center(p, layer);
-    (cx, cy, len_or(p, "radius", half_min(layer)).max(1e-3))
+/// Center and radius in pixels; by default the center and half the shorter side of
+/// `frame` (the document).
+fn sweep_center(p: &Params, layer: &Layer, frame: Rect) -> (f32, f32, f32) {
+    let (cx, cy) = center(p, layer, frame);
+    (cx, cy, len_or(p, "radius", half_min(layer, frame)).max(1e-3))
 }
 
 // ---------------------------------------------------------------------------
@@ -154,8 +156,12 @@ pub const WAVE: OpSpec = OpSpec {
             .range(1e-6, 1e9)
             .sweep(30.0, 300.0)
             .doc("Distance between crests, in document units."),
-        ParamSpec::angle("angle", 0.0).doc("Direction the waves travel, in radians (0: crests are vertical lines)."),
-        ParamSpec::float("phase", 0.0).doc("Shift of the waves in turns (0..1 is one wavelength); animate it with t."),
+        ParamSpec::angle("angle", 0.0)
+            .sweep(0.0, std::f64::consts::PI)
+            .doc("Direction the waves travel, in radians (0: crests are vertical lines)."),
+        ParamSpec::float("phase", 0.0)
+            .sweep(0.0, 1.0)
+            .doc("Shift of the waves in turns (0..1 is one wavelength); animate it with t."),
         ParamSpec::choice("shape", &["sine", "triangle", "square"], "sine")
             .doc("Wave profile; square has softened corners."),
         edges("mirror"),
@@ -230,8 +236,9 @@ fn ripple(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let decay = p.is_set("decay").then(|| p.len("decay") as f32);
     let ph = p.f("phase") as f32 * TAU;
     let o = opts(p);
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy) = center(p, layer);
+    let (cx, cy) = center(p, layer, frame);
     warp_fn(layer, o, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
         let r = (dx * dx + dy * dy).sqrt();
@@ -275,8 +282,9 @@ pub const TWIRL: OpSpec = OpSpec {
 fn twirl(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ang = p.angle("angle") as f32;
     let o = opts(p);
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy, r0) = sweep_center(p, layer);
+    let (cx, cy, r0) = sweep_center(p, layer, frame);
     warp_fn(layer, o, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
         let r = (dx * dx + dy * dy).sqrt();
@@ -326,8 +334,9 @@ fn bulge(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 /// for `k >= -1`.
 fn radial_power(ctx: &mut OpCtx, p: &Params, k: f32) -> Result<Value> {
     let o = opts(p);
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy, r0) = sweep_center(p, layer);
+    let (cx, cy, r0) = sweep_center(p, layer, frame);
     warp_fn(layer, o, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
         let rr = (dx * dx + dy * dy) / (r0 * r0);
@@ -364,8 +373,9 @@ fn spherize(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let s = p.f("strength") as f32;
     let shape = p.s("shape").to_string();
     let o = opts(p);
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy, r0) = sweep_center(p, layer);
+    let (cx, cy, r0) = sweep_center(p, layer, frame);
     let remap = move |rho: f32| -> f32 {
         let f = if s >= 0.0 { rho.min(1.0).asin() / (PI / 2.0) } else { (rho * PI / 2.0).sin() };
         rho + (f - rho) * s.abs()
@@ -418,8 +428,9 @@ pub const POLAR: OpSpec = OpSpec {
 fn polar(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let to_polar = p.s("mode") == "to_polar";
     let mut o = opts(p);
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy, r0) = sweep_center(p, layer);
+    let (cx, cy, r0) = sweep_center(p, layer, frame);
     let (w, h) = (layer.width as f32, layer.height as f32);
     if to_polar {
         // Around the circle wraps seamlessly.
@@ -481,7 +492,11 @@ fn square_to_quad(q: [[f64; 2]; 4]) -> [f64; 9] {
     let (g, hh) = if sx.abs() < 1e-12 && sy.abs() < 1e-12 {
         (0.0, 0.0)
     } else {
+        // Zero when the last three corners are in a line: no homography (NaN).
         let den = dx1 * dy2 - dx2 * dy1;
+        if den.abs() < 1e-12 {
+            return [f64::NAN; 9];
+        }
         ((sx * dy2 - dx2 * sy) / den, (dx1 * sy - sx * dy1) / den)
     };
     [
@@ -501,7 +516,7 @@ fn invert3(m: [f64; 9]) -> Option<[f64; 9]> {
     let [a, b, c, d, e, f, g, h, i] = m;
     let co = [e * i - f * h, -(d * i - f * g), d * h - e * g];
     let det = a * co[0] + b * co[1] + c * co[2];
-    if det.abs() < 1e-18 {
+    if !(det.abs() >= 1e-18) {
         return None;
     }
     let k = 1.0 / det;
@@ -532,7 +547,12 @@ fn perspective(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let (x, y) = doc_to_px(layer, pts[i][0], pts[i][1]);
         [x as f64, y as f64]
     });
-    let inv = invert3(square_to_quad(q)).ok_or_else(|| Error::value("perspective: the corners are degenerate"))?;
+    let degenerate = || Error::value("perspective: the corners are degenerate (three of them in a line, or crossed)");
+    let m = square_to_quad(q);
+    if !m.iter().all(|v| v.is_finite()) {
+        return Err(degenerate());
+    }
+    let inv = invert3(m).filter(|m| m.iter().all(|v| v.is_finite())).ok_or_else(degenerate)?;
     let (w, h) = (layer.width as f64, layer.height as f64);
     warp_fn(layer, o, |x, y| {
         let (x, y) = (x as f64, y as f64);
@@ -614,20 +634,90 @@ struct Tri {
     y1: f32,
 }
 
-/// Rasterizes a forward mesh (destination and source per vertex, `nu x nv` vertices)
-/// into an inverse map, later triangles on top.
-fn rasterize_mesh(w: usize, h: usize, nu: usize, nv: usize, dst: &[[f32; 2]], src: &[[f32; 2]]) -> Vec<[f32; 2]> {
-    let mut tris = Vec::with_capacity((nu - 1) * (nv - 1) * 2);
-    for j in 0..nv - 1 {
-        for i in 0..nu - 1 {
-            let k = [j * nu + i, j * nu + i + 1, (j + 1) * nu + i + 1, (j + 1) * nu + i];
-            for t in [[k[0], k[1], k[2]], [k[0], k[2], k[3]]] {
-                let d = t.map(|v| dst[v]);
-                let s = t.map(|v| src[v]);
-                let y0 = d.iter().fold(f32::INFINITY, |m, p| m.min(p[1]));
-                let y1 = d.iter().fold(f32::NEG_INFINITY, |m, p| m.max(p[1]));
-                tris.push(Tri { d, s, y0, y1 });
+/// The mesh (`nu x nv` vertices) with one more ring of vertices all round, each far
+/// out along the mesh's own border direction (destination and source alike), so the
+/// map continues smoothly past the mesh and covers the whole layer. Returns the
+/// `(nu + 2) x (nv + 2)` grids.
+fn with_outer_ring(
+    nu: usize,
+    nv: usize,
+    dst: &[[f32; 2]],
+    src: &[[f32; 2]],
+    w: usize,
+    h: usize,
+) -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+    let (eu, ev) = (nu + 2, nv + 2);
+    let at = |g: &[[f32; 2]], u: usize, v: usize| g[v * nu + u];
+    // The shortest destination step along the border sets how far to extrapolate.
+    let mut step = f32::INFINITY;
+    let mut note = |a: [f32; 2], b: [f32; 2]| step = step.min(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt());
+    for v in 0..nv {
+        note(at(dst, 0, v), at(dst, 1, v));
+        note(at(dst, nu - 1, v), at(dst, nu - 2, v));
+    }
+    for u in 0..nu {
+        note(at(dst, u, 0), at(dst, u, 1));
+        note(at(dst, u, nv - 1), at(dst, u, nv - 2));
+    }
+    let k = (2.0 * (w + h) as f32 / step.max(0.25)).min(1e5);
+    let mut out = [vec![[0.0f32; 2]; eu * ev], vec![[0.0f32; 2]; eu * ev]];
+    for (g, o) in [dst, src].into_iter().zip(out.iter_mut()) {
+        for ev_i in 0..ev {
+            for eu_i in 0..eu {
+                let u = eu_i.clamp(1, nu) - 1;
+                let v = ev_i.clamp(1, nv) - 1;
+                let p = at(g, u, v);
+                let mut q = p;
+                let mut push = |n: [f32; 2]| {
+                    q[0] += (p[0] - n[0]) * k;
+                    q[1] += (p[1] - n[1]) * k;
+                };
+                if eu_i == 0 {
+                    push(at(g, 1, v));
+                } else if eu_i == eu - 1 {
+                    push(at(g, nu - 2, v));
+                }
+                if ev_i == 0 {
+                    push(at(g, u, 1));
+                } else if ev_i == ev - 1 {
+                    push(at(g, u, nv - 2));
+                }
+                o[ev_i * eu + eu_i] = q;
             }
+        }
+    }
+    let [d, s] = out;
+    (d, s)
+}
+
+/// Rasterizes a forward mesh (destination and source per vertex, `nu x nv` vertices)
+/// into an inverse map, later triangles on top. With `ring`, the outermost ring of
+/// cells is drawn first, beneath everything else.
+fn rasterize_mesh(
+    w: usize,
+    h: usize,
+    nu: usize,
+    nv: usize,
+    dst: &[[f32; 2]],
+    src: &[[f32; 2]],
+    ring: bool,
+) -> Vec<[f32; 2]> {
+    let mut tris = Vec::with_capacity((nu - 1) * (nv - 1) * 2);
+    let on_ring = |i: usize, j: usize| i == 0 || j == 0 || i == nu - 2 || j == nv - 2;
+    let cells = (0..nv - 1).flat_map(|j| (0..nu - 1).map(move |i| (i, j)));
+    let order: Vec<(usize, usize)> = if ring {
+        cells.clone().filter(|&(i, j)| on_ring(i, j)).chain(cells.filter(|&(i, j)| !on_ring(i, j))).collect()
+    } else {
+        cells.collect()
+    };
+    for (i, j) in order {
+        let k = [j * nu + i, j * nu + i + 1, (j + 1) * nu + i + 1, (j + 1) * nu + i];
+        for t in [[k[0], k[1], k[2]], [k[0], k[2], k[3]]] {
+            let d = t.map(|v| dst[v]);
+            let s = t.map(|v| src[v]);
+            let y0 = d.iter().fold(f32::INFINITY, |m, p| m.min(p[1]));
+            let y1 = d.iter().fold(f32::NEG_INFINITY, |m, p| m.max(p[1]));
+            tris.push(Tri { d, s, y0, y1 });
         }
     }
     let mut map = vec![[f32::NAN; 2]; w * h];
@@ -672,8 +762,11 @@ fn mesh_warp(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let o = opts(p);
     let seed = p.seed("seed");
     let jitter = p.len("jitter") as f32;
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
+    // The grid spans the document (`frame`), in this layer's pixels.
+    let (fx0, fy0, fw, fh) = frame_px(layer, frame);
     let (gw, gh) = (cols + 1, rows + 1);
     let mut ctrl: Vec<[f32; 2]> = match p.get("points") {
         Value::Points(pts) => {
@@ -696,7 +789,7 @@ fn mesh_warp(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if ctrl.is_empty() {
         for j in 0..gh {
             for i in 0..gw {
-                let base = [i as f32 / cols as f32 * w as f32, j as f32 / rows as f32 * h as f32];
+                let base = [fx0 + i as f32 / cols as f32 * fw, fy0 + j as f32 / rows as f32 * fh];
                 let inner = i > 0 && j > 0 && i < cols && j < rows;
                 let (jx, jy) = if inner {
                     let hh = doodla_core::rng::hash3(seed, i as i64, j as i64, 17);
@@ -713,7 +806,7 @@ fn mesh_warp(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // Ghost points by linear extrapolation keep the border smooth.
     let at = |i: isize, j: isize| ghost(&ctrl, gw, gh, i, j);
     // Subdivide each cell finely enough that the curves look smooth.
-    let cell_px = (w as f32 / cols as f32).max(h as f32 / rows as f32);
+    let cell_px = (fw / cols as f32).max(fh / rows as f32);
     let sub = ((cell_px / 6.0).ceil() as usize).clamp(2, 48);
     let (nu, nv) = (cols * sub + 1, rows * sub + 1);
     let mut dst = vec![[0.0f32; 2]; nu * nv];
@@ -725,10 +818,17 @@ fn mesh_warp(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let (ci, cj) = (ci as isize, cj as isize);
             let row = |jj: isize| cr(at(ci - 1, jj), at(ci, jj), at(ci + 1, jj), at(ci + 2, jj), tu);
             dst[v * nu + u] = cr(row(cj - 1), row(cj), row(cj + 1), row(cj + 2), tv);
-            src[v * nu + u] = [u as f32 / (nu - 1) as f32 * w as f32, v as f32 / (nv - 1) as f32 * h as f32];
+            src[v * nu + u] = [fx0 + u as f32 / (nu - 1) as f32 * fw, fy0 + v as f32 / (nv - 1) as f32 * fh];
         }
     }
-    let map = rasterize_mesh(w, h, nu, nv, &dst, &src);
+    // With an edge mode other than transparent, the map continues past the mesh so
+    // that what lies outside it follows the edge mode too.
+    let map = if o.edges_x == Edges::Transparent {
+        rasterize_mesh(w, h, nu, nv, &dst, &src, false)
+    } else {
+        let (d2, s2) = with_outer_ring(nu, nv, &dst, &src, w, h);
+        rasterize_mesh(w, h, nu + 2, nv + 2, &d2, &s2, true)
+    };
     warp_map(layer, o, &map);
     Ok(Value::None)
 }
@@ -760,10 +860,12 @@ fn lens_distortion(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let s = p.f("strength") as f32;
     let k = if s >= 0.0 { 0.6 * s } else { 0.3 * s };
     let o = opts(p);
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy) = center(p, layer);
-    let (hw, hh) = (layer.width as f32 / 2.0, layer.height as f32 / 2.0);
-    let r0 = (hw * hw + hh * hh).sqrt();
+    let (cx, cy) = center(p, layer, frame);
+    let (_, _, fw, fh) = frame_px(layer, frame);
+    let (hw, hh) = (fw / 2.0, fh / 2.0);
+    let r0 = (hw * hw + hh * hh).sqrt().max(1e-3);
     // Barrel keeps the corners; pincushion keeps the middle of the nearer edges.
     let rm = hw.min(hh) / r0;
     let fit = match (p.b("fit"), k >= 0.0) {
@@ -809,8 +911,9 @@ fn kaleidoscope(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let src_rot = p.angle("source_angle") as f32;
     let zoom = p.f("zoom") as f32;
     let o = opts(p);
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy) = center(p, layer);
+    let (cx, cy) = center(p, layer, frame);
     let wedge = TAU / n;
     warp_fn(layer, o, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
@@ -847,8 +950,9 @@ fn mirror(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let axis = p.s("axis").to_string();
     let flip = p.b("flip");
     let o = opts(p);
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy) = center(p, layer);
+    let (cx, cy) = center(p, layer, frame);
     let (vx, vy) = (axis != "horizontal", axis != "vertical");
     warp_fn(layer, o, |x, y| {
         let fold = |v: f32, c: f32| if (v > c) != flip { 2.0 * c - v } else { v };
@@ -883,49 +987,73 @@ fn offset(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 // ---------------------------------------------------------------------------
 // turbulence and flow
 
-/// Traces each pixel backward through a vector field defined on a `(vw x vh)` grid
-/// spaced by `v_step` pixels, using midpoint RK2 steps, and returns the source warp map.
-fn trace_grid(
-    w: usize,
-    h: usize,
-    vec: &[[f32; 2]],
+/// The phase of a stride-`step` grid lined up with the document's pixel lattice: grid
+/// node `i` sits at layer pixel coordinate `i * step - phase` (see [`doc_px_origin`]),
+/// so a region render samples the same points as the full render.
+fn grid_phase(layer: &Layer, step: usize) -> (usize, usize) {
+    let (ox, oy) = doc_px_origin(layer);
+    let s = step.max(1) as i64;
+    (ox.rem_euclid(s) as usize, oy.rem_euclid(s) as usize)
+}
+
+/// A vector field sampled every `step` pixels, at layer pixel coordinates
+/// `i * step + 0.5 - phase`.
+struct VecGrid<'a> {
+    vec: &'a [[f32; 2]],
     vw: usize,
     vh: usize,
-    v_step: f32,
-    dist: &[f32],
-    max_dist: f32,
-) -> Vec<[f32; 2]> {
-    let steps = ((max_dist / 8.0).ceil() as usize).clamp(1, 12);
-    let inv_vs = 1.0 / v_step;
-    let vmax_x = (vw - 1) as f32;
-    let vmax_y = (vh - 1) as f32;
-    let look = |x: f32, y: f32| -> [f32; 2] {
-        let gx = ((x - 0.5) * inv_vs).clamp(0.0, vmax_x);
-        let gy = ((y - 0.5) * inv_vs).clamp(0.0, vmax_y);
+    step: f32,
+    phase: (f32, f32),
+}
+
+impl VecGrid<'_> {
+    #[inline]
+    fn look(&self, x: f32, y: f32) -> [f32; 2] {
+        let inv = 1.0 / self.step;
+        let gx = ((x - 0.5 + self.phase.0) * inv).clamp(0.0, (self.vw - 1) as f32);
+        let gy = ((y - 0.5 + self.phase.1) * inv).clamp(0.0, (self.vh - 1) as f32);
         let (i, j) = (gx as usize, gy as usize);
-        let (i1, j1) = ((i + 1).min(vw - 1), (j + 1).min(vh - 1));
+        let (i1, j1) = ((i + 1).min(self.vw - 1), (j + 1).min(self.vh - 1));
         let (tx, ty) = (gx - i as f32, gy - j as f32);
-        let (a, b, c, d) = (vec[j * vw + i], vec[j * vw + i1], vec[j1 * vw + i], vec[j1 * vw + i1]);
+        let v = self.vec;
+        let (a, b, c, d) = (v[j * self.vw + i], v[j * self.vw + i1], v[j1 * self.vw + i], v[j1 * self.vw + i1]);
         let top0 = a[0] + (b[0] - a[0]) * tx;
         let bot0 = c[0] + (d[0] - c[0]) * tx;
         let top1 = a[1] + (b[1] - a[1]) * tx;
         let bot1 = c[1] + (d[1] - c[1]) * tx;
         [top0 + (bot0 - top0) * ty, top1 + (bot1 - top1) * ty]
-    };
-    let t_step = (v_step.round() as usize).clamp(2, 4);
-    let (gw, gh) = (w / t_step + 2, h / t_step + 2);
+    }
+}
+
+/// Traces each pixel backward through `field` with midpoint RK2 steps, for `dist`
+/// pixels (per pixel), and returns the source warp map. Tracing runs on a grid of
+/// stride `t_step` phased by `phase`, interpolated between; `max_dist` sets the steps.
+#[allow(clippy::too_many_arguments)]
+fn trace_grid(
+    w: usize,
+    h: usize,
+    field: &VecGrid,
+    t_step: usize,
+    phase: (usize, usize),
+    dist: &[f32],
+    max_dist: f32,
+) -> Vec<[f32; 2]> {
+    let steps = ((max_dist / 8.0).ceil() as usize).clamp(1, 12);
+    let (gw, gh) = ((w + phase.0) / t_step + 2, (h + phase.1) / t_step + 2);
     let mut g = vec![[0.0f32; 2]; gw * gh];
     par::rows_mut(&mut g, gw, |j, row| {
-        let y = (t_step * j) as f32;
-        let yi = (t_step * j).min(h - 1);
+        let yc = (t_step * j) as isize - phase.1 as isize;
+        let y = yc as f32;
+        let yi = yc.clamp(0, h as isize - 1) as usize;
         for (i, out) in row.iter_mut().enumerate() {
-            let x = (t_step * i) as f32;
-            let xi = (t_step * i).min(w - 1);
+            let xc = (t_step * i) as isize - phase.0 as isize;
+            let x = xc as f32;
+            let xi = xc.clamp(0, w as isize - 1) as usize;
             let (mut px, mut py) = (x, y);
             let ds = -dist[yi * w + xi] / steps as f32;
             for _ in 0..steps {
-                let v = look(px, py);
-                let m = look(px + v[0] * ds * 0.5, py + v[1] * ds * 0.5);
+                let v = field.look(px, py);
+                let m = field.look(px + v[0] * ds * 0.5, py + v[1] * ds * 0.5);
                 px += m[0] * ds;
                 py += m[1] * ds;
             }
@@ -933,16 +1061,17 @@ fn trace_grid(
         }
     });
     let inv_ts = 1.0 / t_step as f32;
+    let (phx, phy) = (phase.0 as f32, phase.1 as f32);
     let mut map = vec![[0.0f32; 2]; w * h];
     par::rows_mut(&mut map, w, |y, row| {
-        let fy = (y as f32 + 0.5) * inv_ts;
+        let fy = (y as f32 + 0.5 + phy) * inv_ts;
         let j = fy as usize;
         let ty = fy - j as f32;
         let r0 = &g[j * gw..(j + 1) * gw];
         let r1 = &g[(j + 1) * gw..(j + 2) * gw];
         let py = y as f32 + 0.5;
         for (x, out) in row.iter_mut().enumerate() {
-            let fx = (x as f32 + 0.5) * inv_ts;
+            let fx = (x as f32 + 0.5 + phx) * inv_ts;
             let i = fx as usize;
             let tx = fx - i as f32;
             let (a, b, c, d) = (r0[i], r0[i + 1], r1[i], r1[i + 1]);
@@ -954,55 +1083,51 @@ fn trace_grid(
     map
 }
 
-/// Evaluates `f` at pixel coordinates on a coarse grid of stride `step` and returns `(grid, gw, gh)`.
+/// Evaluates `f` at layer pixel coordinates on a stride-`step` grid phased by `phase`
+/// (node `i` at `i * step - phase`) and returns `(grid, gw, gh)`.
 fn eval_coarse<const N: usize>(
     w: usize,
     h: usize,
     step: usize,
+    phase: (usize, usize),
     f: impl Fn(f64, f64) -> [f32; N] + Sync + Send,
 ) -> (Vec<[f32; N]>, usize, usize) {
-    let gw = w / step + 2;
-    let gh = h / step + 2;
+    let gw = (w + phase.0) / step + 2;
+    let gh = (h + phase.1) / step + 2;
     let sf = step as f64;
     let mut g = vec![[0.0f32; N]; gw * gh];
     par::rows_mut(&mut g, gw, |j, row| {
-        let y = sf * j as f64;
+        let y = sf * j as f64 - phase.1 as f64;
         for (i, out) in row.iter_mut().enumerate() {
-            *out = f(sf * i as f64, y);
+            *out = f(sf * i as f64 - phase.0 as f64, y);
         }
     });
     (g, gw, gh)
 }
 
-/// Evaluates `f` on a stride-`step` grid and bilinearly upsamples to `(w x h)`.
-fn coarse_res<const N: usize>(
-    w: usize,
-    h: usize,
+/// Bilinear lookup of an [`eval_coarse`] grid at the center of pixel `(x, y)`.
+#[inline]
+fn coarse_at<const N: usize>(
+    g: &[[f32; N]],
+    gw: usize,
     step: usize,
-    f: impl Fn(f64, f64) -> [f32; N] + Sync + Send,
-) -> Vec<[f32; N]> {
-    let (g, gw, _) = eval_coarse(w, h, step, f);
+    phase: (usize, usize),
+    x: usize,
+    y: usize,
+) -> [f32; N] {
     let inv = 1.0 / step as f32;
-    let mut out = vec![[0.0f32; N]; w * h];
-    par::rows_mut(&mut out, w, |y, row| {
-        let fy = (y as f32 + 0.5) * inv;
-        let j = fy as usize;
-        let ty = fy - j as f32;
-        let r0 = &g[j * gw..(j + 1) * gw];
-        let r1 = &g[(j + 1) * gw..(j + 2) * gw];
-        for (x, o) in row.iter_mut().enumerate() {
-            let fx = (x as f32 + 0.5) * inv;
-            let i = fx as usize;
-            let tx = fx - i as f32;
-            let (a, b, c, d) = (r0[i], r0[i + 1], r1[i], r1[i + 1]);
-            for k in 0..N {
-                let top = a[k] + (b[k] - a[k]) * tx;
-                let bot = c[k] + (d[k] - c[k]) * tx;
-                o[k] = top + (bot - top) * ty;
-            }
-        }
-    });
-    out
+    let fy = (y as f32 + 0.5 + phase.1 as f32) * inv;
+    let fx = (x as f32 + 0.5 + phase.0 as f32) * inv;
+    let (i, j) = (fx as usize, fy as usize);
+    let (tx, ty) = (fx - i as f32, fy - j as f32);
+    let (a, b, c, d) = (g[j * gw + i], g[j * gw + i + 1], g[(j + 1) * gw + i], g[(j + 1) * gw + i + 1]);
+    let mut o = [0.0f32; N];
+    for k in 0..N {
+        let top = a[k] + (b[k] - a[k]) * tx;
+        let bot = c[k] + (d[k] - c[k]) * tx;
+        o[k] = top + (bot - top) * ty;
+    }
+    o
 }
 
 /// Noise-driven displacement.
@@ -1043,6 +1168,9 @@ fn turbulent_displace(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let swirl = p.s("kind") == "swirl";
     let o = opts(p);
     let layer = ctx.layer()?;
+    if layer.width == 0 || layer.height == 0 {
+        return Ok(Value::None);
+    }
     let scale_px = p.len("scale");
     let octaves = octaves_for(scale_px, p.i("octaves") as f32);
     let finest_px = scale_px / 2.0f64.powf((octaves - 1.0).max(0.0) as f64);
@@ -1056,8 +1184,9 @@ fn turbulent_displace(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let nx = Noise::new(seed);
     let ny = Noise::new(seed ^ 0x5bd1_e995_1234_5678);
     let is_2d = z == 0.0;
+    let phase = grid_phase(layer, step);
     if !swirl {
-        let (g, gw, _) = eval_coarse(w, h, step, |x, y| {
+        let (g, gw, _) = eval_coarse(w, h, step, phase, |x, y| {
             let (u, v) = to_uv(x, y);
             if is_2d {
                 [
@@ -1071,23 +1200,12 @@ fn turbulent_displace(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 ]
             }
         });
-        let inv = 1.0 / step as f32;
         let mut map = vec![[0.0f32; 2]; w * h];
         par::rows_mut(&mut map, w, |y, row| {
-            let fy = (y as f32 + 0.5) * inv;
-            let j = fy as usize;
-            let ty = fy - j as f32;
-            let r0 = &g[j * gw..(j + 1) * gw];
-            let r1 = &g[(j + 1) * gw..(j + 2) * gw];
             let drow = &dist[y * w..(y + 1) * w];
             let py = y as f32 + 0.5;
             for (x, out) in row.iter_mut().enumerate() {
-                let fx = (x as f32 + 0.5) * inv;
-                let i = fx as usize;
-                let tx = fx - i as f32;
-                let (a, b, c, d) = (r0[i], r0[i + 1], r1[i], r1[i + 1]);
-                let ox = (a[0] + (b[0] - a[0]) * tx) * (1.0 - ty) + (c[0] + (d[0] - c[0]) * tx) * ty;
-                let oy = (a[1] + (b[1] - a[1]) * tx) * (1.0 - ty) + (c[1] + (d[1] - c[1]) * tx) * ty;
+                let [ox, oy] = coarse_at(&g, gw, step, phase, x, y);
                 let dm = drow[x];
                 *out = [x as f32 + 0.5 + ox * dm, py + oy * dm];
             }
@@ -1096,8 +1214,8 @@ fn turbulent_displace(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         return Ok(Value::None);
     }
     // Swirl: trace along the curl of a noise potential (divergence free, so it stirs
-    // rather than bunches).
-    let psi: Vec<f32> = coarse_res(w, h, step, |x, y| {
+    // rather than bunches). Its speed is normalized over the whole layer.
+    let (g, gw, _) = eval_coarse(w, h, step, phase, |x, y| {
         let (u, v) = to_uv(x, y);
         // Curl doubles each octave's strength, so damp the finer ones to match.
         if is_2d {
@@ -1105,10 +1223,13 @@ fn turbulent_displace(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         } else {
             [nx.fbm3(NoiseKind::Simplex, u, v, z, octaves, gain * 0.5)]
         }
-    })
-    .into_iter()
-    .map(|v| v[0])
-    .collect();
+    });
+    let mut psi = vec![0.0f32; w * h];
+    par::rows_mut(&mut psi, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = coarse_at(&g, gw, step, phase, x, y)[0];
+        }
+    });
     let mut vec = vec![[0.0f32; 2]; w * h];
     par::rows_mut(&mut vec, w, |y, row| {
         let (yu, yd) = (y.saturating_sub(1), (y + 1).min(h - 1));
@@ -1130,7 +1251,8 @@ fn turbulent_displace(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
     });
     let hi = dist.iter().fold(0.0f32, |a, &b| a.max(b)) * 2.5;
-    let map = trace_grid(w, h, &vec, w, h, 1.0, &dist, hi);
+    let field = VecGrid { vec: &vec, vw: w, vh: h, step: 1.0, phase: (0.0, 0.0) };
+    let map = trace_grid(w, h, &field, 2, grid_phase(layer, 2), &dist, hi);
     warp_map(layer, o, &map);
     Ok(Value::None)
 }
@@ -1165,8 +1287,9 @@ pub const LIQUIFY: OpSpec = OpSpec {
 type Seg = ([f32; 2], [f32; 2], [f32; 2], f32);
 
 /// Unit flow vectors (weighted) from a polyline on a `(vw x vh)` grid spaced by `step`
-/// pixels: each sample follows the tangent of the nearest segment, fading with distance.
-fn path_flow_grid(vw: usize, vh: usize, step: f32, pts: &[[f32; 2]], radius: f32) -> Vec<[f32; 2]> {
+/// pixels and offset by `-phase`: each sample follows the tangent of the nearest
+/// segment, fading with distance.
+fn path_flow_grid(vw: usize, vh: usize, step: f32, phase: (f32, f32), pts: &[[f32; 2]], radius: f32) -> Vec<[f32; 2]> {
     let mut vec = vec![[0.0f32; 2]; vw * vh];
     let segs: Vec<Seg> = pts
         .windows(2)
@@ -1180,14 +1303,14 @@ fn path_flow_grid(vw: usize, vh: usize, step: f32, pts: &[[f32; 2]], radius: f32
     let reach2 = reach * reach;
     let inv_r2 = 1.0 / (radius * radius);
     par::rows_mut(&mut vec, vw, |y, row| {
-        let py = y as f32 * step + 0.5;
+        let py = y as f32 * step + 0.5 - phase.1;
         let near: Vec<&Seg> =
             segs.iter().filter(|s| py >= s.0[1].min(s.1[1]) - reach && py <= s.0[1].max(s.1[1]) + reach).collect();
         if near.is_empty() {
             return;
         }
         for (x, out) in row.iter_mut().enumerate() {
-            let px = x as f32 * step + 0.5;
+            let px = x as f32 * step + 0.5 - phase.0;
             let mut best = (f32::INFINITY, [0.0f32; 2]);
             for (a, _, t, l) in &near {
                 let rel = [px - a[0], py - a[1]];
@@ -1215,17 +1338,26 @@ fn liquify(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         _ => None,
     };
     let radius = p.len("radius") as f32;
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    let v_step = if w >= 256 && h >= 256 {
+    if w == 0 || h == 0 {
+        return Ok(Value::None);
+    }
+    // The flow is sampled more coarsely on big documents (by the document's size, so a
+    // region render samples it like the full render), on grids lined up with it.
+    let (_, _, fw, fh) = frame_px(layer, frame);
+    let v_step = if fw >= 256.0 && fh >= 256.0 {
         4usize
-    } else if w >= 64 && h >= 64 {
+    } else if fw >= 64.0 && fh >= 64.0 {
         2
     } else {
         1
     };
-    let (vw, vh) = (w.div_ceil(v_step), h.div_ceil(v_step));
+    let vph = grid_phase(layer, v_step);
+    let (vw, vh) = ((w + vph.0).div_ceil(v_step) + 1, (h + vph.1).div_ceil(v_step) + 1);
     let vsf = v_step as f32;
+    let vphf = (vph.0 as f32, vph.1 as f32);
     let vec = match (flow, path) {
         (Some(f), _) => {
             let mut v = vec![[0.0f32; 2]; vw * vh];
@@ -1233,9 +1365,9 @@ fn liquify(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let inv_d = 1.0 / layer.density;
             let v_step_f = v_step as f64;
             par::rows_mut(&mut v, vw, |y, row| {
-                let dy = oy + (y as f64 * v_step_f + 0.5) * inv_d;
+                let dy = oy + (y as f64 * v_step_f + 0.5 - vph.1 as f64) * inv_d;
                 for (x, out) in row.iter_mut().enumerate() {
-                    let dx = ox + (x as f64 * v_step_f + 0.5) * inv_d;
+                    let dx = ox + (x as f64 * v_step_f + 0.5 - vph.0 as f64) * inv_d;
                     let (s, c) = (f.sample(dx, dy) * TAU).sin_cos();
                     *out = [c, s];
                 }
@@ -1250,13 +1382,17 @@ fn liquify(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     [x, y]
                 })
                 .collect();
-            path_flow_grid(vw, vh, vsf, &px, radius)
+            path_flow_grid(vw, vh, vsf, vphf, &px, radius)
         }
         (None, None) => return Err(Error::type_("liquify needs a flow Field or a path of points")),
     };
-    let dist = p.len_scalar("distance").on_grid_of(layer);
-    let hi = dist.iter().fold(0.0f32, |a, &b| a.max(b));
-    let map = trace_grid(w, h, &vec, vw, vh, vsf, &dist, hi);
+    let distance = p.len_scalar("distance");
+    let dist = distance.on_grid_of(layer);
+    // Steps from the largest distance anywhere (not just on this layer).
+    let hi = distance.bounds().1.max(0.0) as f32;
+    let field = VecGrid { vec: &vec, vw, vh, step: vsf, phase: vphf };
+    let t_step = v_step.clamp(2, 4);
+    let map = trace_grid(w, h, &field, t_step, grid_phase(layer, t_step), &dist, hi);
     warp_map(layer, o, &map);
     Ok(Value::None)
 }
@@ -1357,6 +1493,15 @@ mod tests {
             }
         }
         assert!(bad == 0, "{bad}");
+    }
+
+    #[test]
+    fn flows_on_empty_layers_do_nothing() {
+        let mut l = Layer::new(0, 2, 1.0);
+        call("liquify", &mut l, vec![("path", Value::Points(vec![[0.0, 0.0], [1.0, 0.0]]))]);
+        call("turbulent_displace", &mut l, vec![("kind", Value::Str("swirl".into()))]);
+        call("turbulent_displace", &mut l, vec![]);
+        assert_eq!((l.width, l.height), (0, 2));
     }
 
     #[test]

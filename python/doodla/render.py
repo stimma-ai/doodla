@@ -300,7 +300,8 @@ def _bounds_px(layers: list[Layer], d: float) -> tuple[int, int, int, int]:
         gx, gy = round(g.extent[0] * d), round(g.extent[1] * d)
         x0 = gx if x0 is None else min(x0, gx)
         y0 = gy if y0 is None else min(y0, gy)
-        x1, y1 = max(x1, gx + g.width), max(y1, gy + g.height)
+        pw, ph = g.size  # pixels: a surface's width and height are the document's
+        x1, y1 = max(x1, gx + pw), max(y1, gy + ph)
     return x0 or 0, y0 or 0, x1, y1
 
 

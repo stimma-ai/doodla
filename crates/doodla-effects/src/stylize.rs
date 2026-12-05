@@ -2,7 +2,7 @@
 //! painted, drawn, or broadcast through old equipment.
 
 use crate::sdf::cover;
-use crate::util::{doc_to_px, linear_rgb, luma, smoothstep, unpremul};
+use crate::util::{doc_px_origin, doc_to_px, gaussian_aligned, linear_rgb, luma, smoothstep, unpremul};
 use crate::warp::{Edges, Sampler};
 use doodla_core::blur::{self, Edge};
 use doodla_core::color::{
@@ -217,6 +217,9 @@ fn dither(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let chunky = cell > 1.5;
+    // Threshold tiles are laid in document pixels (so region renders match).
+    let (tox, toy) = if chunky { (0, 0) } else { doc_px_origin(layer) };
+    let (tox, toy) = (tox.rem_euclid(BN as i64) as usize, toy.rem_euclid(BN as i64) as usize);
     let mut work = if chunky {
         resample_layer(
             layer,
@@ -305,8 +308,9 @@ fn dither(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                             if linear { luma(c[0], c[1], c[2]) } else { 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] };
                         c = [l, l, l];
                     }
+                    let (tx, ty) = (x + tox, y + toy);
                     let t = |ch: usize| {
-                        if ordered { bayer8(x, y) } else { bn[((y + ch * 23) % BN) * BN + (x + ch * 41) % BN] }
+                        if ordered { bayer8(tx, ty) } else { bn[((ty + ch * 23) % BN) * BN + (tx + ch * 41) % BN] }
                     };
                     let out = if pal.is_empty() {
                         if mono {
@@ -928,7 +932,7 @@ fn find_edges(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let mut b = layer.data.clone();
-    blur::gaussian_planes::<4>(&mut b, w, h, sigma, sigma, Edge::Extend);
+    gaussian_aligned::<4>(&mut b, w, h, sigma, sigma, Edge::Extend, doc_px_origin(layer));
     let src = b;
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         let (yu, yd) = (y.saturating_sub(1), (y + 1).min(h - 1));
@@ -975,7 +979,7 @@ fn gray_emboss(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let mut l = luminance_plane(layer);
-    blur::gaussian_planes::<1>(&mut l, w, h, sigma, sigma, Edge::Extend);
+    gaussian_aligned::<1>(&mut l, w, h, sigma, sigma, Edge::Extend, doc_px_origin(layer));
     let (ca, sa) = (ang.cos(), ang.sin());
     let norm = sigma * 2.5;
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
@@ -1620,9 +1624,12 @@ fn pointillize(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let seed = p.seed("seed");
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
+    // Dots sit on a grid of cells in document pixels (`o` is this layer's offset in it).
+    let (ox, oy) = doc_px_origin(layer);
+    let (ox, oy) = (ox as f32, oy as f32);
     let mut src = layer.data.clone();
     color::to_linear_premul(&mut src);
-    blur::gaussian_planes::<4>(&mut src, w, h, size / 3.0, size / 3.0, Edge::Extend);
+    gaussian_aligned::<4>(&mut src, w, h, size / 3.0, size / 3.0, Edge::Extend, doc_px_origin(layer));
     let samp = Sampler::new(src, w, h, Edges::Extend, Edges::Extend, 1);
     let cell = size / dens.sqrt();
     const PER: i64 = 2;
@@ -1631,7 +1638,7 @@ fn pointillize(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let hsh = rng::hash3(seed, i, j, k);
         let u = rng::unit_f32(hsh);
         let v = rng::unit_f32(rng::mix64(hsh ^ 1));
-        let c = [(i as f32 + u) * cell, (j as f32 + v) * cell];
+        let c = [(i as f32 + u) * cell - ox, (j as f32 + v) * cell - oy];
         let r = size * (0.42 + 0.16 * rng::unit_f32(rng::mix64(hsh ^ 2)));
         let s = samp.bilinear(0, c[0], c[1]);
         let a = s[3];
@@ -1652,9 +1659,9 @@ fn pointillize(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     // Every dot, made once, on a grid of cells with a margin.
     let reach = (size * 0.6 / cell).ceil() as i64 + 1;
-    let (gi0, gj0) = (-reach, -reach);
-    let gw = (w as f32 / cell).ceil() as i64 + 2 * reach + 1;
-    let gh = (h as f32 / cell).ceil() as i64 + 2 * reach + 1;
+    let (gi0, gj0) = ((ox / cell).floor() as i64 - reach, (oy / cell).floor() as i64 - reach);
+    let gw = (w as f32 / cell).ceil() as i64 + 2 * reach + 2;
+    let gh = (h as f32 / cell).ceil() as i64 + 2 * reach + 2;
     type Dot = ([f32; 2], f32, [f32; 4], u64);
     let dots: Vec<Dot> = par::map((gw * gh) as usize, |n| {
         let (i, j) = (gi0 + n as i64 % gw, gj0 + n as i64 / gw);
@@ -1664,11 +1671,11 @@ fn pointillize(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         let py = y as f32 + 0.5;
         let inv_cell = 1.0 / cell;
-        let cj = (py * inv_cell).floor() as i64;
+        let cj = ((py + oy) * inv_cell).floor() as i64;
         let mut cands: Vec<(f32, &Dot)> = Vec::with_capacity(32);
         for x in 0..w {
             let px = x as f32 + 0.5;
-            let ci = (px * inv_cell).floor() as i64;
+            let ci = ((px + ox) * inv_cell).floor() as i64;
             cands.clear();
             for j in cj - reach..=cj + reach {
                 let row_off = ((j - gj0) * gw) as usize;
@@ -1900,6 +1907,7 @@ fn crt(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // Band-limit: scanlines and phosphor stripes fade out where they would be finer
     // than the pixels can show, so a small preview does not moire.
     let scan = scan * smoothstep(1.5, 3.5, pitch);
+    let line_snap = smoothstep(0.0, 0.3, scan);
     let mask = mask * smoothstep(2.5, 5.0, pitch);
     let mut out = vec![0.0f32; w * h * 4];
     par::rows_mut(&mut out, w * 4, |y, row| {
@@ -1920,11 +1928,12 @@ fn crt(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 px.copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
                 continue;
             }
-            // Sample at the center of this scanline, then shape the beam.
+            // Sample at the center of this scanline, then shape the beam. Without
+            // visible scanlines the picture is not split into lines at all.
             let sp = sy * inv_pitch;
             let line = sp.floor();
             let phase = sp - line - 0.5;
-            let c = samp.bilinear(0, sx, (line + 0.5) * pitch);
+            let c = samp.bilinear(0, sx, sy + ((line + 0.5) * pitch - sy) * line_snap);
             let lum = luma(c[0], c[1], c[2]).clamp(0.0, 1.0);
             let width = 0.2 + 0.22 * lum.sqrt();
             let beam = (-(phase / width).powi(2) * 0.5).exp() / (width * 2.0);

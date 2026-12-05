@@ -1,9 +1,12 @@
 //! Light: effects that model how lenses, film and air scatter light. All of them work
 //! in linear light (with `linear=True`, the default) and add light rather than paint
-//! over the image, so they stay plausible on any scene. On a transparent layer the
-//! added light rides on zero-alpha pixels and shows when the layer is composited.
+//! over the image, so they stay plausible on any scene. Where light spills onto
+//! transparent parts of a layer it becomes glow paint (its alpha is raised to carry
+//! it), so it survives compositing and export and looks the same over black.
 
-use crate::util::{center, doc_to_px, linear_rgb, luma, smoothstep};
+use crate::util::{
+    center, doc_px_origin, doc_to_px, frame_px, gaussian_aligned, linear_rgb, luma, reduce_tile, smoothstep,
+};
 use crate::warp::{Edges, Sampler};
 use doodla_core::blur::{self, Edge};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
@@ -40,15 +43,94 @@ const THRESHOLD: ParamSpec = ParamSpec::float("threshold", 0.75)
     .doc("Brightness (0..1, as displayed) above which pixels shed light.");
 
 /// Runs `f` on the layer's pixels in linear light (when `linear`), converting back after.
+/// Light that lands where the layer is transparent is then settled into alpha.
 fn in_linear(layer: &mut Layer, linear: bool, f: impl FnOnce(&mut [f32], usize, usize)) {
     let (w, h) = (layer.width, layer.height);
     if linear {
         color::to_linear_premul(&mut layer.data);
     }
     f(&mut layer.data, w, h);
+    settle_light(&mut layer.data, linear);
     if linear {
         color::to_srgb_premul(&mut layer.data);
     }
+}
+
+/// Runs `f` on `d` (`w x h` RGBA) padded with transparent pixels before its first
+/// column and row so that its pixel 0 falls on a document pixel that is a multiple
+/// of `tile`; `f` also gets that document pixel. Pyramids and half-resolution passes
+/// then line up with the document, so a region render matches the full render.
+/// `origin` is the document pixel of `d`'s pixel 0 (see `doc_px_origin`).
+fn doc_aligned(
+    d: &mut [f32],
+    w: usize,
+    h: usize,
+    origin: (i64, i64),
+    tile: i64,
+    f: impl FnOnce(&mut [f32], usize, usize, (i64, i64)),
+) {
+    let (px, py) = (origin.0.rem_euclid(tile) as usize, origin.1.rem_euclid(tile) as usize);
+    let at = (origin.0 - px as i64, origin.1 - py as i64);
+    if (px, py) == (0, 0) {
+        f(d, w, h, at);
+        return;
+    }
+    let (pw, ph) = (w + px, h + py);
+    let mut buf = vec![0.0f32; pw * ph * 4];
+    par::rows_mut(&mut buf, pw * 4, |y, row| {
+        if y >= py {
+            row[px * 4..].copy_from_slice(&d[(y - py) * w * 4..(y - py + 1) * w * 4]);
+        }
+    });
+    f(&mut buf, pw, ph, at);
+    par::rows_mut(d, w * 4, |y, row| {
+        row.copy_from_slice(&buf[((y + py) * pw + px) * 4..((y + py) * pw + px + w) * 4]);
+    });
+}
+
+/// The document alignment [`add_pyramid_scatter_rgb`] needs for deviations up to
+/// `sigma`: its coarsest level (1/32), times the core blur's reduction there.
+fn pyramid_tile(sigma: f32) -> i64 {
+    32 * reduce_tile(sigma / 32.0)
+}
+
+/// Light cannot ride on zero alpha: compositing and export divide by alpha, so a
+/// transparent pixel holding light would drop it. Where a pixel holds more light than
+/// its coverage, it becomes glow paint that looks the same over black: its encoded
+/// color is the light encoded, and its alpha is that color's brightest channel.
+/// `data` is premultiplied, in linear light when `linear`; opaque pixels are untouched.
+fn settle_light(data: &mut [f32], linear: bool) {
+    par::chunks_mut(data, 4 * 4096, |_, chunk| {
+        for px in chunk.chunks_exact_mut(4) {
+            let a = px[3];
+            if a >= 1.0 {
+                continue;
+            }
+            let m = px[0].max(px[1]).max(px[2]);
+            if m <= a + 1e-6 {
+                continue;
+            }
+            let a = a.max(0.0);
+            if !linear {
+                px[3] = m.min(1.0).max(a);
+                continue;
+            }
+            // Encoded color seen over black, then the linear premultiplied value that
+            // encodes back to it under alpha `na`.
+            let e = [0, 1, 2].map(|c| color::linear_to_srgb(px[c].max(0.0)));
+            let na = e[0].max(e[1]).max(e[2]).min(1.0).max(a);
+            for c in 0..3 {
+                px[c] = color::srgb_to_linear(e[c] / na) * na;
+            }
+            px[3] = na;
+        }
+    });
+}
+
+/// A tint color in the working space: linear light when `linear`, else encoded.
+fn tint_of(p: &Params, name: &str) -> [f32; 3] {
+    let c = p.color(name);
+    if p.b("linear") { linear_rgb(c) } else { [c.r, c.g, c.b] }
 }
 
 /// The part of each pixel's light above `threshold` (a linear luminance), with a soft
@@ -164,8 +246,9 @@ fn half_rgb(data: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
 
 /// Adds `gain * tint * src` (a coarser RGBA buffer, upsampled bilinearly) to RGBA `dst`.
 fn add_up(dst: &mut [f32], w: usize, h: usize, src: &[f32], w2: usize, h2: usize, gain: f32, tint: [f32; 3]) {
-    let scale_x = w2 as f32 / w as f32;
-    let scale_y = h2 as f32 / h as f32;
+    // `src` is exactly half resolution (its last texel may cover one pixel only).
+    let (scale_x, scale_y) = (0.5f32, 0.5f32);
+    debug_assert!(w2 * 2 >= w && h2 * 2 >= h);
     par::rows_mut(dst, w * 4, |y, row| {
         let gy = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (h2 - 1) as f32);
         let j0 = gy as usize;
@@ -191,8 +274,9 @@ fn add_up(dst: &mut [f32], w: usize, h: usize, src: &[f32], w2: usize, h2: usize
 
 /// Adds a coarser packed-RGB buffer upsampled bilinearly into packed-RGB `dst`.
 fn add_up_rgb(dst: &mut [f32], w: usize, h: usize, src: &[f32], w2: usize, h2: usize) {
-    let scale_x = w2 as f32 / w as f32;
-    let scale_y = h2 as f32 / h as f32;
+    // `src` is exactly half resolution (its last texel may cover one pixel only).
+    let (scale_x, scale_y) = (0.5f32, 0.5f32);
+    debug_assert!(w2 * 2 >= w && h2 * 2 >= h);
     par::rows_mut(dst, w * 3, |y, row| {
         let gy = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (h2 - 1) as f32);
         let j0 = gy as usize;
@@ -227,8 +311,9 @@ fn add_up_rgb_to_rgba(
     gain: f32,
     tint: [f32; 3],
 ) {
-    let scale_x = w2 as f32 / w as f32;
-    let scale_y = h2 as f32 / h as f32;
+    // `src` is exactly half resolution (its last texel may cover one pixel only).
+    let (scale_x, scale_y) = (0.5f32, 0.5f32);
+    debug_assert!(w2 * 2 >= w && h2 * 2 >= h);
     let gt = [gain * tint[0], gain * tint[1], gain * tint[2]];
     par::rows_mut(dst, w * 4, |y, row| {
         let gy = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (h2 - 1) as f32);
@@ -298,7 +383,8 @@ fn add_pyramid_scatter_rgb(
         let mut lvl = 0usize;
         let mut s_cur = s.max(0.3);
         let (mut cw, mut ch) = (w, h);
-        while s_cur >= 2.6 && cw >= 32 && ch >= 32 && lvl < 5 {
+        // By deviation alone (not image size), so a region render picks the same levels.
+        while s_cur >= 2.6 && cw >= 2 && ch >= 2 && lvl < 5 {
             s_cur *= 0.5;
             cw = cw.div_ceil(2);
             ch = ch.div_ceil(2);
@@ -398,8 +484,10 @@ fn add_scatter(
     }
 }
 
+/// The `threshold` parameter (given as displayed) in the working space.
 fn threshold_lin(p: &Params) -> f32 {
-    color::srgb_to_linear(p.f("threshold") as f32)
+    let t = p.f("threshold") as f32;
+    if p.b("linear") { color::srgb_to_linear(t) } else { t }
 }
 
 // ---------------------------------------------------------------------------
@@ -430,18 +518,21 @@ fn bloom(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let knee = p.f("knee") as f32;
     let s = p.f("strength") as f32;
     let r = p.len("radius") as f32;
-    let tint = linear_rgb(p.color("color"));
+    let tint = tint_of(p, "color");
     let layer = ctx.layer()?;
+    let origin = doc_px_origin(layer);
     in_linear(layer, p.b("linear"), |d, w, h| {
         if r <= 0.0 || s <= 0.0 {
             return;
         }
-        // Smooth physical gate preserves full highlight radiance while keeping darks clean.
-        let b = bright_gate_rgb(d, t, knee);
-        // Six-octave optical PSF: tight crisp core through wide soft atmospheric veil.
-        let sigmas = [r * 0.05, r * 0.14, r * 0.34, r * 0.75, r * 1.5, r * 2.8];
-        let weights = [0.24, 0.28, 0.32, 0.38, 0.42, 0.44];
-        add_pyramid_scatter_rgb(d, &b, w, h, &sigmas, &weights, s, tint);
+        doc_aligned(d, w, h, origin, pyramid_tile(r * 2.8), |d, w, h, _| {
+            // Smooth physical gate preserves full highlight radiance while keeping darks clean.
+            let b = bright_gate_rgb(d, t, knee);
+            // Six-octave optical PSF: tight crisp core through wide soft atmospheric veil.
+            let sigmas = [r * 0.05, r * 0.14, r * 0.34, r * 0.75, r * 1.5, r * 2.8];
+            let weights = [0.24, 0.28, 0.32, 0.38, 0.42, 0.44];
+            add_pyramid_scatter_rgb(d, &b, w, h, &sigmas, &weights, s, tint);
+        });
     });
     Ok(Value::None)
 }
@@ -464,11 +555,14 @@ pub const GLOW: OpSpec = OpSpec {
 fn glow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let s = p.f("strength") as f32;
     let r = p.len("radius") as f32;
-    let tint = linear_rgb(p.color("color"));
+    let tint = tint_of(p, "color");
     let layer = ctx.layer()?;
+    let origin = doc_px_origin(layer);
     in_linear(layer, p.b("linear"), |d, w, h| {
-        let src = extract_rgb(d);
-        add_pyramid_scatter_rgb(d, &src, w, h, &[r / 3.0, r], &[0.6, 0.4], s, tint);
+        doc_aligned(d, w, h, origin, pyramid_tile(r), |d, w, h, _| {
+            let src = extract_rgb(d);
+            add_pyramid_scatter_rgb(d, &src, w, h, &[r / 3.0, r], &[0.6, 0.4], s, tint);
+        });
     });
     Ok(Value::None)
 }
@@ -496,21 +590,29 @@ fn halation(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let t = threshold_lin(p);
     let s = p.f("strength") as f32;
     let r = p.len("radius") as f32;
-    let tint = linear_rgb(p.color("color"));
+    let tint = tint_of(p, "color");
     let layer = ctx.layer()?;
+    let origin = doc_px_origin(layer);
     in_linear(layer, p.b("linear"), |d, w, h| {
-        let mut b = bright_pass(d, t, 0.6);
-        par::chunks_mut(&mut b, 4 * 4096, |_, chunk| {
-            for px in chunk.chunks_exact_mut(4) {
-                let m = px[0].max(px[1]).max(px[2]);
-                px[0] = m;
-                px[1] = m;
-                px[2] = m;
-            }
-        });
-        add_scatter(d, &b, w, h, &[r * 0.5, r * 1.5], &[0.6, 0.4], s, tint);
+        // Half resolution, then blocks of the core blur's reduction at the widest deviation.
+        let tile = 2 * reduce_tile(r * 1.5);
+        doc_aligned(d, w, h, origin, tile, |d, w, h, _| halation_light(d, w, h, t, s, r, tint));
     });
     Ok(Value::None)
+}
+
+/// The halo: highlights above `t`, whitened, scattered at two widths around `r`.
+fn halation_light(d: &mut [f32], w: usize, h: usize, t: f32, s: f32, r: f32, tint: [f32; 3]) {
+    let mut b = bright_pass(d, t, 0.6);
+    par::chunks_mut(&mut b, 4 * 4096, |_, chunk| {
+        for px in chunk.chunks_exact_mut(4) {
+            let m = px[0].max(px[1]).max(px[2]);
+            px[0] = m;
+            px[1] = m;
+            px[2] = m;
+        }
+    });
+    add_scatter(d, &b, w, h, &[r * 0.5, r * 1.5], &[0.6, 0.4], s, tint);
 }
 
 // ---------------------------------------------------------------------------
@@ -543,12 +645,14 @@ fn light_leak(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ang = p.angle("angle") as f32;
     let size = p.len("size") as f32;
     let s = p.f("strength") as f32;
-    let c1 = linear_rgb(p.color("color"));
-    let c2 = linear_rgb(p.color("color2"));
+    let c1 = tint_of(p, "color");
+    let c2 = tint_of(p, "color2");
     let seed = p.seed("seed");
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (w, h) = (layer.width as f32, layer.height as f32);
-    let (cx, cy) = (w / 2.0, h / 2.0);
+    // The document's frame, in this layer's pixels: the leak enters at its edge.
+    let (fx0, fy0, w, h) = frame_px(layer, frame);
+    let (cx, cy) = (fx0 + w / 2.0, fy0 + h / 2.0);
     let (dx, dy) = (ang.cos(), ang.sin());
     // Entry point where the direction meets the frame edge.
     let tx = if dx.abs() > 1e-6 { (w / 2.0) / dx.abs() } else { f32::INFINITY };
@@ -675,9 +779,11 @@ fn vignette(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let linear = p.b("linear");
     let col = p.color("color");
     let target = if linear { linear_rgb(col) } else { [col.r, col.g, col.b] };
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy) = center(p, layer);
-    let (hw, hh) = (layer.width as f32 / 2.0, layer.height as f32 / 2.0);
+    let (cx, cy) = center(p, layer, frame);
+    let (_, _, fw, fh) = frame_px(layer, frame);
+    let (hw, hh) = ((fw / 2.0).max(1e-3), (fh / 2.0).max(1e-3));
     let r0 = hw.min(hh);
     let shape_id: u8 = match shape.as_str() {
         "circle" => 1,
@@ -766,10 +872,12 @@ fn chromatic_aberration(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let radial = p.s("mode") == "radial";
     let (ca, sa) = (p.angle("angle").cos() as f32, p.angle("angle").sin() as f32);
     let linear = p.b("linear");
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
-    let (cx, cy) = center(p, layer);
+    let (cx, cy) = center(p, layer, frame);
     let (w, h) = (layer.width, layer.height);
-    let r0 = ((w * w + h * h) as f32).sqrt() / 2.0;
+    let (_, _, fw, fh) = frame_px(layer, frame);
+    let r0 = ((fw * fw + fh * fh).sqrt() / 2.0).max(1e-3);
     let n = ((st.abs() / 1.5).ceil() as usize).clamp(3, 9);
     let spec = spectrum(n);
     let inv_n = 1.0 / n as f32;
@@ -777,7 +885,10 @@ fn chromatic_aberration(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         .iter()
         .map(|&(l, wt)| {
             let off = (l - 0.5) * st;
-            if radial { (1.0 / (1.0 + off / r0), 0.0, wt) } else { (-ca * off, -sa * off, wt) }
+            // Radial: each wavelength is magnified about the center so that it moves by
+            // `off` at the corners. The source scale `1 - off / r0` moves no pixel of the
+            // frame by more than `off`, and stays positive at any strength.
+            if radial { ((1.0 - off / r0).max(0.05), 0.0, wt) } else { (-ca * off, -sa * off, wt) }
         })
         .collect();
     let mut src = std::mem::take(&mut layer.data);
@@ -962,9 +1073,9 @@ fn light_rays(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let s = p.f("strength") as f32;
     let t = threshold_lin(p);
     let decay = p.f("decay") as f32;
-    let tint = linear_rgb(p.color("color"));
+    let tint = tint_of(p, "color");
+    let ext = ctx.canvas;
     let layer = ctx.layer()?;
-    let ext = layer.extent();
     let lx_doc = if p.is_set("x") { p.f("x") } else { ext.x + ext.w * 0.5 };
     let ly_doc = if p.is_set("y") { p.f("y") } else { ext.y + ext.h * 0.15 };
     let (lx, ly) = doc_to_px(layer, lx_doc, ly_doc);
@@ -1112,52 +1223,78 @@ fn anamorphic_streaks(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let len = p.len("length") as f32;
     let s = p.f("strength") as f32;
     let ang = p.angle("angle") as f32;
-    let tint = linear_rgb(p.color("color"));
+    let tint = tint_of(p, "color");
     let layer = ctx.layer()?;
+    let origin = doc_px_origin(layer);
     in_linear(layer, p.b("linear"), |d, w, h| {
-        let b = bright_pass(d, t, 0.3);
-        let (mut hb, w2, h2) = half(&b, w, h);
-        if ang.abs() > 1e-4 {
-            // Rotate into the streak frame, streak horizontally, rotate back.
-            let (c, sn) = (ang.cos(), ang.sin());
-            let (cx, cy) = (w2 as f32 / 2.0, h2 as f32 / 2.0);
-            let samp = Sampler::new(std::mem::take(&mut hb), w2, h2, Edges::Transparent, Edges::Transparent, 1);
-            let mut rot = vec![0.0f32; w2 * h2 * 4];
-            par::rows_mut(&mut rot, w2 * 4, |y, row| {
-                for x in 0..w2 {
-                    let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                    let v = samp.bilinear(0, cx + dx * c - dy * sn, cy + dx * sn + dy * c);
-                    row[x * 4..x * 4 + 4].copy_from_slice(&v);
-                }
-            });
-            let mut streak = vec![0.0f32; rot.len()];
-            for (sx, wt) in [(0.04, 0.45), (0.15, 0.3), (0.45, 0.25)] {
-                let mut bb = rot.clone();
-                blur::gaussian_planes::<4>(&mut bb, w2, h2, len * 0.5 * sx * 2.0, 0.6, Edge::Transparent);
-                add_scaled(&mut streak, &bb, wt);
-            }
-            let samp = Sampler::new(streak, w2, h2, Edges::Transparent, Edges::Transparent, 1);
-            hb = vec![0.0f32; w2 * h2 * 4];
-            par::rows_mut(&mut hb, w2 * 4, |y, row| {
-                for x in 0..w2 {
-                    let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                    let v = samp.bilinear(0, cx + dx * c + dy * sn, cy - dx * sn + dy * c);
-                    row[x * 4..x * 4 + 4].copy_from_slice(&v);
-                }
-            });
-        } else {
-            let mut streak = vec![0.0f32; hb.len()];
-            for (sx, wt) in [(0.04, 0.45), (0.15, 0.3), (0.45, 0.25)] {
-                let mut bb = hb.clone();
-                blur::gaussian_planes::<4>(&mut bb, w2, h2, len * 0.5 * sx * 2.0, 0.6, Edge::Transparent);
-                add_scaled(&mut streak, &bb, wt);
-            }
-            hb = streak;
-        }
-        // Streaks are dimmer far out but long: scale so a point light reads clearly.
-        add_up(d, w, h, &hb, w2, h2, s * 6.0, tint);
+        // Half resolution, then blocks of the core blur's reduction along the streak.
+        let tile = 2 * reduce_tile(len * 0.9);
+        doc_aligned(d, w, h, origin, tile, |d, w, h, at| streaks(d, w, h, at, t, len, s, ang, tint));
     });
     Ok(Value::None)
+}
+
+/// The streaks of `anamorphic_streaks` added to `d`, whose pixel 0 is the (even)
+/// document pixel `at`.
+#[allow(clippy::too_many_arguments)]
+fn streaks(d: &mut [f32], w: usize, h: usize, at: (i64, i64), t: f32, len: f32, s: f32, ang: f32, tint: [f32; 3]) {
+    let b = bright_pass(d, t, 0.3);
+    let (mut hb, w2, h2) = half(&b, w, h);
+    if ang.abs() > 1e-4 {
+        // Rotate into the streak frame, streak horizontally, rotate back. The
+        // rotated frame's pixels lie on a lattice fixed to the document (rotated
+        // about its origin), and cover the whole turned image, so no highlight is
+        // clipped on the way in and a region render streaks like the full one.
+        let (c, sn) = (ang.cos(), ang.sin());
+        let (qx0, qy0) = ((at.0 / 2) as f32, (at.1 / 2) as f32);
+        let (mut u0, mut u1, mut v0, mut v1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for (qx, qy) in [(qx0, qy0), (qx0 + w2 as f32, qy0), (qx0, qy0 + h2 as f32), (qx0 + w2 as f32, qy0 + h2 as f32)]
+        {
+            let (u, v) = (qx * c + qy * sn, -qx * sn + qy * c);
+            (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
+        }
+        // Start the rotated frame on a block of the core blur's reduction too.
+        let blk = reduce_tile(len * 0.9) as f32;
+        let (i0, j0) = (((u0.floor() - 2.0) / blk).floor() * blk, v0.floor() - 2.0);
+        let rw = (u1.ceil() + 2.0 - i0) as usize;
+        let rh = (v1.ceil() + 2.0 - j0) as usize;
+        let samp = Sampler::new(std::mem::take(&mut hb), w2, h2, Edges::Transparent, Edges::Transparent, 1);
+        let mut rot = vec![0.0f32; rw * rh * 4];
+        par::rows_mut(&mut rot, rw * 4, |y, row| {
+            let v = j0 + y as f32 + 0.5;
+            for x in 0..rw {
+                let u = i0 + x as f32 + 0.5;
+                let p = samp.bilinear(0, u * c - v * sn - qx0, u * sn + v * c - qy0);
+                row[x * 4..x * 4 + 4].copy_from_slice(&p);
+            }
+        });
+        let mut streak = vec![0.0f32; rot.len()];
+        for (sx, wt) in [(0.04, 0.45), (0.15, 0.3), (0.45, 0.25)] {
+            let mut bb = rot.clone();
+            blur::gaussian_planes::<4>(&mut bb, rw, rh, len * 0.5 * sx * 2.0, 0.6, Edge::Transparent);
+            add_scaled(&mut streak, &bb, wt);
+        }
+        let samp = Sampler::new(streak, rw, rh, Edges::Transparent, Edges::Transparent, 1);
+        hb = vec![0.0f32; w2 * h2 * 4];
+        par::rows_mut(&mut hb, w2 * 4, |y, row| {
+            let qy = qy0 + y as f32 + 0.5;
+            for x in 0..w2 {
+                let qx = qx0 + x as f32 + 0.5;
+                let p = samp.bilinear(0, qx * c + qy * sn - i0, -qx * sn + qy * c - j0);
+                row[x * 4..x * 4 + 4].copy_from_slice(&p);
+            }
+        });
+    } else {
+        let mut streak = vec![0.0f32; hb.len()];
+        for (sx, wt) in [(0.04, 0.45), (0.15, 0.3), (0.45, 0.25)] {
+            let mut bb = hb.clone();
+            blur::gaussian_planes::<4>(&mut bb, w2, h2, len * 0.5 * sx * 2.0, 0.6, Edge::Transparent);
+            add_scaled(&mut streak, &bb, wt);
+        }
+        hb = streak;
+    }
+    // Streaks are dimmer far out but long: scale so a point light reads clearly.
+    add_up(d, w, h, &hb, w2, h2, s * 6.0, tint);
 }
 
 /// Soft-focus lens.
@@ -1181,9 +1318,10 @@ fn soft_focus(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let r = p.len("radius") as f32;
     let s = p.f("strength") as f32;
     let layer = ctx.layer()?;
+    let origin = doc_px_origin(layer);
     in_linear(layer, p.b("linear"), |d, w, h| {
         let mut b = d.to_vec();
-        blur::gaussian_planes::<4>(&mut b, w, h, r, r, Edge::Extend);
+        gaussian_aligned::<4>(&mut b, w, h, r, r, Edge::Extend, origin);
         par::rows_zip_mut(d, w * 4, &b, w * 4, |_, o, bl| {
             for (px, bp) in o.chunks_exact_mut(4).zip(bl.chunks_exact(4)) {
                 for c in 0..3 {
@@ -1236,17 +1374,18 @@ fn lens_flare(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let st = p.f("strength") as f32;
     let gs = p.f("ghosts") as f32;
     let blades = p.i("blades") as usize;
-    let col = linear_rgb(p.color("color"));
+    let col = tint_of(p, "color");
     let seed = p.seed("seed");
+    let ext = ctx.canvas;
     let layer = ctx.layer()?;
-    let ext = layer.extent();
     let lx_doc = if p.is_set("x") { p.f("x") } else { ext.x + ext.w / 3.0 };
     let ly_doc = if p.is_set("y") { p.f("y") } else { ext.y + ext.h / 4.0 };
     let (lx, ly) = doc_to_px(layer, lx_doc, ly_doc);
-    let (w, h) = (layer.width, layer.height);
-    let diag = ((w * w + h * h) as f32).sqrt();
+    // Sizes and the axis through the center come from the document's frame.
+    let (fx0, fy0, fw, fh) = frame_px(layer, ext);
+    let diag = (fw * fw + fh * fh).sqrt().max(1.0);
     let inv_diag = 1.0 / diag;
-    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let (cx, cy) = (fx0 + fw / 2.0, fy0 + fh / 2.0);
     let (vx, vy) = (cx - lx, cy - ly);
     let mut r = rng::rng(seed, 77);
     let tints = [[1.0, 0.75, 0.55], [0.55, 1.0, 0.75], [0.6, 0.75, 1.0], [1.0, 0.6, 0.9], [0.9, 1.0, 0.6]];
@@ -1372,7 +1511,6 @@ fn lens_flare(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             }
         });
     });
-    let _ = h;
     Ok(Value::None)
 }
 

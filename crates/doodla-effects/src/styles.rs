@@ -8,11 +8,14 @@
 //! reads the alpha the layer has at that point.
 
 use crate::sdf::{Sdf, cover};
-use crate::util::{alpha_of, smoothstep, unpremul};
+use crate::util::{alpha_of, doc_px_origin, frame_px, gaussian_aligned, smoothstep, unpremul};
 use crate::warp::{Edges, Sampler};
 use doodla_core::blend::composite_pixel;
-use doodla_core::blur::{self, Edge};
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value, to_color};
+use doodla_core::blur::Edge;
+use doodla_core::op::{
+    DefaultValue, MAX_PIXELS, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value, check_grid,
+    to_color,
+};
 use doodla_core::{BlendMode, Color, Error, Layer, Result, color, par, rng};
 
 /// Adds the layer-style ops.
@@ -46,9 +49,10 @@ const fn blend(default: &'static str) -> ParamSpec {
 // ---------------------------------------------------------------------------
 // Helpers
 
-fn blur1(v: &mut [f32], w: usize, h: usize, sigma: f32) {
+/// Gaussian blur of a `w x h` coverage map whose pixel 0 is the document pixel `org`.
+fn blur1(v: &mut [f32], w: usize, h: usize, sigma: f32, org: (i64, i64)) {
     if sigma > 0.0 {
-        blur::gaussian_planes::<1>(v, w, h, sigma, sigma, Edge::Transparent);
+        gaussian_aligned::<1>(v, w, h, sigma, sigma, Edge::Transparent, org);
     }
 }
 
@@ -106,14 +110,33 @@ fn pad_layer(layer: &mut Layer, add: [usize; 4]) {
 
 /// Grows `layer` just enough that `need` pixels (`[left, top, right, bottom]`) of empty
 /// space surround its non-transparent content. Returns the pixels added on each side.
-fn ensure_margin(layer: &mut Layer, need: [f32; 4]) -> [usize; 4] {
+/// Refuses (naming `op`) a growth that would not fit in memory.
+fn ensure_margin(layer: &mut Layer, need: [f32; 4], op: &str) -> Result<[usize; 4]> {
     let Some([x0, y0, x1, y1]) = alpha_bounds(layer) else {
-        return [0; 4];
+        return Ok([0; 4]);
     };
     let have = [x0, y0, layer.width - x1, layer.height - y1];
-    let add: [usize; 4] = std::array::from_fn(|i| (need[i].max(0.0).ceil() as usize).saturating_sub(have[i]));
+    let add: [usize; 4] = std::array::from_fn(|i| {
+        let n = need[i].max(0.0).ceil().min(1e15) as usize;
+        n.saturating_sub(have[i])
+    });
+    let nw = layer.width.saturating_add(add[0]).saturating_add(add[2]);
+    let nh = layer.height.saturating_add(add[1]).saturating_add(add[3]);
+    check_grid(op, "grown layer", nw, nh, MAX_PIXELS)?;
     pad_layer(layer, add);
-    add
+    Ok(add)
+}
+
+/// The shape's silhouette: its alpha scaled so the peak is 1, and that peak. A
+/// translucent shape (a 40% fill, say) then has an edge where its alpha falls to half
+/// of its own peak, so outlines, bevels and neon follow it like an opaque one.
+fn silhouette(a: &[f32]) -> (Vec<f32>, f32) {
+    let peak = a.iter().fold(0.0f32, |m, &v| m.max(v));
+    if peak >= 1.0 || peak <= 1e-4 {
+        return (a.to_vec(), peak.min(1.0));
+    }
+    let inv = 1.0 / peak;
+    (a.iter().map(|&v| (v * inv).min(1.0)).collect(), peak)
 }
 
 /// Trims unused transparent pixels from `added` margins (never shrinking inside the
@@ -192,23 +215,6 @@ fn under(layer: &mut Layer, e: &[f32], c: Color, effect_only: bool) {
     });
 }
 
-/// Puts a premultiplied effect layer beneath the layer (or replaces it).
-fn under_rgba(layer: &mut Layer, eff: &[f32], effect_only: bool) {
-    let w = layer.width;
-    par::rows_zip_mut(&mut layer.data, w * 4, eff, w * 4, |_, row, er| {
-        for (px, ep) in row.chunks_exact_mut(4).zip(er.chunks_exact(4)) {
-            if effect_only {
-                px.copy_from_slice(ep);
-            } else {
-                let t = 1.0 - px[3];
-                for ch in 0..4 {
-                    px[ch] += ep[ch] * t;
-                }
-            }
-        }
-    });
-}
-
 /// Paints inside the shape: `f(x, y)` gives a straight color and a strength for each
 /// pixel; the result is blended with `mode` and clipped to the layer's alpha. With
 /// `effect_only`, the layer becomes the effect's color at strength times alpha.
@@ -246,22 +252,24 @@ fn mode(p: &Params) -> BlendMode {
     BlendMode::parse(p.s("blend")).unwrap_or(BlendMode::Normal)
 }
 
-/// The alpha grown by `r` pixels (shrunk when negative), antialiased.
+/// The alpha grown by `r` pixels (shrunk when negative), antialiased. A translucent
+/// shape grows at its own opacity.
 fn grown(a: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     if r == 0.0 {
         return a.to_vec();
     }
-    let f = Sdf::new(a, w, h, r.abs() + 2.0);
+    let (s, peak) = silhouette(a);
+    let f = Sdf::new(&s, w, h, r.abs() + 2.0);
     let mut out = vec![0.0f32; w * h];
-    par::rows_zip_mut(&mut out, w, a, w, |y, orow, arow| {
+    par::rows_zip_mut(&mut out, w, &s, w, |y, orow, srow| {
         let drow = &f.d[y * w..(y + 1) * w];
         if r > 0.0 {
             for x in 0..w {
-                orow[x] = cover(drow[x], r).max(arow[x]);
+                orow[x] = cover(drow[x], r).max(srow[x]) * peak;
             }
         } else {
             for x in 0..w {
-                orow[x] = cover(drow[x], r).min(arow[x]);
+                orow[x] = cover(drow[x], r).min(srow[x]) * peak;
             }
         }
     });
@@ -317,11 +325,16 @@ fn drop_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let eo = p.b("effect_only");
     let layer = ctx.layer()?;
     let pad = spread.max(0.0) + 3.5 * sigma + 1.0;
-    ensure_margin(layer, [(-dx).max(0.0) + pad, (-dy).max(0.0) + pad, dx.max(0.0) + pad, dy.max(0.0) + pad]);
+    ensure_margin(
+        layer,
+        [(-dx).max(0.0) + pad, (-dy).max(0.0) + pad, dx.max(0.0) + pad, dy.max(0.0) + pad],
+        "drop_shadow",
+    )?;
     let (w, h) = (layer.width, layer.height);
+    let org = doc_px_origin(layer);
     let a = grown(&alpha_of(layer), w, h, spread);
     let mut s = shifted(&a, w, h, dx, dy, 0.0);
-    blur1(&mut s, w, h, sigma);
+    blur1(&mut s, w, h, sigma, org);
     par::rows_mut(&mut s, w, |_, row| row.iter_mut().for_each(|v| *v *= op));
     under(layer, &s, c, eo);
     Ok(Value::None)
@@ -359,11 +372,12 @@ fn inner_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let eo = p.b("effect_only");
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
+    let org = doc_px_origin(layer);
     let a = grown(&alpha_of(layer), w, h, -choke);
     // Blurring `a` with transparent outside and taking `1 - blur(a)` is identical to
     // blurring `1 - a` with outside = 1, so shapes touching the layer edge still shadow.
     let mut s = shifted(&a, w, h, dx, dy, 0.0);
-    blur1(&mut s, w, h, sigma);
+    blur1(&mut s, w, h, sigma, org);
     atop(layer, m, eo, |x, y| (c, (1.0 - s[y * w + x]) * op));
     Ok(Value::None)
 }
@@ -392,11 +406,11 @@ pub const OUTER_GLOW: OpSpec = OpSpec {
 
 /// A two-scale blur of a coverage map, scaled so a straight edge glows at full
 /// strength right next to it: a bright rim with a long soft tail.
-fn glow_map(a: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
+fn glow_map(a: &[f32], w: usize, h: usize, r: f32, org: (i64, i64)) -> Vec<f32> {
     let mut near = a.to_vec();
     let mut far = a.to_vec();
-    blur1(&mut near, w, h, r * 0.25);
-    blur1(&mut far, w, h, r * 0.6);
+    blur1(&mut near, w, h, r * 0.25, org);
+    blur1(&mut far, w, h, r * 0.6, org);
     par::rows_zip_mut(&mut near, w, &far, w, |_, nr, fr| {
         for (n, &f) in nr.iter_mut().zip(fr) {
             *n = (1.25 * *n + 0.9 * f).min(1.0);
@@ -413,10 +427,11 @@ fn outer_glow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let eo = p.b("effect_only");
     let layer = ctx.layer()?;
     let need = spread.max(0.0) + 2.2 * r + 1.0;
-    ensure_margin(layer, [need; 4]);
+    ensure_margin(layer, [need; 4], "outer_glow")?;
     let (w, h) = (layer.width, layer.height);
+    let org = doc_px_origin(layer);
     let a = grown(&alpha_of(layer), w, h, spread);
-    let mut g = glow_map(&a, w, h, r);
+    let mut g = glow_map(&a, w, h, r, org);
     par::rows_mut(&mut g, w, |_, row| row.iter_mut().for_each(|v| *v *= op));
     under(layer, &g, c, eo);
     Ok(Value::None)
@@ -457,13 +472,14 @@ fn inner_glow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let eo = p.b("effect_only");
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
+    let org = doc_px_origin(layer);
     let a = grown(&alpha_of(layer), w, h, -choke);
     // Two-scale blur of `a` with transparent outside; `1 - blur(a)` is the exact blur
     // of `1 - a` with outside = 1, giving a full luminous rim even at touching edges.
     let mut near = a.clone();
     let mut far = a;
-    blur1(&mut near, w, h, r * 0.35);
-    blur1(&mut far, w, h, r * 0.85);
+    blur1(&mut near, w, h, r * 0.35, org);
+    blur1(&mut far, w, h, r * 0.85, org);
     par::rows_zip_mut(&mut near, w, &far, w, |_, nr, fr| {
         for (n, &f) in nr.iter_mut().zip(fr) {
             let inv_n = (1.0 - *n).clamp(0.0, 1.0);
@@ -519,49 +535,44 @@ fn outline(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let added = if hi > 0.0 {
         let reach = if sharp { hi * miter + 2.0 } else { hi + 2.0 };
-        ensure_margin(layer, [reach; 4])
+        ensure_margin(layer, [reach; 4], "outline")?
     } else {
         [0; 4]
     };
     let (w, h) = (layer.width, layer.height);
-    let a = alpha_of(layer);
+    // The silhouette `s` (alpha scaled to peak 1) places the edge, so a translucent
+    // shape is outlined like an opaque one.
+    let (s, _) = silhouette(&alpha_of(layer));
     let reach = if sharp { hi.max(-lo) * miter + 2.0 } else { wd + 2.0 };
-    let f = Sdf::new(&a, w, h, reach);
+    let f = Sdf::new(&s, w, h, reach);
     let d = if sharp { f.sharp_within(miter, reach) } else { f.d };
-    // Outer part: the shape grown to `hi`, beneath the layer (seamless at the edge).
-    if eo {
-        let mut ring = vec![0.0f32; w * h];
-        par::rows_zip_mut(&mut ring, w, &d, w, |y, rrow, drow| {
-            let arow = &a[y * w..(y + 1) * w];
-            for x in 0..w {
-                let al = arow[x];
-                let dd = drow[x];
-                let out_c = if hi > 0.0 { (cover(dd, hi).max(al) - al).max(0.0) } else { 0.0 };
-                let in_c = if lo < 0.0 { (1.0 - cover(dd, lo)) * al } else { 0.0 };
-                rrow[x] = (out_c + in_c).min(1.0) * op;
+    // Each pixel splits into the part the shape covers (`s`) and the rest. The outer
+    // ring paints the uncovered part out to `hi`; the inner ring paints over the
+    // covered part in from `lo`. Both meet the edge without a seam.
+    let cp = c.premultiplied();
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        let srow = &s[y * w..(y + 1) * w];
+        let drow = &d[y * w..(y + 1) * w];
+        for x in 0..w {
+            let (sv, dd) = (srow[x], drow[x]);
+            let outer = if hi > 0.0 { (cover(dd, hi) - sv).max(0.0) * op } else { 0.0 };
+            let inner = if lo < 0.0 { (1.0 - cover(dd, lo)) * op } else { 0.0 };
+            let px = &mut row[x * 4..x * 4 + 4];
+            if eo {
+                let k = (outer + inner * sv).min(1.0);
+                for ch in 0..4 {
+                    px[ch] = cp[ch] * k;
+                }
+            } else {
+                // Inner: the outline over the shape's covered part (alpha kept for an
+                // opaque shape). Outer: the outline beside it.
+                let keep = 1.0 - c.a * inner;
+                for ch in 0..4 {
+                    px[ch] = px[ch] * keep + cp[ch] * (inner * sv + outer);
+                }
             }
-        });
-        under(layer, &ring, c, true);
-        if sharp {
-            trim_added_margin(layer, added);
         }
-        return Ok(Value::None);
-    }
-    if lo < 0.0 {
-        let cs = rgb(c);
-        let k = op * c.a;
-        atop(layer, BlendMode::Normal, false, |x, y| (cs, (1.0 - cover(d[y * w + x], lo)) * k));
-    }
-    if hi > 0.0 {
-        let mut e = vec![0.0f32; w * h];
-        par::rows_zip_mut(&mut e, w, &d, w, |y, erow, drow| {
-            let arow = &a[y * w..(y + 1) * w];
-            for x in 0..w {
-                erow[x] = cover(drow[x], hi).max(arow[x]) * op;
-            }
-        });
-        under(layer, &e, c, false);
-    }
+    });
     if sharp {
         trim_added_margin(layer, added);
     }
@@ -627,10 +638,11 @@ fn bevel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     if outside_part {
         let need = size + 3.5 * soft + 2.0;
-        ensure_margin(layer, [need; 4]);
+        ensure_margin(layer, [need; 4], "bevel")?;
     }
     let (w, h) = (layer.width, layer.height);
-    let a = alpha_of(layer);
+    let org = doc_px_origin(layer);
+    let (a, _) = silhouette(&alpha_of(layer));
     let f = Sdf::new(&a, w, h, size + 2.0);
     // Height profile across the edge, 0 on the surface, `size * depth` at the top.
     let mut hf = vec![0.0f32; w * h];
@@ -657,7 +669,7 @@ fn bevel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             *out = (if chisel { t } else { 1.0 - (1.0 - t) * (1.0 - t) }) * scale;
         }
     });
-    blur1(&mut hf, w, h, soft);
+    blur1(&mut hf, w, h, soft, org);
     let l = [az.cos() * alt.cos(), az.sin() * alt.cos(), alt.sin()];
     let half = [l[0], l[1], l[2] + 1.0];
     let hl_len = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
@@ -703,33 +715,33 @@ fn bevel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         atop(layer, BlendMode::Multiply, false, |x, y| (scs, shade[y * w + x][1] * so));
         atop(layer, BlendMode::Screen, false, |x, y| (hcs, shade[y * w + x][0] * ho));
     }
-    // Effect alone, or the part of the bevel outside the shape: shading as paint.
+    // Effect alone, or the part of the bevel outside the shape: shading as paint. The
+    // shape covers `a` of each pixel; the outside bevel paints the rest, out to `size`.
+    // `so` and `ho` already hold the colors' own alpha, so the paint is opaque color.
     if eo || outside_part {
-        let hp = hc.premultiplied();
-        let sp = sc.premultiplied();
-        let mut eff = vec![0.0f32; w * h * 4];
-        par::rows_mut(&mut eff, w * 4, |y, row| {
+        let hp = [hc.r, hc.g, hc.b, 1.0];
+        let sp = [sc.r, sc.g, sc.b, 1.0];
+        par::rows_mut(&mut layer.data, w * 4, |y, row| {
             for x in 0..w {
                 let i = y * w + x;
-                let region = if eo {
-                    let inner = if inside_part { a[i] } else { 0.0 };
-                    let outer = if outside_part { (1.0 - a[i]) * cover(f.d[i], size) } else { 0.0 };
-                    inner + outer
-                } else {
-                    (1.0 - a[i]) * cover(f.d[i], size)
-                };
+                let outer = if outside_part { (cover(f.d[i], size) - a[i]).max(0.0) } else { 0.0 };
+                let region = if eo && inside_part { a[i] + outer } else { outer };
                 let s = shade[i][1] * so * region;
                 let hh = shade[i][0] * ho * region;
                 let px = &mut row[x * 4..x * 4 + 4];
+                let mut e = [0.0f32; 4];
                 for c in 0..4 {
-                    px[c] = sp[c] * s;
+                    e[c] = hp[c] * hh + sp[c] * s * (1.0 - hh);
                 }
-                for c in 0..4 {
-                    px[c] = hp[c] * hh + px[c] * (1.0 - hp[3] * hh);
+                if eo {
+                    px.copy_from_slice(&e);
+                } else {
+                    for c in 0..4 {
+                        px[c] += e[c];
+                    }
                 }
             }
         });
-        under_rgba(layer, &eff, eo);
     }
     Ok(Value::None)
 }
@@ -790,7 +802,8 @@ pub const GRADIENT_OVERLAY: OpSpec = OpSpec {
             .doc("Direction from the first color to the last, in radians (default: top to bottom)."),
         ParamSpec::choice("kind", &["linear", "radial"], "linear")
             .doc("linear, or radial (first color at the center)."),
-        ParamSpec::choice("fit", &["shape", "layer"], "shape").doc("Span the shape's bounds or the whole layer."),
+        ParamSpec::choice("fit", &["shape", "layer"], "shape")
+            .doc("Span the shape's bounds, or the whole document (layer)."),
         ParamSpec::choice("space", &["oklab", "srgb", "linear"], "oklab")
             .doc("Interpolation space: oklab (even, vivid), srgb, or linear light."),
         OPACITY,
@@ -858,9 +871,15 @@ fn gradient_overlay(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let op = p.f("opacity") as f32;
     let m = mode(p);
     let eo = p.b("effect_only");
+    let frame = ctx.canvas;
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    let (x0, y0, x1, y1) = if fit_shape { ink_box(&alpha_of(layer), w, h) } else { (0.0, 0.0, w as f32, h as f32) };
+    let (x0, y0, x1, y1) = if fit_shape {
+        ink_box(&alpha_of(layer), w, h)
+    } else {
+        let (fx, fy, fw, fh) = frame_px(layer, frame);
+        (fx, fy, fx + fw, fy + fh)
+    };
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let (bw, bh) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
     let (ca, sa) = (ang.cos(), ang.sin());
@@ -895,6 +914,8 @@ pub const PATTERN_OVERLAY: OpSpec = OpSpec {
         ParamSpec::float("opacity", 0.35).range(0.0, 1.0).sweep(0.0, 1.0).doc("Opacity of the pattern."),
         blend("normal"),
         EFFECT_ONLY,
+        ParamSpec::bool("linear", true)
+            .doc("Average a scaled-down tile in linear light (true), like real light, or on the encoded values."),
     ],
     run: pattern_overlay,
 };
@@ -916,18 +937,34 @@ fn pattern_overlay(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let density = layer.density as f32;
     let (ca, sa) = (ang.cos(), ang.sin());
-    let w = layer.width;
+    // Patterns are laid out in document pixels, so they line up across layers and
+    // between a full render and a region render.
+    let (ox, oy) = doc_px_origin(layer);
+    let (ox, oy) = (ox as f32, oy as f32);
     if let Some(t) = tile {
+        if t.width == 0 || t.height == 0 {
+            return Err(Error::value("pattern_overlay: the tile layer is empty"));
+        }
+        let linear = p.b("linear");
         let tw_doc = t.width as f64 / t.density;
         let size = if p.is_set("size") { p.f("size") } else { tw_doc } as f32;
         let scale = t.width as f32 / (size * density);
-        let sampler = Sampler::new(t.data.clone(), t.width, t.height, Edges::Wrap, Edges::Wrap, 12);
+        let mut data = t.data.clone();
+        if linear {
+            color::to_linear_premul(&mut data);
+        }
+        let sampler = Sampler::new(data, t.width, t.height, Edges::Wrap, Edges::Wrap, 12);
         let foot = scale.max(1e-6);
         atop(layer, m, eo, |x, y| {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (px, py) = (x as f32 + 0.5 + ox, y as f32 + 0.5 + oy);
             let (u, v) = ((px * ca + py * sa) * scale, (-px * sa + py * ca) * scale);
             let s = sampler.footprint(u, v, foot * ca, -foot * sa, foot * sa, foot * ca);
-            (unpremul(&s), s[3] * op)
+            let a = s[3].clamp(0.0, 1.0);
+            let mut c = unpremul(&[s[0].max(0.0), s[1].max(0.0), s[2].max(0.0), a]);
+            if linear {
+                c = c.map(color::linear_to_srgb);
+            }
+            (c, a * op)
         });
         return Ok(Value::None);
     }
@@ -937,7 +974,7 @@ fn pattern_overlay(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let k = op * c.a;
     let seed = 0x9e37u64;
     atop(layer, m, eo, |x, y| {
-        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let (px, py) = (x as f32 + 0.5 + ox, y as f32 + 0.5 + oy);
         let (u, v) = ((px * ca + py * sa) / size_px, (-px * sa + py * ca) / size_px);
         let e = match kind.as_str() {
             "dots" => {
@@ -959,7 +996,6 @@ fn pattern_overlay(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         };
         (cs, e * k)
     });
-    let _ = w;
     Ok(Value::None)
 }
 
@@ -1000,7 +1036,8 @@ fn long_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     ensure_margin(
         layer,
         [(-dx * len).max(0.0) + 1.0, (-dy * len).max(0.0) + 1.0, (dx * len).max(0.0) + 1.0, (dy * len).max(0.0) + 1.0],
-    );
+        "long_shadow",
+    )?;
     let (w, h) = (layer.width, layer.height);
     let a = alpha_of(layer);
     // Steps of one pixel along the major axis keep most shifts whole-pixel.
@@ -1067,6 +1104,7 @@ pub const NEON: OpSpec = OpSpec {
         ParamSpec::float("intensity", 1.0).range(0.0, 10.0).sweep(0.2, 2.0).doc("Brightness of the glow."),
         ParamSpec::bool("tube", true).doc("Light a tube along the outline (true) or the whole shape (false)."),
         ParamSpec::float("fill", 0.0).range(0.0, 1.0).doc("Opacity of the original shape kept beneath the light."),
+        ParamSpec::bool("effect_only", false).doc("Return only the light, on a transparent layer, ignoring `fill`."),
     ],
     run: neon,
 };
@@ -1077,12 +1115,13 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let g = p.len("glow") as f32;
     let k = p.f("intensity") as f32;
     let tube = p.b("tube");
-    let fill = p.f("fill") as f32;
+    let fill = if p.b("effect_only") { 0.0 } else { p.f("fill") as f32 };
     let layer = ctx.layer()?;
     let need = wd * 0.5 + 3.5 * g + 2.0;
-    ensure_margin(layer, [need; 4]);
+    ensure_margin(layer, [need; 4], "neon")?;
     let (w, h) = (layer.width, layer.height);
-    let a = alpha_of(layer);
+    let org = doc_px_origin(layer);
+    let (a, _) = silhouette(&alpha_of(layer));
     let f = Sdf::new(&a, w, h, wd + 2.0);
     let mut body = vec![0.0f32; w * h];
     let mut core = vec![0.0f32; w * h];
@@ -1101,8 +1140,8 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     });
     let mut near = body.clone();
     let mut far = body.clone();
-    blur1(&mut near, w, h, g * 0.3);
-    blur1(&mut far, w, h, g);
+    blur1(&mut near, w, h, g * 0.3, org);
+    blur1(&mut far, w, h, g, org);
     // A thin tube holds little light; scale the glow so it reads at any width.
     let gain = if tube { (g / wd).sqrt().clamp(1.0, 6.0) * 0.9 } else { 1.0 };
     let hot = [col[0] * 0.3 + 0.7, col[1] * 0.3 + 0.7, col[2] * 0.3 + 0.7];
@@ -1180,12 +1219,23 @@ mod tests {
         for op in reg.ops().to_vec() {
             for eo in [false, true] {
                 let mut l = square();
-                let args = if op.name == "neon" { vec![] } else { vec![("effect_only".to_string(), Value::Bool(eo))] };
+                let args = vec![("effect_only".to_string(), Value::Bool(eo))];
                 reg.call(op.name, Target::Layer(&mut l), args, Env::default()).unwrap();
                 assert!(l.data.iter().all(|v| v.is_finite()), "{}", op.name);
                 assert!(l.data.chunks_exact(4).all(|p| (-1e-5..=1.0 + 1e-5).contains(&p[3])), "{}", op.name);
             }
         }
+    }
+
+    #[test]
+    fn an_empty_pattern_tile_is_an_error() {
+        let mut reg = Registry::new();
+        register(&mut reg);
+        let mut l = square();
+        let tile = std::sync::Arc::new(Layer::new(0, 2, 1.0));
+        let args = vec![("tile".to_string(), Value::Layer(tile))];
+        let err = reg.call("pattern_overlay", Target::Layer(&mut l), args, Env::default()).unwrap_err();
+        assert!(err.message.contains("empty"), "{}", err.message);
     }
 
     #[test]

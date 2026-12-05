@@ -11,6 +11,7 @@ use doodla_core::op::Registry;
 
 pub mod distort;
 pub mod light;
+pub mod reach;
 pub mod sdf;
 pub mod styles;
 pub mod stylize;
@@ -23,4 +24,5 @@ pub fn register(reg: &mut Registry) {
     light::register(reg);
     styles::register(reg);
     stylize::register(reg);
+    reach::register(reg);
 }
