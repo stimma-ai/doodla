@@ -586,9 +586,10 @@ pub const LIGHTNING: OpSpec = OpSpec {
     name: "lightning",
     family: "growth",
     kind: OpKind::Constructor,
-    doc: "A forked lightning bolt from start to end: a jagged main channel with branches that wander off and \
-          fade. Draw bright on dark with draw_branches and add glow() or bloom(). Returns tapered lines, a list \
-          of (n, 3) arrays of x, y and width.",
+    doc: "A forked lightning bolt from start to end: a bright, thick jagged main channel with forks that grow \
+          progressively thinner and dimmer with each branch generation. Draw bright on dark with \
+          draw_branches(fade=0.8) and add glow() or bloom(). Returns tapered lines, a list of (n, 3) arrays of \
+          x, y and width.",
     params: &[
         ParamSpec::new("start", ParamKind::Any, DefaultValue::None)
             .doc("(x, y) where the bolt starts. Default: near the top."),
@@ -629,17 +630,20 @@ fn lightning_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut t = Tree::default();
     let mut rng = Rng::new(seed, 7);
     let root = t.push(start, ROOT, 0.0);
-    // Main channel: a biased walk that zigzags in short runs.
+    t.nodes[root as usize].weight = 1.05;
+    // Main channel: a thick, bright biased walk zigzagging from start to strike point.
     let mut at = root;
     let mut dir = unit([end[0] - start[0], end[1] - start[1]]);
     let mut k = 0;
-    let mut forks: Vec<(u32, [f64; 2], f64, f32)> = Vec::new();
+    // (from_node, initial_dir, strength, birth, generation)
+    let mut forks: Vec<(u32, [f64; 2], f64, f32, u32)> = Vec::new();
     loop {
         let q = t.nodes[at as usize].p;
         let to = [end[0] - q[0], end[1] - q[1]];
         let dist = (to[0] * to[0] + to[1] * to[1]).sqrt();
         if dist < step * 1.5 || k > 400 {
-            t.push(end, at, 1.0);
+            let id = t.push(end, at, 1.0);
+            t.nodes[id as usize].weight = 0.88;
             break;
         }
         let toward = unit(to);
@@ -649,18 +653,24 @@ fn lightning_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let s = step * (0.5 + rng.f64());
         let birth = (1.0 - dist / len).clamp(0.0, 1.0) as f32;
         at = t.push([q[0] + dir[0] * s, q[1] + dir[1] * s], at, birth);
-        if rng.f64() < 0.16 * fork {
+        // Main channel stays thick and bright with a slight discharge surge along its length.
+        t.nodes[at as usize].weight = (1.04 - 0.14 * birth + 0.08 * (rng.f64() - 0.5) as f32).clamp(0.85, 1.1);
+        if rng.f64() < 0.17 * fork {
             let side = if rng.f64() < 0.5 { -1.0 } else { 1.0 };
-            forks.push((at, rot(toward, side * rng.range(0.3, 0.8)), 0.4 + 0.35 * rng.f64(), birth));
+            // First-generation forks start around half the main bolt's intensity/width.
+            let strength = rng.range(0.42, 0.58) * (1.05 - 0.25 * birth as f64);
+            forks.push((at, rot(toward, side * rng.range(0.32, 0.82)), strength, birth, 1));
         }
         k += 1;
     }
-    // Branches: weaker walks that drift off, fork again, and fade to nothing.
+    // Branches: each fork generation grows thinner, shorter, and dimmer toward its tip.
+    let axis = unit([end[0] - start[0], end[1] - start[1]]);
     let mut i = 0;
     while i < forks.len() && t.nodes.len() < 50_000 {
-        let (from, d0, strength, b0) = forks[i];
+        let (from, d0, strength, b0, order) = forks[i];
         i += 1;
-        let n = (rng.range(20.0, 70.0) * strength) as usize + 4;
+        let order_len = 0.78f64.powi((order - 1) as i32);
+        let n = (rng.range(24.0, 74.0) * strength * order_len) as usize + 4;
         let mut at = from;
         let mut d = d0;
         for j in 0..n {
@@ -669,17 +679,31 @@ fn lightning_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             d = unit([d[0] * 0.9 + d0[0] * 0.1, d[1] * 0.9 + d0[1] * 0.1]);
             let q = t.nodes[at as usize].p;
             let s = step * (0.4 + 0.8 * rng.f64());
-            at = t.push([q[0] + d[0] * s, q[1] + d[1] * s], at, (b0 + 0.004 * j as f32).min(1.0));
-            let f = 1.0 - (j + 1) as f64 / n as f64;
-            t.nodes[at as usize].weight = (strength * f) as f32;
-            if strength > 0.15 && rng.f64() < 0.09 * fork {
+            let next_p = [q[0] + d[0] * s, q[1] + d[1] * s];
+            let along = (next_p[0] - start[0]) * axis[0] + (next_p[1] - start[1]) * axis[1];
+            if along > len * 1.02 || along < -len * 0.02 {
+                break;
+            }
+            let cur_birth = (b0 + 0.004 * (j + 1) as f32).min(1.0);
+            at = t.push(next_p, at, cur_birth);
+            let f = (1.0 - (j + 1) as f64 / n as f64).max(0.0);
+            let cur_w = strength * f.powf(0.85);
+            t.nodes[at as usize].weight = cur_w as f32;
+            if order < 4 && cur_w > 0.09 && rng.f64() < 0.10 * fork {
                 let side = if rng.f64() < 0.5 { -1.0 } else { 1.0 };
-                forks.push((at, rot(d, side * rng.range(0.3, 0.8)), strength * f * 0.8, b0));
+                let child_strength = cur_w * rng.range(0.46, 0.62);
+                forks.push((
+                    at,
+                    rot(d, side * rng.range(0.30, 0.85)),
+                    child_strength,
+                    cur_birth,
+                    order + 1,
+                ));
             }
         }
     }
-    let width = if p.is_set("width") { p.f("width") } else { len / 150.0 };
-    // Widths come from the weights alone: the main channel stays full width.
+    let width = if p.is_set("width") { p.f("width") } else { len / 140.0 };
+    // Widths come from the weights alone so generation falloff controls both thickness and fade.
     let w = Widths { root: width, tip: width, exponent: 1e9 };
     Ok(lines_value(&t.lines(p.f("t"), w, 0, 0)))
 }

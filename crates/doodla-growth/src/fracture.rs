@@ -63,10 +63,15 @@ struct Tip {
     node: u32,
     dir: [f64; 2],
     level: u32,
+    max_level: u32,
+    total: i32,
     left: i32,
     since: u32,
+    period: u32,
     curl: f64,
     side: f64,
+    weight: f32,
+    paired: bool,
 }
 
 fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
@@ -75,47 +80,124 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let b = region.bounds();
     let scale = if p.is_set("scale") { p.f("scale") } else { b.w.min(b.h) * 0.25 };
     let seed = p.seed("seed");
-    let step = scale / 40.0;
+    let step = (scale / 52.0).max(1e-3);
     let feathery = p.f("feathery");
+    let from_edges = p.f("from_edges");
+    let specks_param = p.f("specks");
     let angle = p.angle("branch_angle");
     let mut rng = Rng::new(seed, 3);
     let mut t = Tree::default();
     let mut grid = Grid::new(b, step * 4.0, step);
     let mut tips: Vec<Tip> = Vec::new();
-    let start =
-        |t: &mut Tree, grid: &mut Grid, tips: &mut Vec<Tip>, at: [f64; 2], dir: [f64; 2], len: f64, curl: f64| {
-            let id = t.push(at, ROOT, 0.0);
-            grid.insert(at, id);
-            tips.push(Tip { node: id, dir, level: 0, left: (len / step) as i32, since: 0, curl, side: 1.0 });
-        };
-    // Crystals growing in from the edge, pointing inward.
-    let edge_spacing = scale * 0.35 / p.f("from_edges").max(1e-3);
-    if p.f("from_edges") > 0.0 {
+
+    let base_period = (1.5 + 4.5 * (1.0 - feathery)).round().max(1.0) as u32;
+    let macro_levels = if feathery > 0.55 { 3 } else if feathery > 0.2 { 2 } else { 1 };
+    let med_levels = if feathery > 0.3 { 2 } else { 1 };
+
+    let mut spawn = |at: [f64; 2],
+                     dir: [f64; 2],
+                     len: f64,
+                     curl: f64,
+                     max_level: u32,
+                     period: u32,
+                     weight: f32,
+                     paired: bool| {
+        let id = t.push(at, ROOT, 0.0);
+        t.nodes[id as usize].weight = weight;
+        grid.insert(at, id);
+        let total = (len / step).round().max(2.0) as i32;
+        tips.push(Tip {
+            node: id,
+            dir,
+            level: 0,
+            max_level,
+            total,
+            left: total,
+            since: 0,
+            period,
+            curl,
+            side: 1.0,
+            weight,
+            paired,
+        });
+    };
+
+    // 1. Multi-scale growth from corners and edges:
+    //    (a) Macro sweeping corner & edge fern-plumes,
+    //    (b) Medium inward edge feathers,
+    //    (c) Fine dense rime fringing the glass border.
+    if from_edges > 0.0 {
+        // (a) Corner anchor plumes sweeping gracefully inward from all four cold corners.
+        let corners = [
+            ([b.x + step, b.y + step], [0.707, 0.707]),
+            ([b.x + b.w - step, b.y + step], [-0.707, 0.707]),
+            ([b.x + step, b.y + b.h - step], [0.707, -0.707]),
+            ([b.x + b.w - step, b.y + b.h - step], [-0.707, -0.707]),
+        ];
+        for (corner, diag) in corners {
+            if !region.contains(corner[0], corner[1]) {
+                continue;
+            }
+            let arms = if from_edges > 0.6 { 3 } else if from_edges > 0.3 { 2 } else { 1 };
+            for a_idx in 0..arms {
+                let spread = if arms > 1 {
+                    (a_idx as f64 / (arms - 1) as f64 - 0.5) * 0.95
+                } else {
+                    0.0
+                };
+                let d = rot(diag, spread + rng.range(-0.18, 0.18));
+                let l = scale * rng.range(1.25, 1.95) * (0.65 + 0.35 * from_edges);
+                let curl = rng.range(-0.024, 0.024);
+                spawn(corner, d, l, curl, macro_levels, base_period, 1.0, true);
+            }
+        }
+
         let perim = [
             ([b.x, b.y + b.h], [b.x + b.w, b.y + b.h], [0.0, -1.0]),
             ([b.x, b.y], [b.x + b.w, b.y], [0.0, 1.0]),
             ([b.x, b.y], [b.x, b.y + b.h], [1.0, 0.0]),
             ([b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [-1.0, 0.0]),
         ];
+        // (a2) Macro & medium sweeping edge plumes.
+        let med_spacing = scale * 0.36 / from_edges.max(1e-3);
         for (a, z, inward) in perim {
-            let len = (dist2(a, z)).sqrt();
-            let mut s = rng.f64() * edge_spacing;
+            let len = dist2(a, z).sqrt();
+            let mut s = rng.f64() * med_spacing * 0.6;
             while s < len {
                 let u = s / len;
-                let q = [a[0] + (z[0] - a[0]) * u, a[1] + (z[1] - a[1]) * u];
-                let q = [q[0] + inward[0] * step * 0.5, q[1] + inward[1] * step * 0.5];
+                let q = [a[0] + (z[0] - a[0]) * u + inward[0] * step * 0.5, a[1] + (z[1] - a[1]) * u + inward[1] * step * 0.5];
                 if region.contains(q[0], q[1]) {
-                    let d = rot(inward, (rng.f64() - 0.5) * 1.1);
-                    let l = scale * rng.range(0.5, 1.5);
-                    start(&mut t, &mut grid, &mut tips, q, d, l, (rng.f64() - 0.5) * 0.05);
+                    let is_macro = rng.f64() < 0.42;
+                    let d = rot(inward, (rng.f64() - 0.5) * 1.05);
+                    if is_macro {
+                        let l = scale * rng.range(1.05, 1.65);
+                        spawn(q, d, l, rng.range(-0.026, 0.026), macro_levels, base_period, 0.96, true);
+                    } else {
+                        let l = scale * rng.range(0.45, 0.95);
+                        spawn(q, d, l, rng.range(-0.032, 0.032), med_levels, base_period, 0.80, feathery > 0.35);
+                    }
                 }
-                s += edge_spacing * rng.range(0.5, 1.5);
+                s += med_spacing * rng.range(0.55, 1.45);
+            }
+            // (c) Fine rim rime crystals fringing the edge at smaller scale.
+            let fine_spacing = scale * 0.14 / from_edges.max(1e-3);
+            let mut sf = rng.f64() * fine_spacing;
+            while sf < len {
+                let u = sf / len;
+                let q = [a[0] + (z[0] - a[0]) * u + inward[0] * step * 0.4, a[1] + (z[1] - a[1]) * u + inward[1] * step * 0.4];
+                if region.contains(q[0], q[1]) {
+                    let d = rot(inward, (rng.f64() - 0.5) * 1.25);
+                    let l = scale * rng.range(0.16, 0.38);
+                    spawn(q, d, l, rng.range(-0.022, 0.022), 1, (base_period - 1).max(1), 0.62, true);
+                }
+                sf += fine_spacing * rng.range(0.6, 1.4);
             }
         }
     }
-    // Specks on the glass: mostly feathers of one to three arms that curve as they
-    // grow, now and then a six-armed star.
-    let specks = (b.w * b.h / (scale * scale) * 0.6 * p.f("specks")).round() as usize;
+
+    // 2. Nucleation points across the pane at multiple scales:
+    //    large/medium sweeping rosettes, crisp six-armed hexagonal stars, and fine starlets.
+    let specks = (b.w * b.h / (scale * scale) * 0.95 * specks_param).round() as usize;
     for _ in 0..specks {
         let q = [b.x + rng.f64() * b.w, b.y + rng.f64() * b.h];
         if !region.contains(q[0], q[1]) {
@@ -124,28 +206,82 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let a0 = rng.f64() * TAU;
         let id = t.push(q, ROOT, 0.0);
         grid.insert(q, id);
-        if rng.f64() < 0.2 {
-            let l = scale * rng.range(0.2, 0.45);
+        let kind = rng.f64();
+        if kind < 0.36 {
+            // Crisp six-armed hexagonal ice dendrite star (medium scale).
+            let l = scale * rng.range(0.30, 0.68);
+            let total = (l / step).round().max(3.0) as i32;
+            t.nodes[id as usize].weight = 0.85;
             for k in 0..6 {
                 let d = rot([1.0, 0.0], a0 + k as f64 * PI / 3.0);
-                tips.push(Tip { node: id, dir: d, level: 0, left: (l / step) as i32, since: 0, curl: 0.0, side: 1.0 });
+                tips.push(Tip {
+                    node: id,
+                    dir: d,
+                    level: 0,
+                    max_level: med_levels,
+                    total,
+                    left: total,
+                    since: 0,
+                    period: base_period,
+                    curl: 0.0,
+                    side: 1.0,
+                    weight: 0.85,
+                    paired: true,
+                });
+            }
+        } else if kind < 0.64 {
+            // Sweeping 2..4 armed nucleation frost plume (large/medium scale).
+            let arms = 2 + rng.below(3) as usize;
+            let base_l = scale * rng.range(0.55, 1.15);
+            t.nodes[id as usize].weight = 0.92;
+            for k in 0..arms {
+                let d = rot([1.0, 0.0], a0 + k as f64 * TAU / arms as f64 + rng.range(-0.35, 0.35));
+                let l = base_l * rng.range(0.75, 1.15);
+                let total = (l / step).round().max(3.0) as i32;
+                let curl = rng.range(-0.028, 0.028);
+                tips.push(Tip {
+                    node: id,
+                    dir: d,
+                    level: 0,
+                    max_level: macro_levels,
+                    total,
+                    left: total,
+                    since: 0,
+                    period: base_period,
+                    curl,
+                    side: 1.0,
+                    weight: 0.92,
+                    paired: true,
+                });
             }
         } else {
-            let arms = 1 + rng.below(3) as usize;
-            for k in 0..arms {
-                let d = rot([1.0, 0.0], a0 + k as f64 * TAU / arms as f64 + rng.range(-0.4, 0.4));
-                let l = scale * rng.range(0.4, 1.1);
-                let curl = rng.range(-0.035, 0.035);
-                tips.push(Tip { node: id, dir: d, level: 0, left: (l / step) as i32, since: 0, curl, side: 1.0 });
+            // Fine-scale delicate 6-armed micro-crystal starlet.
+            let l = scale * rng.range(0.14, 0.30);
+            let total = (l / step).round().max(2.0) as i32;
+            t.nodes[id as usize].weight = 0.60;
+            for k in 0..6 {
+                let d = rot([1.0, 0.0], a0 + k as f64 * PI / 3.0);
+                tips.push(Tip {
+                    node: id,
+                    dir: d,
+                    level: 0,
+                    max_level: 1,
+                    total,
+                    left: total,
+                    since: 0,
+                    period: (base_period - 1).max(1),
+                    curl: 0.0,
+                    side: 1.0,
+                    weight: 0.60,
+                    paired: true,
+                });
             }
         }
     }
-    // Grow every tip one step per round, so crystals compete for space fairly.
-    let period = (2.0 + 6.0 * (1.0 - feathery)).round() as u32;
-    let levels = if feathery > 0.3 { 3 } else { 2 };
-    let clear2 = (step * 0.8).powi(2);
+
+    // Grow every tip one step per round, so multi-scale crystals compete for glass fairly.
     let mut round = 0u32;
-    while !tips.is_empty() && t.nodes.len() < 120_000 {
+    while !tips.is_empty() && t.nodes.len() < 130_000 {
         round += 1;
         let mut next: Vec<Tip> = Vec::with_capacity(tips.len());
         for mut tip in tips.drain(..) {
@@ -153,14 +289,20 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 continue;
             }
             let at = t.nodes[tip.node as usize].p;
-            let wob = (unit_f64(hash2(seed, tip.node as i64, round as i64)) - 0.5) * 0.12;
+            let wob = (unit_f64(hash2(seed, tip.node as i64, round as i64)) - 0.5) * 0.08;
             tip.dir = rot(tip.dir, tip.curl + wob);
             let q = [at[0] + tip.dir[0] * step, at[1] + tip.dir[1] * step];
             if !region.contains(q[0], q[1]) {
                 continue;
             }
+            let clear_r = step * match tip.level {
+                0 => 0.76,
+                1 => 0.56,
+                _ => 0.42,
+            };
+            let clear2 = clear_r * clear_r;
             let mut blocked = false;
-            grid.near(q, step, |o| {
+            grid.near(q, clear_r, |o| {
                 if o != tip.node && dist2(t.nodes[o as usize].p, q) < clear2 {
                     blocked = true;
                 }
@@ -168,27 +310,43 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if blocked {
                 continue;
             }
+            let pos = 1.0 - tip.left as f64 / tip.total.max(1) as f64;
             let id = t.push(q, tip.node, round as f32);
+            t.nodes[id as usize].weight = (tip.weight as f64 * (1.0 - 0.35 * pos)).max(0.24) as f32;
             grid.insert(q, id);
             tip.node = id;
             tip.left -= 1;
             tip.since += 1;
-            if tip.level < levels && tip.since >= period && tip.left > 2 {
+
+            if tip.level < tip.max_level && tip.since >= tip.period && tip.left > 1 {
                 tip.since = 0;
-                let len = (tip.left as f64 * (0.35 + 0.3 * rng.f64()) * if tip.level == 0 { 1.0 } else { 0.8 }) as i32;
-                let jitter = (rng.f64() - 0.5) * 0.15;
-                // Paired branches on the spine, alternating ones further out.
-                let sides: &[f64] = if tip.level == 0 && feathery > 0.5 { &[1.0, -1.0] } else { &[1.0] };
+                // Plume-shaped feather envelope: fuller in the lower/mid body, tapering gracefully to a spear tip.
+                let env = (0.34 + 0.66 * (PI * pos.powf(0.70)).sin().max(0.0)) * (1.0 - 0.22 * pos);
+                let base_span = tip.total as f64 * if tip.level == 0 { 0.45 } else { 0.52 };
+                let child_len = (base_span * env * (0.78 + 0.44 * rng.f64())).min(tip.left as f64 * 1.15).max(1.0) as i32;
+                let jitter = (rng.f64() - 0.5) * 0.11;
+                let child_weight = (tip.weight * 0.74).max(0.30);
+                let child_period = if tip.level == 0 {
+                    (tip.period.saturating_sub(1)).max(1)
+                } else {
+                    1
+                };
+                let sides: &[f64] = if tip.paired || (tip.level == 0 && feathery > 0.35) { &[1.0, -1.0] } else { &[1.0] };
                 for &sd in sides {
                     let s = sd * tip.side;
                     next.push(Tip {
                         node: id,
                         dir: rot(tip.dir, s * (angle + jitter)),
                         level: tip.level + 1,
-                        left: len.max(1),
+                        max_level: tip.max_level,
+                        total: child_len,
+                        left: child_len,
                         since: 0,
-                        curl: -s * 0.004,
+                        period: child_period,
+                        curl: -s * if tip.level == 0 { 0.010 } else { 0.004 },
                         side: -s,
+                        weight: child_weight,
+                        paired: feathery > 0.55 && tip.level <= 1,
                     });
                 }
                 tip.side = -tip.side;
@@ -198,8 +356,8 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         tips = next;
     }
     t.normalize_births();
-    let width = if p.is_set("width") { p.f("width") } else { scale / 60.0 };
-    let w = Widths { root: width, tip: width * 0.1, exponent: 2.5 };
+    let width = if p.is_set("width") { p.f("width") } else { scale / 52.0 };
+    let w = Widths { root: width, tip: width * 0.34, exponent: 2.5 };
     Ok(lines_value(&t.lines(p.f("t"), w, 1, 0)))
 }
 
