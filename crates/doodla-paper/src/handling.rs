@@ -319,8 +319,8 @@ fn wrinkle_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let (ca, sa) = (ang.cos(), ang.sin());
     let gr = NoiseKind::Gradient;
     // Long along the wrinkle direction, narrow across it.
-    let ridge = Nz::new(&g, seed, 80, gr, scale * 3.0, scale, 4.0, 0.5);
-    let ridge2 = Nz::new(&g, seed, 81, gr, scale * 1.6, scale * 0.45, 3.0, 0.5);
+    let ridge = Nz::new(&g, seed, 80, gr, scale * 2.0, scale, 2.0, 0.4);
+    let ridge2 = Nz::new(&g, seed, 81, gr, scale * 2.5, scale * 0.9, 1.0, 0.5);
     let swell = Nz::new(&g, seed, 82, gr, scale * 2.5, scale * 2.5, 3.0, 0.5);
     let warp = Nz::new(&g, seed, 83, gr, scale * 2.0, scale * 2.0, 2.0, 0.5);
     let (w, h) = (g.w, g.h);
@@ -334,9 +334,9 @@ fn wrinkle_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
             let a = u * ca + v * sa + wv;
             let b = -u * sa + v * ca;
             // Long soft folds, with a few sharper creases where the paper buckled.
-            let soft = ridge.at(a, b) * 1.0 + ridge2.at(a + 3.3, b) * 0.35;
-            let crease = (1.0 - ridge2.at(a * 0.7 + 9.1, b * 1.3).abs()).powi(16);
-            let hgt = soft + crease * 0.12 + swell.at(u, v) * 0.5;
+            let soft = ridge.at(a, b);
+            let crease = (1.0 - ridge2.at(a + 9.1, b).abs()).powi(24);
+            let hgt = soft + crease * 0.05 + swell.at(u, v) * 0.5;
             *out = hgt * amp;
         }
     });
