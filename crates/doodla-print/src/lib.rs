@@ -23,7 +23,8 @@ use doodla_core::rng::{hash, unit_f64};
 use doodla_core::{Color, Error, Field, Layer, Rect, Result};
 use inks::InkArg;
 use plate::{Extras, Plate, Process};
-use screen::{DOT_NAMES, Dot, SCREEN_NAMES, ScreenKind};
+use screen::{DOT_NAMES, Dot, ScreenKind};
+use separate::Alpha;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -58,7 +59,7 @@ const fn art() -> ParamSpec {
 macro_rules! process_op {
     (
         $const:ident, $name:literal, $doc:literal, $process:expr,
-        ink: $ink:literal, screen: $screen:literal, lpi: $lpi:expr, angle: $angle:expr,
+        ink: $ink:literal, screen: $screen:literal, lpi: $lpi:expr, angle: $angle_doc:literal,
         grain: $grain:literal, misregister: $mis:literal, gain: $gain:expr, mottle: $mottle:expr,
         streaks: $streaks:expr, banding: $banding:expr, pressure: $pressure:expr, tooth: $tooth:expr,
         absorbency: $abs:expr, opacity: $opacity:expr, strength: $strength:expr,
@@ -73,12 +74,16 @@ macro_rules! process_op {
             params: &[
                 art(),
                 ParamSpec::new("ink", ParamKind::Any, DefaultValue::Str("auto")).doc(ink_doc!($ink)),
-                ParamSpec::choice("screen", SCREEN_NAMES, $screen).doc(
-                    "How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous.",
-                ),
+                ParamSpec::choice("screen", PROCESS_SCREENS, "auto").doc(concat!(
+                    "How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': ",
+                    $screen
+                )),
                 ParamSpec::float("lpi", $lpi).range(1.0, 1000.0).sweep(20.0, 200.0)
                     .doc("Halftone and line screen ruling, in lines per inch."),
-                ParamSpec::angle("angle", $angle).doc("Screen angle."),
+                ParamSpec::angle("angle", 0.0).optional().doc(concat!(
+                    "Screen angle (default ", $angle_doc,
+                    "; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot)."
+                )),
                 ParamSpec::choice("dot", DOT_NAMES, "round").doc("Halftone dot shape."),
                 ParamSpec::length("grain", 0.0).optional().range(0.0, 1e9)
                     .doc(concat!("Size of stochastic screen grains (default ", $grain, ").")),
@@ -101,7 +106,7 @@ macro_rules! process_op {
                 ParamSpec::scalar("absorbency", $abs).range(0.0, 1.0).sweep(0.0, 1.0)
                     .doc("How much the stock wicks ink outward and dulls it, 0..1 or a Field."),
                 ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
-                    "The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=).",
+                    "The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=).",
                 ),
                 ParamSpec::float("opacity", $opacity).range(0.0, 1.0).sweep(0.0, 1.0)
                     .doc("Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent."),
@@ -121,9 +126,9 @@ const fn light() -> ParamSpec {
 
 process_op!(
     LETTERPRESS, "letterpress",
-    "Letterpress: relief type and cuts pressed into soft paper. Ink squashes into a darker rim at the edges, solids are slightly salty, and the impression is shaded by raking light.",
+    "Letterpress: relief type and cuts pressed into soft paper. Ink squashes into a darker rim at the edges, solids are slightly salty, and the impression is shaded by raking light. Type on cotton paper in one call: layer.letterpress(dd.text_field('Hello', 40, 120, size=72), paper='cotton_rag').",
     Process::Letterpress,
-    ink: "black.", screen: "solid", lpi: 100.0, angle: 45.0 * DEG, grain: "0.08 mm", misregister: "0",
+    ink: "black.", screen: "solid for line art, halftone for a photograph or tints.", lpi: 100.0, angle: "45deg", grain: "0.08 mm", misregister: "0",
     gain: 0.14, mottle: 0.25, streaks: 0.0, banding: 0.0, pressure: 0.62, tooth: 0.6, absorbency: 0.25,
     opacity: 0.1, strength: 1.0,
     extra: [
@@ -135,10 +140,10 @@ process_op!(
 
 process_op!(
     RISO, "riso",
-    "Risograph: grainy, translucent, slightly fluorescent spot inks with uneven solids, roller marks and loose registration. Print one ink per call, or pass a color image to split it into two inks.",
+    "Risograph: grainy, translucent, slightly fluorescent spot inks with uneven solids, roller marks and loose registration. Print one ink per call, or pass a color image to split it into two inks. A two-color riso of a photo: layer.riso(photo, paper='recycled'), or name the inks with ink=['pink', 'teal'].",
     Process::Riso,
-    ink: "blue; a color image is split into the two inks that suit it best.", screen: "stochastic", lpi: 60.0,
-    angle: 45.0 * DEG, grain: "0.12 mm", misregister: "0.35 mm",
+    ink: "blue; a color image is split into the two inks that suit it best.", screen: "stochastic grain.", lpi: 60.0,
+    angle: "45deg", grain: "0.12 mm", misregister: "0.35 mm",
     gain: 0.1, mottle: 0.45, streaks: 0.4, banding: 0.25, pressure: 0.72, tooth: 0.5, absorbency: 0.2,
     opacity: 0.04, strength: 1.0,
     extra: []
@@ -146,9 +151,9 @@ process_op!(
 
 process_op!(
     SCREENPRINT, "screenprint",
-    "Screen print: a thick, opaque ink film with a faint mesh texture, slightly raised edges and the odd pinhole. Light inks cover dark stock.",
+    "Screen print: a thick, opaque ink film with a faint mesh texture, slightly raised edges and the odd pinhole. Light inks cover dark stock. A poster in three inks: layer.screenprint(poster, ink=['#f2c14e', '#e4572e', '#1d3557'], paper='cardstock'), where poster is a Layer with the design in color.",
     Process::Screenprint,
-    ink: "black; a color image is split into three spot inks.", screen: "solid", lpi: 45.0, angle: 22.5 * DEG,
+    ink: "black; a color image is split into three spot inks.", screen: "solid for line art, halftone for a photograph or tints.", lpi: 45.0, angle: "22.5deg",
     grain: "0.1 mm", misregister: "0.12 mm",
     gain: 0.1, mottle: 0.12, streaks: 0.1, banding: 0.0, pressure: 0.85, tooth: 0.3, absorbency: 0.05,
     opacity: 0.9, strength: 1.1,
@@ -164,7 +169,7 @@ process_op!(
     OFFSET, "offset_print",
     "Offset lithography: clean, fine halftones in transparent process inks. A color image prints as a CMYK separation with rosettes.",
     Process::Offset,
-    ink: "process black; a color image prints in CMYK.", screen: "halftone", lpi: 150.0, angle: 45.0 * DEG,
+    ink: "process black; a color image prints in CMYK.", screen: "halftone.", lpi: 150.0, angle: "45deg",
     grain: "0.03 mm", misregister: "0.03 mm",
     gain: 0.12, mottle: 0.06, streaks: 0.03, banding: 0.02, pressure: 0.95, tooth: 0.25, absorbency: 0.1,
     opacity: 0.0, strength: 1.0,
@@ -175,7 +180,7 @@ process_op!(
     NEWSPRINT, "newsprint",
     "Newspaper printing: coarse halftone dots that spread into gray, absorbent stock, weak blacks, and the reverse side showing through. A color image prints in CMYK.",
     Process::Newsprint,
-    ink: "process black; a color image prints in CMYK.", screen: "halftone", lpi: 75.0, angle: 45.0 * DEG,
+    ink: "process black; a color image prints in CMYK.", screen: "halftone.", lpi: 75.0, angle: "45deg",
     grain: "0.06 mm", misregister: "0.15 mm",
     gain: 0.22, mottle: 0.2, streaks: 0.12, banding: 0.06, pressure: 0.82, tooth: 0.45, absorbency: 0.6,
     opacity: 0.0, strength: 0.85,
@@ -189,7 +194,7 @@ process_op!(
     PHOTOCOPY, "photocopy",
     "Photocopy: hard contrast, grainy toner, stray specks, bands across the sheet, hollow solids and a dark burn along the paper edge.",
     Process::Photocopy,
-    ink: "black.", screen: "stochastic", lpi: 85.0, angle: 45.0 * DEG, grain: "0.06 mm", misregister: "0",
+    ink: "black.", screen: "stochastic grain.", lpi: 85.0, angle: "45deg", grain: "0.06 mm", misregister: "0",
     gain: 0.0, mottle: 0.2, streaks: 0.25, banding: 0.45, pressure: 0.82, tooth: 0.3, absorbency: 0.0,
     opacity: 0.6, strength: 1.0,
     extra: [
@@ -204,7 +209,7 @@ process_op!(
     STAMP, "stamp",
     "Rubber stamp: uneven hand pressure, partial contact, ink pooled at the edges and slightly feathered into the paper.",
     Process::Stamp,
-    ink: "red.", screen: "solid", lpi: 60.0, angle: 45.0 * DEG, grain: "0.08 mm", misregister: "0",
+    ink: "red.", screen: "solid for line art, halftone for a photograph or tints.", lpi: 60.0, angle: "45deg", grain: "0.08 mm", misregister: "0",
     gain: 0.1, mottle: 0.55, streaks: 0.0, banding: 0.0, pressure: 0.52, tooth: 0.6, absorbency: 0.35,
     opacity: 0.08, strength: 1.0,
     extra: [
@@ -218,7 +223,7 @@ process_op!(
     WOODBLOCK, "woodblock",
     "Woodblock (woodcut) print: wood grain in the solids, ragged carved edges, and stray gouge marks catching ink in carved-out areas.",
     Process::Woodblock,
-    ink: "black.", screen: "solid", lpi: 40.0, angle: 45.0 * DEG, grain: "0.1 mm", misregister: "0",
+    ink: "black.", screen: "solid for line art, a line screen for a photograph or tints.", lpi: 40.0, angle: "45deg", grain: "0.1 mm", misregister: "0",
     gain: 0.1, mottle: 0.35, streaks: 0.0, banding: 0.0, pressure: 0.6, tooth: 0.55, absorbency: 0.35,
     opacity: 0.15, strength: 1.0,
     extra: [
@@ -232,7 +237,7 @@ process_op!(
     LINOCUT, "linocut",
     "Linocut: dense, slightly mottled solids with hand-burnishing marks, crisp carved edges, and gouge marks in cleared areas.",
     Process::Linocut,
-    ink: "black.", screen: "solid", lpi: 40.0, angle: 45.0 * DEG, grain: "0.1 mm", misregister: "0",
+    ink: "black.", screen: "solid for line art, a line screen for a photograph or tints.", lpi: 40.0, angle: "45deg", grain: "0.1 mm", misregister: "0",
     gain: 0.1, mottle: 0.3, streaks: 0.0, banding: 0.0, pressure: 0.62, tooth: 0.5, absorbency: 0.25,
     opacity: 0.25, strength: 1.05,
     extra: [
@@ -241,27 +246,65 @@ process_op!(
     ]
 );
 
-/// Physical defaults per process, in millimeters.
+/// Physical defaults per process, in millimeters and degrees, and the screens
+/// `screen='auto'` picks for line art and for tones.
 struct Physical {
     ink: &'static str,
     grain_mm: f64,
     misregister_mm: f64,
+    angle_deg: f64,
+    line_art: ScreenKind,
+    tones: ScreenKind,
 }
 
 fn physical(p: Process) -> Physical {
-    let f = |ink, grain_mm, misregister_mm| Physical { ink, grain_mm, misregister_mm };
+    use ScreenKind::{Halftone, Lines, Solid, Stochastic};
+    let f = |ink, grain_mm, misregister_mm, angle_deg, line_art, tones| Physical {
+        ink,
+        grain_mm,
+        misregister_mm,
+        angle_deg,
+        line_art,
+        tones,
+    };
     match p {
-        Process::Letterpress => f("black", 0.08, 0.0),
-        Process::Riso => f("blue", 0.12, 0.35),
-        Process::Screenprint => f("black", 0.1, 0.12),
-        Process::Offset => f("process_black", 0.03, 0.03),
-        Process::Newsprint => f("process_black", 0.06, 0.15),
-        Process::Photocopy => f("black", 0.06, 0.0),
-        Process::Stamp => f("red", 0.08, 0.0),
-        Process::Woodblock => f("black", 0.1, 0.0),
-        Process::Linocut => f("black", 0.1, 0.0),
-        Process::Clean => f("black", 0.05, 0.0),
+        Process::Letterpress => f("black", 0.08, 0.0, 45.0, Solid, Halftone),
+        Process::Riso => f("blue", 0.12, 0.35, 45.0, Stochastic, Stochastic),
+        Process::Screenprint => f("black", 0.1, 0.12, 22.5, Solid, Halftone),
+        Process::Offset => f("process_black", 0.03, 0.03, 45.0, Halftone, Halftone),
+        Process::Newsprint => f("process_black", 0.06, 0.15, 45.0, Halftone, Halftone),
+        Process::Photocopy => f("black", 0.06, 0.0, 45.0, Stochastic, Stochastic),
+        Process::Stamp => f("red", 0.08, 0.0, 45.0, Solid, Halftone),
+        Process::Woodblock => f("black", 0.1, 0.0, 45.0, Solid, Lines),
+        Process::Linocut => f("black", 0.1, 0.0, 45.0, Solid, Lines),
+        Process::Clean => f("black", 0.05, 0.0, 45.0, Halftone, Halftone),
     }
+}
+
+/// Screens a process accepts; 'auto' lets the art decide.
+const PROCESS_SCREENS: &[&str] = &["auto", "solid", "halftone", "lines", "stochastic", "continuous"];
+
+/// Most inks a print takes at once (as in `separate`).
+const MAX_INKS: usize = 6;
+
+/// The screen angle an ink conventionally takes, as an offset from black's: yellow
+/// at 0, cyan and blues at 15, orange and browns at 30, greens and purples at 60,
+/// reds, pinks and magentas at 75 degrees. Neutral inks keep black's angle.
+fn ink_angle_offset(ink: Color) -> f64 {
+    let ok = ink.to_oklab();
+    if ok.a.hypot(ok.b) < 0.05 {
+        return 0.0;
+    }
+    let hue = (ok.b.atan2(ok.a) as f64).to_degrees().rem_euclid(360.0);
+    let deg = match hue {
+        h if !(40.0..345.0).contains(&h) => 75.0,
+        h if h < 80.0 => 30.0,
+        h if h < 125.0 => 0.0,
+        h if h < 180.0 => 60.0,
+        h if h < 285.0 => 15.0,
+        _ => 60.0,
+    };
+    (deg - 45.0) * DEG
 }
 
 fn f32p(p: &Params, name: &str) -> f32 {
@@ -303,10 +346,13 @@ fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64, can
     Plate {
         process,
         ink: Color::BLACK,
-        screen: ScreenKind::from_name(p.s("screen")),
+        screen: match p.s("screen") {
+            "auto" => phys.line_art,
+            name => ScreenKind::from_name(name),
+        },
         dot: Dot::from_name(p.s("dot")),
         cell_px: px_per_inch / p.f("lpi"),
-        angle: p.angle("angle"),
+        angle: if p.is_set("angle") { p.angle("angle") } else { phys.angle_deg * DEG },
         grain_px: opt_len(p, "grain", phys.grain_mm * mm),
         shift: (p.len("shift_x"), p.len("shift_y")),
         rotate: p.angle("rotate"),
@@ -346,14 +392,18 @@ fn paper_field(p: &Params, key: &str) -> Option<Scalar> {
 
 /// Turns an `art=` value into a coverage field (Layers are read as camera-ready art).
 fn coverage_of(v: &Value, layer: &Layer, what: &str) -> Result<Arc<Field>> {
-    match v {
-        Value::Field(f) => Ok(f.clone()),
-        Value::Layer(l) => Ok(Arc::new(separate::darkness(l))),
+    let f = match v {
+        Value::Field(f) => f.clone(),
+        Value::Layer(l) => Arc::new(separate::darkness(l)),
         Value::Array(a) if a.shape.len() == 2 => {
-            Ok(Arc::new(Field::from_data(a.shape[1], a.shape[0], layer.extent(), a.data.clone())))
+            Arc::new(Field::from_data(a.shape[1], a.shape[0], layer.extent(), a.data.clone()))
         }
-        v => Err(Error::type_(format!("{what} expects a Field, a Layer or a 2D array, got {}", v.type_name()))),
+        v => return Err(Error::type_(format!("{what} expects a Field, a Layer or a 2D array, got {}", v.type_name()))),
+    };
+    if f.width == 0 || f.height == 0 {
+        return Err(Error::value(format!("{what} is empty ({} x {} samples)", f.width, f.height)));
     }
+    Ok(f)
 }
 
 fn ink_key(c: Color) -> i64 {
@@ -384,29 +434,47 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
     let canvas = if canvas_hint.w > 0.0 && canvas_hint.h > 0.0 { canvas_hint } else { layer.extent() };
     let base = base_plate(spec, p, process, px_per_inch, canvas);
     let ink_arg = inks::parse(p.get("ink"))?;
+    if let InkArg::Many(list) = &ink_arg {
+        if list.len() > MAX_INKS {
+            return Err(Error::value(format!("{}: at most {MAX_INKS} inks, got {}", spec.name, list.len())));
+        }
+    }
+    if let Value::Layer(img) = p.get("art") {
+        if img.width == 0 || img.height == 0 {
+            return Err(Error::value(format!("{}: art is empty ({} x {} pixels)", spec.name, img.width, img.height)));
+        }
+    }
     let misregister = opt_len(p, "misregister", physical(process).misregister_mm * base.mm);
     let default_ink = inks::named(physical(process).ink).unwrap_or(Color::BLACK);
 
-    // Which inks print which coverage, in printing order.
+    // Which inks print which coverage, in printing order. A separated image keeps its
+    // alpha apart and mixes the print with the stock by it afterwards.
+    let area = match p.get("art") {
+        Value::Layer(img) if separate::has_color(img) || matches!(ink_arg, InkArg::Cmyk | InkArg::Many(_)) => {
+            separate::area(img)
+        }
+        _ => None,
+    };
+    let alpha = if area.is_some() { separate::Alpha::Area } else { separate::Alpha::Fold };
     let mut cmyk = false;
     let arts: Vec<(Color, Arc<Field>)> = match (p.get("art"), &ink_arg) {
         (Value::Layer(img), InkArg::Cmyk) => {
             cmyk = true;
-            inks::process_inks().into_iter().zip(separate::cmyk(img, 1.0).into_iter().map(Arc::new)).collect()
+            inks::process_inks().into_iter().zip(separate::cmyk(img, 1.0, alpha).into_iter().map(Arc::new)).collect()
         }
         (Value::Layer(img), InkArg::Many(list)) => {
-            list.iter().copied().zip(separate::spot(img, list).into_iter().map(Arc::new)).collect()
+            list.iter().copied().zip(separate::spot(img, list, alpha).into_iter().map(Arc::new)).collect()
         }
         (Value::Layer(img), InkArg::Auto) if separate::has_color(img) => match process {
             Process::Offset | Process::Newsprint => {
                 cmyk = true;
-                inks::process_inks().into_iter().zip(separate::cmyk(img, 1.0).into_iter().map(Arc::new)).collect()
+                inks::process_inks().into_iter().zip(separate::cmyk(img, 1.0, alpha).into_iter().map(Arc::new)).collect()
             }
             Process::Riso | Process::Screenprint => {
                 let count = if process == Process::Riso { 2 } else { 3 };
                 let palette: Vec<Color> = inks::AUTO_PALETTE.iter().filter_map(|n| inks::named(n)).collect();
                 let chosen = separate::choose_inks(img, count, &palette);
-                chosen.iter().copied().zip(separate::spot(img, &chosen).into_iter().map(Arc::new)).collect()
+                chosen.iter().copied().zip(separate::spot(img, &chosen, alpha).into_iter().map(Arc::new)).collect()
             }
             _ => vec![(default_ink, coverage_of(p.get("art"), layer, "art")?)],
         },
@@ -423,7 +491,9 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
     // Screen angles: CMYK in the usual arrangement, spot inks spread by darkness.
     let n = arts.len();
     let mut angles = vec![base.angle; n];
-    if cmyk {
+    if n == 1 && !cmyk && !p.is_set("angle") {
+        angles[0] += ink_angle_offset(arts[0].0);
+    } else if cmyk {
         angles = [-30.0, 30.0, -45.0, 0.0].iter().map(|d| base.angle + d * DEG).collect();
     } else if n > 1 {
         let mut order: Vec<usize> = (0..n).collect();
@@ -443,6 +513,7 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
         _ => 0.0,
     };
     let separated = n > 1 || cmyk;
+    let auto_screen = p.s("screen") == "auto";
     let plates: Vec<(Plate, Arc<Field>)> = arts
         .into_iter()
         .enumerate()
@@ -450,6 +521,9 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
             let mut pl = base.clone();
             pl.ink = ink;
             pl.angle = angles[i];
+            if auto_screen && separate::continuous_tone(&art) {
+                pl.screen = physical(process).tones;
+            }
             if from_image {
                 pl.prepress_gain = usual_gain;
             }
@@ -471,7 +545,9 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
 
     let back = if has(p, spec, "back") { Some(coverage_of(p.get("back"), layer, "back")?) } else { None };
     let refs: Vec<(Plate, &Field)> = plates.iter().map(|(pl, a)| (pl.clone(), a.as_ref())).collect();
-    plate::print(layer, &refs, back.as_deref());
+    // Plates of one ink print the art's alpha as coverage; only separations need the area.
+    let area = if separated { area } else { None };
+    plate::print(layer, &refs, back.as_deref(), area.as_ref());
     Ok(Value::None)
 }
 
@@ -480,7 +556,7 @@ pub const HALFTONE: OpSpec = OpSpec {
     name: "halftone",
     family: "print",
     kind: OpKind::Filter,
-    doc: "Turns the layer into a clean halftone: one ink from its tones (mono), or a CMYK separation with rosettes. Without paper= the background stays clear.",
+    doc: "Turns the layer into a clean halftone: one ink from its tones (mono), or a CMYK separation with rosettes. Without paper= the background stays clear. Halftone an image: img.halftone(), or img.halftone(lpi=40, mode='cmyk', paper='white') for color.",
     params: &[
         ParamSpec::float("lpi", 25.0).range(1.0, 1000.0).sweep(5.0, 80.0).doc("Screen ruling in lines per inch."),
         ParamSpec::angle("angle", 45.0 * DEG).doc("Screen angle (the black plate's in CMYK)."),
@@ -545,7 +621,7 @@ fn halftone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         x: Extras::default(),
     };
     let arts: Vec<(Color, Field)> = if cmyk {
-        inks::process_inks().into_iter().zip(separate::cmyk(layer, 1.0)).collect()
+        inks::process_inks().into_iter().zip(separate::cmyk(layer, 1.0, separate::Alpha::Fold)).collect()
     } else {
         vec![(ink, separate::darkness(layer))]
     };
@@ -567,7 +643,7 @@ fn halftone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         Some(c) => layer.fill(c),
         None => layer.data.fill(0.0),
     }
-    plate::print(layer, &plates, None);
+    plate::print(layer, &plates, None, None);
     Ok(Value::None)
 }
 
@@ -593,19 +669,19 @@ pub const SEPARATE: OpSpec = OpSpec {
 fn separate_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let img = p.layer("image").ok_or_else(|| Error::type_("separate() needs image="))?;
     let (inks, fields): (Vec<Color>, Vec<Field>) = match inks::parse(p.get("inks"))? {
-        InkArg::Cmyk => (inks::process_inks().to_vec(), separate::cmyk(img, p.f("black") as f32)),
-        InkArg::One(c) => (vec![c], separate::spot(img, &[c])),
+        InkArg::Cmyk => (inks::process_inks().to_vec(), separate::cmyk(img, p.f("black") as f32, Alpha::Fold)),
+        InkArg::One(c) => (vec![c], separate::spot(img, &[c], Alpha::Fold)),
         InkArg::Many(list) => {
             if list.len() > 6 {
                 return Err(Error::value("separate: at most six inks"));
             }
-            let f = separate::spot(img, &list);
+            let f = separate::spot(img, &list, Alpha::Fold);
             (list, f)
         }
         InkArg::Auto => {
             let palette: Vec<Color> = inks::AUTO_PALETTE.iter().filter_map(|n| inks::named(n)).collect();
             let chosen = separate::choose_inks(img, p.i("count") as usize, &palette);
-            let f = separate::spot(img, &chosen);
+            let f = separate::spot(img, &chosen, Alpha::Fold);
             (chosen, f)
         }
     };

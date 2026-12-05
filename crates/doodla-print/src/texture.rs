@@ -1,12 +1,20 @@
 //! Small texture helpers shared by the processes: band-limited fractal noise (round
 //! or stretched along a direction) and sparse random specks.
 
-use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use doodla_core::noise::{Noise, NoiseKind};
 use doodla_core::par;
 use doodla_core::rng::{hash3, unit_f32};
+use std::sync::OnceLock;
 
 /// Fractal gradient noise with features `scale_px` across, stretched by `stretch`
 /// along the direction `angle`. Returns roughly `-1..1`.
+///
+/// Band limited the way a downsampled render is: octaves finer than about two pixels
+/// are dropped (the first one fades out too when the whole noise is that fine), and
+/// the octaves that remain keep the amplitude they have at full detail, so a coarse
+/// preview shows the same large features at the same strength. What was dropped is
+/// reported by [`Fbm::missing_std`], so ops that threshold the noise can widen their
+/// ramps by it and keep the same mean coverage at every density.
 #[derive(Clone, Copy, Debug)]
 pub struct Fbm {
     noise: Noise,
@@ -14,8 +22,56 @@ pub struct Fbm {
     sin: f64,
     inv_u: f64,
     inv_v: f64,
+    max_octaves: f32,
     octaves: f32,
     gain: f32,
+    /// `norm(octaves) / norm(max_octaves)`: rescales fbm2's own normalization.
+    scale: f32,
+    missing: f32,
+}
+
+/// Sum of the octave amplitudes `gain^k` up to a fractional octave count.
+fn octave_norm(octaves: f32, gain: f32) -> f32 {
+    let full = octaves.floor() as i32;
+    let mut sum = 0.0;
+    let mut amp = 1.0;
+    for _ in 0..full {
+        sum += amp;
+        amp *= gain;
+    }
+    sum + (octaves - full as f32) * amp
+}
+
+/// Sum of the squared octave amplitudes up to a fractional octave count.
+fn octave_power(octaves: f32, gain: f32) -> f32 {
+    let full = octaves.floor() as i32;
+    let mut sum = 0.0;
+    let mut amp = 1.0f32;
+    for _ in 0..full {
+        sum += amp * amp;
+        amp *= gain;
+    }
+    let f = octaves - full as f32;
+    sum + f * f * amp * amp
+}
+
+/// Standard deviation of one octave of gradient noise, measured once.
+fn octave_std() -> f32 {
+    static S: OnceLock<f32> = OnceLock::new();
+    *S.get_or_init(|| {
+        let n = Noise::new(0x51d);
+        let (mut s1, mut s2) = (0.0f64, 0.0f64);
+        let count = 64 * 64;
+        for j in 0..64 {
+            for i in 0..64 {
+                let v = n.fbm2(NoiseKind::Gradient, i as f64 * 0.731 + 0.17, j as f64 * 0.613 + 0.29, 1.0, 0.5) as f64;
+                s1 += v;
+                s2 += v * v;
+            }
+        }
+        let m = s1 / count as f64;
+        (s2 / count as f64 - m * m).max(0.0).sqrt() as f32
+    })
 }
 
 impl Fbm {
@@ -27,30 +83,68 @@ impl Fbm {
     /// Noise `scale_px * stretch` long along `angle` and `scale_px` across it.
     pub fn stretched(seed: u64, scale_px: f64, stretch: f64, angle: f64, max_octaves: f32) -> Self {
         let s = scale_px.max(1e-3);
-        Self {
+        let mut f = Self {
             noise: Noise::new(seed),
             cos: angle.cos(),
             sin: angle.sin(),
             inv_u: 1.0 / (s * stretch.max(1e-3)),
             inv_v: 1.0 / s,
-            octaves: octaves_for(s, max_octaves),
+            max_octaves: max_octaves.max(1.0),
+            // The narrow direction decides how many octaves the pixel grid holds.
+            octaves: ((s / 2.0).log2() as f32 + 1.0).clamp(0.0, max_octaves.max(1.0)),
             gain: 0.5,
-        }
+            scale: 1.0,
+            missing: 0.0,
+        };
+        f.normalize();
+        f
+    }
+
+    fn normalize(&mut self) {
+        let full = octave_norm(self.max_octaves, self.gain);
+        self.scale = octave_norm(self.octaves, self.gain) / full;
+        let dropped = (octave_power(self.max_octaves, self.gain) - octave_power(self.octaves, self.gain)).max(0.0);
+        self.missing = dropped.sqrt() / full * octave_std();
     }
 
     /// Sets how much each finer octave keeps (default 0.5).
     pub fn gain(mut self, gain: f32) -> Self {
         self.gain = gain;
+        self.normalize();
         self
+    }
+
+    /// Standard deviation of the detail too fine for the pixel grid (0 when every
+    /// octave fits).
+    #[inline]
+    pub fn missing_std(&self) -> f32 {
+        self.missing
     }
 
     /// The noise at pixel `(x, y)`.
     #[inline]
     pub fn at(&self, x: f64, y: f64) -> f32 {
+        if self.octaves <= 0.0 {
+            return 0.0;
+        }
         let u = (x * self.cos + y * self.sin) * self.inv_u;
         let v = (y * self.cos - x * self.sin) * self.inv_v;
-        self.noise.fbm2(NoiseKind::Gradient, u, v, self.octaves, self.gain)
+        self.noise.fbm2(NoiseKind::Gradient, u, v, self.octaves, self.gain) * self.scale
     }
+}
+
+/// The mean of `smoothstep(e0, e1, x + n)` over unresolved detail `n` with standard
+/// deviation `sigma`: the step widened so its spread matches (a smoothstep of
+/// half-width `h` spreads like a variance of `h^2 / 5`).
+#[inline]
+pub fn soft_step(e0: f32, e1: f32, x: f32, sigma: f32) -> f32 {
+    if sigma <= 0.0 {
+        return smoothstep(e0, e1, x);
+    }
+    let c = 0.5 * (e0 + e1);
+    let h = 0.5 * (e1 - e0);
+    let w = (h * h + 5.0 * sigma * sigma).sqrt().copysign(h);
+    smoothstep(c - w, c + w, x)
 }
 
 /// A smooth noise evaluated once on a coarse grid over the canvas and read back
@@ -149,10 +243,26 @@ impl Specks {
                 let py = (j as f64 + unit_f32(h.rotate_left(34)) as f64) * self.cell;
                 let r = self.r_lo + (self.r_hi - self.r_lo) * unit_f32(h.rotate_left(51));
                 let d = ((x - px).powi(2) + (y - py).powi(2)).sqrt() as f32;
-                best = best.max((r - d + 0.5).clamp(0.0, 1.0));
+                best = best.max(disc(r, d));
             }
         }
         best
+    }
+}
+
+/// Antialiased coverage of a disc of radius `r` at distance `d` from its center, in
+/// pixels, whose total ink equals the disc's true area at any size: a one-pixel ramp
+/// for discs larger than a pixel, and a faint pixel-sized spot carrying the area of
+/// a smaller one (so specks do not grow as the density drops).
+#[inline]
+pub fn disc(r: f32, d: f32) -> f32 {
+    let r2 = r * r;
+    if r2 > 1.0 / 3.0 {
+        // The ramp `r' - d + 0.5` covers `pi (r'^2 + 1/12)`.
+        ((r2 - 1.0 / 12.0).sqrt() - d + 0.5).clamp(0.0, 1.0)
+    } else {
+        // `1 - d` covers `pi / 3`.
+        3.0 * r2 * (1.0 - d).max(0.0)
     }
 }
 

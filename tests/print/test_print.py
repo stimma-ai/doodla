@@ -274,3 +274,216 @@ def test_canvas_anchored_processes_match_across_region_renders(process):
         err = np.abs(part[10:-10, 10:-10, :3] - ref[10:-10, 10:-10, :3]).mean()
         assert err < 0.002, f"{process} {reg}: {err:.5f}"
 
+
+
+# ---------------------------------------------------------------------------
+# Preview fidelity: a preview must predict the final. Each process prints solids,
+# tints in 10% steps, type and a photograph at three densities; the densest render,
+# averaged down in linear light, must match each lighter one region by region.
+
+FID_W, FID_H, FID_INCH = 240, 160, 100.0
+FID_DENSITIES = (0.5, 1.0, 3.0)
+FID_REGIONS = {f"tint {(i + 1) * 10}%": (10 + 22 * i + 3, 11, 14, 26) for i in range(10)}
+FID_REGIONS.update({"solid": (13, 51, 94, 26), "type": (120, 48, 110, 32), "photo": (10, 88, 220, 64)})
+
+
+def _linear(v):
+    v = np.clip(v, 0, None)
+    return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+
+
+def _average(a, k):
+    h, w = a.shape[0] // k, a.shape[1] // k
+    return a[:h * k, :w * k].reshape(h, k, w, k, -1).mean((1, 3))
+
+
+def _fidelity_card(process, stock=None, **kw):
+    s = 4
+    a = np.zeros((FID_H * s, FID_W * s), np.float32)
+    for i in range(10):
+        x0 = 10 + 22 * i
+        a[8 * s:40 * s, x0 * s:(x0 + 20) * s] = 0.1 * (i + 1)
+    a[48 * s:80 * s, 10 * s:110 * s] = 1.0
+    tints = dd.Field(a, extent=(0.0, 0.0, float(FID_W), float(FID_H)))
+
+    @dd.program(size=(FID_W, FID_H), inch=FID_INCH)
+    def card(p, seed: int = 5):
+        if stock:
+            kw["paper"] = p.paper(stock)
+        else:
+            p.background(255)
+        do = getattr(p, process)
+        do(tints, **kw)
+        do(p.text_field("Ag type", 120, 76, size=28, font="serif", weight=700), **kw)
+        g = p.create_graphics(p.width, p.height)
+        g.image(inputs.photo("pearl-earring", 256), 10, 88, 220, 64, fit="cover")
+        do(g, **kw)
+
+    return card
+
+
+def _fidelity_errors(card, regions):
+    """Worst region mean error and mean 4-unit block error, per lighter density."""
+    renders = {d: _linear(dd.render(card, density=d, facts=False).numpy()[..., :3]) for d in FID_DENSITIES}
+    final = renders[FID_DENSITIES[-1]]
+    out = {}
+    for d in FID_DENSITIES[:-1]:
+        ref = _average(final, round(FID_DENSITIES[-1] / d))
+        lo = renders[d]
+        errs = {}
+        for name in regions:
+            x, y, w, h = FID_REGIONS[name]
+            sl = (slice(int(y * d), int((y + h) * d)), slice(int(x * d), int((x + w) * d)))
+            errs[name] = float(np.abs(lo[sl].mean((0, 1)) - ref[sl].mean((0, 1))).max())
+        b = int(4 * d)
+        blocks = float(np.abs(_average(lo, b) - _average(ref, b)).mean())
+        out[d] = (max(errs.items(), key=lambda kv: kv[1]), blocks)
+    return out
+
+
+def _assert_fidelity(card, regions=tuple(FID_REGIONS), tone=0.01, structure=0.02):
+    for d, ((name, err), blocks) in _fidelity_errors(card, regions).items():
+        assert err < tone, f"density {d}: {name} mean tone off by {err:.4f}"
+        assert blocks < structure, f"density {d}: 4-unit blocks off by {blocks:.4f}"
+
+
+@pytest.mark.parametrize("process", PROCESSES)
+def test_preview_predicts_the_final_for_every_process(process):
+    _assert_fidelity(_fidelity_card(process))
+
+
+@pytest.mark.parametrize("process, screen", [("riso", "halftone"), ("offset_print", "lines"),
+                                             ("woodblock", "stochastic")])
+def test_preview_predicts_the_final_for_every_screen(process, screen):
+    _assert_fidelity(_fidelity_card(process, screen=screen))
+
+
+def test_preview_predicts_the_final_for_line_art_on_a_solid_screen():
+    # A flat mid tint on a solid screen is a coin toss per blob of edge wobble, so only
+    # solids, type and photographs are compared.
+    _assert_fidelity(_fidelity_card("letterpress", screen="solid"), regions=("tint 100%", "solid", "type"))
+
+
+_PAPER_FIELDS_DRIFT = pytest.mark.xfail(
+    strict=True, reason="paper() fields gain variance as the density drops, so low-pressure contact darkens")
+
+
+@pytest.mark.parametrize("process", [pytest.param(p, marks=_PAPER_FIELDS_DRIFT) if p == "stamp" else p
+                                     for p in PROCESSES])
+def test_preview_predicts_the_final_on_real_paper(process):
+    _assert_fidelity(_fidelity_card(process, stock="cotton_rag"))
+
+
+def test_inks_printed_one_after_another_do_not_sit_dot_on_dot():
+    # Two halftone plates printed in separate calls take each ink's own angle, so
+    # their dots cross as on press and the preview's overlap holds at final density.
+    @dd.program(size=(120, 80), inch=100.0)
+    def card(p, seed: int = 2):
+        p.background(255)
+        a = dd.Field(np.full((8, 8), 0.5, np.float32), extent=(0.0, 0.0, 120.0, 80.0))
+        p.riso(a, ink="pink", screen="halftone", lpi=60, misregister=0)
+        p.riso(a, ink="blue", screen="halftone", lpi=60, misregister=0)
+
+    lo = _linear(dd.render(card, density=1.0, facts=False).numpy()[..., :3])
+    hi = _average(_linear(dd.render(card, density=8.0, facts=False).numpy()[..., :3]), 8)
+    err = np.abs(lo[8:-8, 8:-8].mean((0, 1)) - hi[8:-8, 8:-8].mean((0, 1))).max()
+    assert err < 0.01, err
+
+
+# ---------------------------------------------------------------------------
+# Ink on paper: the physics of one plate.
+
+CLEAN = dict(misregister=0, gain=0, tooth=0, absorbency=0, mottle=0, streaks=0, banding=0, pressure=1)
+
+
+def _flat(v, n=16):
+    return dd.Field(np.full((4, 4), v, np.float32), extent=(0.0, 0.0, float(n), float(n)))
+
+
+def test_opaque_ink_covers_only_its_share_of_the_pixel():
+    layer = stock(16)
+    layer.offset_print(_flat(0.5), screen="continuous", opacity=1, ink="#000000", strength=1, **CLEAN)
+    # Half white paper, half black ink, mixed as light mixes.
+    assert abs(_linear(layer.numpy()[8, 8, 0]) - 0.5) < 0.005
+
+
+def test_ink_film_strength_stays_in_range():
+    clear = dd.Layer(16, 16)
+    clear.offset_print(_flat(0.5), screen="continuous", opacity=1, ink="#000000", strength=0, **CLEAN)
+    assert clear.numpy()[8, 8, 3] == 0, "no film, no ink"
+    black = stock(16, "black")
+    black.offset_print(_flat(1.0), screen="continuous", opacity=1, ink="#ffffff", strength=3, **CLEAN)
+    assert black.numpy()[8, 8, :3].max() <= 1.0 + 1e-5
+
+
+def test_a_transparent_ink_color_prints_nothing_and_nan_art_is_a_hole():
+    layer = stock(16)
+    layer.offset_print(_flat(0.5), screen="continuous", ink=(255, 0, 0, 0), **CLEAN)
+    assert layer.numpy()[8, 8, :3].min() > 0.999
+    layer.offset_print(_flat(np.nan), screen="continuous", ink="#000000", **CLEAN)
+    assert layer.numpy()[8, 8, :3].min() > 0.999
+
+
+def test_empty_art_and_too_many_inks_are_clear_errors():
+    with pytest.raises(ValueError, match="empty"):
+        dd.Layer(4, 4).offset_print(np.empty((0, 0), dtype=np.float32))
+    art = dd.Layer.from_numpy(np.dstack([np.zeros((16, 16, 3)), np.ones((16, 16, 1))]).astype(np.float32))
+    with pytest.raises(ValueError, match="at most 6 inks"):
+        stock(16).riso(art, ink=["#ffffff"] * 6 + ["#000000"])
+
+
+def test_screenprint_keeps_pale_tones():
+    layer = stock(64)
+    layer.screenprint(dd.Layer(64, 64, background="#ffcccc"), _inch=100.0)
+    r, g, b = _linear(layer.numpy()[16:48, 16:48, :3]).reshape(-1, 3).mean(0)
+    want = _linear(np.array([1.0, 0.8, 0.8]))
+    assert abs(g - want[1]) < 0.06 and abs(b - want[2]) < 0.06 and r > 0.9, (r, g, b)
+
+
+def test_separation_of_a_partly_covered_pixel_mixes_with_the_paper():
+    inks = ["#00a3e2", "#e4097f"]
+    a = np.zeros((8, 8, 4), np.float32)
+    a[..., :3], a[..., 3] = (0.0, 0.012927, 0.438423), 1.0
+
+    def printed(img):
+        layer = stock(8)
+        layer.offset_print(dd.Layer.from_numpy(img), ink=inks, screen="continuous", opacity=0, strength=1, **CLEAN)
+        return _linear(layer.numpy()[4, 4, :3])
+
+    def plates(img):
+        layer = stock(8)
+        for plate in dd.separate(image=dd.Layer.from_numpy(img), inks=inks):
+            layer.offset_print(plate["coverage"], ink=plate["ink"], screen="continuous", opacity=0, strength=1,
+                               **CLEAN)
+        return _linear(layer.numpy()[4, 4, :3])
+
+    full = printed(a)
+    # Printed as a separation, the half-covered pixel is half the print, half paper.
+    assert np.abs(printed(a * 0.5) - (0.5 * full + 0.5)).max() < 0.005
+    # Plates handed out on their own overlap independently, which two inks cannot make
+    # exactly; their coverages are the closest mix in linear light.
+    assert np.abs(plates(a * 0.5) - (0.5 * full + 0.5)).mean() < 0.04
+
+
+def test_screen_auto_halftones_a_photograph_and_keeps_type_solid():
+    layer = dd.Layer(128, 128, density=4.0, background="white")
+    photo = dd.Layer.from_numpy(inputs.photo("pearl-earring", 128).numpy())
+    layer.letterpress(photo, deboss=0, _inch=100.0)
+    px = layer.numpy()[..., 1]
+    assert ((px > 0.25) & (px < 0.6)).mean() < 0.5, "dots, not a flat gray"
+    assert np.std(px) > 0.15
+    t = stock(128)
+    t.letterpress(square(128), deboss=0, tooth=0, mottle=0, _inch=25.0)
+    edge = t.numpy()[40:88, 40:88, 1]
+    assert edge.mean() < 0.3, "solid stays solid"
+
+
+def test_paper_by_name_lays_the_stock_once():
+    layer = dd.Layer(96, 96)
+    layer.letterpress(square(96), ink="red", paper="cotton_rag", _inch=25.0, _seed=3)
+    first = layer.numpy().copy()
+    assert first[..., 3].min() > 0.99, "the stock fills the clear layer"
+    assert first[:8, :8, :3].mean() > 0.8, "paper around the art"
+    layer.letterpress(square(96, 0.6, 0.9), ink="black", paper="cotton_rag", _inch=25.0, _seed=3)
+    second = layer.numpy()
+    assert np.abs(second[30:40, 30:40] - first[30:40, 30:40]).max() < 1e-6, "the first plate survives"

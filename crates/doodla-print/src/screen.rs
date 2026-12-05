@@ -7,7 +7,13 @@
 //! edge in pixels), with 2 x 2 supersampling when cells are small, so screens stay
 //! free of aliasing moire at any density. When a cell or grain shrinks toward the
 //! pixel size the screen fades into the continuous tone it averages to, which is
-//! what a downsampled high-density render looks like.
+//! what a downsampled high-density render looks like. Line screens are integrated
+//! exactly over each pixel instead, so no ruling folds down into slow bands.
+//!
+//! The stochastic screen places one grain per cell at a jittered spot, and lets the
+//! grains start inking in blue-noise order and grow as round dots that merge, as ink
+//! does: sparse, even specks in the highlights, pebbly clumps in the midtones, round
+//! pinholes in the shadows.
 
 use doodla_core::rng::{Rng, hash1};
 use std::f32::consts::{PI, TAU};
@@ -282,6 +288,9 @@ pub struct Am {
     cos: f32,
     sin: f32,
     inv_cell: f32,
+    /// Pixel footprint across the lines, in cells: the widths of the two boxes whose
+    /// convolution it is.
+    foot: (f64, f64),
     dot: Dot,
     supersample: bool,
     detail: f32,
@@ -293,10 +302,12 @@ impl Am {
     pub fn new(dot: Dot, cell_px: f64, angle: f64) -> Self {
         let cell = cell_px.max(1e-3) as f32;
         let lut = interp_grid_lut(&AM_CELLS, &am_luts()[dot.index()], AM_SPLIT, cell);
+        let (a, b) = ((angle.cos().abs() / cell as f64), (angle.sin().abs() / cell as f64));
         Self {
             cos: angle.cos() as f32,
             sin: angle.sin() as f32,
             inv_cell: 1.0 / cell,
+            foot: if a >= b { (a, b) } else { (b, a) },
             dot,
             supersample: cell < AM_CELLS[AM_SPLIT],
             detail: smoothstep(1.6, 3.2, cell),
@@ -322,6 +333,10 @@ impl Am {
         if tone >= 1.0 {
             return 1.0;
         }
+        if self.dot == Dot::Line {
+            let v = (y as f64 * self.cos as f64 - x as f64 * self.sin as f64) * self.inv_cell as f64;
+            return line_coverage(v, 0.5 * tone as f64, self.foot.0, self.foot.1);
+        }
         if self.detail <= 0.0 {
             return tone;
         }
@@ -336,6 +351,39 @@ impl Am {
         };
         tone + (c - tone) * self.detail
     }
+}
+
+/// Exact coverage of a pixel over a line screen: lines of half-width `h` (cells)
+/// centered on whole values of `v`, seen through a pixel whose footprint across the
+/// lines is a box of width `a` convolved with a box of width `b` (cells, `a >= b`).
+fn line_coverage(v: f64, h: f64, a: f64, b: f64) -> f32 {
+    let h = h.clamp(0.0, 0.5);
+    // Running integral of the line pattern, and the integral of that.
+    let g1 = |x: f64| {
+        let k = (x + 0.5).floor();
+        let r = x - k;
+        k * 2.0 * h + (r + h).clamp(0.0, 2.0 * h)
+    };
+    let g2 = |x: f64| {
+        let k = (x + 0.5).floor();
+        let r = x - k;
+        let part = if r < -h {
+            0.0
+        } else if r < h {
+            0.5 * (r + h) * (r + h)
+        } else {
+            2.0 * h * r
+        };
+        h * k * k + 2.0 * h * k * (r + 0.5) + part
+    };
+    let v = v - v.round();
+    let c = if b * 1e4 < a.max(1e-9) {
+        (g1(v + 0.5 * a) - g1(v - 0.5 * a)) / a.max(1e-12)
+    } else {
+        let (p, q) = (0.5 * (a + b), 0.5 * (a - b));
+        (g2(v + p) - g2(v + q) - g2(v - q) + g2(v - p)) / (a * b)
+    };
+    c.clamp(0.0, 1.0) as f32
 }
 
 const BN: usize = 64;
@@ -429,18 +477,41 @@ fn make_blue_noise() -> Vec<f32> {
 const FM_GRAINS: [f32; 12] = [0.6, 0.9, 1.3, 1.8, 2.5, 3.99, 4.0, 5.5, 8.0, 12.0, 20.0, 48.0];
 const FM_SPLIT: usize = 6;
 
+/// Period of the grain jitter table. Coprime with the 64-cell blue-noise tile, so the
+/// grain pattern only repeats every few thousand grains.
+const JP: usize = 61;
+/// How far a grain's blue-noise rank delays it, in cells of growth: the larger, the
+/// sparser and more even the highlight specks.
+const DELAY: f32 = 1.2;
+/// Normalizes the spot function to `0..~1`.
+const SPOT_NORM: f32 = 1.0 / (1.0 + DELAY);
+
+/// Per-cell grain positions (within the cell) and small rank shifts, period [`JP`].
+fn grain_table() -> &'static [(f32, f32, f32)] {
+    static T: OnceLock<Vec<(f32, f32, f32)>> = OnceLock::new();
+    T.get_or_init(|| {
+        (0..JP * JP)
+            .map(|i| {
+                let h = hash1(0x9a1_5eed, i as i64);
+                let u = |k: u32| ((h >> k) & 0xffff) as f32 / 65535.0;
+                (0.1 + 0.8 * u(0), 0.1 + 0.8 * u(16), 0.1 * (u(32) - 0.5))
+            })
+            .collect()
+    })
+}
+
 fn fm_luts() -> &'static [[f32; CAL_N + 1]; FM_GRAINS.len()] {
     static L: OnceLock<[[f32; CAL_N + 1]; FM_GRAINS.len()]> = OnceLock::new();
     L.get_or_init(|| {
-        let bn = blue_noise();
-        const SUB: usize = 8;
-        let mut samples = Vec::with_capacity(BN * BN * SUB * SUB);
-        for j in 0..BN * SUB {
-            for i in 0..BN * SUB {
-                let x = (i as f32 + 0.5) / SUB as f32;
-                let y = (j as f32 + 0.5) / SUB as f32;
-                let (s, dx, dy) = bilinear(bn, x, y);
-                samples.push((s, (dx * dx + dy * dy).sqrt()));
+        let fm = Fm::with_offsets(1.0, (0, 0), (0, 0), false);
+        const CELLS: usize = 64;
+        const SUB: usize = 6;
+        let mut samples = Vec::with_capacity(CELLS * CELLS * SUB * SUB);
+        for j in 0..CELLS * SUB {
+            for i in 0..CELLS * SUB {
+                let u = (i as f32 + 0.5) / SUB as f32;
+                let v = (j as f32 + 0.5) / SUB as f32;
+                samples.push((fm.spot(u, v), SPOT_NORM));
             }
         }
         std::array::from_fn(|gi| {
@@ -451,30 +522,13 @@ fn fm_luts() -> &'static [[f32; CAL_N + 1]; FM_GRAINS.len()] {
     })
 }
 
-/// Bilinear sample of the periodic blue-noise array and its gradient.
-#[inline]
-fn bilinear(bn: &[f32], x: f32, y: f32) -> (f32, f32, f32) {
-    let (x0, y0) = (x.floor(), y.floor());
-    let (fx, fy) = (x - x0, y - y0);
-    let i0 = (x0 as i64).rem_euclid(BN as i64) as usize;
-    let j0 = (y0 as i64).rem_euclid(BN as i64) as usize;
-    let (i1, j1) = ((i0 + 1) % BN, (j0 + 1) % BN);
-    let (a, b) = (bn[j0 * BN + i0], bn[j0 * BN + i1]);
-    let (c, d) = (bn[j1 * BN + i0], bn[j1 * BN + i1]);
-    let top = a + (b - a) * fx;
-    let bot = c + (d - c) * fx;
-    let v = top + (bot - top) * fy;
-    let dx = (b - a) + ((d - c) - (b - a)) * fy;
-    let dy = bot - top;
-    (v, dx, dy)
-}
-
-/// A stochastic (frequency-modulated) screen: blue-noise grains `grain_px` pixels
-/// across, placed by `seed`.
+/// A stochastic (frequency-modulated) screen: one grain per cell `grain_px` pixels
+/// across, placed and ordered by `seed`.
 #[derive(Clone, Copy, Debug)]
 pub struct Fm {
     inv_grain: f32,
-    off: (f32, f32),
+    rank_off: (i32, i32),
+    jit_off: (i32, i32),
     swap: bool,
     supersample: bool,
     detail: f32,
@@ -484,17 +538,53 @@ pub struct Fm {
 impl Fm {
     /// A grain screen; different seeds give independent grain.
     pub fn new(grain_px: f64, seed: u64) -> Self {
-        let grain = grain_px.max(1e-3) as f32;
-        let lut = interp_grid_lut(&FM_GRAINS, fm_luts(), FM_SPLIT, grain);
         let h = hash1(seed, 0x6a1);
+        let mut fm = Self::with_offsets(
+            grain_px,
+            ((h & 63) as i32, ((h >> 6) & 63) as i32),
+            (((h >> 12) % JP as u64) as i32, ((h >> 24) % JP as u64) as i32),
+            (h >> 40) & 1 == 1,
+        );
+        fm.lut = interp_grid_lut(&FM_GRAINS, fm_luts(), FM_SPLIT, fm.inv_grain.recip());
+        fm
+    }
+
+    fn with_offsets(grain_px: f64, rank_off: (i32, i32), jit_off: (i32, i32), swap: bool) -> Self {
+        let grain = grain_px.max(1e-3) as f32;
         Self {
             inv_grain: 1.0 / grain,
-            off: ((h & 63) as f32, ((h >> 8) & 63) as f32),
-            swap: (h >> 16) & 1 == 1,
+            rank_off,
+            jit_off,
+            swap,
             supersample: grain < FM_GRAINS[FM_SPLIT],
             detail: smoothstep(0.6, 1.6, grain),
-            lut,
+            lut: [0.0; CAL_N + 1],
         }
+    }
+
+    /// The spot function at grain-cell coordinates: the soonest any nearby grain's
+    /// dot, growing from its center after its rank's delay, reaches this point.
+    #[inline]
+    fn spot(&self, u: f32, v: f32) -> f32 {
+        let bn = blue_noise();
+        let table = grain_table();
+        let (cu, cv) = (u.floor() as i32, v.floor() as i32);
+        let mut best = f32::MAX;
+        for dj in -1..=1 {
+            let cj = cv + dj;
+            let rj = (cj + self.rank_off.1).rem_euclid(BN as i32) as usize * BN;
+            let jj = (cj + self.jit_off.1).rem_euclid(JP as i32) as usize * JP;
+            for di in -1..=1 {
+                let ci = cu + di;
+                let ri = (ci + self.rank_off.0).rem_euclid(BN as i32) as usize;
+                let ji = (ci + self.jit_off.0).rem_euclid(JP as i32) as usize;
+                let (ox, oy, shift) = table[jj + ji];
+                let (dx, dy) = (u - (ci as f32 + ox), v - (cj as f32 + oy));
+                let s = (dx * dx + dy * dy).sqrt() + DELAY * (bn[rj + ri] + shift);
+                best = best.min(s);
+            }
+        }
+        best * SPOT_NORM
     }
 
     /// Ink coverage at plate pixel `(x, y)` for a tone in `0..1`.
@@ -523,28 +613,34 @@ impl Fm {
 
     #[inline]
     fn sample(&self, x: f32, y: f32, thr: f32, sharp: f32) -> f32 {
-        let (mut u, mut v) = (x * self.inv_grain + self.off.0, y * self.inv_grain + self.off.1);
+        let (mut u, mut v) = (x * self.inv_grain, y * self.inv_grain);
         if self.swap {
             std::mem::swap(&mut u, &mut v);
         }
-        let (s, du, dv) = bilinear(blue_noise(), u, v);
-        let g = (du * du + dv * dv).sqrt() * self.inv_grain;
-        (0.5 + (thr - s) * sharp / g.max(1e-6)).clamp(0.0, 1.0)
+        let s = self.spot(u, v);
+        // The spot grows one cell per `1 / SPOT_NORM`, so its gradient in pixels is fixed.
+        let g = SPOT_NORM * self.inv_grain;
+        (0.5 + (thr - s) * sharp / g).clamp(0.0, 1.0)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::FRAC_PI_4;
 
     fn mean_cover(f: impl Fn(f32, f32) -> f32) -> f32 {
-        let mut s = 0.0;
-        for y in 0..200 {
-            for x in 0..200 {
-                s += f(x as f32 + 0.5, y as f32 + 0.5);
+        mean_cover_n(200, f)
+    }
+
+    fn mean_cover_n(n: usize, f: impl Fn(f32, f32) -> f32) -> f32 {
+        let mut s = 0.0f64;
+        for y in 0..n {
+            for x in 0..n {
+                s += f(x as f32 + 0.5, y as f32 + 0.5) as f64;
             }
         }
-        s / 40000.0
+        (s / (n * n) as f64) as f32
     }
 
     #[test]
@@ -562,10 +658,12 @@ mod tests {
 
     #[test]
     fn grain_area_matches_tone_and_is_binary_ish() {
-        for grain in [1.8, 3.0, 6.0] {
-            let fm = Fm::new(grain, 5);
+        for grain in [1.8f32, 3.0, 6.0] {
+            let fm = Fm::new(grain as f64, 5);
+            // The same number of grains (about 4400) whatever their size.
+            let n = (200.0 * grain / 3.0) as usize;
             for t in [0.05f32, 0.1, 0.5, 0.85, 0.9, 0.95] {
-                let m = mean_cover(|x, y| fm.coverage(x, y, t));
+                let m = mean_cover_n(n, |x, y| fm.coverage(x, y, t));
                 assert!((m - t).abs() < 0.005, "grain {grain} tone {t}: {m}");
             }
         }
@@ -575,6 +673,47 @@ mod tests {
             if c > 0.05 && c < 0.95 { 1.0 } else { 0.0 }
         });
         assert!(mid < 0.5, "too much gray in a grain screen: {mid}");
+    }
+
+    #[test]
+    fn grain_never_repeats_and_seeds_differ() {
+        // Flat tint over 130 grains: no stretch of 64 grains repeats, and two seeds give
+        // different grain.
+        let row = |fm: &Fm, y: f32| (0..130).map(|x| fm.coverage(x as f32 + 0.5, y, 0.35)).collect::<Vec<_>>();
+        let a = Fm::new(1.0 + 1e-3, 5);
+        let b = Fm::new(1.0 + 1e-3, 42);
+        let mut same_tile = true;
+        let mut same_seed = true;
+        for y in 0..64 {
+            let (ra, rb) = (row(&a, y as f32 + 0.5), row(&b, y as f32 + 0.5));
+            same_tile &= ra[..64] == ra[64..128];
+            same_seed &= ra == rb;
+        }
+        assert!(!same_tile && !same_seed);
+    }
+
+    #[test]
+    fn line_screen_has_no_slow_bands() {
+        // 43 rulings across 128 pixels at a 98.5% tone: the pixel grid must not fold
+        // the ruling down into bands a few cycles across.
+        for (angle, t) in [(0.0f64, 0.985f32), (0.0, 0.3), (0.35, 0.6), (FRAC_PI_4, 0.92)] {
+            let am = Am::new(Dot::Line, 128.0 / 43.0, angle);
+            let prof: Vec<f64> = (0..128)
+                .map(|y| (0..128).map(|x| am.coverage(x as f32 + 0.5, y as f32 + 0.5, t) as f64).sum::<f64>() / 128.0)
+                .collect();
+            let mean = prof.iter().sum::<f64>() / 128.0;
+            assert!((mean - t as f64).abs() < 1e-3, "angle {angle} tone {t}: mean {mean}");
+            for k in 1..8 {
+                let (mut re, mut im) = (0.0, 0.0);
+                for (y, v) in prof.iter().enumerate() {
+                    let ph = std::f64::consts::TAU * k as f64 * y as f64 / 128.0;
+                    re += (v - mean) * ph.cos();
+                    im += (v - mean) * ph.sin();
+                }
+                let amp = 2.0 * (re * re + im * im).sqrt() / 128.0;
+                assert!(amp < 0.002, "angle {angle} tone {t}: band {k} amplitude {amp}");
+            }
+        }
     }
 
     #[test]

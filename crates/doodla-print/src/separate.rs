@@ -58,6 +58,32 @@ pub fn darkness(layer: &Layer) -> Field {
     f
 }
 
+/// Whether a coverage field holds tones (a photograph, a tint, a gradient) rather
+/// than line art: a good share of its inked area is smooth and neither paper nor
+/// solid. The antialiased edges of type and shapes are steep, so they do not count.
+pub fn continuous_tone(f: &Field) -> bool {
+    let (w, h) = (f.width, f.height);
+    if w < 2 || h < 2 {
+        return false;
+    }
+    let step = ((w * h) as f64 / 65536.0).sqrt().max(1.0) as usize;
+    let (mut inked, mut smooth) = (0usize, 0usize);
+    for y in (0..h - 1).step_by(step) {
+        for x in (0..w - 1).step_by(step) {
+            let v = f.data[y * w + x];
+            if !(v > 0.06) {
+                continue;
+            }
+            inked += 1;
+            let flat = |u: f32| (u - v).abs() < 0.05;
+            if v < 0.94 && flat(f.data[y * w + x + 1]) && flat(f.data[(y + 1) * w + x]) {
+                smooth += 1;
+            }
+        }
+    }
+    inked > 0 && smooth * 8 > inked
+}
+
 /// Whether a layer holds visible color (rather than grays only).
 pub fn has_color(layer: &Layer) -> bool {
     let n = layer.width * layer.height;
@@ -215,6 +241,59 @@ fn solve(abs: &[[f32; 3]], target: [f32; 3], fixed: [f32; 3], c: &mut [f32], ite
     err
 }
 
+/// Least-squares coverages for a reflectance `target` in linear light, refining `c`
+/// in place: the metric a downsampled render averages in, for pixels that mix a
+/// printed color with bare paper.
+fn solve_linear(abs: &[[f32; 3]], target: [f32; 3], c: &mut [f32], iters: usize) {
+    let n = abs.len();
+    for _ in 0..iters {
+        let mut refl = [1.0f32; 3];
+        for (i, a) in abs.iter().enumerate() {
+            for ch in 0..3 {
+                refl[ch] *= 1.0 - c[i] * a[ch];
+            }
+        }
+        let r = [refl[0] - target[0], refl[1] - target[1], refl[2] - target[2]];
+        let mut jac = [[0.0f32; 3]; MAX_INKS];
+        for (i, a) in abs.iter().enumerate() {
+            for ch in 0..3 {
+                jac[i][ch] = -refl[ch] * a[ch] / (1.0 - c[i] * a[ch]).max(1e-4);
+            }
+        }
+        let mut free_buf = [0usize; MAX_INKS];
+        let mut m = 0;
+        for i in 0..n {
+            let g: f32 = (0..3).map(|ch| jac[i][ch] * r[ch]).sum();
+            if !((c[i] <= 0.0 && g > 0.0) || (c[i] >= 1.0 && g < 0.0)) {
+                free_buf[m] = i;
+                m += 1;
+            }
+        }
+        if m == 0 {
+            break;
+        }
+        let free = &free_buf[..m];
+        let mut h = [[0.0f32; MAX_INKS + 1]; MAX_INKS];
+        for (a, &i) in free.iter().enumerate() {
+            for (b, &j) in free.iter().enumerate() {
+                h[a][b] = (0..3).map(|ch| jac[i][ch] * jac[j][ch]).sum::<f32>();
+            }
+            h[a][a] += 1e-6;
+            h[a][m] = -(0..3).map(|ch| jac[i][ch] * r[ch]).sum::<f32>();
+        }
+        let Some(step) = gauss(&mut h, m) else { break };
+        let mut moved = 0.0f32;
+        for (a, &i) in free.iter().enumerate() {
+            let nv = (c[i] + step[a]).clamp(0.0, 1.0);
+            moved = moved.max((nv - c[i]).abs());
+            c[i] = nv;
+        }
+        if moved < 1e-5 {
+            break;
+        }
+    }
+}
+
 /// Solves an `m x m` system stored with its right-hand side in column `m`.
 fn gauss(h: &mut [[f32; MAX_INKS + 1]; MAX_INKS], m: usize) -> Option<[f32; MAX_INKS]> {
     for col in 0..m {
@@ -261,15 +340,18 @@ fn best_start(abs: &[[f32; 3]], target: [f32; 3], fixed: [f32; 3], iters: usize)
 struct Table {
     inks: usize,
     data: Vec<f32>,
+    /// Absorption of each ink, for re-solving partly covered pixels.
+    abs: Vec<[f32; 3]>,
 }
 
 impl Table {
     /// Builds the 33^3 table by solving each `(b, g)` scanline in parallel, warm-starting
     /// each `r` entry from its neighbor for speed and smoothness.
     fn build_scanline(
-        inks: usize,
+        abs: Vec<[f32; 3]>,
         f: impl Fn(f32, f32, f32, &mut [f32; MAX_INKS], bool) -> [f32; MAX_INKS] + Sync + Send,
     ) -> Self {
+        let inks = abs.len();
         let lines = par::map(G * G, |bg| {
             let (g, b) = (bg % G, bg / G);
             let s = |v: usize| v as f32 / (G - 1) as f32;
@@ -286,7 +368,7 @@ impl Table {
         for line in lines {
             data.extend_from_slice(&line);
         }
-        Self { inks, data }
+        Self { inks, data, abs }
     }
 
     #[inline]
@@ -315,7 +397,7 @@ impl Table {
     }
 
     /// One coverage field per ink for every pixel of `layer`.
-    fn apply(&self, layer: &Layer) -> Vec<Field> {
+    fn apply(&self, layer: &Layer, alpha: Alpha) -> Vec<Field> {
         let k = self.inks;
         let (w, h) = (layer.width, layer.height);
         let mut planes = vec![0.0f32; w * h * k];
@@ -324,14 +406,31 @@ impl Table {
             let mut out = [0.0f32; MAX_INKS];
             for x in 0..w {
                 let p = &src[x * 4..x * 4 + 4];
-                let a = p[3].clamp(0.0, 1.0);
-                if a <= 0.0 {
+                let a = p[3];
+                if !(a > 0.0) {
                     continue;
                 }
-                let inv = 1.0 / p[3];
+                let inv = 1.0 / a;
                 self.lookup(p[0] * inv, p[1] * inv, p[2] * inv, &mut out);
+                if a < 1.0 && alpha == Alpha::Fold {
+                    // A partly covered pixel is that much of the printed color beside
+                    // bare sheet, mixed as light mixes. Plates scaled by alpha would
+                    // overlap less than that and shift the hue, so solve for the mix.
+                    let mut refl = [1.0f32; 3];
+                    for (i, ab) in self.abs.iter().enumerate() {
+                        for ch in 0..3 {
+                            refl[ch] *= 1.0 - out[i] * ab[ch];
+                        }
+                    }
+                    let target = refl.map(|r| r * a + 1.0 - a);
+                    for v in &mut out[..k] {
+                        *v *= a;
+                    }
+                    solve_linear(&self.abs, target, &mut out[..k], 8);
+                }
                 for i in 0..k {
-                    row[x * k + i] = (out[i] * a).clamp(0.0, 1.0);
+                    let v = out[i];
+                    row[x * k + i] = if v > 0.0 { v.min(1.0) } else { 0.0 };
                 }
             }
         });
@@ -344,12 +443,37 @@ impl Table {
     }
 }
 
+/// How a separation treats partly covered pixels (the antialiased edge of a placed
+/// photograph, a soft mask).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alpha {
+    /// Fold alpha into the plates: coverages whose print best matches the color
+    /// mixed with bare paper. For plates handed out on their own.
+    Fold,
+    /// Leave it out: each pixel's coverages print its color in full, and the printer
+    /// mixes the print with the bare stock by the image's own alpha ([`area`]), so
+    /// the inks of one pixel share one patch of it.
+    Area,
+}
+
+/// The image area of `layer` (its alpha) when some pixels are only partly covered.
+pub fn area(layer: &Layer) -> Option<Field> {
+    let partial = layer.data.chunks_exact(4).any(|p| p[3] > 0.0 && p[3] < 1.0);
+    partial.then(|| {
+        let mut f = Field::like_layer(layer);
+        for (o, p) in f.data.iter_mut().zip(layer.data.chunks_exact(4)) {
+            *o = if p[3] > 0.0 { p[3].min(1.0) } else { 0.0 };
+        }
+        f
+    })
+}
+
 /// Coverage fields that reproduce `layer` with the given spot inks (at most six).
-pub fn spot(layer: &Layer, inks: &[Color]) -> Vec<Field> {
+pub fn spot(layer: &Layer, inks: &[Color], alpha: Alpha) -> Vec<Field> {
     let inks = &inks[..inks.len().min(MAX_INKS)];
     let n = inks.len();
     let abs = absorption(inks);
-    let table = Table::build_scanline(n, |r, g, b, state, first| {
+    let table = Table::build_scanline(abs.clone(), |r, g, b, state, first| {
         let t = target_ok(r, g, b);
         if first {
             let (c, _) = best_start(&abs, t, [1.0; 3], 12);
@@ -366,17 +490,17 @@ pub fn spot(layer: &Layer, inks: &[Color]) -> Vec<Field> {
             *state
         }
     });
-    table.apply(layer)
+    table.apply(layer, alpha)
 }
 
 /// Coverage fields for cyan, magenta, yellow and black. `black` (0..1) is how much of
 /// the shared gray component the black plate takes over from the colored inks.
-pub fn cmyk(layer: &Layer, black: f32) -> Vec<Field> {
+pub fn cmyk(layer: &Layer, black: f32, alpha: Alpha) -> Vec<Field> {
     let process = inks::process_inks();
     let abs = absorption(&process);
     let cmy = [abs[0], abs[1], abs[2]];
     let ka = abs[3];
-    let table = Table::build_scanline(4, |r, g, b, state, first| {
+    let table = Table::build_scanline(abs.clone(), |r, g, b, state, first| {
         let k = black * (1.0 - r.max(g).max(b)).clamp(0.0, 1.0).powf(1.15);
         let fixed = [1.0 - k * ka[0], 1.0 - k * ka[1], 1.0 - k * ka[2]];
         let t = target_ok(r, g, b);
@@ -388,7 +512,7 @@ pub fn cmyk(layer: &Layer, black: f32) -> Vec<Field> {
         }
         [state[0], state[1], state[2], k, 0.0, 0.0]
     });
-    table.apply(layer)
+    table.apply(layer, alpha)
 }
 
 #[inline]
@@ -691,7 +815,7 @@ mod tests {
         let (cp, cb) = (0.6f32, 0.3f32);
         let refl: [f32; 3] = std::array::from_fn(|ch| (1.0 - cp * abs[0][ch]) * (1.0 - cb * abs[1][ch]));
         let enc = refl.map(doodla_core::color::linear_to_srgb);
-        let f = spot(&swatch(Color::rgb(enc[0], enc[1], enc[2])), &[pink, blue]);
+        let f = spot(&swatch(Color::rgb(enc[0], enc[1], enc[2])), &[pink, blue], Alpha::Fold);
         assert!(
             (f[0].data[5] - cp).abs() < 0.04 && (f[1].data[5] - cb).abs() < 0.04,
             "{} {}",
@@ -702,11 +826,11 @@ mod tests {
 
     #[test]
     fn cmyk_of_white_is_empty_and_black_uses_k() {
-        let w = cmyk(&swatch(Color::WHITE), 1.0);
+        let w = cmyk(&swatch(Color::WHITE), 1.0, Alpha::Fold);
         assert!(w.iter().all(|f| f.data[0] < 0.02));
-        let b = cmyk(&swatch(Color::BLACK), 1.0);
+        let b = cmyk(&swatch(Color::BLACK), 1.0, Alpha::Fold);
         assert!(b[3].data[0] > 0.95);
-        let red = cmyk(&swatch(Color::rgb(0.9, 0.1, 0.1)), 1.0);
+        let red = cmyk(&swatch(Color::rgb(0.9, 0.1, 0.1)), 1.0, Alpha::Fold);
         assert!(red[1].data[0] > 0.7 && red[2].data[0] > 0.7 && red[0].data[0] < 0.2);
     }
 

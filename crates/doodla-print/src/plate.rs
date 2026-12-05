@@ -17,7 +17,7 @@
 //!    of the ink covers it. Debossed paper and raised ink are shaded by raking light.
 
 use crate::screen::{Am, Dot, Fm, ScreenKind};
-use crate::texture::{Coarse, Fbm, Specks, smoothstep};
+use crate::texture::{Coarse, Fbm, Specks, smoothstep, soft_step};
 use doodla_core::blur::{self, Edge};
 use doodla_core::color::{linear_to_srgb, srgb_to_linear, to_linear_premul, to_srgb_premul};
 use doodla_core::op::Scalar;
@@ -202,7 +202,9 @@ fn sample_art(art: &Field, x: f64, y: f64) -> f32 {
     if x < e.x || y < e.y || x > e.x + e.w || y > e.y + e.h {
         return 0.0;
     }
-    art.sample(x, y).clamp(0.0, 1.0)
+    let v = art.sample(x, y);
+    // NaN (a hole in the art) prints nothing.
+    if v > 0.0 { v.min(1.0) } else { 0.0 }
 }
 
 fn blurred(src: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
@@ -213,8 +215,10 @@ fn blurred(src: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
 
 /// Lays `plates` (each with its coverage art) onto `layer` in order. `back` is the
 /// art of the reverse side for show-through; without it the plates' own art is used,
-/// mirrored, as a stand-in.
-pub fn print(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Field>) {
+/// mirrored, as a stand-in. `area`, for a separated image, is where the image lies
+/// (its alpha): the plates print its colors in full and the print is mixed with the
+/// bare stock by it, so the inks of a partly covered pixel share one patch of it.
+pub fn print(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Field>, area: Option<&Field>) {
     if plates.is_empty() {
         return;
     }
@@ -223,6 +227,7 @@ pub fn print(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Field>
     if first.x.show_through > 0.0 {
         show_through(layer, plates, back);
     }
+    let stock = area.map(|_| layer.data.clone());
     for (plate, art) in plates {
         if plate.process == Process::Stamp && plate.x.double > 0.0 {
             let mut ghost = plate.clone();
@@ -240,6 +245,21 @@ pub fn print(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Field>
             lay(layer, &ghost, art);
         }
         lay(layer, plate, art);
+    }
+    if let (Some(area), Some(stock)) = (area, stock) {
+        let (w, density, origin) = (layer.width, layer.density, layer.origin);
+        par::rows_mut(&mut layer.data, w * 4, |y, row| {
+            let dy = origin.1 + (y as f64 + 0.5) / density;
+            let base = &stock[y * w * 4..(y + 1) * w * 4];
+            for x in 0..w {
+                let a = sample_art(area, origin.0 + (x as f64 + 0.5) / density, dy);
+                if a < 1.0 {
+                    for c in x * 4..x * 4 + 4 {
+                        row[c] = base[c] + a * (row[c] - base[c]);
+                    }
+                }
+            }
+        });
     }
     to_srgb_premul(&mut layer.data);
 }
@@ -314,7 +334,7 @@ impl Noises {
         let synth_tooth =
             p.paper_tooth.is_none() && p.paper_height.is_none() && matches!(p.tooth, Scalar::Const(v) if v > 0.0);
         Self {
-            tooth: Fbm::new(p.paper_seed ^ 0x7007, (0.26 * mm).max(1.4), 4.0).gain(0.55),
+            tooth: Fbm::new(p.paper_seed ^ 0x7007, 0.26 * mm, 4.0).gain(0.55),
             tooth_macro: Coarse::new_if(
                 synth_tooth,
                 &Fbm::new(p.paper_seed ^ 0x7008, 2.0 * mm, 3.0),
@@ -362,6 +382,44 @@ impl Noises {
             specks: Specks::new(s ^ 0x5bec, 0.8 * mm, p.x.toner * 0.3, 0.02 * mm, 0.07 * mm),
             pinholes: Specks::new(s ^ 0x9101, 1.6 * mm, p.x.pinholes * 0.6, 0.03 * mm, 0.1 * mm),
         }
+    }
+}
+
+/// Half-width of the contact ramp once unresolved surface detail widens it.
+#[inline]
+fn contact_half(sigma: f32) -> f32 {
+    (0.12f32 * 0.12 + 5.0 * sigma * sigma).sqrt()
+}
+
+/// Mean of `ring^4` over a ring period, `ring = 0.5 + 0.5 sin`.
+const RING4_MEAN: f32 = 35.0 / 128.0;
+/// Mean and spread of `smoothstep(0.5, 0.95, late * ring^4)` over a ring period, for
+/// `late` = 0.5, 0.6, ... 1.0.
+const RING_STEP: [(f32, f32); 6] =
+    [(0.0, 0.0), (0.0091, 0.028), (0.0414, 0.107), (0.0899, 0.209), (0.1404, 0.300), (0.1774, 0.351)];
+
+/// [`RING_STEP`] at any `late`.
+#[inline]
+fn ring_step(late: f32) -> (f32, f32) {
+    let f = ((late - 0.5) * 10.0).clamp(0.0, 4.999);
+    let i = f as usize;
+    let t = f - i as f32;
+    let (a, b) = (RING_STEP[i], RING_STEP[i + 1]);
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+}
+
+/// How much of the woodblock's grain the pixel grid resolves.
+struct WoodBand {
+    /// 1 when the rings are a few pixels apart, 0 when they are finer than pixels.
+    rings: f32,
+    /// Spread of the fiber pressure lost to the band limit, per unit of `wood`.
+    fiber: f32,
+}
+
+impl WoodBand {
+    fn new(p: &Plate, nz: &Noises) -> Self {
+        let rings = smoothstep(2.0, 4.0, (0.9 * p.mm) as f32);
+        Self { rings, fiber: 0.08 * 0.5 * nz.grain_fiber.missing_std() }
     }
 }
 
@@ -415,43 +473,95 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     let contrast = p.x.contrast;
     let gain = if screened { p.gain } else { 0.0 };
     let prepress = if screened { p.prepress_gain } else { 0.0 };
-    let mut tone = vec![0.0f32; n];
-    par::rows_mut(&mut tone, w, |y, row| {
+    // `raw` keeps the art's own coverage for the antialiased edges of line art: the
+    // tone curves (dot gain, the photocopier's contrast) act on the flat tones on
+    // either side of an edge, not on the edge's antialiasing, which would make it
+    // bolder or thinner at a low density only.
+    let snap = p.process == Process::Photocopy && contrast > 0.0;
+    let curved = gain != 0.0 || prepress != 0.0 || snap;
+    let mut raw = vec![0.0f32; n];
+    par::rows_mut(&mut raw, w, |y, row| {
         for (x, t) in row.iter_mut().enumerate() {
             let (px, py) = xf.to_plate(x as f64 + 0.5 + ox, y as f64 + 0.5 + oy);
             let (dx, dy) = doc(px, py);
-            let mut v = sample_art(art, dx, dy);
-            if p.process == Process::Photocopy && contrast > 0.0 {
-                // The curve acts on perceived darkness, not linear coverage, so the
-                // midtones of a photograph stay mid.
-                let half = 0.5 * (1.0 - contrast) + 0.03;
-                let tp = 1.0 - linear_to_srgb(1.0 - v);
-                v = 1.0 - srgb_to_linear(1.0 - smoothstep(0.5 - half, 0.5 + half, tp));
-            }
-            if gain != 0.0 || prepress != 0.0 {
-                v = gain_curve(thin(v, prepress), gain);
-            }
-            *t = v;
+            *t = sample_art(art, dx, dy);
         }
     });
+    let curve = |mut v: f32| {
+        if snap {
+            // The curve acts on perceived darkness, not linear coverage, so the
+            // midtones of a photograph stay mid.
+            let half = 0.5 * (1.0 - contrast) + 0.03;
+            let tp = 1.0 - linear_to_srgb(1.0 - v);
+            v = 1.0 - srgb_to_linear(1.0 - smoothstep(0.5 - half, 0.5 + half, tp));
+        }
+        if gain != 0.0 || prepress != 0.0 {
+            v = gain_curve(thin(v, prepress), gain);
+        }
+        v
+    };
+    let tone: Vec<f32> = if curved {
+        let mut t = raw.clone();
+        par::rows_mut(&mut t, w, |_, row| {
+            for v in row {
+                *v = curve(*v);
+            }
+        });
+        t
+    } else {
+        Vec::new()
+    };
+    let tone: &[f32] = if curved { &tone } else { &raw };
+    let edge_src: &[f32] = &raw;
 
     // 2. Screening. Where the tone jumps across about a cell (the edge of type or a
     // solid shape) the art is line work, which a platemaker images solid, so the
     // screen gives way to the antialiased edge instead of breaking it into dots.
     let mut cov = vec![0.0f32; n];
     let screen_at = |x: usize, y: usize, scale: f64, s: &dyn Fn(f32, f32, f32) -> f32| {
+        let fine = 1.0 - smoothstep(1.0, 3.0, scale as f32);
         let t = tone[y * w + x];
         let (px, py) = xf.to_plate(x as f64 + 0.5 + ox, y as f64 + 0.5 + oy);
         let c = s(px as f32, py as f32, t);
         let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
         let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
-        let gx = tone[y * w + x1] - tone[y * w + x0];
-        let gy = tone[y1 * w + x] - tone[y0 * w + x];
-        let edge = smoothstep(0.5, 1.0, 0.5 * (gx * gx + gy * gy).sqrt() * scale as f32);
-        c + (t - c) * edge
+        let a = edge_src[y * w + x];
+        let gx = edge_src[y * w + x1] - edge_src[y * w + x0];
+        let gy = edge_src[y1 * w + x] - edge_src[y0 * w + x];
+        // How much the art changes across a cell.
+        let mut edge = smoothstep(0.5, 1.0, 0.5 * (gx * gx + gy * gy).sqrt() * scale as f32);
+        if fine > 0.0 {
+            // Cells smaller than the pixels: a jump between neighboring pixels is
+            // sharper than a cell, and the peak of a hairline jumps both ways.
+            let step = (edge_src[y * w + x0] - a)
+                .abs()
+                .max((edge_src[y * w + x1] - a).abs())
+                .max((edge_src[y0 * w + x] - a).abs())
+                .max((edge_src[y1 * w + x] - a).abs());
+            edge = edge.max(fine * smoothstep(0.2, 0.45, step));
+        }
+        if edge <= 0.0 {
+            return c;
+        }
+        // The edge pixel is part one flat tone, part the other. Dot gain leaves the
+        // edge alone; the photocopier's hard contrast moves the flat tones (a pale
+        // gray patch drops out, edges and all), so curve the two tones and keep the
+        // pixel's share between them.
+        let n4 = [edge_src[y * w + x0], edge_src[y * w + x1], edge_src[y0 * w + x], edge_src[y1 * w + x]];
+        let lo = n4.iter().fold(a, |m, &v| m.min(v));
+        let hi = n4.iter().fold(a, |m, &v| m.max(v));
+        let line = if !snap {
+            a
+        } else if hi - lo > 1e-4 {
+            let (t_lo, t_hi) = (curve(lo), curve(hi));
+            t_lo + (a - lo) / (hi - lo) * (t_hi - t_lo)
+        } else {
+            t
+        };
+        c + (line - c) * edge
     };
     match p.screen {
-        ScreenKind::Solid => solid(&tone, &mut cov, w, h, p, &xf, &nz, (ox, oy)),
+        ScreenKind::Solid => solid(tone, &mut cov, w, h, p, &xf, &nz, (ox, oy)),
         ScreenKind::Halftone | ScreenKind::Lines => {
             let dot = if p.screen == ScreenKind::Lines { Dot::Line } else { p.dot };
             let am = Am::new(dot, p.cell_px, p.angle);
@@ -471,9 +581,8 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 }
             });
         }
-        ScreenKind::Continuous => cov.copy_from_slice(&tone),
+        ScreenKind::Continuous => cov.copy_from_slice(tone),
     }
-    drop(tone);
 
     // 3. Neighborhood buffers some processes read.
     let ring_sigma = match p.process {
@@ -482,7 +591,10 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
         Process::Screenprint => 0.07,
         _ => 0.0,
     } * mm;
-    let near = (ring_sigma > 0.3).then(|| blurred(&cov, w, h, ring_sigma));
+    // Ink squashes out at the edges of the image area: type and shapes, not every
+    // halftone dot, whose rims only a loupe resolves (and a preview cannot).
+    let rim_src: &[f32] = if screened { edge_src } else { &cov };
+    let near = (ring_sigma > 0.3).then(|| blurred(rim_src, w, h, ring_sigma));
     let prox = (p.x.chatter > 0.0 && matches!(p.process, Process::Woodblock | Process::Linocut))
         .then(|| blurred(&cov, w, h, 1.6 * mm));
     let hollow = (p.process == Process::Photocopy && p.x.hollow > 0.0).then(|| blurred(&cov, w, h, 1.4 * mm));
@@ -525,6 +637,9 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     // 4. Contact, film and overprint.
     let ink = [p.ink.r, p.ink.g, p.ink.b].map(srgb_to_linear);
     let t_ln = ink.map(|v| v.clamp(1e-5, 1.0).ln());
+    // A color with alpha is that much of the ink.
+    let ink_alpha = p.ink.a.clamp(0.0, 1.0);
+    let ln_clear = if p.opacity > 0.0 { (1.0 - p.opacity.min(0.999)).ln() } else { 0.0 };
     let cx0 = p.canvas.x * density;
     let cy0 = p.canvas.y * density;
     let cx1 = (p.canvas.x + p.canvas.w) * density;
@@ -534,6 +649,25 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     let c_size = (p.canvas.w.max(p.canvas.h) * density).max(1.0);
     let paper_tooth = p.paper_tooth.as_deref();
     let paper_height = p.paper_height.as_deref();
+    let wood = WoodBand::new(p, &nz);
+    // How far a spot of the sheet sits in a valley of its real surface, from the
+    // fields paper() returned (0 on peaks and smooth stock).
+    let paper_valley_at = |dx: f64, dy: f64| -> f32 {
+        if let Some(pt) = paper_tooth {
+            let t = pt.sample(dx, dy).clamp(0.0, 1.0);
+            let h = paper_height.map_or(0.5, |ph| ph.sample(dx, dy).clamp(0.0, 1.0));
+            (1.0 - t) * (0.68 + 1.15 * (0.40 - h).max(0.0))
+        } else if let Some(ph) = paper_height {
+            let h = ph.sample(dx, dy).clamp(0.0, 1.0);
+            (0.55 - h).max(0.0) * 1.6
+        } else {
+            0.0
+        }
+    };
+    // TODO(consolidate): paper() fields gain variance as the density drops (its noise
+    // renormalizes the octaves it drops), so contact on real stock darkens slightly in
+    // a preview. Once the fields band-limit, widen this ramp by what they leave out.
+    let paper_valley = (paper_tooth.is_some() || paper_height.is_some()).then_some(&paper_valley_at);
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         let fy = y as f64 + 0.5 + oy;
         for x in 0..w {
@@ -541,12 +675,22 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
             let fx = x as f64 + 0.5 + ox;
             let (px, py) = xf.to_plate(fx, fy);
             let mut c = cov[i];
+            let (dx, dy) = doc(fx, fy);
+            let absorb = p.absorbency.at(dx, dy).clamp(0.0, 1.0) as f32;
+            // Absorbent stock wicks ink sideways: edges soften slightly, but the ink is
+            // only moved, so a tint keeps its tone at every density.
+            if let Some(fe) = &feather {
+                c += (fe[i] - c) * (absorb * 0.45);
+            }
 
-            // Process additions to coverage.
+            // Process additions to coverage. Extra marks join the screened ink as a
+            // union, `c + m (1 - c)`, which reads the same whether the screen is
+            // resolved into dots or averaged into a tone.
+            let union = |c: f32, m: f32| c + m * (1.0 - c);
             match p.process {
                 Process::Photocopy => {
                     if c < 0.95 {
-                        c = c.max(nz.specks.at(fx, fy) * 0.95);
+                        c = union(c, nz.specks.at(fx, fy) * 0.95);
                     }
                     if p.x.burn_px > 0.0 {
                         let d = (fx - cx0).min(fy - cy0).min(cx1 - fx).min(cy1 - fy).max(0.0);
@@ -554,7 +698,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                         let edge = p.x.burn_px * (0.12 + 0.55 * u);
                         let band = 1.0 - smoothstep((edge * 0.55) as f32, edge as f32, d as f32);
                         let haze = 0.18 * (-d / p.x.burn_px).exp() as f32;
-                        c = c.max((band * 0.92 + haze).min(0.95));
+                        c = union(c, (band * 0.92 + haze).min(0.95));
                     }
                 }
                 Process::Woodblock | Process::Linocut => {
@@ -563,8 +707,8 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                         if zone > 0.0 {
                             let g = nz.gouge.at(px, py);
                             let lo = if p.process == Process::Woodblock { 0.42 } else { 0.5 };
-                            let mark = smoothstep(lo, lo + 0.12, g);
-                            c = c.max(p.x.chatter * zone * mark);
+                            let mark = soft_step(lo, lo + 0.12, g, nz.gouge.missing_std());
+                            c = union(c, p.x.chatter * zone * mark);
                         }
                     }
                 }
@@ -572,13 +716,6 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 _ => {}
             }
 
-            let (dx, dy) = doc(fx, fy);
-            let absorb = p.absorbency.at(dx, dy).clamp(0.0, 1.0) as f32;
-            // Absorbent stock wicks ink sideways: edges soften slightly, but the ink is
-            // only moved, so a tint keeps its tone at every density.
-            if let Some(fe) = &feather {
-                c += (fe[i] - c) * (absorb * 0.45);
-            }
             if c <= 0.0 {
                 continue;
             }
@@ -586,7 +723,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
             // Edge bead factor used both for contact (squashed rim bridges paper tooth)
             // and film thickness.
             let (nb_val, ring) = match &near {
-                Some(nb) => (nb[i], (cov[i] - nb[i]).max(0.0) * 2.0),
+                Some(nb) => (nb[i], (rim_src[i] - nb[i]).max(0.0) * 2.0),
                 None => (0.0, 0.0),
             };
 
@@ -607,6 +744,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 _ => {}
             }
             let mut grain_lines = 0.0;
+            let mut reach_sigma = 0.0f32;
             if p.process == Process::Woodblock && p.x.wood > 0.0 {
                 let (cw, sw) = (p.x.wood_angle.cos(), p.x.wood_angle.sin());
                 let v = (py * cw - px * sw) / (0.9 * mm);
@@ -616,20 +754,22 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 let phase = v + drift + 2.6 * nz.grain_warp.at(px, py) as f64;
                 let ring_w = 0.5 + 0.5 * (TAU * phase).sin() as f32;
                 let late = 0.6 + 0.4 * nz.grain_space.at(v * 7.0, 91.0);
-                grain_lines = ring_w.powi(4) * late;
-                reach -=
-                    p.x.wood * (0.16 * smoothstep(0.5, 0.95, grain_lines) + 0.08 * nz.grain_fiber.at(px, py).max(0.0));
+                // Rings closer than a few pixels average out: their mean darkens the
+                // film and their spread widens the contact ramp.
+                let rings = wood.rings;
+                grain_lines = (rings * ring_w.powi(4) + (1.0 - rings) * RING4_MEAN) * late;
+                let (step_mean, step_std) = ring_step(late);
+                let pressed = rings * smoothstep(0.5, 0.95, grain_lines) + (1.0 - rings) * step_mean;
+                reach -= p.x.wood * (0.16 * pressed + 0.08 * nz.grain_fiber.at(px, py).max(0.0));
+                let ring_sigma = 0.16 * step_std * (1.0 - rings);
+                reach_sigma = p.x.wood * (ring_sigma * ring_sigma + wood.fiber * wood.fiber).sqrt();
             }
 
             // Contact between plate and paper surface: `valley` is how far this spot of
             // paper sits in a valley of the stock's real surface (0 on peaks and smooth stock).
-            let valley = if let Some(pt) = paper_tooth {
-                let t = pt.sample(dx, dy).clamp(0.0, 1.0);
-                let h = paper_height.map_or(0.5, |ph| ph.sample(dx, dy).clamp(0.0, 1.0));
-                (1.0 - t) * (0.68 + 1.15 * (0.40 - h).max(0.0))
-            } else if let Some(ph) = paper_height {
-                let h = ph.sample(dx, dy).clamp(0.0, 1.0);
-                (0.55 - h).max(0.0) * 1.6
+            let mut valley_sigma = 0.0f32;
+            let valley = if let Some(pv) = paper_valley {
+                pv(dx, dy)
             } else {
                 match &p.tooth {
                     Scalar::Field { field, scale } => {
@@ -638,7 +778,9 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                     }
                     Scalar::Const(r) if *r > 0.0 => {
                         let scale = (*r as f32) * 1.55;
-                        let threshold = reach - 0.12;
+                        // Tooth finer than the pixels widens the contact ramp instead.
+                        valley_sigma = 0.45 * nz.tooth.missing_std() * scale;
+                        let threshold = reach - contact_half(valley_sigma + reach_sigma);
                         if scale * 1.2 <= threshold {
                             0.0
                         } else {
@@ -646,8 +788,9 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                             if (0.55 - ms) * scale <= threshold {
                                 0.0
                             } else {
-                                let s = ms + 0.45 * nz.tooth.at(fx, fy);
-                                (-s).max(0.0) * scale
+                                // Unclamped: detail finer than the pixels can still open
+                                // a void where the resolved surface is a peak.
+                                -(ms + 0.45 * nz.tooth.at(fx, fy)) * scale
                             }
                         }
                     }
@@ -655,7 +798,12 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 }
             };
 
-            let contact = if valley > 0.0 { 1.0 - smoothstep(reach - 0.12, reach + 0.12, valley) } else { 1.0 };
+            let sigma = (valley_sigma * valley_sigma + reach_sigma * reach_sigma).sqrt();
+            let contact = if valley > reach - contact_half(sigma) {
+                1.0 - soft_step(reach - 0.12, reach + 0.12, valley, sigma)
+            } else {
+                1.0
+            };
             c *= contact;
             if c <= 0.0 {
                 continue;
@@ -677,7 +825,13 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
             if near.is_some() {
                 match p.process {
                     Process::Screenprint => film *= 1.0 + p.x.ridge * 0.6 * ring,
-                    _ => film *= (1.0 + p.x.squash * 2.8 * ring) * (1.0 - 0.40 * p.x.squash * nb_val),
+                    _ => {
+                        // Ink squeezed out to the rim leaves the middle of a solid thinner.
+                        // A screened plate's dots each squash out their own ink, which
+                        // nets out over the dot, so only the rim at its edges shows.
+                        let thin = if screened { 0.0 } else { 0.40 * p.x.squash * nb_val };
+                        film *= (1.0 + p.x.squash * 2.8 * ring) * (1.0 - thin)
+                    }
                 }
             }
             match p.process {
@@ -694,7 +848,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
             film *= 1.0 - 0.3 * absorb;
             let film = film.max(0.0);
 
-            overprint(&mut row[x * 4..x * 4 + 4], c.min(1.0), film, t_ln, ink, p.opacity);
+            overprint(&mut row[x * 4..x * 4 + 4], c.min(1.0) * ink_alpha, film, t_ln, ink, ln_clear);
         }
     });
 
@@ -1178,6 +1332,10 @@ fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xfor
     let jitter = e.jitter;
     let is_screen = p.process == Process::Screenprint;
     let max_wob = jitter + if is_screen { 0.12 } else { 0.0 };
+    // Edge wobble finer than the pixels widens the ramp (a ramp of width `g` spreads
+    // like a variance of `g^2 / 12`), so a ragged edge keeps its mean coverage.
+    let unresolved = jitter * nz.jitter.missing_std();
+    let wide = 12.0 * unresolved * unresolved;
     par::rows_mut(cov, w, |y, row| {
         let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
         for (x, c) in row.iter_mut().enumerate() {
@@ -1189,7 +1347,7 @@ fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xfor
             let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
             let gx = (t[y * w + x1] - t[y * w + x0]) * 0.5;
             let gy = (t[y1 * w + x] - t[y0 * w + x]) * 0.5;
-            let g = (gx * gx + gy * gy).sqrt().max(0.02);
+            let g = (gx * gx + gy * gy + wide).sqrt().max(0.02);
             if v >= 0.5 + max_wob + 0.5 * g {
                 *c = 1.0;
                 continue;
@@ -1214,27 +1372,29 @@ fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xfor
 }
 
 /// Lays ink at coverage `c` and film `film` over one premultiplied linear pixel.
+///
+/// The covered fraction `c` of the pixel gets the ink film; the rest keeps its stock.
+/// Inside the film, a part `hide` of the ink is opaque and shows its own color, and
+/// the rest is a filter with transmittance `T^film` over whatever is under it. On
+/// clear stock that filter is the ink color with the alpha it needs to look the same
+/// over white: `1 - min(T^film)`. `ln_clear` is `ln(1 - opacity)`, so the hiding
+/// power at film 1 is the ink's opacity and thicker films hide more, never past 1.
 #[inline]
-fn overprint(px: &mut [f32], c: f32, film: f32, t_ln: [f32; 3], ink: [f32; 3], opacity: f32) {
-    let a = px[3];
-    let na = a + (1.0 - a) * c;
-    if opacity == 0.0 && (film - 1.0).abs() < 1e-4 {
-        let keep = 1.0 - c;
-        let bg = (1.0 - a) * c;
-        for ch in 0..3 {
-            let tf = ink[ch];
-            px[ch] = px[ch] * (keep + c * tf) + bg * tf;
-        }
-        px[3] = na;
+fn overprint(px: &mut [f32], c: f32, film: f32, t_ln: [f32; 3], ink: [f32; 3], ln_clear: f32) {
+    if c <= 0.0 || film <= 0.0 {
         return;
     }
-    let o = if opacity > 0.0 { c * opacity * (1.0 - (-2.5 * film).exp()) / (1.0 - (-2.5f32).exp()) } else { 0.0 };
+    let a = px[3];
+    let tf = t_ln.map(|l| (film * l).exp());
+    let t_min = tf[0].min(tf[1]).min(tf[2]);
+    let hide = if ln_clear < 0.0 { 1.0 - (film * ln_clear).exp() } else { 0.0 };
     for ch in 0..3 {
-        let tf = (film * t_ln[ch]).exp();
-        let v = px[ch] * (1.0 - c + c * tf) + (1.0 - a) * c * tf;
-        px[ch] = v + (ink[ch] * na - v) * o;
+        let filtered = px[ch] * tf[ch] + (1.0 - a) * (tf[ch] - t_min);
+        let inked = hide * ink[ch] + (1.0 - hide) * filtered;
+        px[ch] += c * (inked - px[ch]);
     }
-    px[3] = na;
+    let inked_a = hide + (1.0 - hide) * (a + (1.0 - a) * (1.0 - t_min));
+    px[3] = a + c * (inked_a - a);
 }
 
 #[cfg(test)]
@@ -1282,7 +1442,7 @@ mod tests {
         let art = full(8, 8);
         let yellow = Color::rgb(1.0, 0.9, 0.1);
         let cyan = Color::rgb(0.1, 0.7, 0.95);
-        print(&mut l, &[(plate(Process::Clean, yellow), &art), (plate(Process::Clean, cyan), &art)], None);
+        print(&mut l, &[(plate(Process::Clean, yellow), &art), (plate(Process::Clean, cyan), &art)], None, None);
         let px = l.pixel(4, 4);
         // Yellow over cyan is green: red absorbed by cyan, blue by yellow.
         assert!(px[1] > px[0] + 0.3 && px[1] > px[2] + 0.3, "{px:?}");
@@ -1295,7 +1455,7 @@ mod tests {
         let mut l = Layer::filled(4, 4, 1.0, Color::BLACK);
         let mut p = plate(Process::Screenprint, Color::WHITE);
         p.opacity = 1.0;
-        print(&mut l, &[(p, &full(4, 4))], None);
+        print(&mut l, &[(p, &full(4, 4))], None, None);
         assert!(l.pixel(1, 1)[0] > 0.9);
     }
 
@@ -1303,9 +1463,10 @@ mod tests {
     fn prints_onto_transparent_stock() {
         let mut l = Layer::new(4, 4, 1.0);
         let red = Color::rgb(0.9, 0.1, 0.1);
-        print(&mut l, &[(plate(Process::Clean, red), &full(4, 4))], None);
+        print(&mut l, &[(plate(Process::Clean, red), &full(4, 4))], None, None);
         let px = l.pixel(1, 1);
-        assert!((px[3] - 1.0).abs() < 1e-5 && (px[0] - 0.9).abs() < 0.01 && px[1] < 0.15, "{px:?}");
+        // The ink absorbs nearly all green and blue, so it is nearly opaque on clear stock.
+        assert!((px[3] - 1.0).abs() < 0.02 && (px[0] / px[3] - 0.9).abs() < 0.01 && px[1] < 0.15, "{px:?}");
     }
 
     #[test]
@@ -1321,7 +1482,7 @@ mod tests {
         let mut l = Layer::filled(w, w, 1.0, Color::WHITE);
         let mut p = plate(Process::Clean, Color::BLACK);
         p.shift = (5.0, 0.0);
-        print(&mut l, &[(p, &art)], None);
+        print(&mut l, &[(p, &art)], None, None);
         assert!(l.pixel(12, 15)[0] > 0.9, "left edge should now be paper");
         assert!(l.pixel(22, 15)[0] < 0.1, "ink moved right");
     }

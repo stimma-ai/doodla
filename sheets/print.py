@@ -20,7 +20,7 @@ PROCESSES = ["letterpress", "riso", "screenprint", "offset_print", "newsprint", 
 # type, and how the photograph prints. Light inks on screenprint need a dark stock.
 SETUP = {
     "letterpress": dict(stock="cotton_rag", inks=("red", "black"), type_ink="black",
-                        photo=dict(ink="black", screen="halftone", lpi=65)),
+                        photo={}),
     "riso": dict(stock="recycled", inks=("pink", "blue"), type_ink="teal", photo={}),
     "screenprint": dict(stock="construction", tone="#27304a", inks=("white", "yellow"), type_ink="orange",
                         photo={}, photo_stock="cardstock"),
@@ -28,11 +28,11 @@ SETUP = {
     "newsprint": dict(stock="newsprint", inks=("process_black", "magenta"), type_ink="process_black", photo={}),
     "photocopy": dict(stock="cardstock", inks=("black", "black"), type_ink="black", photo={}),
     "stamp": dict(stock="kraft", inks=("red", "navy"), type_ink="purple",
-                  photo=dict(ink="navy", screen="halftone", lpi=34)),
+                  photo=dict(ink="navy")),
     "woodblock": dict(stock="washi", inks=("red", "black"), type_ink="black",
-                      photo=dict(screen="lines", lpi=26, angle="35deg")),
+                      photo=dict(lpi=26, angle="35deg")),
     "linocut": dict(stock="handmade", inks=("orange", "black"), type_ink="black",
-                    photo=dict(screen="lines", lpi=30, angle="-20deg")),
+                    photo=dict(lpi=30, angle="-20deg")),
 }
 
 TRANSLUCENT = {"washi", "vellum"}
