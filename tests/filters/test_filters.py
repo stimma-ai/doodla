@@ -178,3 +178,42 @@ def test_errors_are_specific():
         scene().color_balance(shadows=(0.1, 0.2))
     with pytest.raises(ValueError, match="reference image or a palette"):
         scene().match_color()
+
+
+def test_every_filter_is_independent_of_thread_count(deterministic):
+    deterministic(
+        """
+        import numpy as np
+        import doodla as dd
+        from doodla import inputs
+        extra = {
+            "gradient_map": {"colors": ["#102030", "#f0e0a0"]},
+            "convolve": {"kernel": [[0, -1, 0], [-1, 5, -1], [0, -1, 0]]},
+            "match_color": {"palette": ["#264653", "#e9c46a", "#e76f51"]},
+            "lut": {"cube": "LUT_1D_SIZE 2\\n0 0 0\\n1 0.9 0.8\\n"},
+        }
+        names = sorted(s["name"] for s in dd.ops() if s["family"] == "filters")
+        tiles = []
+        for base in (inputs.scene(160, 300.0), inputs.shapes(160, 300.0)):
+            for n in names:
+                l = base.copy()
+                getattr(l, n)(**extra.get(n, {}))
+                tiles.append(l.numpy(premultiplied=True))
+        img = dd.Layer.from_numpy(np.concatenate(tiles, 0), premultiplied=True)
+        """
+    )
+
+
+@pytest.mark.parametrize(
+    "name,op,kw",
+    [
+        ("filters-lens-blur", "lens_blur", {"radius": 6, "blades": 6}),
+        ("filters-grain", "grain", {"strength": 0.6, "size": 1.5, "chroma": 0.5, "seed": 2}),
+        ("filters-curves", "curves", {"points": [(0, 0.05), (0.3, 0.2), (0.7, 0.85), (1, 0.95)]}),
+        ("filters-surface-blur", "surface_blur", {"radius": 4}),
+        ("filters-grow", "grow", {"distance": 4}),
+    ],
+)
+def test_goldens(golden, name, op, kw):
+    base = shapes() if op == "grow" else scene()
+    golden(getattr(base.copy(), op)(**kw), name)

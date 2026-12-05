@@ -389,7 +389,7 @@ fn hue_selector(family: &str, center: Option<f32>, width: f32) -> impl Fn([f32; 
         let sw = smoothstep(0.0, 0.12, s);
         match center {
             Some(cdeg) => sw * hue_band(h, cdeg, width * 0.5, width * 0.5 + 30.0),
-            None => sw * hue_band(h, util::HUES[fam.unwrap()].1, 15.0, 45.0),
+            None => sw * hue_band(h, util::HUES[fam.unwrap()].1, 20.0, 50.0),
         }
     }
 }

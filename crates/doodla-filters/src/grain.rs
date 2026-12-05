@@ -20,6 +20,13 @@ pub fn register(reg: &mut Registry) {
 
 const F: &str = "filters";
 
+/// Keeps noise from pushing a value past black or white (values already outside
+/// 0..1, such as bright light, keep their own range).
+#[inline]
+fn in_range(c: [f32; 3], o: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|k| o[k].clamp(c[k].min(0.0), c[k].max(1.0)))
+}
+
 /// A standard normal value from a hash.
 #[inline]
 fn normal(h: u64) -> f32 {
@@ -120,7 +127,7 @@ fn grain(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         let t = sh * (1.0 - l) * (1.0 - l) + 2.0 * l * (1.0 - l) + hi * l * l;
         let a = s * t * 1.4;
         let n = lum[i];
-        if col.is_empty() {
+        let o = if col.is_empty() {
             [c[0] + a * n, c[1] + a * n, c[2] + a * n]
         } else {
             [
@@ -128,7 +135,8 @@ fn grain(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                 c[1] + a * (km * n + kc * col[1][i]),
                 c[2] + a * (km * n + kc * col[2][i]),
             ]
-        }
+        };
+        in_range(c, o)
     });
     Ok(Value::None)
 }
@@ -163,7 +171,7 @@ fn add_noise(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         let base = hash2(seed, x as i64, y as i64);
         let n: [f32; 3] =
             std::array::from_fn(|k| draw(rng::mix64(base ^ ((if mono { 0 } else { k } as u64 + 1) * 0x9e37_79b9))));
-        [c[0] + s * n[0], c[1] + s * n[1], c[2] + s * n[2]]
+        in_range(c, [c[0] + s * n[0], c[1] + s * n[1], c[2] + s * n[2]])
     });
     Ok(Value::None)
 }

@@ -172,7 +172,7 @@ def sheet():
     row("sharpen", [
         ("soft input", soft),
         ("sharpen", run(soft, "sharpen", strength=2.5, radius=3)),
-        ("smart_sharpen", run(soft, "smart_sharpen", radius=6, iterations=20)),
+        ("smart_sharpen", run(soft, "smart_sharpen", radius=6, iterations=8)),
         ("clarity +1", run(photo, "clarity", strength=1.0, radius=30)),
         ("clarity -1 (glow)", run(photo, "clarity", strength=-1.0, radius=30)),
         ("high_pass", run(photo, "high_pass", radius=6)),
