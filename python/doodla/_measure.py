@@ -128,13 +128,12 @@ def measure(layer: Layer, opaque_background: bool = False) -> dict[str, Any]:
         if ink[:, -1].any():
             touches.append("right")
     out = {
-        "bbox": _bbox_doc(ink, layer),
         "coverage": _round(coverage, 4),
+        "ink_box": _bbox_doc(ink, layer),
+        "touches": touches,
         "mean_color": _hex(mean) if wsum > 0 else None,
         "dominant_colors": dominant,
-        "touches_edges": touches,
-        "largest_clear_rect": _clear_rect(~ink, layer),
-        "empty": not bool(ink.any()),
+        "clear_rect": _clear_rect(~ink, layer),
     }
     return out
 
@@ -155,18 +154,20 @@ def _facts_op(layer: Layer) -> dict | None:
     return out if isinstance(out, dict) else None
 
 
+def layer_facts(layer: Layer, opaque_background: bool = False) -> dict[str, Any]:
+    """Facts for one layer: the ``facts`` op when registered, else measured here."""
+    f = _facts_op(layer)
+    if f is None:
+        f = measure(layer, opaque_background)
+    f["empty"] = not f.get("coverage")
+    return f
+
+
 def collect(canvas: Layer, layers: dict[str, Layer], doc_size: tuple[float, float]) -> dict[str, Any]:
     """Facts for the composited canvas and each named layer."""
-    out: dict[str, Any] = {"canvas": measure(canvas, opaque_background=True), "layers": {}}
-    extra = _facts_op(canvas)
-    if extra:
-        out["canvas"].update(extra)
+    out: dict[str, Any] = {"canvas": layer_facts(canvas, opaque_background=True), "layers": {}}
     out["canvas"]["size"] = [_round(doc_size[0]), _round(doc_size[1])]
     out["canvas"]["pixels"] = list(canvas.size)
     for name, layer in layers.items():
-        f = measure(layer)
-        extra = _facts_op(layer)
-        if extra:
-            f.update(extra)
-        out["layers"][name] = f
+        out["layers"][name] = layer_facts(layer)
     return out

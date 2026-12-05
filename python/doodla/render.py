@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from . import _native, _ops, facts as _facts
+from . import _measure as _facts, _native, _ops
 from ._native import Layer
 from .canvas import Canvas
 from .program import Program, load_program
