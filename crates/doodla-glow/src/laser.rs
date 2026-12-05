@@ -112,30 +112,13 @@ fn laser_beams(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let f = frame(t);
     let flick = p.f("flicker") as f32;
     let k_scale = (2.0 * std::f32::consts::PI).sqrt();
-    let mut prims = Vec::new();
-    let step = (6.0f32).max(far / 300.0);
-    let beam = |end: P2, gain: f32, wmul: f32, prims: &mut Vec<Prim>| {
-        let l = dist(src, end);
-        let n = ((l / step).ceil() as usize).clamp(1, 2000);
-        for k in 0..n {
-            let (u0, u1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
-            let a = [src[0] + (end[0] - src[0]) * u0, src[1] + (end[1] - src[1]) * u0];
-            let b = [src[0] + (end[0] - src[0]) * u1, src[1] + (end[1] - src[1]) * u1];
-            // Wider with distance; the same power over a wider beam.
-            let wpx = (w0 + div * l * (u0 + u1) * 0.5) * wmul;
-            let sig = spot_sigma(wpx).max(0.5);
-            let ea = density(a[0], a[1]) * intensity * gain;
-            let eb = density(b[0], b[1]) * intensity * gain;
-            // Peak height falls as the beam widens; energy per length stays.
-            let k = k_scale * spot_sigma(w0 * wmul).max(0.5);
-            prims.push(Prim::Seg { a, b, ca: scale3(color, ea * k), cb: scale3(color, eb * k), sigma: sig });
-        }
-    };
+    let step = (far / 250.0).max(2.0);
+    // Collect all beam specs (primary + optional scanned sheet fill) and evaluate in parallel.
+    let mut specs: Vec<(P2, f32, f32)> = Vec::with_capacity(ends.len());
     for (i, &e) in ends.iter().enumerate() {
         let g = flicker_gain(seed, i as i64, f, flick);
-        beam(e, g, 1.0, &mut prims);
+        specs.push((e, g, 1.0));
     }
-    // Sheets: the scanned fan between neighbors, many faint beams close together.
     let sheet = p.f("sheet") as f32;
     if sheet > 0.0 && ends.len() > 1 {
         let fill = 24;
@@ -144,12 +127,41 @@ fn laser_beams(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 let u = k as f32 / fill as f32;
                 let e =
                     [ends[i][0] + (ends[i + 1][0] - ends[i][0]) * u, ends[i][1] + (ends[i + 1][1] - ends[i][1]) * u];
-                beam(e, sheet * 0.12, 3.0, &mut prims);
+                specs.push((e, sheet * 0.12, 3.0));
             }
         }
     }
+    let specs_ref = &specs;
+    let beam_prims: Vec<Vec<Prim>> = doodla_core::par::map(specs_ref.len(), |idx| {
+        let (end, gain, wmul) = specs_ref[idx];
+        let l = dist(src, end);
+        let n = ((l / step).ceil() as usize).clamp(1, 2000);
+        let k_nom = k_scale * spot_sigma(w0 * wmul).max(0.05);
+        let mut out = Vec::with_capacity(n);
+        let mut a = src;
+        let mut ea = density(a[0], a[1]) * intensity * gain;
+        let inv_n = 1.0 / n as f32;
+        for k in 0..n {
+            let u0 = k as f32 * inv_n;
+            let u1 = (k + 1) as f32 * inv_n;
+            let b = [src[0] + (end[0] - src[0]) * u1, src[1] + (end[1] - src[1]) * u1];
+            let eb = density(b[0], b[1]) * intensity * gain;
+            // Wider with distance; the same power over a wider beam.
+            let wpx = (w0 + div * l * (u0 + u1) * 0.5) * wmul;
+            let sig = spot_sigma(wpx).max(0.5);
+            out.push(Prim::Seg { a, b, ca: scale3(color, ea * k_nom), cb: scale3(color, eb * k_nom), sigma: sig });
+            a = b;
+            ea = eb;
+        }
+        out
+    });
+    let total_prims: usize = beam_prims.iter().map(Vec::len).sum();
+    let mut prims = Vec::with_capacity(total_prims + ends.len() + 1);
+    for v in beam_prims {
+        prims.extend(v);
+    }
     // The aperture, and spots where aimed beams land.
-    let ksrc = k_scale * spot_sigma(w0).max(0.5);
+    let ksrc = k_scale * spot_sigma(w0).max(0.05);
     prims.push(Prim::Dot {
         c: src,
         e: scale3(color, intensity * ksrc * w0 * 6.0 * (ends.len() as f32).sqrt()),

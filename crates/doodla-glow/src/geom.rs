@@ -52,7 +52,7 @@ pub fn fillet(pts: &[P2], vals: &[f32], radius: f32) -> (Vec<P2>, Vec<f32>) {
         let (a, b, c) = (pts[at(i as isize - 1)], pts[i], pts[at(i as isize + 1)]);
         let (la, lc) = (dist(a, b), dist(b, c));
         let tr = turn(a, b, c);
-        if tr < 1e-4 || la < 1e-6 || lc < 1e-6 {
+        if tr < 2e-3 || la < 1e-6 || lc < 1e-6 {
             out_p.push(b);
             out_v.push(vals[i]);
             continue;

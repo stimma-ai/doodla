@@ -140,83 +140,124 @@ fn led_matrix(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         .collect()
     };
     let rr = 0.5 * pitch * p.f("size") as f32;
+    let inv_rr = 1.0 / rr.max(1e-6);
     let square = p.s("shape") == "square";
     let unlit = p.f("unlit") as f32;
     let board = if p.is_set("board") { Some(lin(p.color("board"))) } else { None };
+    let board_srgb = board.map(|b| [linear_to_srgb_fast(b[0]), linear_to_srgb_fast(b[1]), linear_to_srgb_fast(b[2]), 1.0]);
     // Unlit lens: a faint, tinted dome.
     let hue = crate::light::hue_of(if matches!(source, Source::Field(_)) { color } else { [1.0, 0.9, 0.85] });
+    let unlit_rgb = [unlit * hue[0] * 0.15, unlit * hue[1] * 0.15, unlit * hue[2] * 0.15];
+    let lens_base = [0.005 + 0.01 * hue[0], 0.005 + 0.01 * hue[1], 0.005 + 0.01 * hue[2]];
+    let lens_base_srgb = [
+        linear_to_srgb_fast(lens_base[0]),
+        linear_to_srgb_fast(lens_base[1]),
+        linear_to_srgb_fast(lens_base[2]),
+        1.0,
+    ];
     let mut buf = LightBuf::new(w, h);
     let x0 = rx.floor().max(0.0) as usize;
     let x1 = ((rx + rw).ceil().max(0.0) as usize).min(w);
     let y0 = ry.floor().max(0.0) as usize;
     let y1 = ((ry + rh).ceil().max(0.0) as usize).min(h);
-    let emit = &mut buf.data;
-    par::bands_mut(emit, w * 3, 1, |y, row| {
-        if y < y0 || y >= y1 {
-            return;
-        }
-        let py = y as f32 + 0.5;
-        let j = ((py - oy) / pitch).floor();
-        if j < 0.0 || j >= ny as f32 {
-            return;
-        }
-        let cy = oy + (j + 0.5) * pitch;
-        for x in x0..x1 {
-            let px = x as f32 + 0.5;
-            let i = ((px - ox) / pitch).floor();
-            if i < 0.0 || i >= nx as f32 {
-                continue;
-            }
-            let cx = ox + (i + 0.5) * pitch;
-            let (dx, dy) = (px - cx, py - cy);
-            let dist = if square { dx.abs().max(dy.abs()) } else { (dx * dx + dy * dy).sqrt() };
-            let cov = (rr + 0.5 - dist).clamp(0.0, 1.0);
-            if cov <= 0.0 {
-                continue;
-            }
-            let v = vals[j as usize * nx + i as usize];
-            let rn = (dist / rr).min(1.0);
-            // A diffused LED: even across, a little hotter in the middle.
-            let prof = 0.7 + 0.6 * (1.0 - rn * rn);
-            for k in 0..3 {
-                row[x * 3 + k] = cov * (v[k] * bright * prof + unlit * hue[k] * 0.15);
-            }
-        }
-    });
-    // Paint the board and the dark lenses.
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        if y < y0 || y >= y1 {
-            return;
-        }
-        let py = y as f32 + 0.5;
-        for x in x0..x1 {
-            let px = x as f32 + 0.5;
-            let i = ((px - ox) / pitch).floor();
-            let j = ((py - oy) / pitch).floor();
-            let inside = i >= 0.0 && j >= 0.0 && i < nx as f32 && j < ny as f32;
-            let mut base = board.unwrap_or([0.0; 3]);
-            let mut op = if board.is_some() { 1.0 } else { 0.0 };
-            if inside {
-                let (cx, cy) = (ox + (i + 0.5) * pitch, oy + (j + 0.5) * pitch);
-                let (dx, dy) = (px - cx, py - cy);
-                let dist = if square { dx.abs().max(dy.abs()) } else { (dx * dx + dy * dy).sqrt() };
-                let cov = (rr + 0.5 - dist).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    // Dark tinted epoxy with a small window highlight up and to the left.
-                    let hx = (dx + 0.35 * rr) / (0.3 * rr);
-                    let hy = (dy + 0.35 * rr) / (0.3 * rr);
-                    let spec = (1.0 - (hx * hx + hy * hy)).max(0.0).powi(2) * 0.06;
-                    let lens =
-                        [0.005 + 0.01 * hue[0] + spec, 0.005 + 0.01 * hue[1] + spec, 0.005 + 0.01 * hue[2] + spec];
-                    for k in 0..3 {
-                        base[k] = base[k] * (1.0 - cov) + lens[k] * cov;
-                    }
-                    op = op + (1.0 - op) * cov;
+    buf.expand_bounds(x0, y0, x1, y1);
+    let inv_pitch = 1.0 / pitch;
+    let r_lim = rr + 0.5;
+    let r_lim2 = r_lim * r_lim;
+    let inv_spec_r = 1.0 / (0.3 * rr).max(1e-6);
+    if y0 < y1 && x0 < x1 {
+        let lay_slice = &mut layer.data[y0 * w * 4..y1 * w * 4];
+        let emit_slice = &mut buf.data[y0 * w * 4..y1 * w * 4];
+        // Single fused pass over rows y0..y1 writing both layer board/lenses and emission buffer.
+        // Zip mutable slices of equal row count directly via Rayon-backed rows_mut on layer and
+        // disjoint row slices of emit_slice.
+        let emit_ptr = emit_slice.as_mut_ptr() as usize;
+        let stride = w * 4;
+        let vals_ref = &vals;
+        par::rows_mut(lay_slice, stride, |ry_rel, lrow| {
+            let y = y0 + ry_rel;
+            // SAFETY: Each row index `ry_rel` is visited once; rows in `emit_slice` are disjoint.
+            let erow = unsafe { std::slice::from_raw_parts_mut((emit_ptr as *mut f32).add(ry_rel * stride), stride) };
+            // Pre-fill flat opaque board across x0..x1 when board is opaque.
+            if let Some(bs) = board_srgb {
+                for x in x0..x1 {
+                    let o = x * 4;
+                    lrow[o..o + 4].copy_from_slice(&bs);
                 }
             }
-            paint(&mut row[x * 4..x * 4 + 4], base, op);
-        }
-    });
+            let py = y as f32 + 0.5;
+            let jf = ((py - oy) * inv_pitch).floor();
+            if jf < 0.0 || jf >= ny as f32 {
+                return;
+            }
+            let j = jf as usize;
+            let cy = oy + (jf + 0.5) * pitch;
+            let dy = py - cy;
+            if dy.abs() >= r_lim {
+                return;
+            }
+            let dy2 = dy * dy;
+            let hy = (dy + 0.35 * rr) * inv_spec_r;
+            let hy2 = hy * hy;
+            // Only visit LED columns overlapping x0..x1.
+            let i_start = (((x0 as f32 + 0.5 - ox) * inv_pitch).floor().max(0.0) as usize).min(nx);
+            let i_end = (((x1 as f32 - 0.5 - ox) * inv_pitch).floor().max(-1.0) + 1.0).clamp(0.0, nx as f32) as usize;
+            let row_vals = &vals_ref[j * nx..(j + 1) * nx];
+            for i in i_start..i_end {
+                let cx = ox + (i as f32 + 0.5) * pitch;
+                let lx0 = (cx - r_lim).floor().max(x0 as f32) as usize;
+                let lx1 = ((cx + r_lim).ceil().max(0.0) as usize).min(x1);
+                if lx0 >= lx1 {
+                    continue;
+                }
+                let v = row_vals[i];
+                let vr = v[0] * bright;
+                let vg = v[1] * bright;
+                let vb = v[2] * bright;
+                for x in lx0..lx1 {
+                    let dx = x as f32 + 0.5 - cx;
+                    let dist = if square {
+                        dx.abs().max(dy.abs())
+                    } else {
+                        let d2 = dx * dx + dy2;
+                        if d2 >= r_lim2 {
+                            continue;
+                        }
+                        d2.sqrt()
+                    };
+                    let cov = (r_lim - dist).clamp(0.0, 1.0);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let rn = (dist * inv_rr).min(1.0);
+                    let prof = 0.7 + 0.6 * (1.0 - rn * rn);
+                    let o = x * 4;
+                    erow[o] = cov * (vr * prof + unlit_rgb[0]);
+                    erow[o + 1] = cov * (vg * prof + unlit_rgb[1]);
+                    erow[o + 2] = cov * (vb * prof + unlit_rgb[2]);
+                    let hx = (dx + 0.35 * rr) * inv_spec_r;
+                    let spec_r = (1.0 - (hx * hx + hy2)).max(0.0);
+                    let spec = spec_r * spec_r * 0.06;
+                    if let Some(b) = board {
+                        if cov >= 1.0 && spec == 0.0 {
+                            lrow[o..o + 4].copy_from_slice(&lens_base_srgb);
+                        } else {
+                            let inv_c = 1.0 - cov;
+                            lrow[o] = linear_to_srgb_fast((b[0] * inv_c + (lens_base[0] + spec) * cov).clamp(0.0, 1.0));
+                            lrow[o + 1] =
+                                linear_to_srgb_fast((b[1] * inv_c + (lens_base[1] + spec) * cov).clamp(0.0, 1.0));
+                            lrow[o + 2] =
+                                linear_to_srgb_fast((b[2] * inv_c + (lens_base[2] + spec) * cov).clamp(0.0, 1.0));
+                            lrow[o + 3] = 1.0;
+                        }
+                    } else {
+                        let lens = [lens_base[0] + spec, lens_base[1] + spec, lens_base[2] + spec];
+                        paint(&mut lrow[o..o + 4], lens, cov);
+                    }
+                }
+            }
+        });
+    }
     finish(layer, buf, p.f("glow") as f32, p.len("glow_radius") as f32, 0.0, p.f("whiten") as f32);
     Ok(Value::None)
 }
@@ -380,59 +421,62 @@ fn seven_segment(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         ((x0 - hgt * 0.2 - slant.abs() * hgt).floor().max(0.0) as usize, (reach.ceil().max(0.0) as usize).min(w));
     let (by0, by1) = ((y0 - 2.0).floor().max(0.0) as usize, ((y0 + hgt + 2.0).ceil().max(0.0) as usize).min(h));
     let mut buf = LightBuf::new(w, h);
+    buf.expand_bounds(bx0, by0, bx1, by1);
     let cells_ref = &cells;
     let lefts_ref = &lefts;
-    par::bands_mut(&mut buf.data, w * 3, 1, |y, row| {
-        if y < by0 || y >= by1 {
-            return;
-        }
-        let yl = y as f32 + 0.5 - y0;
-        for x in bx0..bx1 {
-            // Undo the lean, then find the cell.
-            let xs = x as f32 + 0.5 - lean(yl);
-            let ci = match lefts_ref.partition_point(|&l| l <= xs) {
-                0 => continue,
-                k => k - 1,
-            };
-            let xl_cell = xs - lefts_ref[ci];
-            let mut lit = 0.0f32;
-            let mut dim = 0.0f32;
-            match cells_ref[ci] {
-                Cell::Colon => {
-                    for cy in [0.33 * hgt, 0.67 * hgt] {
-                        let dd = ((xl_cell - 0.12 * hgt).powi(2) + (yl - cy).powi(2)).sqrt() - hw * 1.05;
-                        lit = lit.max((0.5 - dd).clamp(0.0, 1.0));
-                    }
-                }
-                Cell::Digit(bits, dp) => {
-                    for (k, &(cx, cy, horiz, hl)) in segs.iter().enumerate() {
-                        let (u, v) = if horiz { (xl_cell - cx, yl - cy) } else { (yl - cy, xl_cell - cx) };
-                        let dist = hex(u, v, hl, hw);
-                        let cov = (0.5 - dist).clamp(0.0, 1.0);
-                        if cov <= 0.0 {
-                            continue;
-                        }
-                        // Lit segments are a touch hotter along their spine.
-                        let inner = (-dist / hw).clamp(0.0, 1.0);
-                        if bits & (1 << k) != 0 {
-                            lit = lit.max(cov * (0.75 + 0.45 * inner));
-                        } else {
-                            dim = dim.max(cov);
+    if by0 < by1 && bx0 < bx1 {
+        let slice = &mut buf.data[by0 * w * 4..by1 * w * 4];
+        par::rows_mut(slice, w * 4, |rel_y, row| {
+            let y = by0 + rel_y;
+            let yl = y as f32 + 0.5 - y0;
+            for x in bx0..bx1 {
+                // Undo the lean, then find the cell.
+                let xs = x as f32 + 0.5 - lean(yl);
+                let ci = match lefts_ref.partition_point(|&l| l <= xs) {
+                    0 => continue,
+                    k => k - 1,
+                };
+                let xl_cell = xs - lefts_ref[ci];
+                let mut lit = 0.0f32;
+                let mut dim = 0.0f32;
+                match cells_ref[ci] {
+                    Cell::Colon => {
+                        for cy in [0.33 * hgt, 0.67 * hgt] {
+                            let dd = ((xl_cell - 0.12 * hgt).powi(2) + (yl - cy).powi(2)).sqrt() - hw * 1.05;
+                            lit = lit.max((0.5 - dd).clamp(0.0, 1.0));
                         }
                     }
-                    let dd = ((xl_cell - (wd + 0.09 * hgt)).powi(2) + (yl - yb).powi(2)).sqrt() - hw * 1.1;
-                    let cov = (0.5 - dd).clamp(0.0, 1.0);
-                    if dp { lit = lit.max(cov) } else { dim = dim.max(cov) }
+                    Cell::Digit(bits, dp) => {
+                        for (k, &(cx, cy, horiz, hl)) in segs.iter().enumerate() {
+                            let (u, v) = if horiz { (xl_cell - cx, yl - cy) } else { (yl - cy, xl_cell - cx) };
+                            let dist = hex(u, v, hl, hw);
+                            let cov = (0.5 - dist).clamp(0.0, 1.0);
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                            // Lit segments are a touch hotter along their spine.
+                            let inner = (-dist / hw).clamp(0.0, 1.0);
+                            if bits & (1 << k) != 0 {
+                                lit = lit.max(cov * (0.75 + 0.45 * inner));
+                            } else {
+                                dim = dim.max(cov);
+                            }
+                        }
+                        let dd = ((xl_cell - (wd + 0.09 * hgt)).powi(2) + (yl - yb).powi(2)).sqrt() - hw * 1.1;
+                        let cov = (0.5 - dd).clamp(0.0, 1.0);
+                        if dp { lit = lit.max(cov) } else { dim = dim.max(cov) }
+                    }
+                }
+                if lit > 0.0 || dim > 0.0 {
+                    let e = lit * bright + dim * unlit * 0.5;
+                    let o = x * 4;
+                    row[o] = color[0] * e;
+                    row[o + 1] = color[1] * e;
+                    row[o + 2] = color[2] * e;
                 }
             }
-            if lit > 0.0 || dim > 0.0 {
-                let e = lit * bright + dim * unlit * 0.5;
-                for k in 0..3 {
-                    row[x * 3 + k] = color[k] * e;
-                }
-            }
-        }
-    });
+        });
+    }
     finish(layer, buf, p.f("glow") as f32, p.len("glow_radius") as f32, 0.0, p.f("whiten") as f32);
     Ok(Value::None)
 }

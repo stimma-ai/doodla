@@ -66,13 +66,8 @@ pub(crate) fn spot_sigma(width_px: f32) -> f32 {
 
 /// Halo and haze shared by all emitters: a glow out to `radius` pixels, then a very
 /// wide, faint haze.
-pub(crate) fn finish(layer: &mut Layer, mut buf: LightBuf, glow: f32, radius: f32, haze: f32, whiten: f32) {
-    light::glow(&mut buf, radius, glow);
-    if haze > 0.0 {
-        let s = (radius * 5.0).min(layer.width.max(layer.height) as f32 * 0.35);
-        light::scatter(&mut buf, &[s], &[haze * 0.6]);
-    }
-    light::expose(layer, &buf, 1.0, whiten);
+pub(crate) fn finish(layer: &mut Layer, buf: LightBuf, glow: f32, radius: f32, haze: f32, whiten: f32) {
+    light::finish_glow(layer, buf, glow, radius, haze, whiten);
 }
 
 // ---------------------------------------------------------------------------
@@ -391,7 +386,7 @@ fn beam(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         after: scale3(after, intensity),
         sigma_nom,
         sigma,
-        dwell_px: (1.6 * width).max(0.5) * p.f("dwell") as f32,
+        dwell_px: 1.6 * width * p.f("dwell") as f32,
         per_segment: p.s("pacing") == "per_segment",
     };
     let prims = trace(&strokes, &look, clock, &gains, &|_, _| [1.0; 3], None);
@@ -458,7 +453,8 @@ fn light_trail(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let width = p.len("width") as f32;
     let intensity = p.f("intensity") as f32;
-    let sigma = spot_sigma(width).max(0.5);
+    let sigma_nom = spot_sigma(width).max(0.05);
+    let sigma = sigma_nom.max(0.5);
     let mut strokes = prepare(&lines, layer, 0.0, seed, 0);
     let wobble = p.len("wobble") as f32;
     if wobble > 0.0 {
@@ -496,7 +492,7 @@ fn light_trail(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let look = Look {
         fresh: [intensity; 3],
         after: [intensity; 3],
-        sigma_nom: sigma,
+        sigma_nom,
         sigma,
         dwell_px: 0.0,
         per_segment: true,
@@ -531,8 +527,9 @@ fn add_sparks(
     }
     let mut r = rng::rng(seed ^ 0x5BA4, 7);
     let reach = (width * 40.0).max(20.0);
-    let sigma = (spot_sigma(width) * 0.35).max(0.5);
-    let k = (2.0 * std::f32::consts::PI).sqrt() * sigma;
+    let sigma_nom = (spot_sigma(width) * 0.35).max(0.05);
+    let sigma = sigma_nom.max(0.5);
+    let k = (2.0 * std::f32::consts::PI).sqrt() * sigma_nom;
     for _ in 0..n {
         let o = pts[r.below(pts.len() as u64) as usize];
         let ang = r.range(0.0, std::f64::consts::TAU) as f32;

@@ -2,7 +2,6 @@
 
 use crate::input;
 use crate::light::lin;
-use doodla_core::color::{linear_to_srgb_fast, srgb_to_linear_fast};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
 use doodla_core::{Result, par};
 
@@ -104,130 +103,187 @@ fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let y0 = ry.floor().max(0.0) as usize;
     let y1 = ((ry + rh).ceil().max(0.0) as usize).min(h);
 
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        if y < y0 || y >= y1 {
-            return;
+    let inv_hfw = 2.0 / fw.max(1e-6);
+    let inv_hfh = 2.0 / fh.max(1e-6);
+    let hfw = 0.5 * fw;
+    let hfh = 0.5 * fh;
+    let hrw = 0.5 * rw;
+    let hrh = 0.5 * rh;
+    let rcx = rx + hrw;
+    let rcy = ry + hrh;
+    let rim_band = 0.05 * fw.min(fh);
+    let inv_pitch = 1.0 / pitch.max(1e-6);
+    let inv_gcell = if grat > 0 { 1.0 / gcell.max(1e-6) } else { 0.0 };
+    let inv_bez = if bez > 0.0 { 1.0 / bez } else { 0.0 };
+    let raster_mode: u8 = if rs <= 0.0 {
+        0
+    } else {
+        match raster {
+            "scanlines" => 1,
+            "aperture_grille" => 2,
+            "shadow_mask" => 3,
+            _ => 0,
         }
-        let py = y as f32 + 0.5;
-        for x in x0..x1 {
-            let px = x as f32 + 0.5;
-            let (dx, dy) = (px - cx, py - cy);
-            let outer = round_rect(px - (rx + 0.5 * rw), py - (ry + 0.5 * rh), 0.5 * rw, 0.5 * rh, outer_r);
-            let outer_cov = (0.5 - outer).clamp(0.0, 1.0);
-            if outer_cov <= 0.0 {
-                continue;
-            }
-            let sd = round_rect(dx, dy, 0.5 * fw, 0.5 * fh, corner);
-            let face = (0.5 - sd).clamp(0.0, 1.0);
-            let pix = &mut row[x * 4..x * 4 + 4];
-            let a = pix[3].clamp(0.0, 1.0);
-            let mut c = [0.0f32; 3];
-            if a > 0.0 {
+    };
+
+    if y0 < y1 && x0 < x1 {
+        let slice = &mut layer.data[y0 * w * 4..y1 * w * 4];
+        par::rows_mut(slice, w * 4, |rel_y, row| {
+            let y = y0 + rel_y;
+            let py = y as f32 + 0.5;
+            let dy = py - cy;
+            let v = dy * inv_hfh;
+            let v2 = v * v;
+            let v4 = v2 * v2;
+            let wy = (v + 0.52) * (1.0 / 0.24);
+            let wy2 = wy * wy;
+            let wy4 = wy2 * wy2;
+            let win_y = 0.4 + 0.6 * smooth(0.8, -1.0, wy);
+            let glint_y = smooth(0.05 * fh, 0.0, (py - (fy + 0.03 * fh)).abs());
+            let sheen_y = 0.25 * (1.0 - v);
+            let scan_m = if raster_mode == 1 {
+                let s = (py * inv_pitch).fract() - 0.5;
+                let prof = (-(s * s) * (1.0 / (2.0 * 0.2 * 0.2))).exp() * (1.0 / 0.501);
+                1.0 - rs + rs * prof
+            } else {
+                1.0
+            };
+            let (sm_off, sm_sy2) = if raster_mode == 3 {
+                let rhgt = pitch * 0.5;
+                let j = (py / rhgt).floor();
+                let sy = (py / rhgt - j - 0.5) * 0.5;
+                let off = if (j as i64).rem_euclid(2) == 1 { 0.5 } else { 0.0 };
+                (off, sy * sy)
+            } else {
+                (0.0, 0.0)
+            };
+            let (gy, gy_in, ly_line, my_tick, ty_line) = if grat > 0 {
+                let gy = (py - gy0) * inv_gcell;
+                let in_y = gy >= -0.02 && gy <= grows + 0.02;
+                let ly = (gy - gy.round()).abs() * gcell;
+                let ly_l = (0.5 + 0.5 * gline - ly).clamp(0.0, 1.0) * 0.9;
+                let my = (gy - 0.5 * grows).abs() * gcell;
+                let ty = ((gy * 5.0) - (gy * 5.0).round()).abs() * gcell * 0.2;
+                let ty_l = (0.5 + 0.5 * gline - ty).clamp(0.0, 1.0);
+                (gy, in_y, ly_l, my < 0.06 * gcell, ty_l)
+            } else {
+                (0.0, false, 0.0, false, 0.0)
+            };
+            let _ = gy;
+            let active = &mut row[x0 * 4..x1 * 4];
+            doodla_core::color::to_linear_premul(active);
+            for (idx, pix) in active.chunks_exact_mut(4).enumerate() {
+                let x = x0 + idx;
+                let px = x as f32 + 0.5;
+                let outer = round_rect(px - rcx, py - rcy, hrw, hrh, outer_r);
+                let outer_cov = (0.5 - outer).clamp(0.0, 1.0);
+                if outer_cov <= 0.0 {
+                    continue;
+                }
+                let dx = px - cx;
+                let sd = round_rect(dx, dy, hfw, hfh, corner);
+                let face = (0.5 - sd).clamp(0.0, 1.0);
+                let a = pix[3].clamp(0.0, 1.0);
+                let under = [pix[0], pix[1], pix[2]];
+                let mut c = under;
+                let u = dx * inv_hfw;
+                if face > 0.0 {
+                    c[0] += phos[0];
+                    c[1] += phos[1];
+                    c[2] += phos[2];
+                    match raster_mode {
+                        1 => {
+                            c[0] *= scan_m;
+                            c[1] *= scan_m;
+                            c[2] *= scan_m;
+                        }
+                        2 => {
+                            let base = px * inv_pitch;
+                            for (k, ch) in c.iter_mut().enumerate() {
+                                let s = (base - k as f32 * (1.0 / 3.0)).rem_euclid(1.0) - (1.0 / 6.0);
+                                let prof = (-(s * s) * (1.0 / (2.0 * 0.07 * 0.07))).exp() * (1.0 / 0.1755);
+                                *ch *= 1.0 - rs + rs * prof;
+                            }
+                        }
+                        3 => {
+                            let base = px * inv_pitch - sm_off;
+                            for (k, ch) in c.iter_mut().enumerate() {
+                                let s = (base - k as f32 * (1.0 / 3.0)).rem_euclid(1.0) - (1.0 / 6.0);
+                                let r2 = s * s + sm_sy2;
+                                let prof = (-r2 * (1.0 / (2.0 * 0.075 * 0.075))).exp() * (1.0 / 0.0707);
+                                *ch *= 1.0 - rs + rs * prof;
+                            }
+                        }
+                        _ => {}
+                    }
+                    if gy_in {
+                        let gx = (px - gx0) * inv_gcell;
+                        if gx >= -0.02 && gx <= gcols + 0.02 {
+                            let lx = (gx - gx.round()).abs() * gcell;
+                            let lx_l = (0.5 + 0.5 * gline - lx).clamp(0.0, 1.0) * 0.9;
+                            let mut g = lx_l.max(ly_line);
+                            if my_tick {
+                                let tx = ((gx * 5.0) - (gx * 5.0).round()).abs() * gcell * 0.2;
+                                g = g.max((0.5 + 0.5 * gline - tx).clamp(0.0, 1.0));
+                            }
+                            if (gx - 0.5 * gcols).abs() * gcell < 0.06 * gcell {
+                                g = g.max(ty_line);
+                            }
+                            if g > 0.0 {
+                                let gg = 0.22 * g;
+                                c[0] += gg * gcol[0];
+                                c[1] += gg * gcol[1];
+                                c[2] += gg * gcol[2];
+                            }
+                        }
+                    }
+                    let u2 = u * u;
+                    let q = (u2 * u2 + v4).sqrt().sqrt();
+                    let vig = (1.0 - curv * 0.5 * q * q * q).max(0.0);
+                    let rim = if -sd < rim_band {
+                        1.0 - curv * 0.45 * (1.0 - smooth(0.0, rim_band, -sd))
+                    } else {
+                        1.0
+                    };
+                    let k = vig * rim;
+                    c[0] = soft(c[0] * k);
+                    c[1] = soft(c[1] * k);
+                    c[2] = soft(c[2] * k);
+                    if refl > 0.0 {
+                        let wx = (u + 0.42) * (1.0 / 0.36);
+                        let wx2 = wx * wx;
+                        let w4 = wx2 * wx2 + wy4;
+                        let win = if w4 < 5.0625 {
+                            (1.0 - smooth(0.3, 1.5, w4.sqrt().sqrt())) * win_y
+                        } else {
+                            0.0
+                        };
+                        let glint = if glint_y > 0.0 {
+                            glint_y * (1.0 - smooth(0.3, 0.75, u.abs()))
+                        } else {
+                            0.0
+                        };
+                        let r = refl * (0.02 * win + 0.06 * glint + 0.012 * sheen_y);
+                        c[0] += r * 0.92 * (1.0 - c[0]).max(0.0);
+                        c[1] += r * 0.96 * (1.0 - c[1]).max(0.0);
+                        c[2] += r * (1.0 - c[2]).max(0.0);
+                    }
+                }
+                let t = if bez > 0.0 { (sd * inv_bez).clamp(0.0, 1.0) } else { 1.0 };
+                let lip = 1.0 - smooth(0.0, 0.03, (t - 0.97).abs());
+                let shade = 0.45 + 0.55 * smooth(0.0, 0.35, t) + 0.6 * lip * (0.5 - 0.5 * (u + v).clamp(-1.0, 1.0));
+                let na = outer_cov + a * (1.0 - outer_cov);
+                let inv_face = 1.0 - face;
+                let inv_oc = 1.0 - outer_cov;
                 for k in 0..3 {
-                    c[k] = srgb_to_linear_fast((pix[k] / a).clamp(0.0, 1.0)) * a;
+                    let inner = c[k] * face + bezel_c[k] * shade * inv_face;
+                    pix[k] = (inner * outer_cov + under[k] * inv_oc).clamp(0.0, na);
                 }
+                pix[3] = na;
             }
-            let under = c;
-            let u = dx / (0.5 * fw);
-            let v = dy / (0.5 * fh);
-            if face > 0.0 {
-                // Phosphor and the glass's own faint glow.
-                for k in 0..3 {
-                    c[k] += phos[k];
-                }
-                // Raster structure, normalized so the average brightness stays.
-                match raster {
-                    "scanlines" if rs > 0.0 => {
-                        let s = (py / pitch).fract() - 0.5;
-                        let prof = (-(s * s) / (2.0 * 0.2 * 0.2)).exp() / 0.501;
-                        let m = 1.0 - rs + rs * prof;
-                        c.iter_mut().for_each(|v| *v *= m);
-                    }
-                    "aperture_grille" if rs > 0.0 => {
-                        for (k, ch) in c.iter_mut().enumerate() {
-                            let s = (px / pitch - k as f32 / 3.0).rem_euclid(1.0) - 1.0 / 6.0;
-                            let prof = (-(s * s) / (2.0 * 0.07 * 0.07)).exp() / 0.1755;
-                            *ch *= 1.0 - rs + rs * prof;
-                        }
-                    }
-                    "shadow_mask" if rs > 0.0 => {
-                        let rhgt = pitch * 0.5;
-                        let j = (py / rhgt).floor();
-                        let sy = py / rhgt - j - 0.5;
-                        let off = if (j as i64).rem_euclid(2) == 1 { 0.5 } else { 0.0 };
-                        for (k, ch) in c.iter_mut().enumerate() {
-                            let s = (px / pitch - off - k as f32 / 3.0).rem_euclid(1.0) - 1.0 / 6.0;
-                            // Distances in pitch units; the row is half a pitch tall.
-                            let r2 = s * s + (sy * 0.5) * (sy * 0.5);
-                            let prof = (-r2 / (2.0 * 0.075 * 0.075)).exp() / 0.0707;
-                            *ch *= 1.0 - rs + rs * prof;
-                        }
-                    }
-                    _ => {}
-                }
-                // An etched graticule lit from its edge.
-                if grat > 0 {
-                    let gx = (px - gx0) / gcell;
-                    let gy = (py - gy0) / gcell;
-                    if gx >= -0.02 && gy >= -0.02 && gx <= gcols + 0.02 && gy <= grows + 0.02 {
-                        let lx = (gx - gx.round()).abs() * gcell;
-                        let ly = (gy - gy.round()).abs() * gcell;
-                        let line = |d: f32| (0.5 + 0.5 * gline - d).clamp(0.0, 1.0);
-                        let mut g = line(lx).max(line(ly)) * 0.9;
-                        // Fine ticks along the center lines.
-                        let mx = (gx - 0.5 * gcols).abs() * gcell;
-                        let my = (gy - 0.5 * grows).abs() * gcell;
-                        let tx = ((gx * 5.0) - (gx * 5.0).round()).abs() * gcell / 5.0;
-                        let ty = ((gy * 5.0) - (gy * 5.0).round()).abs() * gcell / 5.0;
-                        if my < 0.06 * gcell {
-                            g = g.max(line(tx));
-                        }
-                        if mx < 0.06 * gcell {
-                            g = g.max(line(ty));
-                        }
-                        for k in 0..3 {
-                            c[k] += 0.22 * g * gcol[k];
-                        }
-                    }
-                }
-                // Curved glass: darker toward the edges, darkest right at the rim.
-                let q = (u.powi(4) + v.powi(4)).sqrt().sqrt();
-                let vig = (1.0 - curv * 0.5 * q.powi(3)).max(0.0);
-                let rim = 1.0 - curv * 0.45 * (1.0 - smooth(0.0, 0.05 * fw.min(fh), -sd));
-                let k = vig * rim;
-                c.iter_mut().for_each(|v| *v = soft(*v * k));
-                // A window reflected in the glass, and a sheen that fades downward.
-                if refl > 0.0 {
-                    let wx = (u + 0.42) / 0.36;
-                    let wy = (v + 0.52) / 0.24;
-                    // A soft-edged window, brighter toward its top.
-                    let win = 1.0 - smooth(0.3, 1.5, (wx.powi(4) + wy.powi(4)).sqrt().sqrt());
-                    let win = win * (0.4 + 0.6 * smooth(0.8, -1.0, wy));
-                    // A thin glint where the glass curves over at the top.
-                    let glint =
-                        smooth(0.05 * fh, 0.0, (py - (fy + 0.03 * fh)).abs()) * (1.0 - smooth(0.3, 0.75, u.abs()));
-                    let sheen = 0.25 * (1.0 - v);
-                    let r = refl * (0.02 * win + 0.06 * glint + 0.012 * sheen);
-                    let tint = [0.92, 0.96, 1.0];
-                    for k in 0..3 {
-                        c[k] += r * tint[k] * (1.0 - c[k]).max(0.0);
-                    }
-                }
-            }
-            // The bezel, recessed toward the glass, mixed in at the glass edge.
-            let t = if bez > 0.0 { (sd / bez).clamp(0.0, 1.0) } else { 1.0 };
-            let lip = 1.0 - smooth(0.0, 0.03, (t - 0.97).abs());
-            let shade = 0.45 + 0.55 * smooth(0.0, 0.35, t) + 0.6 * lip * (0.5 - 0.5 * (u + v).clamp(-1.0, 1.0));
-            let na = outer_cov + a * (1.0 - outer_cov);
-            for k in 0..3 {
-                let inner = c[k] * face + bezel_c[k] * shade * (1.0 - face);
-                // At the tube's outer edge, blend with what was there before.
-                let v = (inner * outer_cov + under[k] * (1.0 - outer_cov)) / na.max(1e-6);
-                pix[k] = linear_to_srgb_fast(v.clamp(0.0, 1.0)) * na;
-            }
-            pix[3] = na;
-        }
-    });
+            doodla_core::color::to_srgb_premul(active);
+        });
+    }
     Ok(Value::None)
 }
 

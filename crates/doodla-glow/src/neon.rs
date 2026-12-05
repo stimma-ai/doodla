@@ -12,7 +12,6 @@ use crate::geom::{P2, dist, fillet};
 use crate::input;
 use crate::light::{self, LightBuf, lin, scale3};
 use doodla_core::blur::{self, Edge};
-use doodla_core::color::{linear_to_srgb_fast, srgb_to_linear_fast};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
 use doodla_core::{Result, par};
 
@@ -133,9 +132,32 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     behind.extend(tubes);
     let runs = behind;
 
-    // Nearest tube per pixel, topmost run wins where tubes overlap.
+    // Tight bounding box of all runs, padded by reach.
     let reach = rad * 1.5 + 1.0;
-    let hits = nearest(&runs, w, h, reach, rad * 1.3 + 1.0);
+    let cover_r = rad * 1.3 + 1.0;
+    let (mut rmin_x, mut rmin_y, mut rmax_x, mut rmax_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for r in &runs {
+        for &pt in &r.pts {
+            rmin_x = rmin_x.min(pt[0]);
+            rmin_y = rmin_y.min(pt[1]);
+            rmax_x = rmax_x.max(pt[0]);
+            rmax_y = rmax_y.max(pt[1]);
+        }
+    }
+    if !rmin_x.is_finite() || w == 0 || h == 0 {
+        return Ok(Value::None);
+    }
+    let tx0 = (rmin_x - reach).floor().max(0.0) as usize;
+    let ty0 = (rmin_y - reach).floor().max(0.0) as usize;
+    let tx1 = ((rmax_x + reach).ceil().max(0.0) as usize).min(w);
+    let ty1 = ((rmax_y + reach).ceil().max(0.0) as usize).min(h);
+    if tx0 >= tx1 || ty0 >= ty1 {
+        return Ok(Value::None);
+    }
+    let (tw, th) = (tx1 - tx0, ty1 - ty0);
+
+    // Nearest tube per pixel inside the tube bounding box, topmost run wins on overlap.
+    let hits = nearest(&runs, tx0, ty0, tw, th, reach, cover_r);
 
     let color = lin(p.color("color"));
     let brightness = p.f("brightness") as f32;
@@ -143,105 +165,237 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let boot_len = width * 1.6;
     let spacing = p.len("supports") as f32;
 
-    // Emission of the gas, and the tube's own color painted over the wall.
+    // Single fused shading pass inside [tx0..tx1, ty0..ty1] filling paint, cover and emit.
     let mut emit = LightBuf::new(w, h);
-    let mut paint = vec![0.0f32; w * h * 4]; // linear rgb + coverage
-    let mut cover = vec![0.0f32; w * h];
-    {
-        let ctx = Shade { runs: &runs, color, brightness, glass, rad, boot_len, spacing };
-        par::rows_mut(&mut paint, w * 4, |y, row| {
-            for x in 0..w {
-                let hit = hits[y * w + x];
-                if hit.run == u32::MAX {
-                    continue;
-                }
-                let (pc, cov, _) = ctx.shade(&hit);
-                row[x * 4..x * 4 + 3].copy_from_slice(&pc);
-                row[x * 4 + 3] = cov;
-            }
-        });
-        par::rows_mut(&mut emit.data, w * 3, |y, row| {
-            for x in 0..w {
-                let hit = hits[y * w + x];
-                if hit.run == u32::MAX {
-                    continue;
-                }
-                let (_, _, e) = ctx.shade(&hit);
-                row[x * 3..x * 3 + 3].copy_from_slice(&e);
-            }
-        });
-        for (c, p) in cover.iter_mut().zip(paint.chunks_exact(4)) {
-            *c = p[3];
-        }
-    }
-
-    // Light on the wall: the gas light spread wide (the tube stands off the wall).
-    let spill = p.f("spill") as f32;
-    let glow_r = p.len("glow_radius") as f32;
-    let wall_light = if spill > 0.0 && brightness > 0.0 {
-        let mut s = emit.clone();
-        light::scatter(&mut s, &[glow_r * 0.35, glow_r * 1.0, glow_r * 2.2], &[0.5 * spill, 0.9 * spill, 0.9 * spill]);
-        // The scatter adds to the original; keep only the spread part.
-        s.data.iter_mut().zip(&emit.data).for_each(|(a, b)| *a -= b);
-        Some(s)
-    } else {
-        None
-    };
-    // Shadow of the tubes on the wall in room light, offset down and to the right.
+    emit.expand_bounds(tx0, ty0, tx1, ty1);
+    let mut paint = vec![0.0f32; tw * th * 4]; // linear rgb + coverage (cropped to tube bbox)
     let shadow = p.f("shadow") as f32;
-    let shade_map = (shadow > 0.0).then(|| {
-        let mut c = cover.clone();
-        blur::gaussian_planes::<1>(&mut c, w, h, rad * 0.9, rad * 0.9, Edge::Transparent);
-        c
-    });
-    let off = (rad * 0.8, rad * 1.3);
-
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let px = &mut row[x * 4..x * 4 + 4];
-            let a = px[3].clamp(0.0, 1.0);
-            let mut c = [0.0f32; 3];
-            if a > 0.0 {
-                for k in 0..3 {
-                    c[k] = srgb_to_linear_fast((px[k] / a).clamp(0.0, 1.0));
+    let mut cover = if shadow > 0.0 { vec![0.0f32; tw * th] } else { Vec::new() };
+    {
+        let shade_ctx = Shade { runs: &runs, color, brightness, glass, rad, boot_len, spacing };
+        let emit_ptr = emit.data.as_mut_ptr() as usize;
+        let cov_ptr = cover.as_mut_ptr() as usize;
+        let has_cov = shadow > 0.0;
+        par::rows_mut(&mut paint, tw * 4, |ly, prow| {
+            let y = ty0 + ly;
+            // SAFETY: Each row `ly` maps to a unique full-image row `y` and unique `ly` in `cover`.
+            let erow = unsafe { std::slice::from_raw_parts_mut((emit_ptr as *mut f32).add((y * w + tx0) * 4), tw * 4) };
+            let crow = if has_cov {
+                Some(unsafe { std::slice::from_raw_parts_mut((cov_ptr as *mut f32).add(ly * tw), tw) })
+            } else {
+                None
+            };
+            let hrow = &hits[ly * tw..(ly + 1) * tw];
+            for lx in 0..tw {
+                let hit = hrow[lx];
+                if hit.run == u32::MAX {
+                    continue;
+                }
+                let (pc, cov, e) = shade_ctx.shade(&hit);
+                let o = lx * 4;
+                prow[o] = pc[0];
+                prow[o + 1] = pc[1];
+                prow[o + 2] = pc[2];
+                prow[o + 3] = cov;
+                erow[o] = e[0];
+                erow[o + 1] = e[1];
+                erow[o + 2] = e[2];
+            }
+            if let Some(cr) = crow {
+                for lx in 0..tw {
+                    cr[lx] = prow[lx * 4 + 3];
                 }
             }
-            if let Some(sm) = &shade_map {
-                let sx = (x as f32 - off.0).round() as isize;
-                let sy = (y as f32 - off.1).round() as isize;
-                if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
-                    let k = 1.0 - shadow * 0.75 * sm[sy as usize * w + sx as usize];
-                    c.iter_mut().for_each(|v| *v *= k);
-                }
-            }
-            if let Some(wl) = &wall_light {
-                let l = &wl.data[(y * w + x) * 3..(y * w + x) * 3 + 3];
-                // The wall reflects the light by its own color (lit brick glows red, not white).
-                for k in 0..3 {
-                    c[k] += c[k] * l[k];
-                }
-            }
-            // Tube over wall, premultiplied.
-            let tp = &paint[(y * w + x) * 4..(y * w + x) * 4 + 4];
-            let cov = tp[3];
-            let na = cov + a * (1.0 - cov);
-            if na <= 0.0 {
-                continue;
-            }
-            for k in 0..3 {
-                let v = (tp[k] + c[k] * a * (1.0 - cov)) / na;
-                px[k] = linear_to_srgb_fast(v.clamp(0.0, 1.0)) * na;
-            }
-            px[3] = na;
-        }
-    });
-    drop(wall_light);
-    // The halo of a tube: little tight bloom (the glass is not a lens), a soft wide glow.
-    let g = p.f("glow") as f32;
-    if g > 0.0 {
-        light::scatter(&mut emit, &[glow_r * 0.1, glow_r * 0.35, glow_r], &[0.2 * g, 0.3 * g, 0.22 * g]);
+        });
     }
-    light::expose(layer, &emit, 1.0, p.f("whiten") as f32);
+
+    // Shadow of the tubes on the wall in room light, blurred only inside a padded tube box.
+    let shadow_sigma = rad * 0.9;
+    let off = (rad * 0.8, rad * 1.3);
+    let shade_map = (shadow > 0.0).then(|| {
+        let pad = (shadow_sigma * 3.5).ceil() as usize + 2;
+        let (sw, sh) = (tw + 2 * pad, th + 2 * pad);
+        let mut c = vec![0.0f32; sw * sh];
+        for ly in 0..th {
+            c[(ly + pad) * sw + pad..(ly + pad) * sw + pad + tw].copy_from_slice(&cover[ly * tw..(ly + 1) * tw]);
+        }
+        blur::gaussian_planes::<1>(&mut c, sw, sh, shadow_sigma, shadow_sigma, Edge::Transparent);
+        (tx0 as isize - pad as isize, ty0 as isize - pad as isize, sw, sh, c)
+    });
+    drop(cover);
+
+    // One shared Gaussian pyramid of `emit` serves both wall spill and tube halo.
+    let spill = p.f("spill") as f32;
+    let g = p.f("glow") as f32;
+    let glow_r = p.len("glow_radius") as f32;
+    let need_wall = spill > 0.0 && brightness > 0.0 && glow_r > 0.0;
+    let need_halo = g > 0.0 && brightness > 0.0 && glow_r > 0.0;
+    let max_sigma = if need_wall {
+        glow_r * 2.2
+    } else if need_halo {
+        glow_r
+    } else {
+        0.0
+    };
+    let pyr = if max_sigma > 0.0 { light::Pyramid::build(&emit, max_sigma) } else { None };
+    let (wall_tight, wall_half) = if need_wall {
+        pyr.as_ref()
+            .map(|py| {
+                py.eval(
+                    &emit,
+                    &[glow_r * 0.35, glow_r * 1.0, glow_r * 2.2],
+                    &[0.5 * spill, 0.9 * spill, 0.9 * spill],
+                )
+            })
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
+    let (halo_tight, halo_half) = if need_halo {
+        pyr.as_ref()
+            .map(|py| py.eval(&emit, &[glow_r * 0.1, glow_r * 0.35, glow_r], &[0.2 * g, 0.3 * g, 0.22 * g]))
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
+    let whiten = p.f("whiten") as f32;
+    let off_ix = off.0.round() as isize;
+    let off_iy = off.1.round() as isize;
+
+    // Single fused linear-light pass: wall shadow + wall spill + tube glass + gas emission + halo + expose.
+    par::rows_mut_init(
+        &mut layer.data,
+        w * 4,
+        || (vec![0.0f32; w * 4], vec![0.0f32; w * 4]),
+        |(wrow, hrow), y, row| {
+            let has_wall_half = if let Some(ref wb) = wall_half {
+                let (iy0, iy1, wy0, wy1) = light::half_row_taps(y, wb.h);
+                let r0 = &wb.data[iy0 * wb.w * 4..(iy0 + 1) * wb.w * 4];
+                let r1 = &wb.data[iy1 * wb.w * 4..(iy1 + 1) * wb.w * 4];
+                light::upsample_row_into(r0, r1, wb.w, wy0, wy1, w, wrow);
+                true
+            } else {
+                false
+            };
+            let has_halo_half = if let Some(ref hb) = halo_half {
+                let (iy0, iy1, wy0, wy1) = light::half_row_taps(y, hb.h);
+                let r0 = &hb.data[iy0 * hb.w * 4..(iy0 + 1) * hb.w * 4];
+                let r1 = &hb.data[iy1 * hb.w * 4..(iy1 + 1) * hb.w * 4];
+                light::upsample_row_into(r0, r1, hb.w, wy0, wy1, w, hrow);
+                true
+            } else {
+                false
+            };
+            let in_tube_y = y >= ty0 && y < ty1;
+            let in_shadow_y = shade_map.as_ref().is_some_and(|&(_, sy0, _, sh, _)| {
+                let sy = y as isize - off_iy - sy0;
+                sy >= 0 && (sy as usize) < sh
+            });
+            let in_wt_y = wall_tight.as_ref().is_some_and(|&(b, _)| y >= b[1] && y < b[3]);
+            let in_ht_y = halo_tight.as_ref().is_some_and(|&(b, _)| y >= b[1] && y < b[3]);
+            if !in_tube_y && !in_shadow_y && !has_wall_half && !has_halo_half && !in_wt_y && !in_ht_y {
+                return;
+            }
+            doodla_core::color::to_linear_premul(row);
+            let erow = &emit.data[y * w * 4..(y + 1) * w * 4];
+            let prow = if in_tube_y { Some(&paint[(y - ty0) * tw * 4..(y - ty0 + 1) * tw * 4]) } else { None };
+            for x in 0..w {
+                let o = x * 4;
+                let a = row[o + 3].clamp(0.0, 1.0);
+                // Convert premultiplied linear `row` to straight linear wall reflectance `c`.
+                let mut c = if a > 0.0 {
+                    let inv_a = 1.0 / a;
+                    [row[o] * inv_a, row[o + 1] * inv_a, row[o + 2] * inv_a]
+                } else {
+                    [0.0; 3]
+                };
+                if let Some(&(sx0, sy0, sw, sh, ref sm)) = shade_map.as_ref() {
+                    let sx = x as isize - off_ix - sx0;
+                    let sy = y as isize - off_iy - sy0;
+                    if sx >= 0 && sy >= 0 && (sx as usize) < sw && (sy as usize) < sh {
+                        let k = 1.0 - shadow * 0.75 * sm[sy as usize * sw + sx as usize];
+                        c[0] *= k;
+                        c[1] *= k;
+                        c[2] *= k;
+                    }
+                }
+                if has_wall_half || in_wt_y {
+                    let mut wl = if has_wall_half { [wrow[o], wrow[o + 1], wrow[o + 2]] } else { [0.0; 3] };
+                    if let Some(&(b, ref wt)) = wall_tight.as_ref() {
+                        if y >= b[1] && y < b[3] && x >= b[0] && x < b[2] {
+                            let to = ((y - b[1]) * (b[2] - b[0]) + (x - b[0])) * 4;
+                            wl[0] += wt[to];
+                            wl[1] += wt[to + 1];
+                            wl[2] += wt[to + 2];
+                        }
+                    }
+                    c[0] += c[0] * wl[0];
+                    c[1] += c[1] * wl[1];
+                    c[2] += c[2] * wl[2];
+                }
+                // Composite tube over wall (clamped to [0, 1] straight, matching original pass).
+                let (mut under, mut na) = if let Some(pr) = prow {
+                    if x >= tx0 && x < tx1 {
+                        let po = (x - tx0) * 4;
+                        let cov = pr[po + 3];
+                        let na = cov + a * (1.0 - cov);
+                        if na > 0.0 {
+                            let inv_na = 1.0 / na;
+                            let inv_c = a * (1.0 - cov);
+                            let u0 = ((pr[po] + c[0] * inv_c) * inv_na).clamp(0.0, 1.0) * na;
+                            let u1 = ((pr[po + 1] + c[1] * inv_c) * inv_na).clamp(0.0, 1.0) * na;
+                            let u2 = ((pr[po + 2] + c[2] * inv_c) * inv_na).clamp(0.0, 1.0) * na;
+                            ([u0, u1, u2], na)
+                        } else {
+                            ([0.0; 3], 0.0)
+                        }
+                    } else {
+                        ([c[0].clamp(0.0, 1.0) * a, c[1].clamp(0.0, 1.0) * a, c[2].clamp(0.0, 1.0) * a], a)
+                    }
+                } else {
+                    ([c[0].clamp(0.0, 1.0) * a, c[1].clamp(0.0, 1.0) * a, c[2].clamp(0.0, 1.0) * a], a)
+                };
+                // Add emission + halo and expose directly in linear light.
+                let mut l = [erow[o], erow[o + 1], erow[o + 2]];
+                if has_halo_half {
+                    l[0] += hrow[o];
+                    l[1] += hrow[o + 1];
+                    l[2] += hrow[o + 2];
+                }
+                if let Some(&(b, ref ht)) = halo_tight.as_ref() {
+                    if y >= b[1] && y < b[3] && x >= b[0] && x < b[2] {
+                        let to = ((y - b[1]) * (b[2] - b[0]) + (x - b[0])) * 4;
+                        l[0] += ht[to];
+                        l[1] += ht[to + 1];
+                        l[2] += ht[to + 2];
+                    }
+                }
+                let m = l[0].max(l[1]).max(l[2]);
+                if m > 1e-6 {
+                    if whiten > 0.0 && m > 0.6 {
+                        let hot = (m - 0.6) * whiten;
+                        l[0] += hot * 0.85;
+                        l[1] += hot;
+                        l[2] += hot * 0.7;
+                    }
+                    let e0 = (-l[0]).exp();
+                    let e1 = (-l[1]).exp();
+                    let e2 = (-l[2]).exp();
+                    under[0] = 1.0 - (1.0 - under[0]) * e0;
+                    under[1] = 1.0 - (1.0 - under[1]) * e1;
+                    under[2] = 1.0 - (1.0 - under[2]) * e2;
+                    if na < 1.0 {
+                        na = 1.0 - (1.0 - na) * e0.min(e1).min(e2);
+                    }
+                }
+                row[o] = under[0];
+                row[o + 1] = under[1];
+                row[o + 2] = under[2];
+                row[o + 3] = na;
+            }
+            doodla_core::color::to_srgb_premul(row);
+        },
+    );
     Ok(Value::None)
 }
 
@@ -257,71 +411,97 @@ fn make_run(pts: Vec<P2>, lit: Vec<f32>, behind: bool, boots: (bool, bool), gain
     Run { pts, lit, acc, behind, boots, gain }
 }
 
-/// For every pixel, the nearest point of the topmost run within `reach` pixels. A
-/// later run takes a pixel where it covers it (within `cover_r`).
-fn nearest(runs: &[Run], w: usize, h: usize, reach: f32, cover_r: f32) -> Vec<Hit> {
-    let mut hits = vec![NONE; w * h];
-    if w == 0 || h == 0 {
+/// For every pixel inside `[tx0..tx0+tw, ty0..ty0+th]`, the nearest point of the topmost
+/// run within `reach` pixels. A later run takes a pixel where it covers it (within `cover_r`).
+fn nearest(runs: &[Run], tx0: usize, ty0: usize, tw: usize, th: usize, reach: f32, cover_r: f32) -> Vec<Hit> {
+    let mut hits = vec![NONE; tw * th];
+    if tw == 0 || th == 0 {
         return hits;
     }
-    let nb = h.div_ceil(BAND);
+    let reach2 = reach * reach;
+    let nb = th.div_ceil(BAND);
     let mut buckets: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nb];
+    let (fy0, fy1) = (ty0 as f32, (ty0 + th) as f32);
     for (ri, r) in runs.iter().enumerate() {
         for si in 0..r.pts.len().saturating_sub(1) {
             let (a, b) = (r.pts[si], r.pts[si + 1]);
             let (y0, y1) = (a[1].min(b[1]) - reach, a[1].max(b[1]) + reach);
-            if y1 < 0.0 || y0 > h as f32 {
+            if y1 < fy0 || y0 > fy1 {
                 continue;
             }
-            let b0 = y0.max(0.0) as usize / BAND;
-            let b1 = (y1.min(h as f32 - 1.0).max(0.0) as usize / BAND).min(nb - 1);
+            let b0 = ((y0 - fy0).max(0.0) as usize) / BAND;
+            let b1 = (((y1 - fy0).min(th as f32 - 1.0).max(0.0) as usize) / BAND).min(nb - 1);
             for bk in buckets.iter_mut().take(b1 + 1).skip(b0) {
                 bk.push((ri as u32, si as u32));
             }
         }
     }
-    par::bands_mut(&mut hits, w, BAND, |y0, band| {
-        let rows = band.len() / w;
-        for &(ri, si) in &buckets[y0 / BAND] {
+    par::bands_mut(&mut hits, tw, BAND, |ly0, band| {
+        let rows = band.len() / tw;
+        for &(ri, si) in &buckets[ly0 / BAND] {
             let r = &runs[ri as usize];
             let (a, b) = (r.pts[si as usize], r.pts[si as usize + 1]);
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             let l2 = (dx * dx + dy * dy).max(1e-12);
+            let inv_l2 = 1.0 / l2;
             let len = l2.sqrt();
-            let xs = (a[0].min(b[0]) - reach).floor().max(0.0) as usize;
-            let xe = ((a[0].max(b[0]) + reach).ceil().max(0.0) as usize).min(w);
+            let xs_f = (a[0].min(b[0]) - reach - tx0 as f32).floor().max(0.0) as usize;
+            let xe_f = ((a[0].max(b[0]) + reach - tx0 as f32).ceil().max(0.0) as usize).min(tw);
+            if xs_f >= xe_f {
+                continue;
+            }
+            let min_y = a[1].min(b[1]) - reach;
+            let max_y = a[1].max(b[1]) + reach;
+            let li = si as usize;
+            let lit0 = r.lit[li];
+            let dlit = r.lit[li + 1] - lit0;
+            let acc0 = r.acc[li];
             for j in 0..rows {
-                let py = (y0 + j) as f32 + 0.5;
-                if py < a[1].min(b[1]) - reach || py > a[1].max(b[1]) + reach {
+                let py = (ty0 + ly0 + j) as f32 + 0.5;
+                if py < min_y || py > max_y {
                     continue;
                 }
-                for x in xs..xe {
-                    let px = x as f32 + 0.5;
-                    let t = (((px - a[0]) * dx + (py - a[1]) * dy) / l2).clamp(0.0, 1.0);
-                    let (qx, qy) = (a[0] + dx * t, a[1] + dy * t);
-                    let (vx, vy) = (px - qx, py - qy);
-                    let d = (vx * vx + vy * vy).sqrt();
-                    if d > reach {
+                let ry = py - a[1];
+                let ry_dy = ry * dy;
+                let row = &mut band[j * tw..(j + 1) * tw];
+                for lx in xs_f..xe_f {
+                    let px = (tx0 + lx) as f32 + 0.5;
+                    let t = (((px - a[0]) * dx + ry_dy) * inv_l2).clamp(0.0, 1.0);
+                    let vx = px - (a[0] + dx * t);
+                    let vy = py - (a[1] + dy * t);
+                    let d2 = vx * vx + vy * vy;
+                    if d2 > reach2 {
                         continue;
                     }
-                    let cur = &mut band[j * w + x];
-                    // A later run covers an earlier one; within a run the nearest point wins.
+                    let d = d2.sqrt();
+                    let cur = &mut row[lx];
                     let take = if cur.run == ri || cur.run == u32::MAX {
                         d < cur.d
                     } else {
                         d <= cover_r || (cur.d > cover_r && d < cur.d)
                     };
                     if take {
-                        let li = si as usize;
-                        let lit = r.lit[li] + (r.lit[li + 1] - r.lit[li]) * t;
                         let inv = if d > 1e-6 { 1.0 / d } else { 0.0 };
-                        *cur = Hit { d, nx: vx * inv, ny: vy * inv, lit, s: r.acc[li] + t * len, run: ri };
+                        *cur = Hit { d, nx: vx * inv, ny: vy * inv, lit: lit0 + dlit * t, s: acc0 + t * len, run: ri };
                     }
                 }
             }
         }
     });
     hits
+}
+
+#[inline]
+fn fast_spec(ndh: f32) -> f32 {
+    let p2 = ndh * ndh;
+    let p4 = p2 * p2;
+    let p8 = p4 * p4;
+    let p12 = p8 * p4;
+    let p16 = p8 * p8;
+    let p32 = p16 * p16;
+    let p64 = p32 * p32;
+    let p90 = p64 * p16 * p8 * p2;
+    p90 * 0.9 + p12 * 0.06
 }
 
 struct Shade<'a> {
@@ -366,15 +546,10 @@ impl Shade<'_> {
         let r = (hit.d / r_out).min(1.0);
         let z = (1.0 - r * r).max(0.0).sqrt();
         // Glass normal and a highlight from a window up and to the left.
-        let n = [hit.nx * r, hit.ny * r, z];
-        let hl = [-0.36f32, -0.62, 0.70];
-        let hv = {
-            let v = [hl[0], hl[1], hl[2] + 1.0];
-            let m = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-            [v[0] / m, v[1] / m, v[2] / m]
-        };
-        let ndh = (n[0] * hv[0] + n[1] * hv[1] + n[2] * hv[2]).max(0.0);
-        let spec = ndh.powf(90.0) * 0.9 + ndh.powf(12.0) * 0.06;
+        // Normalized half-vector for light [-0.36, -0.62, 0.70] + view [0, 0, 1].
+        const HV: [f32; 3] = [-0.195_099_1, -0.336_004_0, 0.921_301_3];
+        let ndh = (hit.nx * r * HV[0] + hit.ny * r * HV[1] + z * HV[2]).max(0.0);
+        let spec = fast_spec(ndh);
         let lit = if in_boot || run.behind { 0.0 } else { ((hit.lit - 0.4) / 0.2).clamp(0.0, 1.0) };
         let on = lit * self.brightness * run.gain;
         let mut e = [0.0f32; 3];
@@ -387,8 +562,9 @@ impl Shade<'_> {
             sheen = spec * 0.3 * self.glass;
         } else {
             // Painted-out glass is black; clear glass is a pale tube the wall shows through.
-            let painted = if run.behind { 1.0 } else { 1.0 - ((hit.lit - 0.4) / 0.2).clamp(0.0, 1.0) };
-            let edge = r.powi(4);
+            let painted = if run.behind { 1.0 } else { 1.0 - lit };
+            let r2 = r * r;
+            let edge = r2 * r2;
             let clear = [
                 0.30 + 0.12 * self.color[0] + 0.3 * edge,
                 0.31 + 0.12 * self.color[1] + 0.3 * edge,
@@ -410,7 +586,10 @@ impl Shade<'_> {
             sheen = spec * self.glass * (1.0 - 0.8 * painted);
             if on > 0.0 {
                 // The gas column is brightest through the middle of the tube.
-                let prof = 0.3 + 0.55 * z * z + 1.1 * z.powi(10);
+                let z2 = z * z;
+                let z4 = z2 * z2;
+                let z10 = z4 * z4 * z2;
+                let prof = 0.3 + 0.55 * z2 + 1.1 * z10;
                 e = scale3(self.color, on * prof * cov_tube);
             }
         }
