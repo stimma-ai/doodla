@@ -7,7 +7,7 @@
 //! never quite regular.
 
 use crate::optics::smoothstep;
-use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use doodla_core::noise::{Noise, NoiseKind};
 use doodla_core::rng::{hash2, unit_f32};
 use doodla_core::{Field, Rect, par};
 
@@ -138,7 +138,6 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
     let mut out = Field::new(w, h, extent);
     // Antialiasing width, in pattern units.
     let aa = (1.0 / scale_px) as f32;
-    let fine_oct = octaves_for(scale_px, 4.0);
     // The warp is slow (a few pattern cells across), so it is evaluated on a coarse
     // grid of `STEP` pixels and interpolated.
     const STEP: usize = 8;
@@ -180,7 +179,8 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
         Vec::new()
     };
 
-    let height_scale = fade * scale as f32;
+    // Frosting is noise, band-limited by its own octaves rather than faded.
+    let height_scale = if kind == Kind::Frosted { 1.0 } else { fade } * scale as f32;
 
     if kind == Kind::Clear {
         return SurfaceOut { height: out, mortar: None };
@@ -305,7 +305,7 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
             }
             let hgt = match kind {
                 Kind::Clear | Kind::Reeded | Kind::Blocks => unreachable!(),
-                Kind::Frosted => 0.18 * depth * noise.fbm2(NoiseKind::Simplex, u, v, fine_oct, 0.55),
+                Kind::Frosted => 0.18 * depth * noise.fbm2_px(NoiseKind::Simplex, u, v, 4.0, scale_px, 0.55),
                 Kind::Prism => {
                     let f = u.rem_euclid(1.0) as f32;
                     // Sawtooth with a narrow rounded return, so the steep face antialiases.
@@ -317,7 +317,7 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
                 Kind::Hammered => depth * 0.85 * smooth_cells(u, v, seed, 0.9, 0.28),
                 Kind::Pebbled => {
                     let d2 = smooth_cells(u, v, seed, 1.0, 0.20);
-                    let n = noise.fbm2(NoiseKind::Simplex, u * 2.7, v * 2.7, (fine_oct - 1.0).max(1.0), 0.5);
+                    let n = noise.fbm2_px(NoiseKind::Simplex, u * 2.7, v * 2.7, 3.0, scale_px / 2.7, 0.5);
                     depth * (-0.80 * d2 + 0.03 * n)
                 }
                 Kind::Seeded => seeded(u, v, depth, seed, &noise),

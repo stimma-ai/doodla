@@ -4,7 +4,7 @@
 //! Heights are in pixels on a `w x h` grid. `t` is time in seconds.
 
 use crate::optics::smoothstep;
-use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use doodla_core::noise::{Noise, NoiseKind};
 use doodla_core::par;
 use doodla_core::rng::{hash1, unit_f32};
 
@@ -270,11 +270,13 @@ pub fn haze_height(spec: &HazeSpec, w: usize, h: usize) -> Vec<f32> {
     let hi = along.iter().fold(f32::MIN, |a, &b| a.max(b));
     let inv_span = 1.0 / (hi - lo).max(1.0);
     let falloff = spec.falloff.clamp(0.0, 1.0);
-    let oct = octaves_for(scale as f64 * 0.5, 3.0);
     let k = scale / std::f32::consts::TAU;
     // The air is smooth at the pixel scale: evaluate on a coarse grid (step 4 when
     // scale is large, step 2 otherwise) and bilinearly interpolate.
     let step: usize = if scale >= 16.0 { 4 } else { 2 };
+    // Cells are 1.8 scale along and one scale across (a quadratic mean of 1.24 scale),
+    // seen through grid nodes `step` pixels apart.
+    let cell = 1.236 * scale as f64 / step as f64;
     let step_f = step as f32;
     let inv_step = 1.0 / step_f;
     // The coarse grid sits on document pixels, so a region samples the same nodes.
@@ -289,12 +291,13 @@ pub fn haze_height(spec: &HazeSpec, w: usize, h: usize) -> Vec<f32> {
             let fx = ((i0 + x as i64) * step as i64) as f32 + 0.5;
             let a = fx * c + fy * s;
             let b = -fx * s + fy * c;
-            let n = noise.fbm3(
+            let n = noise.fbm3_px(
                 NoiseKind::Simplex,
                 ((a - t * scale * 2.2) / (scale * 1.8)) as f64,
                 (b / scale) as f64,
                 (t * 0.9) as f64,
-                oct,
+                3.0,
+                cell,
                 0.55,
             );
             let pos = ((a - lo) * inv_span).clamp(0.0, 1.0);
