@@ -1,0 +1,486 @@
+//! Frost and cracks: structures that grow step by step until they run into each
+//! other or the edge of their region.
+
+use crate::colonize::{T, canvas};
+use crate::region::{Grid, Region, point};
+use crate::tree::{Line, ROOT, Tree, Widths, lines_value};
+use doodla_core::Result;
+use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
+use doodla_core::rng::{Rng, hash2, unit_f64};
+use std::f64::consts::{PI, TAU};
+
+fn rot(v: [f64; 2], a: f64) -> [f64; 2] {
+    let (s, c) = a.sin_cos();
+    [v[0] * c - v[1] * s, v[0] * s + v[1] * c]
+}
+
+fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+}
+
+// ---------------------------------------------------------------------------
+// frost
+
+/// Frost.
+pub const FROST: OpSpec = OpSpec {
+    name: "frost",
+    family: "growth",
+    kind: OpKind::Constructor,
+    doc: "Frost on glass: feathery ice crystals growing in from the edges and from scattered specks, branching \
+          at sixty degrees until they meet. Draw white on a dark or blue ground. Returns tapered lines, a list of \
+          (n, 3) arrays of x, y and width.",
+    params: &[
+        ParamSpec::new("inside", ParamKind::Any, DefaultValue::None)
+            .doc("The pane (a Layer, a Field or a polygon). Default: the canvas."),
+        ParamSpec::length("scale", 0.0)
+            .optional()
+            .range(0.0, 1e6)
+            .doc("Length of a typical crystal. Default: a quarter of the pane's shorter side."),
+        ParamSpec::float("from_edges", 0.7)
+            .range(0.0, 1.0)
+            .sweep(0.0, 1.0)
+            .doc("How much grows in from the edges, 0..1."),
+        ParamSpec::float("specks", 0.4)
+            .range(0.0, 3.0)
+            .sweep(0.0, 1.5)
+            .doc("How many crystals start from specks in the middle (six-armed stars)."),
+        ParamSpec::float("feathery", 0.6)
+            .range(0.0, 1.0)
+            .sweep(0.0, 1.0)
+            .doc("How densely the crystals branch: 0 bare needles, 1 dense feathers."),
+        ParamSpec::angle("branch_angle", PI / 3.0).doc("Angle of side branches (ice branches at sixty degrees)."),
+        ParamSpec::length("width", 0.0)
+            .optional()
+            .range(0.0, 1e6)
+            .doc("Width at the crystal roots. Default: scale / 60."),
+        T,
+        ParamSpec::seed("seed"),
+    ],
+    run: frost_op,
+};
+
+struct Tip {
+    node: u32,
+    dir: [f64; 2],
+    level: u32,
+    left: i32,
+    since: u32,
+    curl: f64,
+    side: f64,
+}
+
+fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let e = canvas(ctx, "frost")?;
+    let region = Region::from_value(p.get("inside"), "frost: inside")?.unwrap_or(Region::Rect(e));
+    let b = region.bounds();
+    let scale = if p.is_set("scale") { p.f("scale") } else { b.w.min(b.h) * 0.25 };
+    let seed = p.seed("seed");
+    let step = scale / 40.0;
+    let feathery = p.f("feathery");
+    let angle = p.angle("branch_angle");
+    let mut rng = Rng::new(seed, 3);
+    let mut t = Tree::default();
+    let mut grid = Grid::new(b, step * 4.0, step);
+    let mut tips: Vec<Tip> = Vec::new();
+    let start =
+        |t: &mut Tree, grid: &mut Grid, tips: &mut Vec<Tip>, at: [f64; 2], dir: [f64; 2], len: f64, curl: f64| {
+            let id = t.push(at, ROOT, 0.0);
+            grid.insert(at, id);
+            tips.push(Tip { node: id, dir, level: 0, left: (len / step) as i32, since: 0, curl, side: 1.0 });
+        };
+    // Crystals growing in from the edge, pointing inward.
+    let edge_spacing = scale * 0.35 / p.f("from_edges").max(1e-3);
+    if p.f("from_edges") > 0.0 {
+        let perim = [
+            ([b.x, b.y + b.h], [b.x + b.w, b.y + b.h], [0.0, -1.0]),
+            ([b.x, b.y], [b.x + b.w, b.y], [0.0, 1.0]),
+            ([b.x, b.y], [b.x, b.y + b.h], [1.0, 0.0]),
+            ([b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [-1.0, 0.0]),
+        ];
+        for (a, z, inward) in perim {
+            let len = (dist2(a, z)).sqrt();
+            let mut s = rng.f64() * edge_spacing;
+            while s < len {
+                let u = s / len;
+                let q = [a[0] + (z[0] - a[0]) * u, a[1] + (z[1] - a[1]) * u];
+                let q = [q[0] + inward[0] * step * 0.5, q[1] + inward[1] * step * 0.5];
+                if region.contains(q[0], q[1]) {
+                    let d = rot(inward, (rng.f64() - 0.5) * 1.1);
+                    let l = scale * rng.range(0.5, 1.5);
+                    start(&mut t, &mut grid, &mut tips, q, d, l, (rng.f64() - 0.5) * 0.03);
+                }
+                s += edge_spacing * rng.range(0.5, 1.5);
+            }
+        }
+    }
+    // Six-armed stars from specks.
+    let specks = (b.w * b.h / (scale * scale) * 0.6 * p.f("specks")).round() as usize;
+    for _ in 0..specks {
+        let q = [b.x + rng.f64() * b.w, b.y + rng.f64() * b.h];
+        if !region.contains(q[0], q[1]) {
+            continue;
+        }
+        let a0 = rng.f64() * TAU;
+        let l = scale * rng.range(0.25, 0.6);
+        let id = t.push(q, ROOT, 0.0);
+        grid.insert(q, id);
+        for k in 0..6 {
+            let d = rot([1.0, 0.0], a0 + k as f64 * PI / 3.0);
+            tips.push(Tip { node: id, dir: d, level: 0, left: (l / step) as i32, since: 0, curl: 0.0, side: 1.0 });
+        }
+    }
+    // Grow every tip one step per round, so crystals compete for space fairly.
+    let period = (2.0 + 6.0 * (1.0 - feathery)).round() as u32;
+    let levels = if feathery > 0.3 { 3 } else { 2 };
+    let clear2 = (step * 0.8).powi(2);
+    let mut round = 0u32;
+    while !tips.is_empty() && t.nodes.len() < 120_000 {
+        round += 1;
+        let mut next: Vec<Tip> = Vec::with_capacity(tips.len());
+        for mut tip in tips.drain(..) {
+            if tip.left <= 0 {
+                continue;
+            }
+            let at = t.nodes[tip.node as usize].p;
+            let wob = (unit_f64(hash2(seed, tip.node as i64, round as i64)) - 0.5) * 0.12;
+            tip.dir = rot(tip.dir, tip.curl + wob);
+            let q = [at[0] + tip.dir[0] * step, at[1] + tip.dir[1] * step];
+            if !region.contains(q[0], q[1]) {
+                continue;
+            }
+            let mut blocked = false;
+            grid.near(q, step, |o| {
+                if o != tip.node && dist2(t.nodes[o as usize].p, q) < clear2 {
+                    blocked = true;
+                }
+            });
+            if blocked {
+                continue;
+            }
+            let id = t.push(q, tip.node, round as f32);
+            grid.insert(q, id);
+            tip.node = id;
+            tip.left -= 1;
+            tip.since += 1;
+            if tip.level < levels && tip.since >= period && tip.left > 2 {
+                tip.since = 0;
+                let len = (tip.left as f64 * (0.35 + 0.3 * rng.f64()) * if tip.level == 0 { 1.0 } else { 0.8 }) as i32;
+                let jitter = (rng.f64() - 0.5) * 0.15;
+                // Paired branches on the spine, alternating ones further out.
+                let sides: &[f64] = if tip.level == 0 && feathery > 0.5 { &[1.0, -1.0] } else { &[1.0] };
+                for &sd in sides {
+                    let s = sd * tip.side;
+                    next.push(Tip {
+                        node: id,
+                        dir: rot(tip.dir, s * (angle + jitter)),
+                        level: tip.level + 1,
+                        left: len.max(1),
+                        since: 0,
+                        curl: -s * 0.004,
+                        side: -s,
+                    });
+                }
+                tip.side = -tip.side;
+            }
+            next.push(tip);
+        }
+        tips = next;
+    }
+    t.normalize_births();
+    let width = if p.is_set("width") { p.f("width") } else { scale / 60.0 };
+    let w = Widths { root: width, tip: width * 0.1, exponent: 2.5 };
+    Ok(lines_value(&t.lines(p.f("t"), w, 1, 0)))
+}
+
+// ---------------------------------------------------------------------------
+// cracks
+
+/// Cracks.
+pub const CRACKS: OpSpec = OpSpec {
+    name: "cracks",
+    family: "growth",
+    kind: OpKind::Constructor,
+    doc: "A fracture network: cracks run until they meet another crack, splitting the surface into cells. mud: \
+          wide, curving cracks around big plates; paint: craquelure of old paintings, small cells squared to the \
+          canvas weave; glaze: fine crackle on pottery; shatter: cracks radiating from an impact with rings \
+          between. Returns lines, a list of (n, 3) arrays of x, y and width.",
+    params: &[
+        ParamSpec::choice("style", &["mud", "paint", "glaze", "shatter"], "mud").doc("Kind of fracture."),
+        ParamSpec::new("inside", ParamKind::Any, DefaultValue::None)
+            .doc("The cracked surface (a Layer, a Field or a polygon). Default: the canvas."),
+        ParamSpec::length("cell", 0.0)
+            .optional()
+            .range(0.0, 1e6)
+            .doc("Typical size of the pieces. Default: mud 1/6, paint 1/25, glaze 1/14 of the surface."),
+        ParamSpec::length("width", 0.0).optional().range(0.0, 1e6).doc("Width of the main cracks. Default: by style."),
+        ParamSpec::float("wander", 0.5).range(0.0, 2.0).sweep(0.0, 1.5).doc("How much the cracks curve and kink."),
+        ParamSpec::angle("angle", 0.0).doc("paint: direction of the weave the cracks follow."),
+        ParamSpec::new("impact", ParamKind::Any, DefaultValue::None)
+            .doc("shatter: (x, y) of the impact. Default: off center."),
+        T,
+        ParamSpec::seed("seed"),
+    ],
+    run: cracks_op,
+};
+
+/// One crack being grown: nodes in order, with a generation.
+struct Crack {
+    pts: Vec<[f64; 2]>,
+    births: Vec<f32>,
+    generation: u32,
+    /// Whether each end stops at another crack (no taper) or is free (tapers).
+    joined: [bool; 2],
+}
+
+struct Net {
+    cracks: Vec<Crack>,
+    grid: Grid,
+    /// For each grid item: (crack, index).
+    owner: Vec<(u32, u32)>,
+    order: f32,
+}
+
+impl Net {
+    fn add_point(&mut self, c: u32, q: [f64; 2]) {
+        let crack = &mut self.cracks[c as usize];
+        crack.pts.push(q);
+        crack.births.push(self.order);
+        self.order += 1.0;
+        let id = self.owner.len() as u32;
+        self.owner.push((c, (crack.pts.len() - 1) as u32));
+        self.grid.insert(q, id);
+    }
+
+    /// Grows crack `c` from its last point along `dir` until it meets another crack,
+    /// leaves the region, or runs `max` steps. `steer` bends the heading each step.
+    fn grow(
+        &mut self,
+        c: u32,
+        mut dir: [f64; 2],
+        step: f64,
+        max: usize,
+        region: &Region,
+        rng: &mut Rng,
+        wander: f64,
+        steer: &dyn Fn([f64; 2]) -> [f64; 2],
+    ) {
+        let mut turn = 0.0;
+        for _ in 0..max {
+            let at = *self.cracks[c as usize].pts.last().unwrap();
+            turn = turn * 0.8 + (rng.f64() - 0.5) * 0.35 * wander;
+            dir = rot(dir, turn * 0.5);
+            let s = steer(dir);
+            let m = (s[0] * s[0] + s[1] * s[1]).sqrt().max(1e-12);
+            dir = [s[0] / m, s[1] / m];
+            let q = [at[0] + dir[0] * step, at[1] + dir[1] * step];
+            if !region.contains(q[0], q[1]) {
+                // Run out to the edge.
+                self.add_point(c, q);
+                self.cracks[c as usize].joined[1] = true;
+                return;
+            }
+            // Meeting another crack (or this one, far back) ends this one there.
+            let n_own = self.cracks[c as usize].pts.len() as u32;
+            let mut hit: Option<(f64, [f64; 2])> = None;
+            let reach = step * 1.3;
+            self.grid.near(q, reach, |id| {
+                let (oc, oi) = self.owner[id as usize];
+                if oc == c && oi + 8 > n_own {
+                    return;
+                }
+                let op = self.cracks[oc as usize].pts[oi as usize];
+                let d = dist2(op, q);
+                // Only cracks ahead count: the one this crack leaves lies beside it.
+                let ahead = (op[0] - at[0]) * dir[0] + (op[1] - at[1]) * dir[1];
+                if ahead > step * 0.3 && d < reach * reach && hit.is_none_or(|h| d < h.0) {
+                    hit = Some((d, op));
+                }
+            });
+            if let Some((_, op)) = hit {
+                self.add_point(c, op);
+                self.cracks[c as usize].joined[1] = true;
+                return;
+            }
+            self.add_point(c, q);
+        }
+    }
+}
+
+fn cracks_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let e = canvas(ctx, "cracks")?;
+    let region = Region::from_value(p.get("inside"), "cracks: inside")?.unwrap_or(Region::Rect(e));
+    let b = region.bounds();
+    let style = p.s("style").to_string();
+    let side = b.w.min(b.h).max(1e-6);
+    let cell = if p.is_set("cell") {
+        p.f("cell")
+    } else {
+        side / match style.as_str() {
+            "mud" => 6.0,
+            "paint" => 25.0,
+            "glaze" => 14.0,
+            _ => 8.0,
+        }
+    };
+    let width = if p.is_set("width") {
+        p.f("width")
+    } else {
+        cell * match style.as_str() {
+            "mud" => 0.09,
+            "paint" => 0.06,
+            "glaze" => 0.035,
+            _ => 0.03,
+        }
+    };
+    let seed = p.seed("seed");
+    let mut rng = Rng::new(seed, 11);
+    let wander = p.f("wander");
+    let step = cell / 10.0;
+    let mut net = Net { cracks: Vec::new(), grid: Grid::new(b, cell, step * 1.5), owner: Vec::new(), order: 0.0 };
+    let angle = p.angle("angle");
+    let axes = [[angle.cos(), angle.sin()], [-angle.sin(), angle.cos()]];
+    let free = |d: [f64; 2]| d;
+    let squared = |d: [f64; 2]| {
+        // Pull toward the nearer weave axis.
+        let mut best = axes[0];
+        let mut bd = -1.0;
+        for a in axes {
+            for s in [1.0, -1.0] {
+                let v = [a[0] * s, a[1] * s];
+                let dot = v[0] * d[0] + v[1] * d[1];
+                if dot > bd {
+                    bd = dot;
+                    best = v;
+                }
+            }
+        }
+        [d[0] * 0.9 + best[0] * 0.1, d[1] * 0.9 + best[1] * 0.1]
+    };
+    let steer: &dyn Fn([f64; 2]) -> [f64; 2] = if style == "paint" { &squared } else { &free };
+    let max_steps = ((b.w + b.h) / step) as usize * 2;
+
+    if style == "shatter" {
+        let c0 = if p.is_set("impact") {
+            point(p.get("impact"), "cracks: impact")?
+        } else {
+            [b.x + b.w * rng.range(0.35, 0.6), b.y + b.h * rng.range(0.35, 0.6)]
+        };
+        let rays = 9 + (rng.f64() * 6.0) as usize;
+        let mut ray_ids = Vec::new();
+        for k in 0..rays {
+            let a = TAU * (k as f64 + rng.range(-0.3, 0.3)) / rays as f64;
+            let id = net.cracks.len() as u32;
+            net.cracks.push(Crack { pts: Vec::new(), births: Vec::new(), generation: 0, joined: [true, false] });
+            let start = [c0[0] + a.cos() * step * 2.0, c0[1] + a.sin() * step * 2.0];
+            net.add_point(id, start);
+            net.grow(id, [a.cos(), a.sin()], step, max_steps, &region, &mut rng, wander * 0.3, &free);
+            ray_ids.push(id);
+        }
+        // Rings: short arcs between neighboring rays at growing radii.
+        let rings = 3 + (rng.f64() * 3.0) as usize;
+        for r in 0..rings {
+            let radius = cell * (0.5 + r as f64 * 0.9) * rng.range(0.85, 1.15);
+            for k in 0..rays {
+                if rng.f64() < 0.25 {
+                    continue;
+                }
+                let ray = &net.cracks[ray_ids[k] as usize].pts;
+                let Some(&from) = ray.iter().find(|q| dist2(**q, c0).sqrt() >= radius) else { continue };
+                let id = net.cracks.len() as u32;
+                net.cracks.push(Crack { pts: Vec::new(), births: Vec::new(), generation: 1, joined: [true, false] });
+                net.add_point(id, from);
+                let out = [from[0] - c0[0], from[1] - c0[1]];
+                let dir = rot(out, PI / 2.0);
+                let m = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt().max(1e-12);
+                let arc = |d: [f64; 2]| d;
+                net.grow(id, [dir[0] / m, dir[1] / m], step, max_steps / 4, &region, &mut rng, wander * 0.4, &arc);
+            }
+        }
+    } else {
+        // First the long cracks, then cracks branching off at right angles until the
+        // pieces are about `cell` across.
+        let first = ((b.w * b.h) / (cell * cell * 12.0)).ceil().max(2.0) as usize;
+        for _ in 0..first {
+            let q = [b.x + rng.f64() * b.w, b.y + rng.f64() * b.h];
+            if !region.contains(q[0], q[1]) {
+                continue;
+            }
+            let a = if style == "paint" { angle + (rng.below(4) as f64) * PI / 2.0 } else { rng.f64() * TAU };
+            let d = [a.cos(), a.sin()];
+            for s in [1.0, -1.0] {
+                let id = net.cracks.len() as u32;
+                net.cracks.push(Crack { pts: Vec::new(), births: Vec::new(), generation: 0, joined: [s < 0.0, false] });
+                net.add_point(id, q);
+                net.grow(id, [d[0] * s, d[1] * s], step, max_steps, &region, &mut rng, wander, steer);
+            }
+        }
+        let target = ((b.w * b.h) / (cell * cell) * 1.6) as usize;
+        let mut tries = 0;
+        while net.cracks.len() < target && tries < target * 6 {
+            tries += 1;
+            // A point on a random existing crack, away from its ends.
+            let total = net.owner.len();
+            if total == 0 {
+                break;
+            }
+            let pick = net.owner[rng.below(total as u64) as usize];
+            let crack = &net.cracks[pick.0 as usize];
+            let i = pick.1 as usize;
+            if i < 3 || i + 3 >= crack.pts.len() {
+                continue;
+            }
+            let (a, z) = (crack.pts[i - 2], crack.pts[i + 2]);
+            let mut d = [z[0] - a[0], z[1] - a[1]];
+            let m = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-12);
+            d = [d[0] / m, d[1] / m];
+            let s = if rng.f64() < 0.5 { 1.0 } else { -1.0 };
+            let dir = rot(d, s * (PI / 2.0 + (rng.f64() - 0.5) * 0.5 * wander));
+            let from = crack.pts[i];
+            // Skip if another crack already leaves nearby on that side.
+            let probe = [from[0] + dir[0] * cell * 0.3, from[1] + dir[1] * cell * 0.3];
+            let mut crowded = false;
+            net.grid.near(probe, cell * 0.25, |id| {
+                let (oc, _) = net.owner[id as usize];
+                if oc != pick.0
+                    && dist2(net.cracks[oc as usize].pts[net.owner[id as usize].1 as usize], probe)
+                        < (cell * 0.25).powi(2)
+                {
+                    crowded = true;
+                }
+            });
+            if crowded {
+                continue;
+            }
+            let generation = crack.generation + 1;
+            let id = net.cracks.len() as u32;
+            net.cracks.push(Crack { pts: Vec::new(), births: Vec::new(), generation, joined: [true, false] });
+            net.add_point(id, from);
+            net.grow(id, dir, step, max_steps, &region, &mut rng, wander, steer);
+        }
+    }
+    // Lines with widths: thinner for later generations, tapering at free ends,
+    // and a little irregular along their length.
+    let t = p.f("t").clamp(0.0, 1.0) as f32 * net.order.max(1.0);
+    let noise = doodla_core::noise::Noise::new(seed ^ 0xc4ac);
+    let mut out: Vec<Line> = Vec::new();
+    for c in &net.cracks {
+        let n = c.births.iter().take_while(|&&b| b <= t).count();
+        if n < 2 {
+            continue;
+        }
+        let gw = width * 0.72f64.powi(c.generation.min(4) as i32);
+        let len = c.pts.len();
+        let line: Line = c.pts[..n]
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let ends = |k: usize, joined: bool| if joined { 1.0 } else { ((k as f64) / 6.0).min(1.0) };
+                let taper = ends(i, c.joined[0]).min(ends(len - 1 - i, c.joined[1]));
+                let wob = 1.0 + 0.35 * noise.value2(q[0] / (cell * 0.3), q[1] / (cell * 0.3)) as f64;
+                [q[0], q[1], gw * taper * wob]
+            })
+            .collect();
+        out.push(line);
+    }
+    Ok(lines_value(&out))
+}

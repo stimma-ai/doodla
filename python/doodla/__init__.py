@@ -39,5 +39,6 @@ from .families import strokes as _strokes  # noqa: E402
 
 _strokes._install(globals())
 __import__("doodla.families.smoke", fromlist=["_install"])._install(globals())  # noqa: E402
+__all__ += __import__("doodla.families.growth", fromlist=["_install"])._install(globals())  # noqa: E402
 _canvas._after_install()
 from .families import marble as _marble  # noqa: E402,F401 - adds Bath.preview and repr on import
