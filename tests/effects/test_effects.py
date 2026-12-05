@@ -98,3 +98,38 @@ def test_styles_stack_and_gradient_colors():
     assert np.isfinite(layer.numpy()).all()
     with pytest.raises(ValueError, match="at least two"):
         square().gradient_overlay(["red"])
+
+
+STYLIZE = ["dither", "pixelate", "mosaic", "crystallize", "find_edges", "gray_emboss", "oil_paint", "cartoon",
+           "pointillize", "solarize", "glitch", "crt", "vhs"]
+
+
+def photo_like(n=64):
+    y, x = np.mgrid[0:n, 0:n] / n
+    a = np.ones((n, n, 4), np.float32)
+    a[..., 0] = x
+    a[..., 1] = 0.5 + 0.4 * np.sin(8 * y)
+    a[..., 2] = 1 - x * y
+    return dd.Layer.from_numpy(a)
+
+
+def test_every_stylize_op_runs_deterministically():
+    for name in STYLIZE:
+        a = getattr(photo_like(), name)().numpy()
+        b = getattr(photo_like(), name)().numpy()
+        assert np.isfinite(a).all(), name
+        assert np.array_equal(a, b), name
+
+
+def test_dither_to_a_palette_uses_only_its_colors():
+    pal = ["#000000", "#ff0000", "#ffffff"]
+    for method in ["ordered", "blue_noise", "floyd_steinberg", "atkinson"]:
+        px = photo_like().dither(method, palette=pal).numpy()[..., :3].reshape(-1, 3)
+        colors = {tuple(np.round(c, 4)) for c in px}
+        assert colors <= {(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 1.0)}, method
+
+
+def test_pixelate_blocks_are_flat():
+    px = photo_like().pixelate(16).numpy()
+    block = px[0:16, 0:16]
+    assert np.allclose(block, block[0, 0], atol=1e-5)

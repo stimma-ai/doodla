@@ -13,6 +13,7 @@ pub mod distort;
 pub mod light;
 pub mod sdf;
 pub mod styles;
+pub mod stylize;
 pub mod util;
 pub mod warp;
 
@@ -21,4 +22,5 @@ pub fn register(reg: &mut Registry) {
     distort::register(reg);
     light::register(reg);
     styles::register(reg);
+    stylize::register(reg);
 }

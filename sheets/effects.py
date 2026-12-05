@@ -24,7 +24,7 @@ CELL = 400
 # Inputs
 
 
-def _photo_array(px: int) -> np.ndarray:
+def _photo_array(px: int, name: str | None = None) -> np.ndarray:
     """A photograph as straight RGBA floats: the standard test photo when there is
     one, else a procedural stand-in."""
     try:
@@ -32,7 +32,7 @@ def _photo_array(px: int) -> np.ndarray:
 
         names = inputs.photos()
         if names:
-            return inputs.photo(names[0], px).numpy()
+            return inputs.photo(name if name in names else names[0], px).numpy()
     except Exception:
         pass
     local = sorted((ROOT / "out" / "local").glob("*.jpg"))
@@ -52,8 +52,12 @@ def _photo_array(px: int) -> np.ndarray:
     return a
 
 
-def photo(px: int = CELL) -> dd.Layer:
-    return dd.Layer.from_numpy(_photo_array(px), density=px / DOC)
+def photo(px: int = CELL, name: str | None = None) -> dd.Layer:
+    return dd.Layer.from_numpy(_photo_array(px, name), density=px / DOC)
+
+
+def portrait(px: int = CELL) -> dd.Layer:
+    return photo(px, "pearl-earring")
 
 
 def grid_photo(px: int = CELL) -> dd.Layer:
@@ -107,21 +111,17 @@ def night(px: int = CELL) -> dd.Layer:
 
 
 def _font(size: int, bold: bool = True):
-    for d in [ROOT / "assets" / "fonts"]:
-        if d.is_dir():
-            fs = sorted(d.rglob("*.ttf"))
-            pick = [f for f in fs if ("Bold" in f.name or "Black" in f.name)] if bold else fs
-            for f in pick or fs:
-                try:
-                    return ImageFont.truetype(str(f), size)
-                except OSError:
-                    continue
-    for f in ["DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"]:
+    """Inter from the repo's fonts (bold for type samples), else Pillow's default."""
+    f = ROOT / "assets" / "fonts" / "inter" / "Inter[opsz,wght].ttf"
+    try:
+        font = ImageFont.truetype(str(f), size)
         try:
-            return ImageFont.truetype(f, size)
-        except OSError:
-            continue
-    return ImageFont.load_default()
+            font.set_variation_by_axes([min(32, max(14, size)), 760 if bold else 450])
+        except Exception:
+            pass
+        return font
+    except OSError:
+        return ImageFont.load_default(size)
 
 
 def type_layer(text: str = "Aa", px: int = CELL, size: float = 0.5) -> dd.Layer:
@@ -298,7 +298,35 @@ def styles() -> Path:
     return save(sheet([(n, over(l, bg)) for n, l, bg in cells], 6, "effects: layer styles"), "styles")
 
 
-SECTIONS = {"distort": distort, "light": light, "styles": styles}
+def stylize() -> Path:
+    P = portrait
+    gb = ["#0f380f", "#306230", "#8bac0f", "#9bbc0f"]
+    cells = [
+        ("original", P()),
+        ("dither(blue_noise, mono)", P().dither(mono=True)),
+        ("dither(atkinson, mono, size 3)", P().dither("atkinson", mono=True, size=3)),
+        ("dither(ordered, 4-color palette)", P().dither("ordered", palette=gb, size=3)),
+        ("dither(floyd_steinberg, levels 2)", P().dither("floyd_steinberg")),
+        ("pixelate(24)", P().pixelate(24)),
+        ("pixelate(hexagon)", P().pixelate(30, shape="hexagon")),
+        ("mosaic", P().mosaic(22)),
+        ("crystallize", P().crystallize(30, seed=2)),
+        ("find_edges", P().find_edges(1.5)),
+        ("find_edges(black)", P().find_edges(1.5, strength=1.5, background="black")),
+        ("gray_emboss", P().gray_emboss()),
+        ("oil_paint", P().oil_paint()),
+        ("oil_paint(brush 12, relief 1)", P().oil_paint(brush=12, relief=1.0)),
+        ("cartoon", P().cartoon()),
+        ("pointillize", P().pointillize(18, seed=3)),
+        ("solarize", P().solarize()),
+        ("glitch", P().glitch(seed=5)),
+        ("crt", P().crt(pitch=10)),
+        ("vhs", P().vhs(seed=2)),
+    ]
+    return save(sheet([(n, over(l, (0, 0, 0))) for n, l in cells], 5, "effects: stylize"), "stylize")
+
+
+SECTIONS = {"distort": distort, "light": light, "styles": styles, "stylize": stylize}
 
 
 def main(argv: list[str]) -> None:
