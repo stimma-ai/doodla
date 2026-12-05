@@ -39,7 +39,7 @@ const DYE_SAT: f32 = 3.5;
 /// Thickness (mm) at which a cell reads as fully covered.
 const H_VIS: f32 = 0.006;
 /// Stain amount (absorption plus scattering optical depth) that reads as stained.
-const S_VIS: f32 = 0.08;
+const S_VIS: f32 = 0.012;
 /// Slope of a film's rounded edge (about 30 degrees).
 const EDGE_SLOPE: f32 = 0.6;
 
@@ -368,12 +368,17 @@ fn prepare(sim: &Sim) -> Prep {
         .map(|k| {
             let (x, y) = (k % nx, k / nx);
             let mut m = 0.0f32;
+            let mut rim = false;
             for j in y.saturating_sub(1)..(y + 2).min(ny) {
                 for i in x.saturating_sub(1)..(x + 2).min(nx) {
                     m = m.max(h[j * nx + i]);
+                    rim |= h[j * nx + i] <= 0.0;
                 }
             }
-            smoothstep(0.0, H_VIS.max(0.35 * m), h[k])
+            // Only cells on the rim of a spot are judged against their thickest
+            // neighbor; inside a spot any liquid counts.
+            let vis = if rim { H_VIS.max(0.35 * m) } else { H_VIS };
+            smoothstep(0.0, vis, h[k])
         })
         .collect();
     let pres = soften(sim, pres_raw);
@@ -699,6 +704,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
     let mut gloss_cov = vec![0.0f32; w * h];
     let mut coverage = vec![0.0f32; w * h];
     let stain = &sim.stain;
+    let paper_h = sim.paper_height.as_deref();
     let stride = w * 4;
     {
         // Rows of pixels with their height, gloss and coverage rows alongside.
@@ -729,7 +735,13 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                 let ring_d = depth.as_ref().map(|dd| dd[ry * bw + px - bx0]);
                 // Where pigment settles: the surface's relief at the scale of the
                 // simulation (fine paper texture would read as speckle).
-                let paper = Some(bicubic(&sim.grain, nx, ny, gx, gy).clamp(0.0, 1.0));
+                let mottle = bicubic(&sim.grain, nx, ny, gx, gy).clamp(0.0, 1.0);
+                let paper = Some(match paper_h {
+                    // Fine texture from the paper, eased toward the mottle so it reads
+                    // as settled pigment rather than speckle.
+                    Some(f) => 0.7 * f.sample(x, y).clamp(0.0, 1.0) + 0.3 * mottle,
+                    None => mottle,
+                });
                 let mut add = |c: &dyn Fn(usize) -> f32, hh: f32, a_mm: f32| {
                     if hh <= 0.0 {
                         return;
@@ -746,7 +758,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                     }
                     if o.dry {
                         if let Some(ph) = paper {
-                            amt *= (1.0 + 2.0 * c(P_GRAN) * (0.5 - ph)).max(0.15);
+                            amt *= (1.0 + 0.9 * c(P_GRAN) * (0.5 - ph)).max(0.3);
                         }
                     }
                     for ch in 0..3 {
@@ -785,7 +797,7 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                 let mut stained = 0.0f32;
                 let ms = stain_mask(&prep, gx, gy, wob, soft);
                 let sharp = taps.get(&prep.ssharp, 1, 0);
-                let mut sf = paper.map_or(1.0, |ph| (1.0 + 0.8 * (0.5 - ph)).max(0.3));
+                let mut sf = paper.map_or(1.0, |ph| 1.0 + 0.25 * (0.5 - ph));
                 if o.dry && o.ring > 0.0 {
                     if let Some(dm) = ring_d {
                         let r = (0.35 * o.ring * sharp).clamp(0.0, 0.9);
@@ -807,8 +819,11 @@ pub fn draw(layer: &mut Layer, sim: &Sim, o: &DrawOpts) -> Drawn {
                 // Dye saturates (hue kept): scale absorption down where it is deep.
                 let kmax = kx[0].max(kx[1]).max(kx[2]);
                 let smax = sx[0].max(sx[1]).max(sx[2]);
-                if kmax > 0.3 && smax < 0.3 {
-                    let f = 1.0 / (1.0 + kmax / DYE_SAT);
+                if kmax > 0.3 {
+                    // Only non-scattering films behave as dye; the weight fades
+                    // smoothly with scattering so nothing switches at a threshold.
+                    let dye = 1.0 / (1.0 + (smax / 0.3) * (smax / 0.3));
+                    let f = 1.0 / (1.0 + dye * kmax / DYE_SAT);
                     for v in &mut kx {
                         *v *= f;
                     }

@@ -58,6 +58,10 @@ const SOLIDS: ParamSpec = ParamSpec::new("solids", ParamKind::Float, DefaultValu
     .range(0.0, 1.0)
     .sweep(0.0, 1.0)
     .doc("Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief.");
+const GRANULATION: ParamSpec = ParamSpec::new("granulation", ParamKind::Float, DefaultValue::None)
+    .range(0.0, 1.0)
+    .sweep(0.0, 1.0)
+    .doc("How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0.");
 const COLOR: ParamSpec = ParamSpec::new("color", ParamKind::Color, DefaultValue::None)
     .doc("Color of a thick, full-strength layer; defaults to the liquid's own.");
 
@@ -81,6 +85,7 @@ fn liquid_of(p: &Params, color_key: Option<&Value>) -> Result<Liquid> {
     set("opacity", &mut l.opacity);
     set("gloss", &mut l.gloss);
     set("solids", &mut l.solids);
+    set("granulation", &mut l.granulation);
     Ok(l)
 }
 
@@ -210,10 +215,26 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         for i in 0..nx {
             let (x, y) = sim.cell_center(i, j);
             let k = j * nx + i;
-            let ph = paper_h.as_ref().map(|f| f.sample(x, y));
+            // The paper's relief averaged over the cell (point samples of fine
+            // texture would alias into blotches).
+            let ph = paper_h.as_ref().map(|f| {
+                let q = 0.33 * cell;
+                let mut acc = 0.0;
+                for (dx, dy) in [(-q, -q), (q, -q), (-q, q), (q, q), (0.0, 0.0)] {
+                    acc += f.sample(x + dx, y + dy);
+                }
+                acc / 5.0
+            });
             sim.absorb[k] = match (&absorb, &paper_abs) {
                 (Some(s), _) => s.at(x, y) as f32,
-                (None, Some(f)) => f.sample(x, y),
+                (None, Some(f)) => {
+                    let q = 0.33 * cell;
+                    let mut acc = 0.0;
+                    for (dx, dy) in [(-q, -q), (q, -q), (-q, q), (q, q), (0.0, 0.0)] {
+                        acc += f.sample(x + dx, y + dy);
+                    }
+                    acc / 5.0
+                }
                 (None, None) => 0.3,
             }
             .clamp(0.0, 1.0);
@@ -240,6 +261,13 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 sim.add_cell(k, WET_FILM * wv, &water);
             }
         }
+    }
+    // Relief and grain at the scale of the cells.
+    let gext = sim.grid_extent();
+    for v in [&mut sim.ground, &mut sim.grain, &mut sim.absorb] {
+        let mut f = Field::from_data(nx, ny, gext, std::mem::take(v));
+        doodla_core::blur::gaussian_field(&mut f, 0.8, 0.8, doodla_core::blur::Edge::Extend);
+        *v = f.data;
     }
     sim.paper_height = paper_h;
     Ok(Value::Object(Object::new("fluid", sim)))
@@ -271,6 +299,7 @@ pub const DROP: OpSpec = OpSpec {
         OPACITY,
         GLOSS,
         SOLIDS,
+        GRANULATION,
     ],
     run: drop_op,
 };
@@ -344,6 +373,7 @@ pub const SPLATTER: OpSpec = OpSpec {
         OPACITY,
         GLOSS,
         SOLIDS,
+        GRANULATION,
         SEED,
     ],
     run: splatter_op,
@@ -398,6 +428,7 @@ pub const POUR: OpSpec = OpSpec {
         OPACITY,
         GLOSS,
         SOLIDS,
+        GRANULATION,
         SEED,
     ],
     run: pour_op,
@@ -464,6 +495,7 @@ pub const BRUSH: OpSpec = OpSpec {
         OPACITY,
         GLOSS,
         SOLIDS,
+        GRANULATION,
         SEED,
     ],
     run: brush_op,
@@ -506,6 +538,7 @@ pub const FILL: OpSpec = OpSpec {
         OPACITY,
         GLOSS,
         SOLIDS,
+        GRANULATION,
     ],
     run: fill_op,
 };

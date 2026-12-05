@@ -234,14 +234,14 @@ impl Sim {
         // A loaded brush lays about a third of a millimeter of paint and runs out
         // over a distance proportional to its load.
         let h_full = (0.12 + 0.45 * load) * (0.6 + 0.4 * (l.viscosity / 0.5).clamp(0.0, 1.5));
-        let reach = (25.0 + 220.0 * load * load) / mm;
+        let reach = (12.0 + 110.0 * load * load) / mm;
         let n = Noise::new(rng.next_u64());
         let (bx0, by0, bx1, by1) = path.bounds();
         let (gx0, gy0) = self.to_grid(bx0 - half, by0 - half);
         let (gx1, gy1) = self.to_grid(bx1 + half, by1 + half);
         let (i0, i1) = (gx0.floor().max(0.0) as usize, (gx1.ceil() as usize + 1).min(self.nx));
         let (j0, j1) = (gy0.floor().max(0.0) as usize, (gy1.ceil() as usize + 1).min(self.ny));
-        let bristle = 0.6 / mm;
+        let bristle = 1.2 / mm;
         for j in j0..j1 {
             for i in i0..i1 {
                 let (x, y) = self.cell_center(i, j);
@@ -251,7 +251,7 @@ impl Sim {
                 }
                 let u = side * d / half; // -1..1 across
                 let across = (1.0 - u.powi(6)).max(0.0);
-                let ridges = 0.65 + 0.7 * (0.5 + 0.5 * n.gradient2(u * half / bristle, s / (12.0 * bristle)) as f64);
+                let ridges = 0.45 + 1.1 * (0.5 + 0.5 * n.gradient2(u * half / bristle, s / (10.0 * bristle)) as f64);
                 let deplete = (-s / reach).exp();
                 // Dry brush: the bristles skip once the load runs low.
                 let skip = n.gradient2(u * half / bristle + 31.0, s / (3.0 * bristle)) as f64 * 0.5 + 0.5;

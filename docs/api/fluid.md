@@ -52,7 +52,7 @@ dd.fluid(canvas=None, paper=None, absorbency=None, roughness=None, wet=0.0, tilt
 *method*. Paints a stroke with a loaded brush along a path: ridged by the bristles, thinning as the brush unloads and breaking into dry-brush streaks at the end. Thin paint then levels and pools; thick paint keeps its ridges.
 
 ```python
-fluid.brush(points, size=None, load=0.7, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, seed=None)
+fluid.brush(points, size=None, load=0.7, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -70,6 +70,7 @@ fluid.brush(points, size=None, load=0.7, liquid='acrylic', color=None, viscosity
 | `opacity` | float | `None` | 0 to 1 | 0 a transparent dye or glaze that tints what is under it, 1 a body color that covers it. |
 | `gloss` | float | `None` | 0 to 1 | Shine of the dried film: 0 matte (watercolor), 1 glassy (enamel, resin). |
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
+| `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 
 Also available as `fluidBrush`.
@@ -79,7 +80,7 @@ Also available as `fluidBrush`.
 *method*. Drops liquid at (x, y): numbers, or equal lists for many drops. Each lands as a rounded drop that spreads, pins, soaks in and dries with a darker rim.
 
 ```python
-fluid.drop(x, y, size=None, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None)
+fluid.drop(x, y, size=None, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)
 ```
 
 | parameter | type | default | range | |
@@ -97,6 +98,7 @@ fluid.drop(x, y, size=None, liquid='ink', color=None, viscosity=None, tension=No
 | `opacity` | float | `None` | 0 to 1 | 0 a transparent dye or glaze that tints what is under it, 1 a body color that covers it. |
 | `gloss` | float | `None` | 0 to 1 | Shine of the dried film: 0 matte (watercolor), 1 glassy (enamel, resin). |
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
+| `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 
 Also available as `fluidDrop`.
 
@@ -119,7 +121,7 @@ Also available as `fluidField`.
 *method*. Floods a region with liquid: a polygon (an (N, 2) array, or a list of them, holes by even-odd), letter outlines from text_paths(), or a Field (0..1) giving the depth fraction per point.
 
 ```python
-fluid.fill(shape, depth=None, liquid='watercolor', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None)
+fluid.fill(shape, depth=None, liquid='watercolor', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)
 ```
 
 | parameter | type | default | range | |
@@ -136,6 +138,7 @@ fluid.fill(shape, depth=None, liquid='watercolor', color=None, viscosity=None, t
 | `opacity` | float | `None` | 0 to 1 | 0 a transparent dye or glaze that tints what is under it, 1 a body color that covers it. |
 | `gloss` | float | `None` | 0 to 1 | Shine of the dried film: 0 matte (watercolor), 1 glassy (enamel, resin). |
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
+| `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 
 Also available as `fluidFill`.
 
@@ -144,7 +147,7 @@ Also available as `fluidFill`.
 *method*. Pours liquid along a path (an (N, 2) array; one point pours in place) over a few seconds while the sheet flows. A list of colors pours them in turns like a cup layered with paint: poured in place and then tilted, they make marbled cells and lacing.
 
 ```python
-fluid.pour(points, amount=5.0, duration=3.0, width=None, cycles=3, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, seed=None)
+fluid.pour(points, amount=5.0, duration=3.0, width=None, cycles=3, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -164,6 +167,7 @@ fluid.pour(points, amount=5.0, duration=3.0, width=None, cycles=3, liquid='acryl
 | `opacity` | float | `None` | 0 to 1 | 0 a transparent dye or glaze that tints what is under it, 1 a body color that covers it. |
 | `gloss` | float | `None` | 0 to 1 | Shine of the dried film: 0 matte (watercolor), 1 glassy (enamel, resin). |
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
+| `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 
 Also available as `fluidPour`.
@@ -189,7 +193,7 @@ Also available as `fluidRun`.
 *method*. Flings liquid at (x, y): a body where it hits, rim fingers ending in beads, and satellite droplets that stretch into streaks further out. Give angle for a sideways throw.
 
 ```python
-fluid.splatter(x, y, size=None, energy=0.5, angle=None, spread=0.5, amount=1.0, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, seed=None)
+fluid.splatter(x, y, size=None, energy=0.5, angle=None, spread=0.5, amount=1.0, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -211,6 +215,7 @@ fluid.splatter(x, y, size=None, energy=0.5, angle=None, spread=0.5, amount=1.0, 
 | `opacity` | float | `None` | 0 to 1 | 0 a transparent dye or glaze that tints what is under it, 1 a body color that covers it. |
 | `gloss` | float | `None` | 0 to 1 | Shine of the dried film: 0 matte (watercolor), 1 glassy (enamel, resin). |
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
+| `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 
 Also available as `fluidSplatter`.

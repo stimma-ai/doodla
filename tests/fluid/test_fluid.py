@@ -83,3 +83,28 @@ def test_helpful_errors():
         f.drop(50, 50, liquid="enamle")
     with pytest.raises(TypeError, match="needs a canvas"):
         dd.fluid()
+
+
+def test_same_pixels_on_any_thread_count():
+    from conftest import assert_deterministic
+
+    assert_deterministic(
+        """
+        import numpy as np, doodla as dd
+        layer = dd.Layer(120, 120, density=1, background=250)
+        sheet = layer.paper("cold_press")
+        f = dd.fluid(canvas=layer, paper=sheet, tilt="50deg")
+        f.splatter(40, 40, size=70, energy=0.7, seed=2)
+        f.pour([[60, 30], [90, 50]], amount=0.2, duration=1, color=["#c0392b", "#2e6fb7"], seed=3)
+        f.drop(80, 90, size=20, liquid="watercolor")
+        f.run(3)
+        layer.draw_fluid(f)
+        img = layer
+        """
+    )
+
+
+def test_golden_mixed_program():
+    from conftest import assert_golden
+
+    assert_golden(dd.render(mixed, width=128), "fluid-mixed", tol=4.0 / 255, mean_tol=0.5 / 255)

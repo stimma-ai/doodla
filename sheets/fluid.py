@@ -58,19 +58,56 @@ def drips(p, seed: int = 2):
     f = dd.fluid(absorbency=0, roughness=0.25)
     x = np.linspace(25, 275, 60)
     band = np.stack([x, 48 + 7 * np.sin(x / 19)], 1)
-    f.brush(band, size=30, load=0.6, liquid="enamel", color="#b5172b")
+    f.brush(band, size=30, load=0.72, liquid="enamel", color="#b5172b")
     f.run(25, tilt="90deg")
     p.draw_fluid(f)
 
 
 @cell
-def drips_tilted(p, seed: int = 5):
+def running(p, seed: int = 5):
     p.background(232, 234, 236)
-    f = dd.fluid(absorbency=0, roughness=0.3, tilt="55deg", direction="100deg")
-    x = np.linspace(30, 270, 40)
-    f.pour(np.stack([x, 40 + 0 * x], 1), amount=0.9, duration=2.0, width=6, liquid="acrylic", color="#1d3f72")
-    f.run(20)
+    f = dd.fluid(absorbency=0, roughness=0.35, tilt="70deg", direction="95deg")
+    for i, x in enumerate(np.linspace(45, 255, 7)):
+        f.drop(x + 6 * np.sin(i * 2.1), 50 + 8 * np.cos(i * 1.7), size=20 + 7 * (i % 3), liquid="enamel",
+               color=["#1d3f72", "#c0392b", "#f2c14e"][i % 3])
+    f.run(40)
     p.draw_fluid(f)
+
+
+@cell
+def strokes(p, seed: int = 3):
+    p.background(238, 234, 226)
+    f = dd.fluid(absorbency=0.05, roughness=0.2)
+    t = np.linspace(0, 1, 50)
+    for i, (liq, col, load, visc) in enumerate([("acrylic", "#d1495b", 0.9, 30.0), ("gouache", "#00798c", 0.7, None),
+                                                ("enamel", "#edae49", 0.8, None), ("acrylic", "#30638e", 0.4, None)]):
+        y = 55 + i * 62
+        f.brush(np.stack([30 + 240 * t, y + 12 * np.sin(t * 3 + i)], 1), size=34, load=load, liquid=liq, color=col,
+                viscosity=visc)
+    f.run(2)
+    p.draw_fluid(f)
+
+
+@cell
+def washes(p, seed: int = 3):
+    sheet = p.paper("cold_press")
+    f = dd.fluid(paper=sheet)
+    f.fill(np.array([[30, 30], [270, 40], [260, 150], [40, 140]], float), depth="0.35mm", liquid="watercolor",
+           color="#3b5ba5", granulation=0.8)
+    f.fill(np.array([[50, 170], [250, 160], [265, 270], [35, 265]], float), depth="0.35mm", liquid="watercolor",
+           color="#b5523b")
+    f.run(6)
+    p.draw_fluid(f)
+
+
+@cell
+def resin_word(p, seed: int = 3):
+    p.background(30, 34, 40)
+    word = dd.text_field("pour", x=150, y=150, align="center", valign="center", size=120, font="display", weight=800)
+    f = dd.fluid(absorbency=0, roughness=0.05)
+    f.fill(word, depth="1.2mm", liquid="resin", color="#d99a1e", opacity=0.7, pigment=0.6)
+    f.run(1)
+    p.draw_fluid(f, relief=1.5, environment="softbox")
 
 
 def splat(energy, angle=None, color="#121212"):
@@ -150,21 +187,25 @@ def render(prog, px=PX):
 
 
 def sheet():
+    """The showcase as one 5-column grid."""
     cells = [
         ("ink drops, dry cold-press", drops_dry),
         ("ink drops, wet paper", drops_wet),
-        ("enamel drips, upright board", drips),
-        ("acrylic sheet sliding, 55 deg", drips_tilted),
+        ("ink blooming into a wet wash", bloom),
+        ("granulating watercolor washes", washes),
         ("splatter, energy 0.15", splat(0.15)),
         ("splatter, energy 0.5", splat(0.5)),
         ("splatter, energy 0.9", splat(0.9)),
         ("flung sideways", splat(0.8, angle=0.15, color="#7a1020")),
+        ("enamel drips, upright board", drips),
+        ("drops running down a 70 deg board", running),
+        ("brush strokes: impasto, gouache, enamel, dry", strokes),
         ("dirty pour in a spiral, tilted", marble),
-        ("ink blooming into a wet wash", bloom),
+        ("resin poured into a word", resin_word),
         ("enamel beads on dark glass", beads),
     ]
-    cells += [(f"one pour at t = {t:g} s (wet)", pour_at(t)) for t in TIMES[:5]]
-    return [(label, render(prog)) for label, prog in cells]
+    cells += [(f"one pour at t = {t:g} s (wet)", pour_at(t)) for t in TIMES]
+    return grid([render(prog) for _, prog in cells], [label for label, _ in cells], cols=5, title=TITLE)
 
 
 @dd.program(size=(1000, 1000))
