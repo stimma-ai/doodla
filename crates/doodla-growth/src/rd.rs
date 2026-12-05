@@ -76,10 +76,10 @@ pub const REACTION_DIFFUSION: OpSpec = OpSpec {
           a mask, and be shown part-grown with t.",
     params: &[
         ParamSpec::choice("pattern", &NAMES, "spots").doc("Which pattern to grow."),
-        ParamSpec::length("scale", 12.0)
+        ParamSpec::length("scale", 20.0)
             .varying()
             .range(0.01, 1e6)
-            .sweep(6.0, 40.0)
+            .sweep(10.0, 60.0)
             .doc("Distance from one spot or stripe to the next, in document units; a Field varies it."),
         ParamSpec::choice("pattern2", &NAMES, "maze")
             .optional()
@@ -90,10 +90,12 @@ pub const REACTION_DIFFUSION: OpSpec = OpSpec {
         ParamSpec::scalar("feed", 0.0)
             .optional()
             .range(0.0, 0.12)
+            .sweep(0.022, 0.062)
             .doc("Feed rate (advanced): overrides the pattern's; about 0.01 to 0.09."),
         ParamSpec::scalar("kill", 0.0)
             .optional()
             .range(0.0, 0.08)
+            .sweep(0.055, 0.067)
             .doc("Kill rate (advanced): overrides the pattern's; about 0.045 to 0.07."),
         ParamSpec::new("flow", ParamKind::Object, DefaultValue::None)
             .doc("A Flow the stripes follow (from curl_flow, direction_flow or field_gradient)."),
@@ -121,6 +123,7 @@ pub const REACTION_DIFFUSION: OpSpec = OpSpec {
         ParamSpec::bool("tile", false).doc("Wrap around the edges so the field tiles seamlessly."),
         ParamSpec::int("steps", 0)
             .range(0.0, 200000.0)
+            .sweep(200.0, 3000.0)
             .doc("Solver steps (advanced): 0 picks enough for the pattern to settle."),
         ParamSpec::seed("seed"),
     ],
@@ -626,6 +629,35 @@ fn direction(s: &Setup, x: f64, y: f64, fingerprint: bool) -> (f64, f64) {
     (1.0, 0.0)
 }
 
+/// Cubic B-spline sample at a document position: smoother than Catmull-Rom (its
+/// contours have no kinks at cell boundaries), at the cost of a slight softening
+/// that the threshold does not notice.
+fn bspline(f: &Field, x: f64, y: f64) -> f32 {
+    let (gx, gy) = f.to_grid(x, y);
+    let (x0, y0) = (gx.floor(), gy.floor());
+    let w = |t: f32| {
+        let t2 = t * t;
+        let t3 = t2 * t;
+        [
+            (1.0 - t) * (1.0 - t) * (1.0 - t) / 6.0,
+            (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
+            (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
+            t3 / 6.0,
+        ]
+    };
+    let (wx, wy) = (w((gx - x0) as f32), w((gy - y0) as f32));
+    let (i, j) = (x0 as isize, y0 as isize);
+    let mut acc = 0.0;
+    for (dj, wyj) in wy.iter().enumerate() {
+        let mut row = 0.0;
+        for (di, wxi) in wx.iter().enumerate() {
+            row += wxi * f.at(i + di as isize - 1, j + dj as isize - 1);
+        }
+        acc += wyj * row;
+    }
+    acc
+}
+
 /// Resamples the chemical onto `grid` and shapes it for output.
 fn finish(v: &Field, grid: &mut Field, threshold: f32, smooth: bool) {
     // Normalize by the low and high ends of the chemical's range, ignoring the few
@@ -642,7 +674,7 @@ fn finish(v: &Field, grid: &mut Field, threshold: f32, smooth: bool) {
         for (i, o) in row.iter_mut().enumerate() {
             let x = ext.x + (i as f64 + 0.5) * px;
             let y = ext.y + (j as f64 + 0.5) * py;
-            *o = ((v.sample_bicubic(x, y) - lo) / span).clamp(0.0, 1.0);
+            *o = ((bspline(v, x, y) - lo) / span).clamp(0.0, 1.0);
         }
     });
     if smooth {

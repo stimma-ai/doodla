@@ -212,13 +212,13 @@ dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base
 *field*. A pattern grown by two reacting, diffusing chemicals: spots, stripes, maze, coral, cells (spots that divide), fingerprint, worms or holes. Returns a Field, 1 on the pattern and 0 between, with a crisp antialiased edge at any resolution. The pattern can change across the canvas (mix toward pattern2 by a Field, or vary scale, feed and kill by Fields), follow a flow, grow out from a shape or text, stay inside a mask, and be shown part-grown with t.
 
 ```python
-dd.reaction_diffusion(pattern='spots', scale=12.0, pattern2=None, mix=0.0, feed=None, kill=None, flow=None, angle=None, anisotropy=0.9, grow_from=None, inside=None, t=1.0, threshold=0.5, output='mask', tile=False, steps=0, seed=None, *, like=None, size=None, density=None)
+dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=None, kill=None, flow=None, angle=None, anisotropy=0.9, grow_from=None, inside=None, t=1.0, threshold=0.5, output='mask', tile=False, steps=0, seed=None, *, like=None, size=None, density=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `pattern` | `'spots'` \| `'stripes'` \| `'maze'` \| `'coral'` \| `'cells'` \| `'fingerprint'` \| `'worms'` \| `'holes'` | `'spots'` |  | Which pattern to grow. |
-| `scale` | length or Field | `12.0` | 0.01 to 1e+06 | Distance from one spot or stripe to the next, in document units; a Field varies it. |
+| `scale` | length or Field | `20.0` | 0.01 to 1e+06 | Distance from one spot or stripe to the next, in document units; a Field varies it. |
 | `pattern2` | `'spots'` \| `'stripes'` \| `'maze'` \| `'coral'` \| `'cells'` \| `'fingerprint'` \| `'worms'` \| `'holes'` | `None` |  | A second pattern to blend toward where mix is 1. |
 | `mix` | number or Field | `0.0` | 0 to 1 | 0 grows pattern, 1 grows pattern2; a Field changes the pattern across the canvas. |
 | `feed` | number or Field | `None` | 0 to 0.12 | Feed rate (advanced): overrides the pattern's; about 0.01 to 0.09. |
