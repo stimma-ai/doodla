@@ -5,7 +5,7 @@
 
 use doodla_core::color::{Oklab, linear_to_oklab, linear_to_srgb_fast, oklab_to_linear, srgb_to_linear_fast};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
-use doodla_core::{Error, Layer, Result, par};
+use doodla_core::{Error, Layer, Result, par, rng};
 
 /// One clustered color.
 #[derive(Clone, Copy, Debug)]
@@ -33,24 +33,27 @@ fn dist2(a: Oklab, b: Oklab) -> f32 {
     dl * dl + da * da + db * db
 }
 
-/// Samples of the picture in OKLab with their alpha, on a regular grid of at most
-/// about `max` points.
+/// Samples of the picture in OKLab with their alpha, one per cell of a grid of at most
+/// about `max` cells, at a hashed position inside each cell (so stripes or checks that
+/// line up with the grid are still sampled fairly).
 pub fn samples(l: &Layer, max: usize) -> Vec<(Oklab, f32)> {
     let n = l.width * l.height;
     let step = ((n as f64 / max as f64).sqrt().ceil() as usize).max(1);
     let ys: Vec<usize> = (0..l.height).step_by(step).collect();
     let rows: Vec<Vec<(Oklab, f32)>> = par::map(ys.len(), |j| {
-        let y = ys[j] + step / 2;
-        let y = y.min(l.height - 1);
+        let y0 = ys[j];
         let mut out = Vec::new();
-        let mut x = step / 2;
-        while x < l.width {
+        let mut x0 = 0;
+        while x0 < l.width {
+            let hsh = rng::hash2(0x9a1e77e, x0 as i64, y0 as i64);
+            let x = (x0 + (hsh % step as u64) as usize).min(l.width - 1);
+            let y = (y0 + ((hsh >> 32) % step as u64) as usize).min(l.height - 1);
+            x0 += step;
             let p = l.pixel(x, y);
             if p[3] > 0.05 {
                 let inv = 1.0 / p[3];
                 out.push((lab_of(p[0] * inv, p[1] * inv, p[2] * inv), p[3].min(1.0)));
             }
-            x += step;
         }
         out
     });
@@ -221,8 +224,12 @@ pub const PALETTE: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "The dominant colors of a picture, clustered in OKLab. Returns a dict: 'colors' (hex strings, most \
           common first), 'weights' (share of the picture), and the roles 'lightest', 'darkest' and 'accent' \
-          (the color that stands out most from the picture's overall cast). Every entry is usable as a color \
-          argument: duotone(dark=pal['darkest'], light=pal['lightest']), match_color(palette=pal['colors']).",
+          (the color that stands out most from the picture's overall cast). Every entry is a color argument, so \
+          other elements can match the picture. Examples, with `pal = dd.palette(photo)`: type in its accent, \
+          `p.fill(pal['accent']); p.text('Hello', 40, 80)`; a background from its own colors, \
+          `p.background(p.linear_gradient(0, 0, 0, p.height, [pal['lightest'], pal['colors'][1]]))`; another \
+          picture graded to it, `other.match_color(palette=pal['colors'])`; a duotone in its colors, \
+          `photo.duotone(dark=pal['darkest'], light=pal['lightest'])`.",
     params: &[
         ParamSpec::layer("image").required().doc("The picture to read colors from."),
         ParamSpec::int("n", 5).range(1.0, 16.0).sweep(2.0, 8.0).doc("How many colors."),

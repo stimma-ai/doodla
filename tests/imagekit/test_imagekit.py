@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 import doodla as dd
+from doodla import _native
 
 
 def disc(n=128, r=0.3, color=(0.2, 0.4, 0.8)):
@@ -52,7 +53,11 @@ def test_sticker_is_deterministic_and_peels():
     assert np.array_equal(a.numpy(), b.numpy())
     c = disc()
     c.sticker(seed=3)
-    assert np.abs(a.numpy() - c.numpy()).max() > 0.2
+    # A peel needs more room; compare the two on the unpeeled sticker's grid.
+    ox = round((c.extent[0] - a.extent[0]) * a.density)
+    oy = round((c.extent[1] - a.extent[1]) * a.density)
+    pa = a.numpy()[oy : oy + c.height, ox : ox + c.width]
+    assert np.abs(pa - c.numpy()).max() > 0.2
 
 
 @pytest.mark.parametrize("style", ["torn", "scissor", "deckle", "pinking", "rounded"])
@@ -217,14 +222,17 @@ def test_preview_fidelity_across_densities():
         a = np.ones((n, n, 4), np.float32)
         a[..., :3] = (0.18, 0.35, 0.55)
         lay = dd.Layer.from_numpy(a, density=density)
+        _native.set_origin(lay, 36, 36)
         lay.trim(style="pinking", _inch=100.0, _seed=2)
         lay.sticker(border=8, gloss=0.6, peel=0.18, _inch=100.0, _seed=2)
         page = dd.Layer(200, 200, density=density)
-        page.paste(image=lay, x=100, y=100)
+        # Where the picture sits in the document: the grown layer's own extent depends on
+        # how its margins round at each density.
+        page.paste(image=lay)
         return page
 
     lo = render(0.5).numpy()
     hi = render(1.0).numpy()
     h, w = lo.shape[:2]
     hi_ds = hi.reshape(h, 2, w, 2, 4).mean(axis=(1, 3))
-    assert np.abs(lo - hi_ds).mean() < 0.03
+    assert np.abs(lo - hi_ds).mean() < 0.015

@@ -8,6 +8,8 @@ rust-version.workspace = true
 [dependencies]
 doodla-core.workspace = true
 doodla-effects = { path = "../doodla-effects" }
+doodla-strokes = { path = "../doodla-strokes" }
+doodla-text = { path = "../doodla-text" }
 
 [lints]
 workspace = true

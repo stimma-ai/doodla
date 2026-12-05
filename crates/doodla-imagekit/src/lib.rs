@@ -6,7 +6,8 @@
 //! - [`fixings`]: tape, photo corners, paper clip and push pin.
 //! - [`shadow`]: drop, contact, long and lifted-corner shadows.
 //! - [`color`] (`palette`): OKLab palettes with lightest, darkest and accent roles.
-//! - [`collage`] (`paste`, `collage`): pasting pictures and laying several out on a page.
+//! - [`collage`] (`paste`, `place_photo`, `collage`): pasting pictures, laying a photo on a desk
+//!   (tilted, shadowed, held down), and laying several out on a page.
 //!
 //! Ops that add room around a picture (sticker, frame, shadow) replace the layer with
 //! a bigger one whose origin moves, so the picture keeps its place in the document.
@@ -36,6 +37,7 @@ pub fn register(reg: &mut Registry) {
         shadow::SHADOW,
         color::PALETTE,
         collage::PASTE,
+        collage::PLACE_PHOTO,
         collage::COLLAGE,
     ] {
         reg.add(op);
@@ -59,12 +61,12 @@ mod tests {
         let sh = Some((shadow::Style::Drop, Color::parse("black").unwrap()));
         let p1 = par::with_threads(1, || {
             let mut dst = Layer::filled(128, 128, 1.0, Color::parse("#f4f1ea").unwrap());
-            collage::place(&mut dst, &img, &pl, sh);
+            collage::place(&mut dst, &img, &pl, sh, true).unwrap();
             dst.data
         });
         let p4 = par::with_threads(4, || {
             let mut dst = Layer::filled(128, 128, 1.0, Color::parse("#f4f1ea").unwrap());
-            collage::place(&mut dst, &img, &pl, sh);
+            collage::place(&mut dst, &img, &pl, sh, true).unwrap();
             dst.data
         });
         assert_eq!(p1, p4);

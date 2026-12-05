@@ -317,6 +317,7 @@ fn torn(layer: &mut Layer, b: Bounds, depth: f32, sides: [bool; 4], core: doodla
     // Pass 1: evaluate paper & image edges only in the tear band. Zero-initialized so
     // untouched interior pages are never faulted; active entries use non-zero `pe`.
     let mut edges = vec![[0.0f32; 2]; w * h];
+    let src = &layer.data;
     par::rows_mut(&mut edges, w, |y, row| {
         let py = y as f64 + 0.5;
         let my = py * inv_meander;
@@ -330,6 +331,12 @@ fn torn(layer: &mut Layer, b: Bounds, depth: f32, sides: [bool; 4], core: doodla
             for x in x0..x1 {
                 let d = base_at(x, y);
                 if d > band || d < -2.0 {
+                    continue;
+                }
+                if src[(y * w + x) * 4 + 3] <= 0.0 {
+                    // Nothing here to tear (a gap between shapes along a torn side): mark
+                    // it torn off so no fibers start in empty space.
+                    row[x] = [-1.0, -1.0];
                     continue;
                 }
                 let px = x as f64 + 0.5;

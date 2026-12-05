@@ -3,7 +3,7 @@
 
 use crate::util::{Bounds, LIGHT, alpha_bounds, cover, fbm, over, premul, rgb, rounded_rect_sd, smoothstep};
 use doodla_core::noise::{Noise, octaves_for};
-use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
+use doodla_core::op::{Env, OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Target, Value};
 use doodla_core::{Color, Layer, Result, par, rng};
 
 /// Frame style names.
@@ -17,7 +17,8 @@ pub const FRAME: OpSpec = OpSpec {
     doc: "Frames the picture: instant (instant-film border, wide at the bottom), print (white-border photo \
           print, slightly aged), film (35mm strip with sprocket holes), slide (35mm slide mount), stamp (postage \
           stamp perforations) or mat (a mat board and molding with an inner shadow). The layer grows to the \
-          framed size.",
+          framed size. caption= writes on the bottom border by hand, in pen. Example: \
+          `photo.frame(style='instant', caption=\"summer '24\")`.",
     params: &[
         ParamSpec::choice("style", &STYLES, "instant").doc("instant, print, film, slide, stamp or mat."),
         ParamSpec::length("size", 0.0)
@@ -33,6 +34,10 @@ pub const FRAME: OpSpec = OpSpec {
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
             .doc("Yellowing, foxing and fading, 0..1. Default 0.35 for print, 0 otherwise."),
+        ParamSpec::str("caption", "").doc("Words handwritten in pen on the bottom border (instant film has the most room)."),
+        ParamSpec::color("caption_color", "#2b3d8f").doc("Ink color of the caption: ballpoint blue by default."),
+        ParamSpec::new("caption_font", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::Str("script"))
+            .doc("Font of the caption: a script face by default; any family name or Font works."),
         ParamSpec::seed("seed"),
     ],
     run: frame_op,
@@ -62,6 +67,7 @@ impl Ctx {
 }
 
 fn frame_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let inch = ctx.inch;
     let layer = ctx.layer()?;
     let b = alpha_bounds(layer, 0.02).unwrap_or(Bounds::of(layer));
     let style = p.s("style").to_string();
@@ -89,8 +95,11 @@ fn frame_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             [0.55 * s, s, 0.55 * s, s]
         }
         "slide" => {
-            let side = pw.max(ph) + 2.0 * size.unwrap_or(0.24 * pw.max(ph));
-            [(side - pw) / 2.0, (side - ph) / 2.0, (side - pw) / 2.0, (side - ph) / 2.0]
+            // Round the square mount once, then split each axis's margin, so the mount
+            // stays square at every density.
+            let side = (pw.max(ph) + 2.0 * size.unwrap_or(0.24 * pw.max(ph))).round();
+            let (l, t) = (((side - pw) / 2.0).round(), ((side - ph) / 2.0).round());
+            [l, t, side - pw - l, side - ph - t]
         }
         "stamp" => [size.unwrap_or(0.085 * u); 4],
         _ => {
@@ -99,8 +108,10 @@ fn frame_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             [mold + m, mold + m, mold + m, mold + 1.15 * m]
         }
     };
-    let bd: [usize; 4] = bd.map(|v| v.max(1.0).round() as usize);
-    let (ow, oh) = (b.w() + bd[0] + bd[2], b.h() + bd[1] + bd[3]);
+    let bd: [usize; 4] = bd.map(|v| v.clamp(1.0, 1.0e12).round() as usize);
+    let (ow, oh) =
+        (b.w().saturating_add(bd[0]).saturating_add(bd[2]), b.h().saturating_add(bd[1]).saturating_add(bd[3]));
+    crate::util::check_raster("frame", "framed layer", ow, oh)?;
     let d = layer.density;
     let mut out = Layer::new(ow, oh, d);
     out.origin = (layer.origin.0 + (b.x0 as f64 - bd[0] as f64) / d, layer.origin.1 + (b.y0 as f64 - bd[1] as f64) / d);
@@ -114,8 +125,114 @@ fn frame_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         "stamp" => stamp(&mut out, layer, &c),
         _ => mat(&mut out, layer, &c),
     }
+    let caption = p.s("caption").trim().to_string();
+    if !caption.is_empty() {
+        let band = [bd[0] as f32, (bd[1] + b.h()) as f32, (bd[0] + b.w()) as f32, oh as f32];
+        let env = Env { density: d, inch, seed, ..Env::default() };
+        write_caption(&mut out, band, &caption, p.color("caption_color"), p.get("caption_font").clone(), env)?;
+    }
     *layer = out;
     Ok(Value::None)
+}
+
+/// Handwrites `text` centered in `band` (x0, y0, x1, y1 in `out` pixels): the letters
+/// filled in slightly translucent ink, then traced with a fine pen so their edges pick
+/// up the pen's ink pooling, written a little uphill like a quick note.
+fn write_caption(out: &mut Layer, band: [f32; 4], text: &str, ink: Color, font: Value, env: Env) -> Result<()> {
+    let mut reg = Registry::new();
+    doodla_text::register(&mut reg);
+    doodla_strokes::register(&mut reg);
+    let d = out.density;
+    let (ox, oy) = out.origin;
+    let (bw, bh) = ((band[2] - band[0]) as f64 / d, (band[3] - band[1]) as f64 / d);
+    if bw <= 0.0 || bh <= 0.0 {
+        return Ok(());
+    }
+    let cx = ox + 0.5 * (band[0] + band[2]) as f64 / d;
+    let cy = oy + (band[1] as f64 + 0.47 * (band[3] - band[1]) as f64) / d;
+    let font = if matches!(font, Value::None) { Value::Str("script".into()) } else { font };
+    let shape = |size: f64| -> Vec<(String, Value)> {
+        vec![
+            ("text".into(), Value::Str(text.into())),
+            ("x".into(), Value::Str(format!("{}px", cx * d))),
+            ("y".into(), Value::Str(format!("{}px", cy * d))),
+            ("font".into(), font.clone()),
+            ("size".into(), Value::Str(format!("{}px", size * d))),
+            ("align".into(), Value::Str("center".into())),
+            ("valign".into(), Value::Str("center".into())),
+        ]
+    };
+    // As big as the band allows, shrunk to fit its width.
+    let mut size = 0.5 * bh;
+    let measured = reg.call("text_paths", Target::None, shape(size), env)?;
+    let width = dict_get(&measured, "bounds").and_then(|b| list_f64(b, 2)).unwrap_or(0.0);
+    if width > 0.86 * bw {
+        size *= 0.86 * bw / width;
+    }
+    let mut r = rng::rng(env.seed, 0xca_97);
+    let ang = (-0.045 - 0.03 * r.f64()) as f32;
+    let (c, s) = (ang.cos() as f64, ang.sin() as f64);
+    let t = [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy];
+    let mut args = shape(size);
+    args.push(("fill".into(), Value::Color(ink.with_alpha(ink.a * 0.82))));
+    args.push(("transform".into(), Value::List(t.iter().map(|&v| Value::Float(v)).collect())));
+    reg.call("text", Target::Layer(out), args, env)?;
+    let mut paths = reg.call("text_paths", Target::None, shape(size), env)?;
+    transform_contours(&mut paths, t);
+    let pen = vec![
+        ("points".into(), paths),
+        ("nib".into(), Value::Str("fine".into())),
+        ("size".into(), Value::Str(format!("{}px", 0.02 * size * d))),
+        ("color".into(), Value::Color(ink)),
+        ("load".into(), Value::Float(0.8)),
+        ("seed".into(), Value::Int(env.seed as i64)),
+    ];
+    reg.call("pen", Target::Layer(out), pen, env)?;
+    Ok(())
+}
+
+fn dict_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match v {
+        Value::Dict(items) => items.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+fn list_f64(v: &Value, i: usize) -> Option<f64> {
+    match v {
+        Value::List(items) => items.get(i).and_then(|x| x.as_f64()),
+        _ => None,
+    }
+}
+
+/// Applies the affine `t` (`x' = a x + c y + e`, `y' = b x + d y + f`) to every contour
+/// in a `text_paths` result.
+fn transform_contours(paths: &mut Value, t: [f64; 6]) {
+    let Value::Dict(items) = paths else { return };
+    for (k, v) in items.iter_mut() {
+        if k != "glyphs" {
+            continue;
+        }
+        let Value::List(glyphs) = v else { continue };
+        for g in glyphs {
+            let Value::Dict(gi) = g else { continue };
+            for (gk, gv) in gi.iter_mut() {
+                if gk != "contours" {
+                    continue;
+                }
+                let Value::List(cs) = gv else { continue };
+                for c in cs {
+                    if let Value::Array(a) = c {
+                        for q in a.data.chunks_exact_mut(2) {
+                            let (x, y) = (q[0] as f64, q[1] as f64);
+                            q[0] = (t[0] * x + t[2] * y + t[4]) as f32;
+                            q[1] = (t[1] * x + t[3] * y + t[5]) as f32;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Old prints fade: blacks lift, color drains, and everything warms.
@@ -270,6 +387,12 @@ fn render_frame(
     let (ox, oy) = c.src_off;
     let age = c.age;
     let src_data = &src.data;
+    // A translucent frame color makes the whole frame material translucent.
+    let fa = c.color.map_or(1.0, |c| c.a.clamp(0.0, 1.0));
+    let bg = move |x: f32, y: f32| {
+        let v = bg(x, y);
+        if fa < 1.0 { [v[0] * fa, v[1] * fa, v[2] * fa, v[3] * fa] } else { v }
+    };
 
     par::rows_mut(&mut out.data, w * 4, |y, row| {
         let py = y as f32 + 0.5;

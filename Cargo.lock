@@ -175,6 +175,8 @@ version = "0.1.0"
 dependencies = [
  "doodla-core",
  "doodla-effects",
+ "doodla-strokes",
+ "doodla-text",
 ]
 
 [[package]]

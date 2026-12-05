@@ -827,6 +827,12 @@ impl Registry {
                 ctx.target = Some(&mut *layer);
                 let out = (spec.run)(&mut ctx, &params)?;
                 if let Some(orig) = original {
+                    let orig =
+                        if orig.width != layer.width || orig.height != layer.height || orig.origin != layer.origin {
+                            on_grid_of(&orig, layer)
+                        } else {
+                            orig
+                        };
                     apply_mix(layer, &orig, mask.as_ref(), amount.as_ref());
                 }
                 Ok(out)
@@ -891,6 +897,17 @@ fn clone_layer_parallel(layer: &Layer) -> Layer {
     }
     let mut out = Layer::from_data(layer.width, layer.height, layer.density, data);
     out.origin = layer.origin;
+    out
+}
+
+/// `src` placed on `like`'s pixel grid (same density; whole-pixel offset from the
+/// origins), transparent where it does not reach. Ops that grow or crop the layer
+/// (frames, shadows) mix with the original this way.
+fn on_grid_of(src: &Layer, like: &Layer) -> Layer {
+    let mut out = like.blank_like();
+    let dx = ((src.origin.0 - like.origin.0) * like.density).round() as i64;
+    let dy = ((src.origin.1 - like.origin.1) * like.density).round() as i64;
+    crate::blend::composite(&mut out, src, &crate::blend::Composite { offset: (dx, dy), ..Default::default() });
     out
 }
 

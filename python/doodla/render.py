@@ -211,6 +211,20 @@ def _new_surface(w: float, h: float, density: float, state: dict, key: str | Non
 REGION_MARGIN = 64
 
 
+def _on_grid(layer: Layer, x: float, y: float, w: int, h: int, d: float) -> Layer:
+    """``layer`` on the ``w x h`` pixel grid whose top-left is document ``(x, y)``.
+    Ops such as frames and shadows move a layer's origin, so layers are matched by
+    document position, never by pixel index."""
+    ex = layer.extent
+    dx, dy = round((ex[0] - x) * d), round((ex[1] - y) * d)
+    if (dx, dy) == (0, 0) and (layer.width, layer.height) == (w, h):
+        return layer
+    out = Layer(w / d, h / d, d)
+    _native.set_origin(out, x, y)
+    _native.composite(out, layer, "normal", 1.0, dx, dy)
+    return out
+
+
 def _resolve_density(prog: Program, width, height, dpi, density) -> float:
     given = [x for x in (width, height, dpi, density) if x is not None]
     if len(given) > 1 and not (width is not None and height is not None and len(given) == 2):
@@ -308,7 +322,7 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
         fx1, fy1 = min(full_w, rx1 + REGION_MARGIN), min(full_h, ry1 + REGION_MARGIN)
         canvas = _new_surface((fx1 - fx0) / d, (fy1 - fy0) / d, d, state, "canvas", doc=prog.size,
                               origin=(fx0 / d, fy0 / d))
-        crop_px = (rx0 - fx0, ry0 - fy0, rx1 - rx0, ry1 - ry0)
+        crop_px = (rx0 / d, ry0 / d, rx1 - rx0, ry1 - ry0)
     for verb in ("random_seed", "noise_seed"):
         fn = getattr(Canvas, verb, None)
         if fn is not None:
@@ -343,11 +357,14 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
             close = difflib.get_close_matches(only, list(named), n=1)
             hint = f" Did you mean '{close[0]}'?" if close else ""
             raise ValueError(f"no layer named '{only}'.{hint} Layers: {', '.join(named) or 'none'}")
-        out = Layer.copy(named[only])
+        cx, cy = canvas.extent[:2]
+        out = Layer.copy(_on_grid(named[only], cx, cy, canvas.width, canvas.height, d))
     elif named:
         out = Layer.copy(canvas)
+        ox, oy = out.extent[:2]
         for g, blend, opacity in state["layers"].values():
-            _native.composite(out, g, blend, opacity)
+            gx, gy = g.extent[:2]
+            _native.composite(out, g, blend, opacity, round((gx - ox) * d), round((gy - oy) * d))
     else:
         out = Layer.copy(canvas)
     t_composite = time.perf_counter() - t0
@@ -355,8 +372,11 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     warnings = [f"prop '{n}' is never used by the program" for n in _unused_props(prog)]
     layers_out = {name: Layer.copy(g) for name, g in named.items()}
     if crop_px is not None:
-        out = _native.crop(out, *crop_px)
-        layers_out = {n: _native.crop(g, *crop_px) for n, g in layers_out.items()}
+        out = _on_grid(out, *crop_px, d)
+        layers_out = {n: _on_grid(g, *crop_px, d) for n, g in layers_out.items()}
+    else:
+        ox, oy = out.extent[:2]
+        layers_out = {n: _on_grid(g, ox, oy, out.width, out.height, d) for n, g in layers_out.items()}
 
     t0 = time.perf_counter()
     facts_out: dict[str, Any] = {}

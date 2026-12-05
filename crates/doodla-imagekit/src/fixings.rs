@@ -25,7 +25,8 @@ pub const TAPE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Sticks a strip of tape onto the layer, centered at (x, y): masking (creped, cream), washi \
           (translucent printed paper) or clear (glossy). It has torn ends, a few wrinkles and a faint shadow, \
-          and what is under it shows through.",
+          and what is under it shows through. To tape a photo to the page in one call, use \
+          `p.place_photo(photo, fix='tape')`.",
     params: &[
         ParamSpec::length("x", 0.0).required().doc("Center x in document units."),
         ParamSpec::length("y", 0.0).required().doc("Center y in document units."),
@@ -73,7 +74,7 @@ fn tape_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let base =
         if p.is_set("color") { rgb(p.color("color")) } else { rgb(Color::parse(default).unwrap_or(Color::WHITE)) };
     let pattern = p.s("pattern").to_string();
-    draw_tape(layer, cx, cy, length, width, angle, style, base, &pattern, seed);
+    draw_tape(layer, cx, cy, length, width, angle, style, base, &pattern, seed)?;
     Ok(Value::None)
 }
 
@@ -89,7 +90,7 @@ pub fn draw_tape(
     base: [f32; 3],
     pattern: &str,
     seed: u64,
-) {
+) -> Result<()> {
     let (ca, sa) = (angle.cos(), angle.sin());
     let (hl, hw) = (0.5 * length, 0.5 * width);
     let clear = style == "clear";
@@ -112,14 +113,27 @@ pub fn draw_tape(
             (u0, tilt, v0, v1, s)
         })
         .collect();
+    // Torn by hand, each end runs a little diagonal.
+    let slant = [(r.f32() - 0.5) * 0.3, (r.f32() - 0.5) * 0.3];
     let end_off = move |v: f32, end: f32| -> f32 {
-        let zig = 1.0 - (2.0 * ((v / tooth + end * 0.37).rem_euclid(1.0)) - 1.0).abs();
         if clear {
-            amp * zig
-        } else {
-            let n = 0.5 + 0.5 * fbm(&n_end, (v / (0.12 * width)) as f64, end as f64 * 9.1, 3.0);
-            amp * (0.35 * zig + 1.1 * n)
+            // Cut on a dispenser's teeth: an even zigzag.
+            let zig = 1.0 - (2.0 * ((v / tooth + end * 0.37).rem_euclid(1.0)) - 1.0).abs();
+            return amp * zig;
         }
+        // Torn paper: teeth of uneven size and spacing, a wandering line, and a fine
+        // fibrous fringe.
+        let e = end as f64 * 9.1;
+        let warp = fbm(&n_end, (v / (0.2 * width)) as f64, e + 3.3, 2.0);
+        let ph = v / tooth + end * 0.37 + 0.9 * warp;
+        let zig = 1.0 - (2.0 * ph.rem_euclid(1.0) - 1.0).abs();
+        let tooth_h = 0.55 + 0.45 * fbm(&n_end, (v / (1.3 * tooth)) as f64, e + 7.7, 1.0);
+        let n = 0.5 + 0.5 * fbm(&n_end, (v / (0.12 * width)) as f64, e, 3.0);
+        let fringe = fbm(&n_end, (v / (0.012 * width)) as f64, e + 1.9, 2.0);
+        // Always inward, so the strip never grows past its length.
+        let sl = slant[if end > 0.0 { 1 } else { 0 }];
+        let tilt = sl.abs() * if sl > 0.0 { v + hw } else { hw - v };
+        amp * (0.4 * zig * tooth_h + 1.0 * n + 0.18 * fringe) + tilt
     };
     let shape = move |x: f32, y: f32| -> (f32, f32, f32) {
         let (dx, dy) = (x - cx, y - cy);
@@ -132,8 +146,10 @@ pub fn draw_tape(
     let hy = hl * sa.abs() + hw * ca.abs() + 6.0;
     let rect = [cx - hx, cy - hy, cx + hx, cy + hy];
     // Shadow: tape is thin, so its shadow is a tight halo below and right.
-    let patch = Patch::new(rect, |x, y| cover(shape(x, y).0));
     let sig = if clear { 0.024 * width + 0.35 } else { 0.03 * width + 0.4 };
+    let patch = Patch::within("tape", layer.width, layer.height, rect, 3.0 * sig + 0.04 * width + 4.0, |x, y| {
+        cover(shape(x, y).0)
+    })?;
     patch.blurred(sig).shade(
         layer,
         if clear { 0.015 * width } else { 0.012 * width },
@@ -149,6 +165,8 @@ pub fn draw_tape(
     let c_tex = (0.05 * width).max(0.6) as f64;
     let o_tex = octaves_for(c_tex, 3.0);
     let c_fib = (0.02 * width).max(0.5) as f64;
+    // Cellophane folds into broad, soft ridges; paper tape into tight creases.
+    let crease_w = if clear { 0.075 } else { 0.032 };
     // Sign of +v axis facing the top-left light, for directional glossy rim on clear tape.
     let v_light = -sa * LIGHT[0] + ca * LIGHT[1];
     let u_light = ca * LIGHT[0] + sa * LIGHT[1];
@@ -165,7 +183,7 @@ pub fn draw_tape(
                 continue;
             }
             let fade = smoothstep(v0, v0 + 0.15 * width, v) * smoothstep(v1, v1 - 0.15 * width, v);
-            let d = (u - u0 - tilt * v) / (0.032 * width);
+            let d = (u - u0 - tilt * v) / (crease_w * width);
             crease += s * fade * d * (-d * d).exp() * 1.6;
         }
         if clear {
@@ -194,7 +212,7 @@ pub fn draw_tape(
             let end_glint = 0.32 * end_rim + end_frost;
 
             // Directional crease: bright highlight on light-facing ridge, faint shadow trough opposite.
-            let crease_hi = crease.max(0.0) * 0.42;
+            let crease_hi = crease.max(0.0) * 0.26;
             let crease_lo = (-crease).max(0.0) * 0.14;
 
             // Subtle refractive darkening + cool translucent tint so the strip reads even on white paper.
@@ -209,15 +227,19 @@ pub fn draw_tape(
                 px[c] = (base_under + base[c] * body_tint * dst_a.max(cov) + hi).min(1.0);
             }
             px[3] = (dst_a + (1.0 - dst_a) * (0.12 + 0.45 * (rim_hi + end_glint + spec)).min(0.65) * cov).min(1.0);
+            // Highlights are light the tape reflects: they must stay valid premultiplied
+            // color (no channel above alpha) or they clip when the layer is exported.
+            px[3] = px[3].max(px[0]).max(px[1]).max(px[2]).min(1.0);
             return;
         }
         let tex = if washi {
-            let f = fbm(&n_fib, (x as f64) / c_fib, (y as f64) / c_fib * 0.6, 2.0);
-            1.0 + 0.05 * fbm(&n_tex, x as f64 / c_tex, y as f64 / c_tex, o_tex) + 0.04 * f
+            // Texture lives on the tape (its own u, v), so it moves and turns with it.
+            let f = fbm(&n_fib, (u as f64) / c_fib, (v as f64) / c_fib * 0.6, 2.0);
+            1.0 + 0.05 * fbm(&n_tex, u as f64 / c_tex, v as f64 / c_tex, o_tex) + 0.04 * f
         } else {
             // Crepe: fine ridges across the width of the tape.
             let n = fbm(&n_tex, u as f64 / c_crepe_u, v as f64 / (0.4 * width as f64), 2.0);
-            1.0 + 0.07 * n + 0.03 * fbm(&n_fib, x as f64 / c_tex, y as f64 / c_tex, o_tex)
+            1.0 + 0.07 * n + 0.03 * fbm(&n_fib, u as f64 / c_tex, v as f64 / c_tex, o_tex)
         };
         let mut col = base;
         if washi && pattern != "plain" {
@@ -247,6 +269,7 @@ pub fn draw_tape(
         let alpha = if washi { 0.72 } else { 0.86 } * cov;
         over(px, premul([col[0] * k, col[1] * k, col[2] * k], alpha));
     });
+    Ok(())
 }
 
 /// The photo corners op.
@@ -277,6 +300,10 @@ fn photo_corners_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (x0, y0) = pos(layer, p, "x", "y");
     let (w, h) = (p.len("width") as f32, p.len("height") as f32);
     let size = if p.is_set("size") { p.len("size") as f32 } else { 0.16 * w.min(h) };
+    if !(size > 1e-3) {
+        // A corner with no legs draws nothing (and its zero-area triangle would divide by zero).
+        return Ok(Value::None);
+    }
     let angle = p.angle("angle") as f32;
     let col = rgb(p.color("color"));
     let clear = p.s("style") == "clear";
@@ -301,8 +328,11 @@ fn photo_corners_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             (sd, a, b)
         };
         let rect = [wx - size - 4.0, wy - size - 4.0, wx + size + 4.0, wy + size + 4.0];
-        let patch = Patch::new(rect, |x, y| cover(tri(x, y).0));
         let sig = 0.035 * size + 0.4;
+        let patch =
+            Patch::within("photo_corners", layer.width, layer.height, rect, 3.0 * sig + 0.07 * size + 4.0, |x, y| {
+                cover(tri(x, y).0)
+            })?;
         patch.blurred(sig).shade(layer, 0.03 * size, 0.06 * size, if clear { 0.15 } else { 0.4 }, Color::BLACK);
         paint(layer, rect, |x, y| {
             let (sd, a, b) = tri(x, y);
@@ -410,7 +440,9 @@ fn paper_clip_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let hx = hl * ca.abs() + hw * sa.abs() + 0.12 * wd;
     let hy = hl * sa.abs() + hw * ca.abs() + 0.16 * wd;
     let rect = [cx - hx, cy - hy, cx + hx, cy + hy];
-    let patch = Patch::new(rect, |x, y| cover(rw - nearest(x, y).0));
+    let patch = Patch::within("paper_clip", layer.width, layer.height, rect, 0.4 * wd + 4.0, |x, y| {
+        cover(rw - nearest(x, y).0)
+    })?;
     // Two-layer shadow: a tight dark contact shadow grounding the wire + a softer lifted shadow.
     patch.blurred(0.018 * wd + 0.35).shade(layer, 0.032 * wd, 0.062 * wd, 0.62, Color::BLACK);
     patch.blurred(0.055 * wd + 0.55).shade(layer, 0.085 * wd, 0.145 * wd, 0.38, Color::BLACK);
@@ -501,9 +533,15 @@ fn push_pin_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let off = [0.65 * rr, 1.05 * rr];
     let ext = 2.5 * rr;
     let rect = [cx - ext, cy - ext, cx + ext + off[0], cy + ext + off[1]];
-    let needle = Patch::new(rect, |x, y| cover(0.06 * rr - seg_dist(x, y, cx, cy, cx + off[0], cy + off[1]).0));
+    let (lw, lh) = (layer.width, layer.height);
+    let reach = 1.2 * rr + 4.0;
+    let needle = Patch::within("push_pin", lw, lh, rect, reach, |x, y| {
+        cover(0.06 * rr - seg_dist(x, y, cx, cy, cx + off[0], cy + off[1]).0)
+    })?;
     needle.blurred(0.05 * rr + 0.4).shade(layer, 0.0, 0.0, 0.45, Color::BLACK);
-    let head = Patch::new(rect, |x, y| cover(0.92 * rr - (x - cx).hypot(y - cy)));
+    let head = Patch::within("push_pin", lw, lh, rect, reach + 1.2 * off[1], |x, y| {
+        cover(0.92 * rr - (x - cx).hypot(y - cy))
+    })?;
     head.blurred(0.3 * rr).shade(layer, 1.1 * off[0], 1.1 * off[1], 0.42, Color::BLACK);
     head.blurred(0.08 * rr + 0.4).shade(layer, 0.25 * off[0], 0.25 * off[1], 0.25, Color::BLACK);
     let l3 = {

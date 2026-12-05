@@ -1,7 +1,7 @@
 //! Shadows under a picture: drop, contact, long and lifted-corner.
 
 use crate::util::{
-    Bounds, alpha_bounds_dual, alpha_of, blur_mask, cast, ensure_margin_with_bounds, put_under_shifted, rgb,
+    Bounds, alpha_bounds_dual, alpha_of, blur_mask, cast, ensure_margin_with_bounds, put_under, put_under_shifted, rgb,
     sample_mask, smoothstep,
 };
 use doodla_core::op::{Env, OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Target, Value};
@@ -323,16 +323,26 @@ pub fn apply(layer: &mut Layer, s: &Shadow, color: Color) -> Result<()> {
     // Margins are measured from the visible content.
     let extra = [b0.x0 - have.x0, b0.y0 - have.y0, have.x1 - b0.x1, have.y1 - b0.y1];
     let need: [f32; 4] = std::array::from_fn(|i| (need[i] - extra[i] as f32).max(0.0));
-    let (al, at) = ensure_margin_with_bounds(layer, have, need);
+    let (al, at) = ensure_margin_with_bounds("shadow", layer, have, need)?;
     let b = Bounds { x0: b0.x0 + al, y0: b0.y0 + at, x1: b0.x1 + al, y1: b0.y1 + at };
     if s.style == Style::Long {
+        // Extrude the silhouette alone (white, so its alpha is the coverage), soften it
+        // by `blur`, then put it under the picture.
+        let mut ext = layer.clone();
         let args = vec![
             ("angle".to_string(), Value::Float(s.angle as f64)),
             px_arg("length", s.distance),
-            ("color".to_string(), Value::Color(color.with_alpha(color.a * s.opacity.clamp(0.0, 1.0)))),
+            ("color".to_string(), Value::Color(Color::WHITE)),
             ("fade".to_string(), Value::Float(0.85)),
+            ("effect_only".to_string(), Value::Bool(true)),
         ];
-        return effects("long_shadow", layer, args);
+        effects("long_shadow", &mut ext, args)?;
+        let (w, h) = (layer.width, layer.height);
+        let mut m = alpha_of(&ext);
+        drop(ext);
+        blur_mask(&mut m, w, h, s.blur);
+        put_under(layer, &m, color.with_alpha(color.a * s.opacity.clamp(0.0, 1.0)));
+        return Ok(());
     }
     let alpha = alpha_of(layer);
     s.apply_with_alpha(layer, alpha, b, color, true);
@@ -359,7 +369,8 @@ pub const SHADOW: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Puts a shadow under the picture: drop, contact (tight and dark where it meets the surface), long \
           (flat-design extrusion) or lifted (a print whose corners curl up off a desk). The layer grows if the \
-          shadow needs room.",
+          shadow needs room. To lay a photo on a desk, tilted with a lifted shadow, in one call, use \
+          `p.place_photo(photo)`.",
     params: &[
         ParamSpec::choice("style", &STYLES, "drop").doc("drop, contact, long or lifted."),
         ParamSpec::angle("angle", 0.0)

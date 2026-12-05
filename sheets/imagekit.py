@@ -384,11 +384,11 @@ def desk(stock: str = "cardstock", w: float = 1000.0, h: float = 1000.0, seed: i
     return lay
 
 
-def on(stock, *items, w=1000.0, h=1000.0, seed=1):
+def on(stock, *items, w=1000.0, h=1000.0, seed=1, shadow="none"):
     """Pastes each item, where it sits in the document, onto a sheet of paper."""
     page = desk(stock, w, h, seed)
     for it in items:
-        page.paste(image=it)
+        page.paste(image=it, shadow=shadow)
     return page
 
 
@@ -412,29 +412,32 @@ def portrait(at=None):
 def every_way():
     cells = []
 
-    def add(label, item, stock="cardstock", seed=1):
-        cells.append((label, on(stock, item, seed=seed)))
+    def add(label, item, stock="cardstock", seed=1, shadow="none"):
+        cells.append((label, on(stock, item, seed=seed, shadow=shadow)))
 
     add("photo, as is", portrait())
     add("sticker", ik(ik(portrait(), "trim", style="rounded"), "sticker"))
     add("sticker, gloss, peeling corner", ik(ik(portrait(), "trim", style="rounded"), "sticker", gloss=0.7, peel=0.22))
-    add("trim torn", ik(portrait(), "trim", style="torn"), "kraft")
-    add("trim torn, top only", ik(portrait(), "trim", style="torn", sides="top"), "kraft")
-    add("trim scissor", ik(portrait(), "trim", style="scissor"))
-    add("trim deckle", ik(portrait(), "trim", style="deckle"))
-    add("trim pinking", ik(portrait(), "trim", style="pinking"))
-    add("trim rounded", ik(portrait(), "trim", style="rounded"))
+    add("trim torn", ik(portrait(), "trim", style="torn"), "kraft", shadow="contact")
+    add("trim torn, top only", ik(portrait(), "trim", style="torn", sides="top"), "kraft", shadow="contact")
+    add("trim scissor", ik(portrait(), "trim", style="scissor"), shadow="contact")
+    add("trim deckle", ik(portrait(), "trim", style="deckle"), shadow="contact")
+    add("trim pinking", ik(portrait(), "trim", style="pinking"), shadow="contact")
+    add("trim rounded", ik(portrait(), "trim", style="rounded"), shadow="contact")
     small = PW * 0.82
     sat = ((1000 - small) / 2, (1000 - small * 1.185) / 2 - 40)
     add("frame instant", ik(photo("pearl-earring", small, crop=(0, 0.08, 1, 0.92), at=sat), "frame", style="instant"),
-        "kraft")
-    add("frame print, aged", ik(photo("pearl-earring", small, at=sat), "frame", style="print"), "kraft")
+        "kraft", shadow="contact")
+    add("frame print, aged", ik(photo("pearl-earring", small, at=sat), "frame", style="print"), "kraft",
+        shadow="contact")
     # 36 x 24 mm: a full frame of 35mm film.
-    add("frame film", ik(photo("pearl-earring", 600, crop=(0, 0.15, 1, 0.713), at=(200, 300)), "frame", style="film"))
+    add("frame film", ik(photo("pearl-earring", 600, crop=(0, 0.15, 1, 0.713), at=(200, 300)), "frame", style="film"),
+        shadow="contact")
     add("frame slide", ik(photo("pearl-earring", 420, crop=(0, 0.12, 1, 0.81), at=(290, 330)), "frame",
-                          style="slide"))
-    add("frame stamp", ik(photo("pearl-earring", 440, at=(280, 220)), "frame", style="stamp"), "kraft")
-    add("frame mat", ik(photo("pearl-earring", 420, at=(290, 250)), "frame", style="mat"))
+                          style="slide"), shadow="contact")
+    add("frame stamp", ik(photo("pearl-earring", 440, at=(280, 220)), "frame", style="stamp"), "kraft",
+        shadow="contact")
+    add("frame mat", ik(photo("pearl-earring", 420, at=(290, 250)), "frame", style="mat"), shadow="drop")
     for st in ["drop", "contact", "lifted", "long"]:
         add(f"shadow {st}", ik(portrait(), "shadow", style=st))
     # Fixings
@@ -483,6 +486,64 @@ def every_way():
     page.paste(image=cam_sh, x=500, y=500, angle="4deg")
     cells.append(("cutout object, shadow", page))
     return cells
+
+
+# ---------------------------------------------------------------------------
+# Common jobs, one call each
+
+
+def jobs():
+    """Each common job as the one call an agent would write."""
+    cells = []
+
+    def snap(w=420.0, crop=(0, 0.06, 1, 0.9)):
+        return photo("pearl-earring", w, crop=crop)
+
+    page = desk("cardstock")
+    page.paste(image=ik(snap(), "sticker"), x=500, y=500)
+    cells.append(("photo.sticker()", page))
+    page = desk("cardstock")
+    ik(page, "place_photo", image=ik(snap(), "frame", style="print"), x=500, y=500)
+    cells.append(("p.place_photo(print)", page))
+    page = desk("kraft")
+    ik(page, "place_photo", image=ik(snap(), "frame", style="print"), x=500, y=520, fix="tape", seed=4)
+    cells.append(("p.place_photo(print, fix='tape')", page))
+    page = desk("cardstock")
+    ik(page, "place_photo", image=snap(), x=500, y=520, fix="tapes", seed=2)
+    cells.append(("p.place_photo(photo, fix='tapes')", page))
+    page = desk("kraft")
+    ik(page, "place_photo", image=snap(), x=500, y=500, fix="corners", seed=3)
+    cells.append(("p.place_photo(photo, fix='corners')", page))
+    page = desk("cardstock")
+    ik(page, "place_photo", image=ik(snap(), "frame", style="print", age=0.3), x=500, y=520, fix="pin", seed=5)
+    cells.append(("p.place_photo(print, fix='pin')", page))
+    page = desk("cardstock")
+    ik(page, "place_photo", image=ik(snap(), "frame", style="print"), x=500, y=520, fix="clip", seed=6)
+    cells.append(("p.place_photo(print, fix='clip')", page))
+    page = desk("kraft")
+    inst = ik(snap(380, crop=(0, 0.06, 1, 0.9)), "frame", style="instant", caption="summer '24")
+    ik(page, "place_photo", image=inst, x=500, y=500, seed=7)
+    cells.append(("photo.frame(style='instant', caption=...)", page))
+    page = desk("kraft")
+    ik(page, "place_photo", image=ik(snap(), "frame", style="instant", caption="Delft, 1665", caption_color="#1a1a1a"),
+       x=500, y=500, fix="tapes", seed=8)
+    cells.append(("instant, black ink, corner tapes", page))
+    page = desk("cardstock")
+    ik(page, "place_photo", image=ik(ik(snap(), "trim", style="torn"), "frame", style="print", size=0.1), x=500, y=500,
+       fix="tape", seed=9)
+    cells.append(("torn scrap, taped", page))
+    return cells
+
+
+def scrapbook_one_call(px_width):
+    """``dd.collage(images, layout='scrapbook')`` on a kraft page: the whole job in one call."""
+    W, H = 1400.0, 1000.0
+    d = px_width / W
+    page = desk("kraft", W, H, seed=12, density=d)
+    pics = crops(density=d * 1.2)[:9]
+    col = dd.collage(images=pics, layout="scrapbook", like=page, seed=3, _inch=INCH)
+    page.paste(image=col)
+    return page
 
 
 # ---------------------------------------------------------------------------
@@ -593,7 +654,27 @@ def palettes():
         x.tritone(dark=pals[n]["darkest"], mid=pals[n]["accent"], light=pals[n]["lightest"])
         cells.append(x)
         labels.append("tritone, own palette")
+        cells.append(card(l, pals[n], n))
+        labels.append("a card in its colors")
     return cells, labels
+
+
+def card(pic, pal, title):
+    """Elements that match a picture: a gradient from its palette behind it, the title in
+    its darkest color, a rule in its accent, and a second picture graded to it."""
+    W = 500.0
+    c = dd.Canvas(W, W, density=pic.density)
+    c.no_stroke()
+    c.background(c.linear_gradient(0, 0, 0, W, [pal["lightest"], pal["colors"][1]]))
+    c.paste(image=pic, x=W / 2, y=W * 0.42, width=W * 0.62)
+    c.fill(pal["darkest"])
+    c.text_font("Playfair Display")
+    c.text_size(W * 0.075)
+    c.text_align(dd.CENTER, dd.CENTER)
+    c.text(title.replace("-", " "), W / 2, W * 0.86)
+    c.fill(pal["accent"])
+    c.rect(W * 0.38, W * 0.92, W * 0.24, W * 0.012)
+    return c
 
 
 # ---------------------------------------------------------------------------
@@ -677,9 +758,14 @@ def sheet():
                                 "scrap under masking tape, film strip, clipped stamp, stickers, pinned deckle print"],
                          cols=1, cell=(px * 5, round(px * 5 * 1000 / 1400)), title="A scrapbook page"))
     pc, pl = palettes()
-    sections.append(grid(pc, pl, cols=7, cell=round(px * 5 / 7), title="Palettes from three pictures, matched variants"))
+    sections.append(grid(pc, pl, cols=8, cell=round(px * 5 / 8),
+                         title="Palettes from three pictures, matched variants, and a card in each one's colors"))
     cc, cl = collages()
     sections.append(grid(cc, cl, cols=2, cell=round(px * 2.5), title="Collage layouts: grid, scatter, stack, fan"))
+    jb = jobs()
+    sections.append(grid([c for _, c in jb], [lab for lab, _ in jb], cols=5, cell=px, title="Common jobs, one call each"))
+    sections.append(grid([scrapbook_one_call(px * 5)], ["dd.collage(photos, layout='scrapbook', like=page)"], cols=1,
+                         cell=(px * 5, round(px * 5 * 1000 / 1400)), title="Scrapbook these photos, one call"))
     w = max(s.width for s in sections)
     h = sum(s.height for s in sections)
     out = Image.new("RGB", (w, h), (244, 242, 238))

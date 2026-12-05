@@ -128,15 +128,24 @@ pub fn is_solid_rect(l: &Layer, b: Bounds, thr: f32) -> bool {
     ok.into_iter().all(|v| v)
 }
 
+/// Refuses a `w x h` pixel raster that would be absurdly large for `op`.
+pub fn check_raster(op: &str, what: &str, w: usize, h: usize) -> doodla_core::Result<()> {
+    doodla_core::op::check_grid(op, what, w, h, doodla_core::op::MAX_PIXELS)?;
+    doodla_core::op::check_alloc(op, what, w * h, 16, doodla_core::op::MAX_BYTES)?;
+    Ok(())
+}
+
 /// Adds transparent pixels around `l`: `add` is (left, top, right, bottom). The origin
-/// moves so the existing pixels keep their document position.
-pub fn pad(l: &mut Layer, add: [usize; 4]) {
+/// moves so the existing pixels keep their document position. `op` names the caller
+/// in the error when the grown layer would be absurdly large.
+pub fn pad(op: &str, l: &mut Layer, add: [usize; 4]) -> doodla_core::Result<()> {
     if add == [0; 4] {
-        return;
+        return Ok(());
     }
     let (ow, oh) = (l.width, l.height);
-    let nw = ow + add[0] + add[2];
-    let nh = oh + add[1] + add[3];
+    let nw = ow.saturating_add(add[0]).saturating_add(add[2]);
+    let nh = oh.saturating_add(add[1]).saturating_add(add[3]);
+    check_raster(op, "grown layer", nw, nh)?;
     let mut out = Layer::new(nw, nh, l.density);
     out.origin = (l.origin.0 - add[0] as f64 / l.density, l.origin.1 - add[1] as f64 / l.density);
     let src = &l.data;
@@ -148,21 +157,22 @@ pub fn pad(l: &mut Layer, add: [usize; 4]) {
         row[add[0] * 4..(add[0] + ow) * 4].copy_from_slice(&src[sy * ow * 4..(sy + 1) * ow * 4]);
     });
     *l = out;
+    Ok(())
 }
 
 /// Grows `l` just enough that `need` pixels (left, top, right, bottom) of empty space
-/// surround its content. Returns how many pixels were added on the left and top.
-pub fn ensure_margin(l: &mut Layer, need: [f32; 4]) -> (usize, usize) {
-    let b = alpha_bounds(l, 0.0).unwrap_or(Bounds::of(l));
-    ensure_margin_with_bounds(l, b, need)
-}
-
-/// Like [`ensure_margin`], using precomputed `have_bounds` (the `alpha > 0` bounds).
-pub fn ensure_margin_with_bounds(l: &mut Layer, b: Bounds, need: [f32; 4]) -> (usize, usize) {
+/// surround the content bounds `b` (the `alpha > 0` bounds). Returns how many pixels
+/// were added on the left and top.
+pub fn ensure_margin_with_bounds(
+    op: &str,
+    l: &mut Layer,
+    b: Bounds,
+    need: [f32; 4],
+) -> doodla_core::Result<(usize, usize)> {
     let have = [b.x0, b.y0, l.width - b.x1, l.height - b.y1];
-    let add: [usize; 4] = std::array::from_fn(|i| (need[i].max(0.0).ceil() as usize).saturating_sub(have[i]));
-    pad(l, add);
-    (add[0], add[1])
+    let add: [usize; 4] = std::array::from_fn(|i| (need[i].clamp(0.0, 1.0e12).ceil() as usize).saturating_sub(have[i]));
+    pad(op, l, add)?;
+    Ok((add[0], add[1]))
 }
 
 /// The alpha channel of a layer, extracted in parallel.
@@ -532,6 +542,33 @@ impl Patch {
             }
         });
         Self { x0, y0, w, h, data }
+    }
+
+    /// Like [`Patch::new`], with `rect` first clipped to a `w x h` layer grown by
+    /// `margin` pixels on every side (what a blur and offset of the patch can still
+    /// carry onto the layer). Refuses an absurdly large patch.
+    pub fn within(
+        op: &str,
+        w: usize,
+        h: usize,
+        rect: [f32; 4],
+        margin: f32,
+        f: impl Fn(f32, f32) -> f32 + Sync + Send,
+    ) -> doodla_core::Result<Self> {
+        let m = margin.max(0.0);
+        let r = [
+            rect[0].max(-m),
+            rect[1].max(-m),
+            rect[2].min(w as f32 + m).max(rect[0].max(-m)),
+            rect[3].min(h as f32 + m).max(rect[1].max(-m)),
+        ];
+        // Counted with room for a blur of up to `margin` around it.
+        let pw = (r[2].ceil() - r[0].floor()).max(1.0) + 2.0 * m;
+        let ph = (r[3].ceil() - r[1].floor()).max(1.0) + 2.0 * m;
+        let pw = doodla_core::op::check_count_f64(op, "shadow patch width", pw as f64, doodla_core::op::MAX_PIXELS)?;
+        let ph = doodla_core::op::check_count_f64(op, "shadow patch height", ph as f64, doodla_core::op::MAX_PIXELS)?;
+        check_raster(op, "shadow patch", pw, ph)?;
+        Ok(Self::new(r, f))
     }
 
     /// Sample at layer pixel coordinates (bilinear, zero outside).

@@ -20,7 +20,8 @@ pub const STICKER: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Turns the picture into a die-cut sticker: a border that follows its outline with smooth, rounded \
           contours, a soft shadow, and optionally a glossy sheen and a peeling corner. Works best on a cutout \
-          with transparency around it. The layer grows if the border needs room.",
+          with transparency around it. The layer grows if the border needs room. Example: `photo.sticker()`, \
+          or a rounded, glossy one peeling at a corner: `photo.trim(style='rounded').sticker(gloss=0.6, peel=0.2)`.",
     params: &[
         ParamSpec::length("border", 0.0)
             .optional()
@@ -115,16 +116,44 @@ fn sticker_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let border = p.color("color");
     let seed = p.seed("seed");
 
+    // Lit from the top left: the soft shadow falls mostly down and right (hardly any
+    // shows above the sticker), over a tight dark line where the edge meets the page.
     let drop = Shadow {
         style: Style::Drop,
-        angle: 1.2,
-        distance: 0.15 * bw + 0.006 * size,
-        blur: 0.3 * bw + 0.01 * size + 0.5,
-        opacity: 0.5 * strength,
+        angle: 1.15,
+        distance: 0.24 * bw + 0.008 * size,
+        blur: 0.22 * bw + 0.007 * size + 0.5,
+        opacity: 0.44 * strength,
     };
     let reach = drop.margins();
-    let need: [f32; 4] = std::array::from_fn(|i| bw + 2.0 + reach[i] * 2.0);
-    ensure_margin_with_bounds(layer, b0.unwrap_or(b), need);
+    // Closing the outline by `sm` needs empty space beyond the grown border, or the
+    // second distance transform has no outside to measure from. Past the picture's
+    // diagonal a bigger radius changes nothing, so it is capped there.
+    let sm = sm.min((b.w() as f32).hypot(b.h() as f32) + bw);
+    // A peeled corner folds back across the fold line: the flap lands up to two flap
+    // widths inward from its corner, which can carry it past the opposite sides of a
+    // long, thin sticker. Its shadow is also wider than the drop shadow.
+    let mut need: [f32; 4] = std::array::from_fn(|i| (bw + 2.0 + reach[i] * 2.0).max(bw + sm + 2.0));
+    if peel > 0.0 {
+        let (sw, sh) = (b.w() as f32 + 2.0 * bw, b.h() as f32 + 2.0 * bw);
+        let flap_w = peel * sw.hypot(sh);
+        // The fold normal is within about 10 degrees of the diagonal.
+        let throw = 2.05 * flap_w * 0.82;
+        let shadow = 3.0 * (0.11 * flap_w + 0.9 * drop.blur) + 1.05 * (0.075 * flap_w + drop.distance) + 2.0;
+        let (sx_pos, sy_pos) = match p.s("corner") {
+            "top_left" => (false, false),
+            "top_right" => (true, false),
+            "bottom_left" => (false, true),
+            _ => (true, true),
+        };
+        let mut extra = [shadow; 4];
+        extra[if sx_pos { 0 } else { 2 }] += (throw - sw).max(0.0);
+        extra[if sy_pos { 1 } else { 3 }] += (throw - sh).max(0.0);
+        for i in 0..4 {
+            need[i] = need[i].max(bw + 2.0 + extra[i]);
+        }
+    }
+    ensure_margin_with_bounds("sticker", layer, b0.unwrap_or(b), need)?;
     let (w, h) = (layer.width, layer.height);
     let alpha = alpha_of(layer);
     let sd = outline(&alpha, w, h, bw, sm);
@@ -243,13 +272,14 @@ fn sticker_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let mut md = kept.to_vec();
         let mut mt = kept.to_vec();
         blur_mask(&mut md, w, h, drop.blur);
-        blur_mask(&mut mt, w, h, 0.25 * drop.blur);
+        blur_mask(&mut mt, w, h, 0.12 * drop.blur + 0.5);
         (md, mt)
     } else {
         (Vec::new(), Vec::new())
     };
 
     let border_rgb = rgb(border);
+    let border_a = border.a.clamp(0.0, 1.0);
     // Clean white sticker backing (very slightly warm/tinted if border is colored).
     let back_rgb = mix3(border_rgb, [0.99, 0.99, 0.985], 0.72);
     let rim_w = (0.055 * bw).max(1.0);
@@ -259,9 +289,12 @@ fn sticker_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let has_shadow = strength > 0.0;
     let has_peel = peel > 0.0;
     let drop_op = drop.opacity;
-    let tight_op = 0.35 * strength;
+    let tight_op = 0.42 * strength;
+    // The flap's shadow on the sticker face is part of the fold's shading; the shadow it
+    // throws past the sticker onto the page follows `shadow`, so 0 leaves none.
     let flap_op_w = 0.48 * strength.max(0.5);
     let flap_op_t = 0.52 * strength.max(0.55);
+    let flap_op_out = 0.48 * strength;
 
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         let qy = y as f32 + 0.5;
@@ -278,11 +311,11 @@ fn sticker_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if k < 1.0 {
                 if has_shadow {
                     let s1 = (sample_mask(&m_drop, w, h, qx - dx, qy - dy) * drop_op).clamp(0.0, 1.0);
-                    let s2 = (sample_mask(&m_tight, w, h, qx - 0.2 * dx, qy - 0.2 * dy) * tight_op).clamp(0.0, 1.0);
+                    let s2 = (sample_mask(&m_tight, w, h, qx - 0.12 * dx, qy - 0.12 * dy) * tight_op).clamp(0.0, 1.0);
                     under_a = 1.0 - (1.0 - s1) * (1.0 - s2);
                 }
-                if has_peel {
-                    let sw_v = (sample_mask(&flap_shadow_wide, w, h, qx - fs_off_w.0, qy - fs_off_w.1) * flap_op_w)
+                if has_peel && flap_op_out > 0.0 {
+                    let sw_v = (sample_mask(&flap_shadow_wide, w, h, qx - fs_off_w.0, qy - fs_off_w.1) * flap_op_out)
                         .clamp(0.0, 1.0);
                     under_a = 1.0 - (1.0 - under_a) * (1.0 - sw_v * 0.85);
                 }
@@ -293,10 +326,15 @@ fn sticker_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
             if k > 0.0 {
                 let ia = px[3].clamp(0.0, 1.0);
+                // The picture over the border material; a translucent border color lets
+                // the page show through the border.
+                let bk = border_a * (1.0 - ia);
+                let face_a = ia + bk;
+                let inv_fa = if face_a > 0.0 { 1.0 / face_a } else { 0.0 };
                 let mut fc = [
-                    px[0] + border_rgb[0] * (1.0 - ia),
-                    px[1] + border_rgb[1] * (1.0 - ia),
-                    px[2] + border_rgb[2] * (1.0 - ia),
+                    (px[0] + border_rgb[0] * bk) * inv_fa,
+                    (px[1] + border_rgb[1] * bk) * inv_fa,
+                    (px[2] + border_rgb[2] * bk) * inv_fa,
                 ];
                 let d = sd[i];
                 if d < 2.0 * rim_w && ia < 0.5 {
@@ -338,7 +376,10 @@ fn sticker_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                         fc = [fc[0] + (1.0 - fc[0]) * g, fc[1] + (1.0 - fc[1]) * g, fc[2] + (1.0 - fc[2]) * g];
                     }
                 }
-                crate::util::over(&mut out, premul(fc, k));
+                // The light falls off a little across the sticker, away from the top left.
+                let fall = 1.0 + 0.03 * (0.5 - (0.55 * (qx - x0) * inv_sw + 0.45 * ny_n));
+                fc = [fc[0] * fall, fc[1] * fall, fc[2] * fall];
+                crate::util::over(&mut out, premul(fc, k * face_a));
             }
 
             if has_peel {
