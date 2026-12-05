@@ -604,15 +604,15 @@ fn noise_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let warp = p.f("warp") / scale; // in cells
     let z = p.is_set("z").then(|| p.f("z"));
     let tile = p.b("tile");
+    let canvas = ctx.canvas;
     // Map document position to cell coordinates: an affine (a, b, c, d) on the offset
     // from the canvas origin.
-    let (mut cx, mut cy) = (ext.w / scale, ext.h / scale);
     let (m, noise) = if tile {
         let along_x = angle.cos().abs() >= angle.sin().abs();
         let (sx, sy) = if along_x { (stretch, 1.0) } else { (1.0, stretch) };
-        cx = (cx / sx).round().max(1.0);
-        cy = (cy / sy).round().max(1.0);
-        ([cx / ext.w, 0.0, 0.0, cy / ext.h], Noise::tiled(seed, cx as i64, cy as i64, 0))
+        let cx = (canvas.w / scale / sx).round().max(1.0);
+        let cy = (canvas.h / scale / sy).round().max(1.0);
+        ([cx / canvas.w, 0.0, 0.0, cy / canvas.h], Noise::tiled(seed, cx as i64, cy as i64, 0))
     } else {
         let (s, c) = angle.sin_cos();
         // Rotate into the feature frame, shrink the along-axis frequency by stretch.
@@ -622,8 +622,8 @@ fn noise_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (w, h) = (field.width, field.height);
     let (dw, dh) = (ext.w / w as f64, ext.h / h as f64);
     // Sample at document positions so a region of the canvas matches the same area of
-    // the whole. Tiled noise repeats over this field's own extent.
-    let (x0, y0) = if tile { (0.0, 0.0) } else { (ext.x, ext.y) };
+    // the whole. Tiled noise repeats over the full document canvas.
+    let (x0, y0) = if tile { (ext.x - canvas.x, ext.y - canvas.y) } else { (ext.x, ext.y) };
     if warp <= 0.0 && z.is_none() && main.supports_fast_row() {
         let px_start = x0 + 0.5 * dw;
         let du = m[0] * dw;
@@ -738,21 +738,25 @@ fn cells_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         "crackle" => CellMeasure::Crackle,
         _ => CellMeasure::Edge,
     };
-    let (mut cx, mut cy) = (ext.w / scale, ext.h / scale);
+    let canvas = ctx.canvas;
     let tile = p.b("tile");
-    if tile {
-        cx = cx.round().max(1.0);
-        cy = cy.round().max(1.0);
-    }
-    let pts = CellPoints {
-        seed: p.seed("seed"),
-        period: if tile { (cx as i64, cy as i64) } else { (0, 0) },
-        jitter: p.f("jitter"),
-    };
     let (w, h) = (field.width, field.height);
-    let (sx, sy) = (cx / w as f64, cy / h as f64);
-    // Document positions in cells (see noise); tiled cells repeat over the extent.
-    let (u0, v0) = if tile { (0.0, 0.0) } else { (ext.x / scale, ext.y / scale) };
+    let (period, sx, sy, u0, v0) = if tile {
+        let cx = (canvas.w / scale).round().max(1.0);
+        let cy = (canvas.h / scale).round().max(1.0);
+        let kx = cx / canvas.w;
+        let ky = cy / canvas.h;
+        (
+            (cx as i64, cy as i64),
+            kx * (ext.w / w as f64),
+            ky * (ext.h / h as f64),
+            (ext.x - canvas.x) * kx,
+            (ext.y - canvas.y) * ky,
+        )
+    } else {
+        ((0, 0), (ext.w / scale) / w as f64, (ext.h / scale) / h as f64, ext.x / scale, ext.y / scale)
+    };
+    let pts = CellPoints { seed: p.seed("seed"), period, jitter: p.f("jitter") };
     // Antialiasing width for the sharp measures, in cells (one pixel).
     let px_cells = sx.max(sy) as f32;
     let jitter = pts.jitter as f32;
@@ -879,12 +883,18 @@ pub const RAMP: OpSpec = OpSpec {
 fn ramp_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut field = ctx.new_field();
     let ext = field.extent;
-    let cxd = if p.is_set("x") { p.f("x") } else { ext.x + ext.w / 2.0 };
-    let cyd = if p.is_set("y") { p.f("y") } else { ext.y + ext.h / 2.0 };
+    let canvas = ctx.canvas;
+    let cxd = if p.is_set("x") { p.f("x") } else { canvas.x + canvas.w / 2.0 };
+    let cyd = if p.is_set("y") { p.f("y") } else { canvas.y + canvas.h / 2.0 };
     let angle = p.angle("angle");
     let (sa, ca) = angle.sin_cos();
     let kind = p.s("kind").to_string();
-    let corners = [(ext.x, ext.y), (ext.x + ext.w, ext.y), (ext.x, ext.y + ext.h), (ext.x + ext.w, ext.y + ext.h)];
+    let corners = [
+        (canvas.x, canvas.y),
+        (canvas.x + canvas.w, canvas.y),
+        (canvas.x, canvas.y + canvas.h),
+        (canvas.x + canvas.w, canvas.y + canvas.h),
+    ];
     let radius = if p.is_set("radius") {
         p.f("radius")
     } else {
@@ -966,6 +976,7 @@ pub const PATTERN: OpSpec = OpSpec {
 fn pattern_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut field = ctx.new_field();
     let ext = field.extent;
+    let canvas = ctx.canvas;
     let kind = p.s("kind").to_string();
     let sp = p.f("spacing");
     let thick = if p.is_set("thickness") {
@@ -976,8 +987,8 @@ fn pattern_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         0.5
     };
     let half = thick * sp * 0.5;
-    let ox = if p.is_set("x") { p.f("x") } else { ext.x + ext.w / 2.0 };
-    let oy = if p.is_set("y") { p.f("y") } else { ext.y + ext.h / 2.0 };
+    let ox = if p.is_set("x") { p.f("x") } else { canvas.x + canvas.w / 2.0 };
+    let oy = if p.is_set("y") { p.f("y") } else { canvas.y + canvas.h / 2.0 };
     let (sa, ca) = p.angle("angle").sin_cos();
     let amp = p.f("amplitude") * sp;
     let wl = if p.is_set("wavelength") { p.f("wavelength") } else { 4.0 * sp };
@@ -1066,7 +1077,7 @@ fn field_from_layer_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                         0.0
                     } else {
                         let inv_a = 1.0 / a;
-                        let lin = |v: f32| doodla_core::color::srgb_to_linear_fast((v * inv_a).clamp(0.0, 1.0));
+                        let lin = |v: f32| crate::facts::srgb_to_linear_unit_fast(v * inv_a);
                         doodla_core::color::linear_to_oklab(lin(px[0]), lin(px[1]), lin(px[2])).l * a
                     }
                 }

@@ -36,7 +36,7 @@ pub const SCATTER: OpSpec = OpSpec {
 };
 
 fn region_of(ctx: &OpCtx, p: &Params, who: &str) -> Result<Rect> {
-    let r = parse_rect(p.get("region"), &format!("{who}: region"))?.unwrap_or(ctx.extent);
+    let r = parse_rect(p.get("region"), &format!("{who}: region"))?.unwrap_or(ctx.canvas);
     if r.w <= 0.0 || r.h <= 0.0 {
         return Err(Error::value(format!("{who}: the region is empty")));
     }

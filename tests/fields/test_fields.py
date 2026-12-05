@@ -231,3 +231,81 @@ def test_along_path_border_helpers():
     lines = dd.place(motif, b, alt=alt, corner=corner)
     assert len(lines) == 24
 
+
+def _assert_region_matches(fn, region=(40, 30, 80, 60), tol=1.0 / 255.0):
+    prog = dd.program(size=(160, 160))(fn)
+    full = dd.render(prog, density=1.0, seed=7, facts=False).numpy()
+    part = dd.render(prog, density=1.0, seed=7, region=region, facts=False).numpy()
+    x, y, w, h = region
+    crop = full[y : y + h, x : x + w]
+    assert part.shape == crop.shape
+    diff = np.abs(part - crop).max()
+    assert diff <= tol, f"region render differed from full render by {diff}"
+
+
+def test_region_render_matches_full_fields():
+    def show(make_field):
+        def prog(p):
+            dd._native.composite(p, make_field().colorize(["#000", "#fff"]))
+
+        return prog
+
+    # Default center/radius ramps and patterns must anchor to the full canvas.
+    _assert_region_matches(show(lambda: dd.ramp("radial")))
+    _assert_region_matches(show(lambda: dd.ramp("linear", angle="30deg")))
+    _assert_region_matches(show(lambda: dd.pattern("rings", spacing=16)))
+    _assert_region_matches(show(lambda: dd.pattern("spiral", spacing=16, arms=3)))
+    # Tiled generators must compute their period over the full canvas.
+    _assert_region_matches(show(lambda: dd.noise(scale=32, tile=True)))
+    _assert_region_matches(show(lambda: dd.noise(scale=32, kind="simplex", z=0.4, tile=True)))
+    _assert_region_matches(show(lambda: dd.cells(scale=32, tile=True)))
+    _assert_region_matches(
+        show(lambda: dd.ramp("radial").warp(dd.curl_flow(scale=40, tile=True), distance=12)),
+        tol=2.0 / 255.0,
+    )
+
+
+def test_region_render_matches_full_structures():
+    # scatter, pack_circles, voronoi, and symmetry default to the full document canvas.
+    def draw_scatter(p):
+        pts = dd.scatter("poisson", spacing=14)
+        p.no_stroke()
+        p.fill("#111")
+        for x, y, _ in pts:
+            p.circle(x, y, 4.0)
+
+    def draw_pack(p):
+        circles = dd.pack_circles(min_radius=4, max_radius=16, padding=2)
+        p.no_stroke()
+        p.fill("#222")
+        for x, y, r in circles:
+            p.circle(x, y, r)
+
+    def draw_voronoi(p):
+        pts = dd.scatter("jitter", spacing=28)
+        cells = dd.voronoi(pts, relax=1)
+        p.no_fill()
+        p.stroke("#111")
+        p.stroke_weight(1.5)
+        for poly in cells:
+            p.begin_shape()
+            for x, y in poly:
+                p.vertex(x, y)
+            p.end_shape(dd.CLOSE)
+
+    def draw_symmetry(p):
+        mats = dd.symmetry("p4m", cell=40)
+        motif = dd.place([(0, 0), (14, 4), (6, 12)], mats)
+        p.no_fill()
+        p.stroke("#111")
+        p.stroke_weight(1.5)
+        for line in motif:
+            p.begin_shape()
+            for x, y in line:
+                p.vertex(x, y)
+            p.end_shape()
+
+    for fn in (draw_scatter, draw_pack, draw_voronoi, draw_symmetry):
+        _assert_region_matches(fn)
+
+

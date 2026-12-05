@@ -5,9 +5,33 @@
 //! which is the most common color along the canvas border unless given.
 
 use crate::util::{dict, hex, parse_rect, rect_value};
-use doodla_core::color::{Oklab, linear_to_oklab, oklab_to_linear, srgb_to_linear, srgb_to_linear_fast};
+use doodla_core::color::{Oklab, linear_to_oklab, oklab_to_linear, srgb_to_linear};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
 use doodla_core::{Color, Error, Field, Layer, Rect, Result};
+use std::sync::OnceLock;
+
+const SRGB_LUT_N: usize = 1024;
+
+fn srgb_to_linear_lut() -> &'static [f32; SRGB_LUT_N + 2] {
+    static LUT: OnceLock<[f32; SRGB_LUT_N + 2]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0.0f32; SRGB_LUT_N + 2];
+        for (i, slot) in t.iter_mut().enumerate() {
+            *slot = srgb_to_linear((i as f32 / SRGB_LUT_N as f32).min(1.0));
+        }
+        t
+    })
+}
+
+/// Fast table-driven sRGB decode on `[0, 1]` (max error < 4e-7).
+#[inline(always)]
+pub(crate) fn srgb_to_linear_unit_fast(v: f32) -> f32 {
+    let lut = srgb_to_linear_lut();
+    let f = v.clamp(0.0, 1.0) * SRGB_LUT_N as f32;
+    let i = f as usize;
+    let fr = f - i as f32;
+    lut[i] + (lut[i + 1] - lut[i]) * fr
+}
 
 /// Facts about a layer.
 pub const FACTS: OpSpec = OpSpec {
@@ -245,11 +269,7 @@ pub fn dominant_colors(samples: &[(Oklab, f32)], k: usize) -> Vec<(Oklab, f32)> 
 
 #[inline]
 fn to_oklab(s: [f32; 3]) -> Oklab {
-    linear_to_oklab(
-        srgb_to_linear_fast(s[0].clamp(0.0, 1.0)),
-        srgb_to_linear_fast(s[1].clamp(0.0, 1.0)),
-        srgb_to_linear_fast(s[2].clamp(0.0, 1.0)),
-    )
+    linear_to_oklab(srgb_to_linear_unit_fast(s[0]), srgb_to_linear_unit_fast(s[1]), srgb_to_linear_unit_fast(s[2]))
 }
 
 fn from_oklab(c: Oklab) -> Color {
@@ -465,9 +485,9 @@ pub fn relative_luminance(s: [f32; 3]) -> f64 {
 }
 
 /// Fast table-driven WCAG relative luminance (exact to <16-bit precision).
-#[inline]
+#[inline(always)]
 pub(crate) fn relative_luminance_fast(s: [f32; 3]) -> f64 {
-    let l = |v: f32| srgb_to_linear_fast(v.clamp(0.0, 1.0)) as f64;
+    let l = |v: f32| srgb_to_linear_unit_fast(v) as f64;
     0.2126 * l(s[0]) + 0.7152 * l(s[1]) + 0.0722 * l(s[2])
 }
 

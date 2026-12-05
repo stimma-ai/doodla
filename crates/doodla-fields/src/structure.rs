@@ -615,7 +615,7 @@ fn symmetry_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         _ => {
             let region = match parse_rect(p.get("region"), "symmetry: region")? {
                 Some(r) => r,
-                None if ctx.extent.w > 0.0 => ctx.extent,
+                None if ctx.canvas.w > 0.0 => ctx.canvas,
                 None => {
                     return Err(Error::type_(format!(
                         "symmetry('{group}') repeats across a region: pass region=(x, y, width, height)"

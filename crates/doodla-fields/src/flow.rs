@@ -226,24 +226,30 @@ pub const CURL_FLOW: OpSpec = OpSpec {
 fn curl_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut psi = ctx.new_field();
     let ext = psi.extent;
+    let canvas = ctx.canvas;
     let scale = p.f("scale");
-    let (mut cx, mut cy) = (ext.w / scale, ext.h / scale);
     let tile = p.b("tile");
     let seed = p.seed("seed");
-    let base = if tile {
-        cx = cx.round().max(1.0);
-        cy = cy.round().max(1.0);
-        Noise::tiled(seed, cx as i64, cy as i64, 0)
+    let (w, h) = (psi.width, psi.height);
+    // Document positions in cells, so regions match the whole; tiled flows repeat over
+    // the full document canvas.
+    let (base, u0, v0, du, dv) = if tile {
+        let cx = (canvas.w / scale).round().max(1.0);
+        let cy = (canvas.h / scale).round().max(1.0);
+        let kx = cx / canvas.w;
+        let ky = cy / canvas.h;
+        (
+            Noise::tiled(seed, cx as i64, cy as i64, 0),
+            (ext.x - canvas.x) * kx,
+            (ext.y - canvas.y) * ky,
+            kx * (ext.w / w as f64),
+            ky * (ext.h / h as f64),
+        )
     } else {
-        Noise::new(seed)
+        (Noise::new(seed), ext.x / scale, ext.y / scale, (ext.w / scale) / w as f64, (ext.h / scale) / h as f64)
     };
     let fr = Fractal::fbm(base, NoiseKind::Gradient, octaves_for(p.len("scale"), p.i("octaves") as f32), 0.5);
     let z = p.is_set("z").then(|| p.f("z"));
-    let (w, h) = (psi.width, psi.height);
-    // Document positions in cells, so regions match the whole; tiled flows repeat over
-    // the extent.
-    let (u0, v0) = if tile { (0.0, 0.0) } else { (ext.x / scale, ext.y / scale) };
-    let (du, dv) = (cx / w as f64, cy / h as f64);
     if z.is_none() {
         let u_start = u0 + 0.5 * du;
         doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
