@@ -108,7 +108,7 @@ fn edges_and_handling_are_thread_independent() {
 
 #[test]
 fn tiles_seamlessly() {
-    for s in ["cold_press", "laid", "linen", "washi", "recycled", "kraft"] {
+    for s in ["cold_press", "rough", "laid", "linen", "washi", "recycled", "kraft", "parchment"] {
         let (l, _) = sheet(s, 150.0, 110.0, 2.0, &[("tile", Value::Bool(true))]);
         let r = seam_ratio(&l);
         assert!(r < 1.6, "{s}: seam ratio {r}");
@@ -227,4 +227,75 @@ fn watermark_takes_a_field() {
     let before = l.pixel(32, 32)[1];
     run(&mut l, "watermark", &[("shape", Value::Field(std::sync::Arc::new(m))), ("strength", Value::Float(1.0))]);
     assert!(l.pixel(32, 32)[1] < before - 0.01);
+}
+
+#[test]
+fn watermark_light_and_shaded_styles() {
+    let make_mask = |ext| {
+        let mut m = doodla_core::Field::new(96, 96, ext);
+        for y in 28..68 {
+            for x in 28..68 {
+                m.data[y * 96 + x] = 1.0;
+            }
+        }
+        std::sync::Arc::new(m)
+    };
+    let (mut l_light, _) = sheet("kraft", 96.0, 96.0, 1.0, &[("light", Value::Float(0.0))]);
+    let before = l_light.pixel(48, 48)[1];
+    let mask = make_mask(l_light.extent());
+    run(
+        &mut l_light,
+        "watermark",
+        &[
+            ("shape", Value::Field(mask.clone())),
+            ("style", Value::Str("light".into())),
+            ("strength", Value::Float(1.0)),
+        ],
+    );
+    assert!(l_light.pixel(48, 48)[1] > before + 0.01, "light watermark should brighten");
+
+    let (mut l_shaded, _) = sheet("laid", 96.0, 96.0, 1.0, &[("light", Value::Float(0.0))]);
+    run(
+        &mut l_shaded,
+        "watermark",
+        &[("shape", Value::Field(mask)), ("style", Value::Str("shaded".into())), ("strength", Value::Float(1.0))],
+    );
+    // Top-left light illuminates the upper-left edge of the raised mark more than the lower-right edge.
+    let lit_edge = l_shaded.pixel(48, 28)[1];
+    let shadow_edge = l_shaded.pixel(48, 68)[1];
+    assert!(lit_edge > shadow_edge + 0.015, "shaded watermark edge contrast: {lit_edge} vs {shadow_edge}");
+}
+
+#[test]
+fn map_fold_has_no_harsh_center_line() {
+    let (mut l, _) = sheet("newsprint", 256.0, 192.0, 1.0, &[("light", Value::Float(0.0))]);
+    let before_mid = l.pixel(128, 96)[1];
+    run(&mut l, "fold", &[("pattern", Value::Str("map".into())), ("strength", Value::Float(1.0))]);
+    // No pixel along the horizontal center fold should plunge to a harsh black crease line.
+    let min_center = (16..240).map(|x| l.pixel(x, 96)[1]).fold(f32::MAX, f32::min);
+    assert!(min_center > before_mid - 0.14, "map fold plunged too dark: {min_center} vs base {before_mid}");
+}
+
+#[test]
+fn crumple_tri_crease_is_continuous() {
+    let seed = 42u64;
+    let eps = 1e-3;
+    let mut max_jump = 0.0f32;
+    let mut lo = f32::MAX;
+    let mut hi = f32::MIN;
+    for iy in 0..40 {
+        for ix in 0..40 {
+            let x = -2.0 + ix as f64 * 0.13;
+            let y = -2.0 + iy as f64 * 0.13;
+            let a = crate::handling::tri_crease(seed, x, y);
+            let bx = crate::handling::tri_crease(seed, x + eps, y);
+            let by = crate::handling::tri_crease(seed, x, y + eps);
+            assert!(a.is_finite() && bx.is_finite() && by.is_finite());
+            lo = lo.min(a);
+            hi = hi.max(a);
+            max_jump = max_jump.max((a - bx).abs()).max((a - by).abs());
+        }
+    }
+    assert!(hi - lo > 0.5, "tri_crease should vary: {lo}..{hi}");
+    assert!(max_jump < 0.05, "tri_crease discontinuity detected: {max_jump}");
 }

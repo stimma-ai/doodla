@@ -2,10 +2,13 @@
 
 use crate::common::{Grid, Nz, lin, multiply_linear};
 use crate::handling::sheet_box;
+use crate::sheet::LIGHT_ANGLE;
 use doodla_core::blur::{Edge, gaussian_field};
+use doodla_core::color::{linear_to_srgb_fast, srgb_to_linear_fast};
 use doodla_core::noise::NoiseKind;
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
-use doodla_core::{Error, Field};
+use doodla_core::{Error, Field, par};
+use doodla_relief::{Light as ReliefLight, ReliefShading, shade_relief};
 
 /// The `ruling` op.
 pub const RULING: OpSpec = OpSpec {
@@ -228,24 +231,36 @@ pub const WATERMARK: OpSpec = OpSpec {
     name: "watermark",
     family: "paper",
     kind: OpKind::Filter,
-    doc: "Forms a watermark in the sheet: where the shape is, the paper was made thinner, so it shows as a \
-          faint soft-edged shade (and lets more through on translucent stocks).",
+    doc: "Forms a watermark in the sheet: a wire-mark thinner area (dark against a dark ground, or light when \
+          lit through) or a shaded cylinder-mold mark with soft highlight-and-shadow relief.",
     params: &[
         ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required)
             .doc("Where the mark is: a Field (0..1) or a Layer, whose alpha is used."),
+        ParamSpec::choice("style", &["dark", "light", "shaded"], "dark")
+            .doc("dark (classic denser/shadowed mark), light (translucent bright thinning), or shaded (soft relief mold mark)."),
         ParamSpec::float("strength", 0.5).range(0.0, 2.0).sweep(0.0, 1.0).doc("How visible the mark is."),
         ParamSpec::length("softness", 0.0)
             .optional()
             .range(0.0, 1e9)
             .doc("Blur of the mark's edges; default 0.01 inch."),
+        ParamSpec::angle("light_angle", LIGHT_ANGLE)
+            .doc("Light direction for the shaded watermark style."),
     ],
     run: watermark_op,
 };
 
 fn watermark_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inch = ctx.inch;
+    let style = p.s("style").to_string();
     let strength = p.f("strength") as f32;
-    let soft = if p.is_set("softness") && p.f("softness") > 0.0 { p.f("softness") / inch } else { 0.01 };
+    let soft = if p.is_set("softness") && p.f("softness") > 0.0 {
+        p.f("softness") / inch
+    } else if style == "shaded" {
+        0.018
+    } else {
+        0.01
+    };
+    let light_angle = p.f("light_angle");
     let shape = p.get("shape").clone();
     let layer = ctx.layer()?;
     let mut m: Field = match shape {
@@ -258,13 +273,93 @@ fn watermark_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let sigma = (soft * inch * layer.density) as f32;
     gaussian_field(&mut m, sigma, sigma, Edge::Extend);
     let w = layer.width;
-    let md = &m.data;
-    multiply_linear(layer, |x, y| {
-        let k = 1.0 - 0.09 * strength * md[y * w + x].clamp(0.0, 1.0);
-        [k, k, k * 0.995]
-    });
+    match style.as_str() {
+        "dark" => {
+            let md = &m.data;
+            multiply_linear(layer, |x, y| {
+                let k = 1.0 - 0.09 * strength * md[y * w + x].clamp(0.0, 1.0);
+                [k, k, k * 0.995]
+            });
+        }
+        "light" => {
+            let md = &m.data;
+            par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                for x in 0..w {
+                    let pxl = &mut row[x * 4..x * 4 + 4];
+                    let a = pxl[3];
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let v = md[y * w + x].clamp(0.0, 1.0);
+                    if v <= 1e-4 {
+                        continue;
+                    }
+                    let inv = 1.0 / a;
+                    let lift = (0.14 * strength * v).clamp(0.0, 0.55);
+                    let screen = (0.20 * strength * v).clamp(0.0, 0.7);
+                    // Slightly warmer paper-white tint where the sheet is thinner.
+                    let tint = [1.0f32, 0.995, 0.985];
+                    for c in 0..3 {
+                        let lin_c = srgb_to_linear_fast((pxl[c] * inv).clamp(0.0, 1.0));
+                        let out = (lin_c * (1.0 + lift) + (tint[c] - lin_c).max(0.0) * screen).clamp(0.0, 1.0);
+                        pxl[c] = linear_to_srgb_fast(out) * a;
+                    }
+                }
+            });
+        }
+        _ => {
+            // Shaded (cylinder-mold) watermark: subtle tonal lift inside the mark plus
+            // soft directional relief shading along the thickness transition.
+            let mut h = m.clone();
+            let scale = (0.42 * soft.max(0.01) * inch * strength as f64) as f32;
+            for v in &mut h.data {
+                *v = v.clamp(0.0, 1.0) * scale;
+            }
+            let light = ReliefLight::directional(light_angle, 28.0_f64.to_radians());
+            let shading = ReliefShading {
+                strength: 1.0,
+                ambient: 0.42,
+                specular: 0.04,
+                gloss: 0.16,
+                shadow: 0.0,
+                shadow_softness: 0.0,
+                occlusion: 0.0,
+                occlusion_radius: 0.0,
+                keep_flat: true,
+                linear: true,
+                ..Default::default()
+            };
+            shade_relief(layer, &h, &light, &shading);
+
+            // Gentle luminous lift in the thinned interior so the mark also reads lighter
+            // like a real mold watermark, not just a blind emboss.
+            let md = &m.data;
+            par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                for x in 0..w {
+                    let pxl = &mut row[x * 4..x * 4 + 4];
+                    let a = pxl[3];
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let v = md[y * w + x].clamp(0.0, 1.0);
+                    if v <= 1e-4 {
+                        continue;
+                    }
+                    let inv = 1.0 / a;
+                    let lift = (0.06 * strength * v).clamp(0.0, 0.35);
+                    let screen = (0.10 * strength * v).clamp(0.0, 0.45);
+                    for c in 0..3 {
+                        let lin_c = srgb_to_linear_fast((pxl[c] * inv).clamp(0.0, 1.0));
+                        let out = (lin_c * (1.0 + lift) + (1.0 - lin_c) * screen).clamp(0.0, 1.0);
+                        pxl[c] = linear_to_srgb_fast(out) * a;
+                    }
+                }
+            });
+        }
+    }
     // Thinner paper lets more through where the sheet is translucent.
-    doodla_core::par::rows_mut(&mut layer.data, w * 4, |y, row| {
+    let md = &m.data;
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
         for x in 0..w {
             let a = row[x * 4 + 3];
             if a < 0.999 && a > 0.0 {

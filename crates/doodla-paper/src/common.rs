@@ -137,21 +137,30 @@ impl Blobs {
         let (i, j) = (fi as i64, fj as i64);
         let mut s = 0.0;
         for dj in -1..=1i64 {
+            let mut cj = j + dj;
+            if self.py > 0 {
+                cj = cj.rem_euclid(self.py);
+            }
+            let base_oy = dj as f32 - ty;
             for di in -1..=1i64 {
-                let (mut ci, mut cj) = (i + di, j + dj);
+                let mut ci = i + di;
                 if self.px > 0 {
                     ci = ci.rem_euclid(self.px);
-                    cj = cj.rem_euclid(self.py);
                 }
                 let h = hash2(self.seed, ci, cj);
+                let base_ox = di as f32 - tx;
                 for k in 0..2u64 {
                     let hk = mix64(h ^ k.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-                    let ox = di as f32 + unit_f32(hk) - tx;
-                    let oy = dj as f32 + unit_f32(hk.rotate_left(17)) - ty;
+                    let ox = base_ox + unit_f32(hk);
+                    let oy = base_oy + unit_f32(hk.rotate_left(17));
+                    let raw_d2 = ox * ox + oy * oy;
+                    if raw_d2 >= 0.81 {
+                        continue;
+                    }
                     let r = 0.5 + 0.4 * unit_f32(hk.rotate_left(34));
-                    let d2 = (ox * ox + oy * oy) / (r * r);
-                    if d2 < 1.0 {
-                        let t = 1.0 - d2;
+                    let r2 = r * r;
+                    if raw_d2 < r2 {
+                        let t = 1.0 - raw_d2 / r2;
                         s += (0.45 + 0.55 * unit_f32(hk.rotate_left(51))) * t * t;
                     }
                 }
@@ -159,6 +168,75 @@ impl Blobs {
         }
         (s - 0.62) * 1.6
     }
+}
+
+/// Jittered cellular lattice (Worley), periodic when the grid tiles.
+/// Returns `(d1, d2, h1)`: distances (in cells) to the nearest and second-nearest
+/// feature points, and the hash of the nearest feature.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cells {
+    seed: u64,
+    fx: f64,
+    fy: f64,
+    px: i64,
+    py: i64,
+}
+
+impl Cells {
+    /// Cells about `cell_x` by `cell_y` inches.
+    pub fn new(g: &Grid, seed: u64, stream: u64, cell_x: f64, cell_y: f64) -> Self {
+        let seed = sub_seed(seed, stream);
+        match g.tile {
+            Some((pw, ph)) => {
+                let cx = (pw / cell_x).round().max(1.0);
+                let cy = (ph / cell_y).round().max(1.0);
+                Self { seed, fx: cx / pw, fy: cy / ph, px: cx as i64, py: cy as i64 }
+            }
+            None => Self { seed, fx: 1.0 / cell_x, fy: 1.0 / cell_y, px: 0, py: 0 },
+        }
+    }
+
+    /// Nearest distance, second-nearest distance (in cells), and nearest feature hash.
+    #[inline]
+    pub fn at(&self, u: f64, v: f64) -> (f32, f32, u64) {
+        let (x, y) = (u * self.fx, v * self.fy);
+        let (fi, fj) = (x.floor(), y.floor());
+        let (tx, ty) = ((x - fi) as f32, (y - fj) as f32);
+        let (i, j) = (fi as i64, fj as i64);
+        let mut d1 = f32::MAX;
+        let mut d2 = f32::MAX;
+        let mut h1 = 0u64;
+        for dj in -1..=1i64 {
+            let mut cj = j + dj;
+            if self.py > 0 {
+                cj = cj.rem_euclid(self.py);
+            }
+            let base_oy = dj as f32 - ty;
+            for di in -1..=1i64 {
+                let mut ci = i + di;
+                if self.px > 0 {
+                    ci = ci.rem_euclid(self.px);
+                }
+                let h = hash2(self.seed, ci, cj);
+                let ox = base_ox_val(di, tx, h);
+                let oy = base_oy + 0.1 + 0.8 * unit_f32(h.rotate_left(23));
+                let d = ox * ox + oy * oy;
+                if d < d1 {
+                    d2 = d1;
+                    d1 = d;
+                    h1 = h;
+                } else if d < d2 {
+                    d2 = d;
+                }
+            }
+        }
+        (d1.sqrt(), d2.sqrt(), h1)
+    }
+}
+
+#[inline]
+fn base_ox_val(di: i64, tx: f32, h: u64) -> f32 {
+    di as f32 - tx + 0.1 + 0.8 * unit_f32(h)
 }
 
 /// 0 when a feature `size_px` pixels across is too small to draw, rising to 1 once

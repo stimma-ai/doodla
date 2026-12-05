@@ -70,12 +70,64 @@ def on_dark(layer):
     return out
 
 
+def on_light(layer, bg=(0.95, 0.94, 0.91)):
+    """The layer composited over a light table."""
+    a = layer.numpy()
+    out = np.empty_like(a)
+    out[..., :3] = a[..., :3] * a[..., 3:4] + np.array(bg, np.float32) * (1 - a[..., 3:4])
+    out[..., 3] = 1
+    return out
+
+
+def on_underlay(layer, zoom: bool = False, ground=(244, 241, 235)):
+    """Composites a translucent sheet over a light ground with type and shapes
+    underneath so translucency, milkiness, and fiber structure read clearly."""
+    from PIL import Image, ImageDraw
+    from doodla.sheets import _font
+
+    a = layer.numpy()
+    h, w = a.shape[:2]
+    bg_img = Image.new("RGB", (w, h), ground)
+    draw = ImageDraw.Draw(bg_img)
+    ink = (34, 33, 38)
+    accent = (158, 56, 48)
+    s = min(w, h)
+    if zoom:
+        # Close-up: a bold stroke and dark geometric band passing underneath so
+        # fibers and milkiness read against both light and dark grounds.
+        draw.rectangle([int(w * 0.08), int(h * 0.56), int(w * 0.92), int(h * 0.72)], fill=ink)
+        draw.ellipse([int(w * 0.56), int(h * 0.14), int(w * 0.88), int(h * 0.46)], fill=accent)
+        draw.text((int(w * 0.10), int(h * 0.12)), "Aa", fill=ink, font=_font(int(s * 0.34)))
+    else:
+        # 3-inch swatch: specimen typography, fine rule, and an ink seal beneath.
+        draw.line([(int(w * 0.10), int(h * 0.24)), (int(w * 0.90), int(h * 0.24))], fill=ink, width=max(2, s // 160))
+        draw.text((int(w * 0.10), int(h * 0.28)), "Aa", fill=ink, font=_font(int(s * 0.28)))
+        draw.text((int(w * 0.11), int(h * 0.62)), "SPECIMEN 120", fill=ink, font=_font(int(s * 0.08)))
+        draw.line([(int(w * 0.10), int(h * 0.76)), (int(w * 0.90), int(h * 0.76))], fill=ink, width=max(2, s // 180))
+        cx, cy, r = int(w * 0.74), int(h * 0.46), int(s * 0.14)
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=accent)
+        r2 = int(r * 0.55)
+        draw.ellipse([cx - r2, cy - r2, cx + r2, cy + r2], outline=ground, width=max(2, s // 140))
+
+    bg = np.asarray(bg_img, np.float32) / 255.0
+    out = np.empty_like(a)
+    out[..., :3] = a[..., :3] * a[..., 3:4] + bg * (1 - a[..., 3:4])
+    out[..., 3] = 1
+    return out
+
+
 def stock_cells(inches, px):
     cells = []
+    zoom = inches < 1.0
     for s in STOCKS:
         lay = blank(inches, inches, px)
         on(lay, "paper", s, seed=4)
-        cells.append(on_dark(lay))
+        if s in ("vellum", "washi"):
+            cells.append(on_underlay(lay, zoom=zoom))
+        elif s == "parchment":
+            cells.append(on_light(lay))
+        else:
+            cells.append(on_dark(lay))
     return cells
 
 
@@ -93,7 +145,10 @@ def edges(px):
         lay = blank(4, 3, px)
         on(lay, "paper", stock, seed=2)
         on(lay, "paper_edge", margin=0.35 * INCH, seed=3, **kw)
-        out.append((label, on_dark(lay)))
+        if stock == "washi":
+            out.append((label, on_underlay(lay, ground=(176, 168, 155))))
+        else:
+            out.append((label, on_dark(lay)))
     lay = blank(4, 3, px)
     on(lay, "paper", "laid", seed=5)
     on(lay, "paper_edge", style="cut", margin=0.35 * INCH, seed=3)
@@ -163,14 +218,20 @@ def rulings(px):
         on(lay, "paper", stock, seed=20)
         on(lay, "ruling", style=style)
         out.append((style, lay))
-    lay = blank(4, 4, px)
-    on(lay, "paper", "laid", seed=21)
     yy, xx = np.mgrid[0:256, 0:256] / 256
     r = np.hypot(xx - 0.5, yy - 0.5)
     crest = (((r > 0.28) & (r < 0.33)) | ((np.abs(yy - 0.5) < 0.035) & (r < 0.28))
              | ((np.abs(xx - 0.5) < 0.035) & (r < 0.28))).astype(np.float32)
-    on(lay, "watermark", shape=dd.Field(crest, extent=(1.0 * INCH, 1.0 * INCH, 2.0 * INCH, 2.0 * INCH)), strength=0.8)
-    out.append(("watermark", lay))
+    mark = dd.Field(crest, extent=(1.0 * INCH, 1.0 * INCH, 2.0 * INCH, 2.0 * INCH))
+    for wstyle, stock, strength in [
+        ("dark", "laid", 0.9),
+        ("light", "kraft", 1.1),
+        ("shaded", "laid", 1.1),
+    ]:
+        lay = blank(4, 4, px)
+        on(lay, "paper", stock, seed=21)
+        on(lay, "watermark", shape=mark, style=wstyle, strength=strength)
+        out.append((f"watermark ({wstyle})", lay))
     return out
 
 
@@ -179,7 +240,7 @@ def tiles(px):
     for stock in ["cold_press", "kraft", "linen", "washi"]:
         lay = blank(2, 2, px // 2)
         on(lay, "paper", stock, tile=True, seed=30)
-        a = on_dark(lay)
+        a = on_light(lay, bg=(0.90, 0.88, 0.84)) if stock == "washi" else on_dark(lay)
         big = np.concatenate([np.concatenate([a, a], 1)] * 2, 0)
         err = lay.seam_error() if hasattr(lay, "seam_error") else None
         lab = f"{stock} tile 2x2" + (f", seam {err:.2f}" if isinstance(err, float) else "")
@@ -200,7 +261,7 @@ def sheet():
     hnd = handling(px)
     sections.append(grid([c for _, c in hnd], [l for l, _ in hnd], cols=4, cell=px, title="Folds and handling, age"))
     r = rulings(px)
-    sections.append(grid([c for _, c in r], [l for l, _ in r], cols=3, cell=px, title="Rulings and watermark"))
+    sections.append(grid([c for _, c in r], [l for l, _ in r], cols=4, cell=px, title="Rulings and watermarks"))
     t = tiles(px)
     sections.append(grid([c for _, c in t], [l for l, _ in t], cols=4, cell=px, title="Seamless tiles"))
     w = max(s.width for s in sections)

@@ -31,8 +31,18 @@ pub const AGE: OpSpec = OpSpec {
 struct Stain {
     c: (f64, f64),
     r: f64,
+    max_d2: f64,
     strength: f32,
     ring2: f64,
+}
+
+#[derive(Clone, Copy)]
+struct FoxSpot {
+    px: f64,
+    py: f64,
+    inv_rad: f64,
+    max_d2: f64,
+    core_amp: f32,
 }
 
 fn age_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
@@ -50,9 +60,14 @@ fn age_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let gr = NoiseKind::Gradient;
 
     // Edge nearness from the blurred alpha: the edges of the sheet age first.
-    let mut near = Field::from_alpha(layer);
-    let sigma = (0.45 * g.ppi) as f32;
-    gaussian_field(&mut near, sigma, sigma, Edge::Transparent);
+    let near = if yellowing > 0.0 {
+        let mut f = Field::from_alpha(layer);
+        let sigma = (0.45 * g.ppi) as f32;
+        gaussian_field(&mut f, sigma, sigma, Edge::Transparent);
+        Some(f)
+    } else {
+        None
+    };
     let blotch = Nz::new(&g, seed, 100, gr, 1.2, 1.2, 4.0, 0.55);
     let cluster = Nz::new(&g, seed, 101, gr, 1.0, 1.0, 3.0, 0.5);
     let wobble = Nz::new(&g, seed, 102, gr, 0.45, 0.45, 4.0, 0.55);
@@ -62,11 +77,15 @@ fn age_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let n_stains = (stains_k * 1.2 + r.f32() * 0.9).floor().max(0.0) as usize;
     let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
     let stains: Vec<Stain> = (0..n_stains)
-        .map(|_| Stain {
-            c: (b[0] + bw * (0.1 + 0.8 * r.f64()), b[1] + bh * (0.1 + 0.8 * r.f64())),
-            r: bw.min(bh) * (0.1 + 0.15 * r.f64()),
-            strength: (0.6 + 0.4 * r.f32()) * stains_k.min(2.5),
-            ring2: if r.f32() < 0.6 { 0.75 + 0.15 * r.f64() } else { 0.0 },
+        .map(|_| {
+            let rad = bw.min(bh) * (0.1 + 0.15 * r.f64());
+            Stain {
+                c: (b[0] + bw * (0.1 + 0.8 * r.f64()), b[1] + bh * (0.1 + 0.8 * r.f64())),
+                r: rad,
+                max_d2: (rad * 1.6).powi(2),
+                strength: (0.6 + 0.4 * r.f32()) * stains_k.min(2.5),
+                ring2: if r.f32() < 0.6 { 0.75 + 0.15 * r.f64() } else { 0.0 },
+            }
         })
         .collect();
 
@@ -75,10 +94,51 @@ fn age_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let (fx, fy) = (fang.cos(), fang.sin());
     let fox_seed = sub_seed(seed, 104);
     let fox_cell = 0.22;
+    let inv_fox_cell = 1.0 / fox_cell;
+
+    // Precompute active foxing spots on the coarse cell grid once (thousands of cells
+    // instead of 9 cluster-FBM evaluations per pixel).
+    let (wi, hi) = g.size_in();
+    let fox_ci0 = (g.ox * inv_fox_cell).floor() as i64 - 1;
+    let fox_cj0 = (g.oy * inv_fox_cell).floor() as i64 - 1;
+    let fox_ci1 = ((g.ox + wi) * inv_fox_cell).floor() as i64 + 1;
+    let fox_cj1 = ((g.oy + hi) * inv_fox_cell).floor() as i64 + 1;
+    let fox_nx = (fox_ci1 - fox_ci0 + 1).max(0) as usize;
+    let fox_ny = (fox_cj1 - fox_cj0 + 1).max(0) as usize;
+    let fox_grid: Vec<Option<FoxSpot>> = if foxing > 0.0 {
+        let mut grid = vec![None; fox_nx * fox_ny];
+        for gj in 0..fox_ny {
+            let cj = fox_cj0 + gj as i64;
+            let sy = (cj as f64 + 0.5) * fox_cell;
+            for gi in 0..fox_nx {
+                let ci = fox_ci0 + gi as i64;
+                let hh = hash2(fox_seed, ci, cj);
+                let sx = (ci as f64 + 0.5) * fox_cell;
+                let dens = smoothstep(0.1, 0.6, cluster.at(sx, sy)) * foxing * 0.7;
+                if unit_f32(hh) > dens {
+                    continue;
+                }
+                let px = ci as f64 + unit_f32(hh.rotate_left(13)) as f64;
+                let py = cj as f64 + unit_f32(hh.rotate_left(29)) as f64;
+                let rad = (0.008 + 0.035 * unit_f32(hh.rotate_left(41)).powi(3) as f64) * inv_fox_cell;
+                grid[gj * fox_nx + gi] = Some(FoxSpot {
+                    px,
+                    py,
+                    inv_rad: 1.0 / rad,
+                    max_d2: (4.8 * rad).powi(2),
+                    core_amp: 0.45 + 0.4 * unit_f32(hh.rotate_left(53)),
+                });
+            }
+        }
+        grid
+    } else {
+        Vec::new()
+    };
+
     let yellow = [1.0f32, 0.83, 0.56];
     let stain_col = [0.84f32, 0.72, 0.55];
     let fox_col = [0.74f32, 0.55, 0.38];
-    let nd = &near.data;
+    let nd = near.as_ref().map(|f| f.data.as_slice());
 
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         for x in 0..w {
@@ -90,46 +150,58 @@ fn age_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
             let (u, v) = g.at(x, y);
             let mut k = [1f32; 3];
             // Yellowing.
-            let edge = 1.0 - smoothstep(0.45, 0.97, nd[y * w + x]);
-            let bl = 0.75 + 0.5 * blotch.at(u, v);
-            let ky = (yellowing * (0.14 + 0.55 * edge * bl) * bl).clamp(0.0, 0.9);
-            for c in 0..3 {
-                k[c] *= 1.0 + (yellow[c] - 1.0) * ky;
+            if let Some(nd) = nd {
+                let edge = 1.0 - smoothstep(0.45, 0.97, nd[y * w + x]);
+                let bl = 0.75 + 0.5 * blotch.at(u, v);
+                let ky = (yellowing * (0.14 + 0.55 * edge * bl) * bl).clamp(0.0, 0.9);
+                for c in 0..3 {
+                    k[c] *= 1.0 + (yellow[c] - 1.0) * ky;
+                }
             }
             // Foxing: spots in clusters, each a dark core in a faint halo.
-            if foxing > 0.0 {
-                let (cu, cv) = (u / fox_cell, v / fox_cell);
-                let (ci, cj) = (cu.floor() as i64, cv.floor() as i64);
+            if !fox_grid.is_empty() {
+                let (cu, cv) = (u * inv_fox_cell, v * inv_fox_cell);
+                let gi = (cu.floor() as i64 - fox_ci0) as usize;
+                let gj = (cv.floor() as i64 - fox_cj0) as usize;
                 let mut spot = 0f32;
-                for dj in -1..=1 {
-                    for di in -1..=1 {
-                        let hh = hash2(fox_seed, ci + di, cj + dj);
-                        let (sx, sy) = ((ci + di) as f64 + 0.5, (cj + dj) as f64 + 0.5);
-                        let dens = smoothstep(0.1, 0.6, cluster.at(sx * fox_cell, sy * fox_cell)) * foxing * 0.7;
-                        if unit_f32(hh) > dens {
+                let mut wob_cached: Option<f64> = None;
+                for dj in 0..3usize {
+                    let row_off = (gj + dj - 1) * fox_nx;
+                    for di in 0..3usize {
+                        let Some(fs) = fox_grid[row_off + gi + di - 1] else {
+                            continue;
+                        };
+                        let dx = cu - fs.px;
+                        let dy = cv - fs.py;
+                        let d2 = dx * dx + dy * dy;
+                        if d2 >= fs.max_d2 {
                             continue;
                         }
-                        let px = (ci + di) as f64 + unit_f32(hh.rotate_left(13)) as f64;
-                        let py = (cj + dj) as f64 + unit_f32(hh.rotate_left(29)) as f64;
-                        let rad = (0.008 + 0.035 * unit_f32(hh.rotate_left(41)).powi(3) as f64) / fox_cell;
-                        let d = ((cu - px).powi(2) + (cv - py).powi(2)).sqrt() / rad;
-                        let wob = 1.0 + 0.3 * wobble.at(u * 3.0, v * 3.0) as f64;
-                        let d = d * wob;
-                        let core = 1.0 - smoothstep(0.6, 1.0, d as f32);
-                        let halo = (1.0 - smoothstep(1.0, 3.0, d as f32)) * 0.25;
-                        spot = spot.max(core * (0.45 + 0.4 * unit_f32(hh.rotate_left(53))) + halo);
+                        let wob = *wob_cached.get_or_insert_with(|| 1.0 + 0.3 * wobble.at(u * 3.0, v * 3.0) as f64);
+                        let d = (d2.sqrt() * fs.inv_rad * wob) as f32;
+                        if d < 3.0 {
+                            let core = 1.0 - smoothstep(0.6, 1.0, d);
+                            let halo = (1.0 - smoothstep(1.0, 3.0, d)) * 0.25;
+                            spot = spot.max(core * fs.core_amp + halo);
+                        }
                     }
                 }
-                for c in 0..3 {
-                    k[c] *= 1.0 + (fox_col[c] - 1.0) * spot.min(1.0);
+                if spot > 0.0 {
+                    let sp = spot.min(1.0);
+                    for c in 0..3 {
+                        k[c] *= 1.0 + (fox_col[c] - 1.0) * sp;
+                    }
                 }
             }
             // Water stains.
             for s in &stains {
-                let d = ((u - s.c.0).powi(2) + (v - s.c.1).powi(2)).sqrt();
-                if d > s.r * 1.6 {
+                let dx = u - s.c.0;
+                let dy = v - s.c.1;
+                let d2 = dx * dx + dy * dy;
+                if d2 > s.max_d2 {
                     continue;
                 }
+                let d = d2.sqrt();
                 let dd = d / s.r + 0.22 * wobble.at(u + s.c.0, v + s.c.1) as f64;
                 let sd = (dd - 1.0) * s.r;
                 let inside = (1.0 - smoothstep(-0.2, 0.0, sd as f32)) * 0.22;

@@ -63,3 +63,32 @@ def test_bad_sides_names_the_problem():
     layer, _ = sheet()
     with pytest.raises(ValueError, match="sides"):
         layer.paper_edge(sides="up")
+
+
+@pytest.mark.parametrize("style", ["dark", "light", "shaded"])
+def test_watermark_styles(style):
+    layer, _ = sheet("kraft", w=96, h=96)
+    before = layer.numpy().copy()
+    mask = np.zeros((96, 96), dtype=np.float32)
+    mask[28:68, 28:68] = 1.0
+    layer.watermark(shape=dd.Field(mask, extent=(0.0, 0.0, 96.0, 96.0)), style=style, strength=1.0)
+    after = layer.numpy()
+    assert np.isfinite(after).all()
+    diff = float(after[48, 48, 1] - before[48, 48, 1])
+    if style == "dark":
+        assert diff < -0.01
+    elif style == "light":
+        assert diff > 0.01
+    else:
+        assert float(np.abs(after - before).max()) > 0.02
+
+
+def test_handling_map_fold_and_crumple():
+    for op, kw in [("fold", {"pattern": "map"}), ("crumple", {}), ("wrinkle", {}), ("curl", {})]:
+        layer, _ = sheet("newsprint", w=128, h=96)
+        before = layer.numpy().copy()
+        getattr(layer, op)(**kw)
+        after = layer.numpy()
+        assert np.isfinite(after).all()
+        assert np.allclose(after[..., 3], 1.0, atol=1e-5)
+        assert float(np.abs(after - before).mean()) > 1e-4

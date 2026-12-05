@@ -1,11 +1,12 @@
 //! The `paper` material: a sheet of a real stock, lit, plus the Fields that tell
 //! other engines how its surface takes media.
 
-use crate::common::{Blobs, Grid, Light, Nz, enc, lin, lin3, resolve, slopes, smoothstep};
+use crate::common::{Blobs, Cells, Grid, Light, Nz, enc, lin, lin3, resolve, slopes, smoothstep, sub_seed};
 use crate::scatter::{Amounts, Mark, scatter};
 use crate::stock::{STOCK_NAMES, Stock, Surface, stock};
 use doodla_core::noise::NoiseKind;
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
+use doodla_core::rng::{hash2, unit_f32};
 use doodla_core::{Field, Layer, par};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -50,7 +51,7 @@ pub const PAPER: OpSpec = OpSpec {
         ParamSpec::float("mottle", 1.0)
             .range(0.0, 5.0)
             .sweep(0.0, 3.0)
-            .doc("Strength of cloudy variation in tone and thickness, 1 as in the real stock."),
+            .doc("Strength of natural variation in tone and formation, 1 as in the real stock."),
         ParamSpec::float("light", 0.6)
             .range(0.0, 3.0)
             .sweep(0.0, 1.5)
@@ -116,14 +117,19 @@ pub(crate) struct PaperFields {
 /// Surface relief of one stock at one position, in relief units (about -1..1).
 struct SurfaceEval {
     surface: Surface,
+    seed: u64,
     hills: Blobs,
     fine: Blobs,
+    cells1: Cells,
     a: Nz,
     b: Nz,
     c: Nz,
     /// Pitches adjusted to tile, in inches.
     p1: f64,
     p2: f64,
+    /// Periodic thread counts when tiling a plain weave (always even).
+    nx: i64,
+    ny: i64,
     /// Fades for detail near the pixel size.
     f1: f32,
     f2: f32,
@@ -142,20 +148,44 @@ impl SurfaceEval {
         let gr = NoiseKind::Gradient;
         let none = Nz::new(g, seed, 99, gr, 1.0, 1.0, 1.0, 0.5);
         let nob = Blobs::new(g, seed, 98, 1.0);
+        let noc = Cells::new(g, seed, 97, 1.0, 1.0);
         match surface {
             Surface::Felt { cell } => {
                 let cell = cell * sc;
                 Self {
                     surface,
+                    seed,
                     hills: Blobs::new(g, seed, 14, cell),
                     fine: Blobs::new(g, seed, 15, cell * 0.42),
+                    cells1: noc,
                     a: Nz::new(g, seed, 12, gr, cell * 3.0, cell * 3.0, 2.0, 0.5),
                     b: none,
                     c: Nz::new(g, seed, 13, gr, cell * 0.6, cell * 0.6, 3.0, 0.5),
                     p1: cell,
                     p2: 0.0,
+                    nx: 0,
+                    ny: 0,
                     f1: resolve(cell * g.ppi),
                     f2: resolve(cell * 0.42 * g.ppi),
+                }
+            }
+            Surface::RoughFelt { cell } => {
+                let cell = cell * sc;
+                Self {
+                    surface,
+                    seed,
+                    hills: Blobs::new(g, seed, 14, cell),
+                    fine: Blobs::new(g, seed, 15, cell * 0.46),
+                    cells1: noc,
+                    a: Nz::new(g, seed, 12, gr, cell * 1.8, cell * 1.8, 2.0, 0.5),
+                    b: Nz::new(g, seed, 16, gr, cell * 3.4, cell * 3.4, 2.0, 0.5),
+                    c: Nz::new(g, seed, 13, gr, cell * 0.42, cell * 0.42, 3.0, 0.55),
+                    p1: cell,
+                    p2: 0.0,
+                    nx: 0,
+                    ny: 0,
+                    f1: resolve(cell * g.ppi),
+                    f2: resolve(cell * 0.46 * g.ppi),
                 }
             }
             Surface::Laid { laid, chain } => {
@@ -163,60 +193,107 @@ impl SurfaceEval {
                 let chain = fit(chain * sc, pw);
                 Self {
                     surface,
+                    seed,
                     hills: nob,
                     fine: nob,
+                    cells1: noc,
                     a: Nz::new(g, seed, 10, gr, 0.6 * sc, 0.6 * sc, 3.0, 0.5),
                     b: Nz::new(g, seed, 11, gr, 0.3 * sc, 0.05 * sc, 3.0, 0.5),
                     c: Nz::new(g, seed, 12, gr, 0.08 * sc, 0.08 * sc, 3.0, 0.5),
                     p1: laid,
                     p2: chain,
+                    nx: 0,
+                    ny: 0,
                     f1: resolve(laid * g.ppi * 0.8),
                     f2: resolve(0.02 * sc * g.ppi * 2.0),
                 }
             }
             Surface::Weave { pitch } => {
-                let px = fit(pitch * sc, pw);
-                let py = fit(pitch * sc, ph);
+                // Keep thread counts even when tiling so plain-weave over/under alternation wraps seamlessly.
+                let (px, nx) = match pw {
+                    Some(p) => {
+                        let pairs = (p / (pitch * sc * 2.0)).round().max(1.0);
+                        let n = (pairs * 2.0) as i64;
+                        (p / n as f64, n)
+                    }
+                    None => (pitch * sc, 0),
+                };
+                let (py, ny) = match ph {
+                    Some(p) => {
+                        let pairs = (p / (pitch * sc * 2.0)).round().max(1.0);
+                        let n = (pairs * 2.0) as i64;
+                        (p / n as f64, n)
+                    }
+                    None => (pitch * sc, 0),
+                };
                 Self {
                     surface,
+                    seed: sub_seed(seed, 19),
                     hills: nob,
                     fine: nob,
-                    a: Nz::new(g, seed, 10, gr, px * 0.9, px * 14.0, 2.0, 0.5),
-                    b: Nz::new(g, seed, 11, gr, py * 14.0, py * 0.9, 2.0, 0.5),
-                    c: Nz::new(g, seed, 12, gr, px * 6.0, px * 6.0, 3.0, 0.5),
+                    cells1: noc,
+                    a: Nz::new(g, seed, 10, gr, px * 2.5, px * 22.0, 2.0, 0.5),
+                    b: Nz::new(g, seed, 11, gr, py * 22.0, py * 2.5, 2.0, 0.5),
+                    c: Nz::new(g, seed, 12, gr, px * 6.0, px * 6.0, 2.0, 0.5),
                     p1: px,
                     p2: py,
-                    f1: resolve(px.min(py) * g.ppi * 0.7),
+                    nx,
+                    ny,
+                    f1: resolve(px.min(py) * g.ppi * 0.85),
                     f2: 1.0,
                 }
             }
             Surface::Lumpy { cell } => Self {
                 surface,
+                seed,
                 hills: nob,
                 fine: nob,
-                a: Nz::new(g, seed, 10, gr, cell * sc, cell * sc, 5.0, 0.55),
+                cells1: noc,
+                a: Nz::new(g, seed, 10, gr, cell * sc, cell * sc, 4.0, 0.55),
                 b: none,
                 c: none,
                 p1: 0.0,
                 p2: 0.0,
+                nx: 0,
+                ny: 0,
                 f1: 1.0,
                 f2: 1.0,
             },
-            Surface::Cockle { cell } => Self {
+            Surface::Skin { cell, follicle } => {
+                let fol = follicle * sc;
+                Self {
+                    surface,
+                    seed,
+                    hills: nob,
+                    fine: nob,
+                    cells1: Cells::new(g, seed, 14, fol * 1.45, fol * 0.9),
+                    a: Nz::new(g, seed, 10, gr, cell * sc, cell * sc, 2.0, 0.45),
+                    b: Nz::new(g, seed, 11, gr, cell * sc * 0.22, cell * sc * 0.22, 2.0, 0.5),
+                    c: Nz::new(g, seed, 12, gr, 0.28 * sc, 0.20 * sc, 2.0, 0.5),
+                    p1: fol,
+                    p2: 0.0,
+                    nx: 0,
+                    ny: 0,
+                    f1: resolve(fol * g.ppi * 1.2),
+                    f2: 1.0,
+                }
+            }
+            Surface::Smooth => Self {
                 surface,
+                seed,
                 hills: nob,
                 fine: nob,
-                a: Nz::new(g, seed, 10, gr, cell * sc, cell * sc, 3.0, 0.45),
-                b: Nz::new(g, seed, 11, gr, cell * sc * 0.15, cell * sc * 0.15, 3.0, 0.5),
+                cells1: noc,
+                a: none,
+                b: none,
                 c: none,
                 p1: 0.0,
                 p2: 0.0,
+                nx: 0,
+                ny: 0,
                 f1: 1.0,
                 f2: 1.0,
             },
-            Surface::Smooth => {
-                Self { surface, hills: nob, fine: nob, a: none, b: none, c: none, p1: 0.0, p2: 0.0, f1: 1.0, f2: 1.0 }
-            }
         }
     }
 
@@ -231,6 +308,20 @@ impl SurfaceEval {
                 let small = if self.f2 > 0.0 { self.fine.at(u, v) * self.f2 } else { 0.0 };
                 (0.7 * big * cluster + 0.3 * small + 0.2 * self.c.at(u, v), 0.0)
             }
+            Surface::RoughFelt { .. } => {
+                // Unpressed wool-felt rough watercolor paper: fine irregular pebbled tooth
+                // with domain-warped organic domes and pinched valleys at two scales (no polygonal cracks).
+                let warp = self.p1 * 0.22;
+                let wu = u + self.a.at(u, v) as f64 * warp;
+                let wv = v + self.a.at(v + 3.7, u - 2.3) as f64 * warp;
+                let cluster = 0.72 + 0.42 * self.b.at(u, v);
+                let big = if self.f1 > 0.0 { self.hills.at(wu, wv) * self.f1 } else { 0.0 };
+                let small = if self.f2 > 0.0 { self.fine.at(wu, wv) * self.f2 } else { 0.0 };
+                let raw = 0.56 * big * cluster + 0.34 * small + 0.28 * self.c.at(u, v);
+                // Slightly fuller pebble crowns and tighter pinched troughs.
+                let shaped = raw + 0.14 * (raw * raw - 0.35);
+                (shaped, 0.0)
+            }
             Surface::Laid { .. } => {
                 // Fine ribs from the laid wires, uneven in strength; thin lines along the chain wires.
                 let wob = self.a.at(u, v) as f64 * 0.1;
@@ -243,19 +334,61 @@ impl SurfaceEval {
                 (0.4 * rib - 0.35 * chain + 0.25 * self.c.at(u, v), 0.6 * rib - chain)
             }
             Surface::Weave { .. } => {
-                // Linen cloth pressed into the sheet: threads over and under, with slubs.
-                let a = u / self.p1;
-                let b = v / self.p2;
-                let tx = 0.5 - 0.5 * (TAU * a).cos() as f32;
-                let ty = 0.5 - 0.5 * (TAU * b).cos() as f32;
-                let s = ((std::f64::consts::PI * a).sin() * (std::f64::consts::PI * b).sin()) as f32;
-                let sx = 0.75 + 0.35 * self.a.at(u, v);
-                let sy = 0.75 + 0.35 * self.b.at(u, v);
-                let h = (tx * (0.5 + 0.2 * s) * sx + ty * (0.5 - 0.2 * s) * sy) * 2.2 - 1.0;
-                (h * self.f1 + 0.2 * self.c.at(u, v), h * self.f1)
+                // Fine embossed linen-finish paper: subtle, slightly irregular warp/weft yarn
+                // impressions with gentle plain-weave over/under relief and organic slubs.
+                if self.f1 <= 0.0 {
+                    return (0.18 * self.c.at(u, v), 0.0);
+                }
+                let slub_x = self.a.at(u, v);
+                let slub_y = self.b.at(u, v);
+                let a = u / self.p1 + 0.25 + slub_x as f64 * 0.085;
+                let b = v / self.p2 + 0.25 + slub_y as f64 * 0.085;
+                let mut ix = a.round() as i64;
+                let mut iy = b.round() as i64;
+                if self.nx > 0 {
+                    ix = ix.rem_euclid(self.nx);
+                }
+                if self.ny > 0 {
+                    iy = iy.rem_euclid(self.ny);
+                }
+                // Per-yarn prominence and natural slub variation along each yarn's length.
+                let vx = (0.58 + 0.56 * unit_f32(hash2(self.seed, ix, 1)) + 0.30 * slub_x).clamp(0.22, 1.45);
+                let vy = (0.58 + 0.56 * unit_f32(hash2(self.seed, 2, iy)) + 0.30 * slub_y).clamp(0.22, 1.45);
+                // Narrow raised yarn profiles (zero exactly halfway between yarns where round() switches).
+                let px = (0.5 + 0.5 * (TAU * a).cos() as f32).powf(2.1);
+                let py = (0.5 + 0.5 * (TAU * b).cos() as f32).powf(2.1);
+                // Gentle plain-weave over/under alternation: +1 when (ix + iy) is even, -1 when odd.
+                let over = (std::f64::consts::PI * (a + b)).cos() as f32;
+                let warp_h = px * (0.82 + 0.18 * over) * vx;
+                let weft_h = py * (0.82 - 0.18 * over) * vy;
+                // Smooth-max combines intersecting embossed ridges without harsh mechanical grooves.
+                let diff = warp_h - weft_h;
+                let yarn = 0.5 * (warp_h + weft_h + (diff * diff + 0.05).sqrt());
+                let h = yarn * 1.15 - 0.48;
+                (h * self.f1 + 0.28 * self.c.at(u, v), 0.0)
             }
             Surface::Lumpy { .. } => (self.a.at(u, v) * 1.4, 0.0),
-            Surface::Cockle { .. } => (self.a.at(u, v) * 1.3 + 0.15 * self.b.at(u, v), 0.0),
+            Surface::Skin { .. } => {
+                // Scraped animal skin: gentle broad taut cockle + tiny, faint pinpoint follicle pores.
+                let cockle = self.a.at(u, v) * 0.85 + self.b.at(u, v) * 0.16;
+                if self.f1 <= 0.0 {
+                    return (cockle, 0.0);
+                }
+                let warp = self.p1 * 2.2;
+                let wu = u + self.b.at(u, v) as f64 * warp;
+                let wv = v + self.b.at(v + 5.1, u - 1.9) as f64 * warp;
+                let (d1, _, h1) = self.cells1.at(wu, wv);
+                let patch = smoothstep(-0.25, 0.55, self.c.at(u, v));
+                let prob = 0.18 + 0.42 * patch;
+                let pore = if unit_f32(h1.rotate_left(37)) < prob {
+                    let depth = 0.4 + 0.6 * unit_f32(h1.rotate_left(53));
+                    (1.0 - smoothstep(0.02, 0.145, d1)) * depth * self.f1
+                } else {
+                    0.0
+                };
+                // Very shallow pinpoint relief (scraped smooth) with delicate warm-ochre pore tint.
+                (cockle - 0.11 * pore, -0.35 * pore)
+            }
             Surface::Smooth => (0.0, 0.0),
         }
     }
@@ -270,38 +403,67 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
     let seed = o.seed;
     let surf = SurfaceEval::new(&g, seed, st.surface, sc);
     let gr = NoiseKind::Gradient;
-    let grain = Nz::new(&g, seed, 2, gr, st.grain_in * sc, st.grain_in * sc, 3.0, 0.6);
-    let form = Nz::new(&g, seed, 3, gr, st.form_in * sc * st.form_stretch, st.form_in * sc, 6.0, 0.62);
-    let drift = Nz::new(&g, seed, 4, gr, 2.2 * sc, 1.6 * sc, 3.0, 0.5);
-    let veins = Nz::new(&g, seed, 5, gr, 0.9 * sc, 0.9 * sc, 5.0, 0.55);
+    let grain = Nz::new(&g, seed, 2, gr, st.grain_in * sc, st.grain_in * sc, 3.0, 0.58);
+    // Multi-scale formation: fine flocculation carries most energy so sheets never read like single-scale clouds.
+    let form_fine =
+        Nz::new(&g, seed, 3, gr, st.form_in * 0.45 * sc * st.form_stretch, st.form_in * 0.45 * sc, 3.0, 0.62);
+    let form_med =
+        Nz::new(&g, seed, 8, gr, st.form_in * 1.15 * sc * st.form_stretch, st.form_in * 1.15 * sc, 2.0, 0.55);
+    // Broad, smooth macro tonal drift across the sheet (no cloud-island thresholding).
+    let drift = Nz::new(&g, seed, 4, gr, 4.2 * sc, 3.2 * sc, 2.0, 0.5);
+    let has_veins = st.veins > 0.0;
+    let vein_warp = Nz::new(&g, seed, 5, gr, 0.55 * sc, 0.55 * sc, 2.0, 0.5);
+    let veins1 = Nz::new(&g, seed, 6, gr, 0.72 * sc, 0.72 * sc, 3.0, 0.52);
+    let veins2 = Nz::new(&g, seed, 7, gr, 0.32 * sc, 0.32 * sc, 2.0, 0.5);
+    let vein_mask = Nz::new(&g, seed, 9, gr, 1.3 * sc, 1.3 * sc, 2.0, 0.5);
     let grain_fade = resolve(st.grain_in * sc * g.ppi * 2.0).max(0.25);
 
     // Fibers and flecks.
     let marks = scatter(&g, seed, st.fibers, st.flecks, Amounts { fibers: o.fibers, flecks: o.flecks, scale: sc });
 
-    // Relief (relief units) and the slowly varying tone terms.
+    let depth = (st.depth_mm / 25.4 * o.tooth * sc) as f32;
+
+    // Pass 1: relief (both dimensionless and physical inches for slopes) and tone terms.
+    // Pack `[rel, tone_delta, form_raw, extra]` where `extra` is macro drift (or packed vein + drift).
     let mut px = vec![[0f32; 4]; w * h];
-    par::rows_mut(&mut px, w, |y, row| {
-        for (x, out) in row.iter_mut().enumerate() {
+    let mut hbuf = vec![0f32; w * h];
+    let mut vn_buf = if has_veins { vec![0f32; w * h] } else { Vec::new() };
+    par::rows_zip_mut(&mut px, w, &marks, w, |y, row, mrow| {
+        for x in 0..w {
             let (u, v) = g.at(x, y);
-            let m = &marks[y * w + x];
+            let m = &mrow[x];
             let (sh, stn) = surf.at(u, v);
             let gn = grain.at(u, v) * grain_fade;
             let rel = sh + st.grain * gn + m.h;
-            let f = form.at(u, v) * st.form_tone + gn * st.speckle + stn * st.surface_tone;
+            let fv = 0.65 * form_fine.at(u, v) + 0.35 * form_med.at(u, v);
+            let f = fv * st.form_tone + gn * st.speckle + stn * st.surface_tone;
             let d = drift.at(u, v);
-            let vn = if st.veins > 0.0 {
-                let n = veins.at(u, v).abs();
-                let t = (1.0 - n * 7.0).max(0.0);
-                t * t
-            } else {
-                0.0
-            };
-            *out = [rel, f, d, vn];
+            row[x] = [rel, f, fv, d];
         }
     });
-    let depth = (st.depth_mm / 25.4 * o.tooth * sc) as f32;
-    let hbuf: Vec<f32> = px.iter().map(|p| p[0] * depth).collect();
+    par::rows_zip_mut(&mut hbuf, w, &px, w, |_, hrow, prow| {
+        for x in 0..w {
+            hrow[x] = prow[x][0] * depth;
+        }
+    });
+    if has_veins {
+        let w_amp = 0.22 * sc;
+        par::rows_mut(&mut vn_buf, w, |y, row| {
+            for (x, out) in row.iter_mut().enumerate() {
+                let (u, v) = g.at(x, y);
+                let uw = u + vein_warp.at(u, v) as f64 * w_amp;
+                let vw = v + vein_warp.at(v + 4.3, u - 2.9) as f64 * w_amp;
+                let n1 = veins1.at(uw, vw).abs();
+                let t1 = (1.0 - n1 * 13.0).max(0.0);
+                let v1 = t1 * t1 * t1;
+                let n2 = veins2.at(uw + 2.1, vw - 1.7).abs();
+                let t2 = (1.0 - n2 * 15.0).max(0.0);
+                let v2 = t2 * t2 * t2 * 0.55;
+                let vm = smoothstep(-0.15, 0.55, vein_mask.at(u, v));
+                *out = (v1 + v2 * (0.35 + 0.65 * vm)) * (0.25 + 0.75 * vm);
+            }
+        });
+    }
 
     let light = Light::new(o.light_angle, o.light);
     let base = match o.tone {
@@ -314,27 +476,31 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
     let tone2 = [0, 1, 2].map(|c| base[c] * t2[c] / t1[c].max(1e-4));
     let tooth_k = (st.tooth as f64 * o.tooth.min(1.0) + (o.tooth - 1.0).max(0.0) * 0.15).min(1.0) as f32;
     let cavity = st.cavity * o.tooth.min(2.0) as f32;
+    let vein_k = st.veins * mottle.min(2.0);
+    let drift_k = st.drift * mottle.min(2.0);
 
     let stride = w * 4;
     par::rows_mut(&mut layer.data, stride, |y, row| {
+        let base_i = y * w;
         for x in 0..w {
-            let i = y * w + x;
-            let [rel, f, d, vn] = px[i];
+            let i = base_i + x;
+            let [rel, f, fv, d] = px[i];
             let m: Mark = marks[i];
             let (gx, gy) = slopes(&hbuf, &g, x, y);
             let shade = light.shade(gx, gy);
             let h01 = (0.5 + 0.5 * rel).clamp(0.0, 1.0);
-            let dt = smoothstep(-0.35, 0.65, d) * st.drift * mottle.min(2.0);
-            let mut k = 1.0 + f * mottle - vn * st.veins * mottle - cavity * (0.5 - h01) * 2.0;
+            let dt = (0.5 + 0.35 * d).clamp(0.0, 1.0) * drift_k;
+            let mut k = 1.0 + f * mottle - cavity * (0.5 - h01) * 2.0;
             k *= (1.0 + m.light) * (1.0 - m.dark);
+            let vn = if has_veins { vn_buf[i] * vein_k } else { 0.0 };
+            let vein_tint = [1.0 - 0.35 * vn, 1.0 - 0.65 * vn, 1.0 - 1.05 * vn];
             let mut c = [0f32; 3];
             for ch in 0..3 {
                 let t = base[ch] + (tone2[ch] - base[ch]) * dt;
-                let t = t * k;
+                let t = t * k * vein_tint[ch];
                 c[ch] = (t * (1.0 - m.cover) + m.color[ch] * m.cover) * shade;
             }
-            let fa = if st.form_tone > 0.0 { f / st.form_tone } else { 0.0 };
-            let a = (st.opacity + fa * st.form_alpha * mottle + m.alpha * (1.0 - st.opacity)).clamp(0.0, 1.0);
+            let a = (st.opacity + fv * st.form_alpha * mottle + m.alpha * (1.0 - st.opacity)).clamp(0.0, 1.0);
             let e = enc([c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)]);
             let p = &mut row[x * 4..x * 4 + 4];
             let keep = 1.0 - a;
@@ -349,23 +515,22 @@ pub(crate) fn render(layer: &mut Layer, inch: f64, st: &Stock, o: &Opts) -> Pape
     let mut height = Field::new(w, h, ext);
     let mut tooth = Field::new(w, h, ext);
     let mut absorb = Field::new(w, h, ext);
-    par::rows_mut(&mut height.data, w, |y, row| {
-        for (x, v) in row.iter_mut().enumerate() {
-            *v = (0.5 + 0.5 * px[y * w + x][0]).clamp(0.0, 1.0);
+    par::rows_zip_mut(&mut height.data, w, &px, w, |_, row, prow| {
+        for x in 0..w {
+            row[x] = (0.5 + 0.5 * prow[x][0]).clamp(0.0, 1.0);
         }
     });
-    par::rows_mut(&mut tooth.data, w, |y, row| {
-        for (x, v) in row.iter_mut().enumerate() {
-            let h01 = (0.5 + 0.5 * px[y * w + x][0]).clamp(0.0, 1.0);
-            *v = 1.0 - tooth_k * (1.0 - smoothstep(0.3, 0.68, h01));
+    par::rows_zip_mut(&mut tooth.data, w, &height.data, w, |_, row, hrow| {
+        for x in 0..w {
+            row[x] = 1.0 - tooth_k * (1.0 - smoothstep(0.3, 0.68, hrow[x]));
         }
     });
     let ab = st.absorbency;
-    par::rows_mut(&mut absorb.data, w, |y, row| {
-        for (x, v) in row.iter_mut().enumerate() {
-            let [rel, f, ..] = px[y * w + x];
+    par::rows_zip_mut(&mut absorb.data, w, &px, w, |_, row, prow| {
+        for x in 0..w {
+            let [rel, f, ..] = prow[x];
             let h01 = (0.5 + 0.5 * rel).clamp(0.0, 1.0);
-            *v = (ab + 0.16 * ab * (0.5 - h01) * 2.0 - 2.0 * f * mottle).clamp(0.0, 1.0);
+            row[x] = (ab + 0.16 * ab * (0.5 - h01) * 2.0 - 2.0 * f * mottle).clamp(0.0, 1.0);
         }
     });
     PaperFields { height, tooth, absorbency: absorb }
