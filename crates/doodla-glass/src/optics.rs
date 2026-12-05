@@ -380,6 +380,41 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
     let (mid, far) =
         if frost > 0.3 { (pane.frost.map(|_| blurred(frost * 0.35)), Some(blurred(frost))) } else { (None, None) };
 
+    // Where the surface curves so sharply that one pixel looks out over many (drop
+    // rims, reed valleys), the view through it is an average: mix toward a blurred
+    // copy by how far the view moves from one pixel to the next.
+    let bend = o.thickness * (1.0 - 1.0 / o.ior.max(1.0001));
+    // Per pixel: [share of the across-blurred view, share of the down-blurred view,
+    // how far the reflected view turns]. Reeds spread the view only across them, so
+    // the averaging follows the direction the surface curves in.
+    let mut spread = vec![[0.0f32; 3]; w * h];
+    par::rows_mut(&mut spread, w, |y, row| {
+        let (ym, yp) = (y.saturating_sub(1), (y + 1).min(h - 1));
+        for (x, o) in row.iter_mut().enumerate() {
+            let (xm, xp) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            let hxx = 0.5 * (grad[y * w + xp][0] - grad[y * w + xm][0]);
+            let hyy = 0.5 * (grad[yp * w + x][1] - grad[ym * w + x][1]);
+            let hxy = 0.5 * (grad[y * w + xp][1] - grad[y * w + xm][1]);
+            let g = grad[y * w + x];
+            let steep = 1.0 + g[0] * g[0] + g[1] * g[1];
+            let sx = smoothstep(1.5, 6.0, bend * (hxx * hxx + hxy * hxy).sqrt() * steep);
+            let sy = smoothstep(1.5, 6.0, bend * (hyy * hyy + hxy * hxy).sqrt() * steep);
+            let curve = (hxx * hxx + hyy * hyy + 2.0 * hxy * hxy).sqrt() * steep;
+            *o = [sx * (1.0 - 0.5 * sy), sy * (1.0 - 0.5 * sx), smoothstep(0.2, 0.9, curve)];
+        }
+    });
+    const WIDE: f32 = 2.5;
+    let directional = |sx: f32, sy: f32| {
+        let mut b = src.to_vec();
+        blur::gaussian_planes::<4>(&mut b, w, h, sx, sy, Edge::Extend);
+        b
+    };
+    let use_far = frost >= WIDE;
+    let wide_x = (!use_far && spread.iter().any(|s| s[0] > 0.0)).then(|| directional(WIDE, 0.0));
+    let wide_y = (!use_far && spread.iter().any(|s| s[1] > 0.0)).then(|| directional(0.0, WIDE));
+    let (wide_x, wide_y): (Option<&[f32]>, Option<&[f32]>) =
+        if use_far { (far.as_deref(), far.as_deref()) } else { (wide_x.as_deref(), wide_y.as_deref()) };
+
     let iors = [o.ior - o.dispersion * 0.5, o.ior, o.ior + o.dispersion * 0.5];
     let disperse = o.dispersion.abs() > 1e-4;
     let f0 = if o.fresnel { ((o.ior - 1.0) / (o.ior + 1.0)).powi(2) } else { 0.0 };
@@ -418,12 +453,21 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                     }
                 }
             };
+            let [ax, ay, rough] = spread[i];
             let fetch = |t: &Taps, ch: usize| -> f32 {
                 let v = t.read(a_buf, ch);
-                match b_buf {
+                let mut v = match b_buf {
                     Some(b) => v + (t.read(b, ch) - v) * mix,
                     None => v,
+                };
+                let base = v;
+                if let Some(wb) = wide_x.filter(|_| ax > 0.0) {
+                    v += (t.read(wb, ch) - base) * ax;
                 }
+                if let Some(wb) = wide_y.filter(|_| ay > 0.0) {
+                    v += (t.read(wb, ch) - base) * ay;
+                }
+                v
             };
             let (fx, fy) = (x as f32, y as f32);
             let mut col = [0.0f32; 4];
@@ -465,7 +509,9 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
             let haze = o.haze * pane.haze.map_or(1.0, |m| m[i].clamp(0.0, 1.0));
             let (room, lights) = if reflect {
                 let r = [2.0 * nv * n[0] - v[0], 2.0 * nv * n[1] - v[1], 2.0 * nv * n[2] - v[2]];
-                o.env.radiance_parts(r, o.roughness, rot)
+                // Reflections in sharply curved places blur too, or rims would sparkle
+                // pixel by pixel.
+                o.env.radiance_parts(r, (o.roughness + 0.7 * rough).min(1.0), rot)
             } else {
                 ([0.0; 3], 0.0)
             };
@@ -475,7 +521,7 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                 let hv = [sun[0] + v[0], sun[1] + v[1], sun[2] + v[2]];
                 let hn = 1.0 / (hv[0] * hv[0] + hv[1] * hv[1] + hv[2] * hv[2]).sqrt();
                 let nh = ((n[0] * hv[0] + n[1] * hv[1] + n[2] * hv[2]) * hn).max(0.0);
-                glint = o.glints * nh.powf(o.glint_power) * 12.0 * (o.glint_power / 4000.0).sqrt();
+                glint = o.glints * nh.powf(o.glint_power) * 12.0 * (o.glint_power / 4000.0).sqrt() * (1.0 - rough);
             }
             let a = col[3];
             for k in 0..3 {

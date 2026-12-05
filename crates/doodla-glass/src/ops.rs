@@ -27,10 +27,10 @@ pub(crate) fn register(reg: &mut Registry) {
 // ---------------------------------------------------------------------------
 // Shared parameters
 
-const P_THICKNESS: ParamSpec = ParamSpec::length("thickness", 0.0)
-    .optional()
-    .range(0.0, 1.0e6)
-    .doc("How far what lies beneath is from the glass surface: more bends the view further. Default suits each op.");
+const P_THICKNESS: ParamSpec =
+    ParamSpec::length("thickness", 0.0).optional().range(0.0, 1.0e6).sweep(5.0, 120.0).doc(
+        "How far what lies beneath is from the glass surface: more bends the view further. Default suits each op.",
+    );
 const P_IOR: ParamSpec = ParamSpec::float("ior", 1.5)
     .range(1.0, 2.5)
     .sweep(1.1, 2.0)
@@ -41,7 +41,7 @@ const P_DISPERSION: ParamSpec = ParamSpec::float("dispersion", 0.3)
     .doc("Color fringes where the surface is steep (red and blue bend differently), 0 none.");
 const P_FROST: ParamSpec =
     ParamSpec::length("frost", 0.0).varying().optional().range(0.0, 1.0e5).doc(
-        "Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface.",
+        "Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op.",
     );
 const P_TINT: ParamSpec = ParamSpec::color("tint", "white")
     .doc("Color of the glass: white is clear; thick edges show the color more deeply.");
@@ -225,13 +225,14 @@ pub const GLASS: OpSpec = OpSpec {
         ParamSpec::length("scale", 0.0)
             .optional()
             .range(0.0, 1.0e6)
+            .sweep(12.0, 120.0)
             .doc("Size of the pattern: reed pitch, dimple spacing, block size. Default suits the surface (reeds about 9 mm)."),
         ParamSpec::angle("angle", 0.0).sweep(0.0, PI).doc("Rotation of the pattern; reeds run vertically at 0."),
         ParamSpec::float("depth", 0.0)
             .optional()
             .range(-4.0, 4.0)
             .sweep(0.1, 1.0)
-            .doc("How pronounced the relief is (negative inverts it: reeds become flutes). Default suits the surface."),
+            .doc("How pronounced the relief is (negative inverts it: reeds become flutes). Default suits the surface or the op."),
         ParamSpec::float("irregularity", 0.15)
             .range(0.0, 2.0)
             .sweep(0.0, 1.0)
@@ -363,13 +364,13 @@ pub const GLASS_SURFACE: OpSpec = OpSpec {
         ParamSpec::length("scale", 0.0)
             .optional()
             .range(0.0, 1.0e6)
-            .doc("Size of the pattern. Default suits the surface."),
+            .doc("Size of the pattern. Default suits the surface or the op."),
         ParamSpec::angle("angle", 0.0).sweep(0.0, PI).doc("Rotation of the pattern; reeds run vertically at 0."),
         ParamSpec::float("depth", 0.0)
             .optional()
             .range(-4.0, 4.0)
             .sweep(0.1, 1.0)
-            .doc("How pronounced the relief is. Default suits the surface."),
+            .doc("How pronounced the relief is. Default suits the surface or the op."),
         ParamSpec::float("irregularity", 0.15).range(0.0, 2.0).sweep(0.0, 1.0).doc("How far the pattern wanders."),
         P_SEED,
     ],
@@ -782,10 +783,10 @@ pub const WATER: OpSpec = OpSpec {
     doc: "Puts the layer under a sheet of moving water seen from above: wind waves and rings spreading from points bend the view, focus sunlight into bright caustic networks on the bottom, tint it with depth, and glint. t moves the water.",
     params: &[
         ParamSpec::length("depth", 0.0).optional().range(0.0, 1.0e6).doc(
-            "Depth of the water over the layer: deeper bends the view more and spreads the caustics. Default 90 mm.",
+            "Depth of the water over the layer: deeper bends the view more and spreads the caustics. Default 140 mm.",
         ),
-        ParamSpec::length("scale", 0.0).optional().range(0.0, 1.0e6).doc("Typical length of the waves; default 40 mm."),
-        ParamSpec::float("waves", 0.5).range(0.0, 3.0).sweep(0.0, 1.5).doc("How rough the water is, 0 still."),
+        ParamSpec::length("scale", 0.0).optional().range(0.0, 1.0e6).doc("Typical length of the waves; default 60 mm."),
+        ParamSpec::float("waves", 0.55).range(0.0, 3.0).sweep(0.0, 1.5).doc("How rough the water is, 0 still."),
         ParamSpec::angle("angle", 0.4).sweep(0.0, PI).doc("Direction the wind blows the waves."),
         ParamSpec::new("points", ParamKind::Points, DefaultValue::None)
             .doc("Centers of ring ripples, [(x, y), ...] in document units."),
@@ -835,7 +836,7 @@ fn water(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (w, h) = (layer.width, layer.height);
     let d = layer.density;
     let spec = WaterSpec {
-        scale: (len_or(p, "scale", 40.0 * mm) * d).max(1.0) as f32,
+        scale: (len_or(p, "scale", 60.0 * mm) * d).max(1.0) as f32,
         waves: p.f("waves") as f32,
         angle: p.angle("angle") as f32,
         points: points(p, "points", layer),
@@ -846,7 +847,7 @@ fn water(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let mut hpx = water_height(&spec, w, h);
     soften(&mut hpx, w, h, 0.6);
-    let depth = len_or(p, "depth", 90.0 * mm) * d;
+    let depth = len_or(p, "depth", 140.0 * mm) * d;
     let tint = lin(p.color("tint"));
     let o = Optics {
         thickness: depth as f32,

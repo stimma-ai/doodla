@@ -221,7 +221,7 @@ def type_behind(px):
     cells.append(lay)
     labels.append("seeded")
     lay = type_card(px)
-    glass(lay, surface="reeded", caustics=1.0, thickness="12mm")
+    glass(lay, surface="reeded", caustics=0.7)
     cells.append(lay)
     labels.append("reeds casting caustics")
     lay = type_card(px)
@@ -248,11 +248,11 @@ def wet(px):
         labels.append(f"running drops, t={t:g}")
     sec = grid(cells, labels, cols=6, cell=px, title="A wet window")
     # Close-ups: each drop is a small upside-down view.
-    big = glass(inputs.scene(px * 3), "wet_glass", seed=2)
-    big2 = glass(photo("pearl-earring", px * 3), "wet_glass", fog=0.8, trails=0.6, seed=4)
-    close = grid([crop(big, 0.25, 0.1, 0.35, 0.35), crop(big, 0.5, 0.45, 0.35, 0.35),
+    big = glass(inputs.scene(px * 5), "wet_glass", seed=2)
+    big2 = glass(photo("pearl-earring", px * 5), "wet_glass", fog=0.8, trails=0.6, seed=4)
+    close = grid([crop(big, 0.08, 0.5, 0.35, 0.35), crop(big, 0.5, 0.45, 0.35, 0.35),
                   crop(big2, 0.3, 0.12, 0.35, 0.35)],
-                 ["drops: the scene upside down", "drops over hills and a house", "a trail through the mist"],
+                 ["each drop shows the house upside down", "drops over hills and sunlight", "a trail through the mist"],
                  cols=3, cell=2 * px)
     return [sec, close]
 
@@ -265,7 +265,7 @@ def water(px):
     lay = glass(pool(px), "water", waves=0.15, points=[(320, 340), (690, 640)])
     cells.append(lay)
     labels.append("rings from two drops")
-    lay = glass(pool(px), "water", waves=0.9, depth="120mm")
+    lay = glass(pool(px), "water", waves=0.9, depth="180mm")
     cells.append(lay)
     labels.append("choppy, deeper")
     for t in (0.0, 0.5, 1.0):

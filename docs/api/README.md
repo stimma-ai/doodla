@@ -84,6 +84,7 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 |---|---|
 | [fields](fields.md) | `contrast`, `facts`, `noise`, `seam_error` |
 | [filters](filters.md) | `blur` |
+| [glass](glass.md) | `glass`, `glass_panel`, `glass_shape`, `glass_surface`, `heat_haze`, `magnifier`, `water`, `wet_glass` |
 | [marble](marble.md) | `bath.blow`, `bath.comb`, `bath.drop`, `bath.info`, `bath.pattern`, `bath.rings`, `bath.rock`, `bath.spiral`, `bath.sprinkle`, `bath.stir`, `bath.stylus`, `bath.tine`, `bath.vortex`, `marble`, `marble_bath` |
 | [paper](paper.md) | `paper` |
 | [strokes](strokes.md) | `airbrush`, `brush`, `charcoal`, `crayon`, `erase`, `hatch`, `hatch_lines`, `highlighter`, `marker`, `pastel`, `pen`, `pencil`, `smudge`, `wash`, `watercolor` |

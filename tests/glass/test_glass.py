@@ -155,3 +155,32 @@ def test_golden_reeded_and_wet():
     assert_golden(layer, "glass-reeded", tol=4.0 / 255, mean_tol=0.5 / 255)
     wet = ground(128).wet_glass(size=7, seed=3)
     assert_golden(wet, "glass-wet", tol=4.0 / 255, mean_tol=0.5 / 255)
+
+
+def _picture(px):
+    """The same 400-unit picture at any pixel size."""
+    lay = dd.Layer(400.0, 400.0, density=px / 400.0, background="#e9e2d0")
+    lay.text("Ab", 200, 250, size=230, align="center", font="Inter", weight=900, fill="#c23b2a")
+    return lay
+
+
+@pytest.mark.parametrize(
+    "op,kw",
+    [
+        ("glass", {"surface": "reeded"}),
+        ("glass", {"surface": "frosted"}),
+        ("glass", {"surface": "hammered"}),
+        ("wet_glass", {}),
+        ("water", {"points": [(150, 150)]}),
+        ("magnifier", {"radius": 120}),
+    ],
+)
+def test_preview_matches_the_final(op, kw):
+    """A small preview looks like the large final, only less sharp."""
+    small = getattr(_picture(100), op)(**kw).numpy()
+    big = getattr(_picture(400), op)(**kw).numpy()
+    down = big.reshape(100, 4, 100, 4, 4).mean(axis=(1, 3))
+    diff = np.abs(small - down)[..., :3].mean()
+    # Caustic lines and sun glints finer than a preview pixel cannot match exactly.
+    tol = 0.07 if op == "water" else 0.045
+    assert diff < tol, f"{op}: preview differs from the final by {diff:.3f}"

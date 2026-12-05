@@ -323,16 +323,21 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
                     continue;
                 }
                 let cx = rn.x_at(yf, &noise);
-                let half = rn.r
+                // The trail starts as a thin streak where the drop first broke away and
+                // widens to the drop's width.
+                let start = smoothstep(0.0, rn.r * 6.0, yf - rn.y0);
+                let start = start.sqrt();
+                let half = start
+                    * rn.r
                     * (0.55
                         + 0.25 * film_noise.gradient2((rn.seed % 991) as f64 * 5.17, yf as f64 / (rn.r as f64 * 4.0)));
-                let clear = rn.r * 1.25;
+                let clear = rn.r * (0.35 + 0.9 * start);
                 let xa = (cx - clear - 2.0).max(0.0) as usize;
                 let xb = ((cx + clear + 2.0).min(wf - 1.0)).max(0.0) as usize;
                 for (x, o) in row.iter_mut().enumerate().take(xb + 1).skip(xa) {
                     let d = (x as f32 + 0.5 - cx).abs();
-                    let film = 1.0 - smoothstep(half * 0.6, half, d);
-                    let wiped = 1.0 - smoothstep(clear * 0.8, clear, d);
+                    let film = 1.0 - smoothstep(half * 0.2, half, d);
+                    let wiped = (1.0 - smoothstep(clear * 0.6, clear, d)) * smoothstep(0.0, rn.r * 3.0, yf - rn.y0);
                     *o = o.max(wiped + film * 2.0);
                 }
             }
@@ -357,7 +362,7 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
         par::rows_zip_mut(&mut height, w, &trail, w, |_, hrow, trow| {
             for (hh, &t) in hrow.iter_mut().zip(trow) {
                 let film = (t - 1.0).clamp(0.0, 1.0);
-                *hh = hh.max(film * size * 0.08);
+                *hh = hh.max(film * size * 0.05);
             }
         });
         par::rows_zip_mut(&mut wet, w, &trail, w, |_, wrow, trow| {
