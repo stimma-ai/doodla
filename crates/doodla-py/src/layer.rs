@@ -215,11 +215,6 @@ impl PyField {
             return Err(PyValueError::new_err(format!("a Field needs a 2D array, got shape {shape:?}")));
         };
         let (h, w) = (*h, *w);
-        if w == 0 || h == 0 {
-            return Err(PyValueError::new_err(format!(
-                "a Field needs at least one sample, got an empty array of shape {shape:?}"
-            )));
-        }
         let (x, y, ew, eh) = extent.unwrap_or((0.0, 0.0, w as f64, h as f64));
         if !([x, y, ew, eh].iter().all(|v| v.is_finite()) && ew > 0.0 && eh > 0.0) {
             return Err(PyValueError::new_err(format!(
@@ -237,8 +232,11 @@ impl PyField {
     }
 
     /// Bilinear sample at a document position.
-    fn sample(&self, x: f64, y: f64) -> f32 {
-        self.inner.sample(x, y)
+    fn sample(&self, x: f64, y: f64) -> PyResult<f32> {
+        if self.inner.data.is_empty() {
+            return Err(PyValueError::new_err("cannot sample an empty Field"));
+        }
+        Ok(self.inner.sample(x, y))
     }
 
     /// Writes the field as a grayscale PNG (0 black, 1 white).

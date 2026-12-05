@@ -25,8 +25,11 @@ def test_huge_density_blur_finishes():
 
 def test_unusable_masks_are_rejected():
     black = dd.Layer(1, 1, background="black")
-    with pytest.raises(ValueError, match="at least one sample"):
-        dd.Field(np.empty((1, 0), np.float32))
+    empty = dd.Field(np.empty((1, 0), np.float32))
+    with pytest.raises(ValueError, match="invert: mask: the Field is empty"):
+        black.invert(mask=empty)
+    with pytest.raises(ValueError, match="empty"):
+        empty.sample(0, 0)
     with pytest.raises(ValueError, match="invert: mask: the Field must contain only finite numbers"):
         black.invert(mask=dd.Field(np.array([[np.nan]], np.float32)))
     with pytest.raises(ValueError, match="invert: amount"):

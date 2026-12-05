@@ -257,6 +257,7 @@ pub fn gauss_planes_in_place<const C: usize>(
     if w == 0 || h == 0 || !(sigma > 0.0) {
         return;
     }
+    if edge == Edge::Wrap || sigma >= 8.0 * w.max(h) as f32 { return core_blur::gaussian_planes::<C>(data, w, h, sigma, sigma, edge); } // TODO(consolidate): core handles wrap on any size and unbounded radii
     let f = reduce_factor(sigma);
     if f == 1 {
         let hk = gauss_half_kernel(sigma as f64);
