@@ -403,14 +403,6 @@ pub fn edt_nearest(w: usize, h: usize, feat: impl Fn(usize, usize) -> bool + Syn
     (d2, idx)
 }
 
-/// Nearest feature index only.
-fn nearest_index(w: usize, h: usize, feat: impl Fn(usize, usize) -> bool + Sync) -> Vec<u32> {
-    let strips = column_strips(w, h, &feat);
-    let mut idx = vec![u32::MAX; w * h];
-    par::rows_mut_init(&mut idx, w, || Envelope::new(w), |env, y, row| nearest_row(&strips, w, y, env, None, row));
-    idx
-}
-
 // ---------------------------------------------------------------------------------
 // To an edge.
 // ---------------------------------------------------------------------------------
@@ -573,6 +565,17 @@ fn seeds(v: &[f32], w: usize, h: usize, edge: Edge) -> Vec<Vec<(u32, EdgePoint)>
         let mut out = Vec::new();
         for x in 0..w {
             let a = row[x];
+            // Quickest reject: inside a flat area (a saturated one, for coverage).
+            if x > 0
+                && x + 1 < w
+                && row[x - 1] == a
+                && row[x + 1] == a
+                && up[x] == a
+                && dn[x] == a
+                && (matches!(edge, Edge::Level(_)) || a == 0.0 || a == 1.0)
+            {
+                continue;
+            }
             let inside = edge.inside(a);
             // Quick reject: a saturated pixel with all four neighbors on its side.
             let quick = match edge {
@@ -591,25 +594,43 @@ fn seeds(v: &[f32], w: usize, h: usize, edge: Edge) -> Vec<Vec<(u32, EdgePoint)>
     })
 }
 
-/// The seeds of a raster, packed.
+/// The seeds of a raster, packed row by row (sorted by y, then x), with each seed's
+/// neighbors: the seeds in the 3 x 3 pixels around its own.
 struct Seeds {
     pts: Vec<EdgePoint>,
     /// Pixel of each seed.
     pix: Vec<(u32, u32)>,
-    /// First seed id per pixel (a pixel's seeds are consecutive), `u32::MAX` where
-    /// there is none.
-    at: Vec<u32>,
+    /// First seed of each row (`h + 1` entries).
+    row_start: Vec<u32>,
+    /// Offsets of each seed's neighbors in `adj` (`pts.len() + 1` entries).
+    adj_start: Vec<u32>,
+    /// Neighbor seeds, in row, then column, then seed order.
+    adj: Vec<u32>,
     /// Bounding box of the seed pixels, `[x0, y0, x1, y1)`.
     bbox: Option<[usize; 4]>,
 }
 
-fn pack(rows: Vec<Vec<(u32, EdgePoint)>>, w: usize, h: usize) -> Seeds {
+impl Seeds {
+    /// The column of every seed in row `y`, ascending.
+    #[inline]
+    fn row(&self, y: usize) -> std::ops::Range<usize> {
+        self.row_start[y] as usize..self.row_start[y + 1] as usize
+    }
+
+    #[inline]
+    fn neighbors(&self, k: u32) -> &[u32] {
+        &self.adj[self.adj_start[k as usize] as usize..self.adj_start[k as usize + 1] as usize]
+    }
+}
+
+fn pack(rows: Vec<Vec<(u32, EdgePoint)>>, h: usize) -> Seeds {
     let total: usize = rows.iter().map(Vec::len).sum();
     let mut pts = Vec::with_capacity(total);
     let mut pix = Vec::with_capacity(total);
-    let mut at = vec![u32::MAX; w * h];
+    let mut row_start = Vec::with_capacity(h + 1);
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
     for (y, r) in rows.into_iter().enumerate() {
+        row_start.push(pts.len() as u32);
         if let (Some(first), Some(last)) = (r.first(), r.last()) {
             x0 = x0.min(first.0 as usize);
             x1 = x1.max(last.0 as usize + 1);
@@ -617,71 +638,153 @@ fn pack(rows: Vec<Vec<(u32, EdgePoint)>>, w: usize, h: usize) -> Seeds {
             y1 = y1.max(y + 1);
         }
         for (x, p) in r {
-            let k = &mut at[y * w + x as usize];
-            if *k == u32::MAX {
-                *k = pts.len() as u32;
-            }
             pts.push(p);
             pix.push((x, y as u32));
         }
     }
-    Seeds { pts, pix, at, bbox: (total > 0).then_some([x0, y0, x1, y1]) }
+    row_start.push(pts.len() as u32);
+    // Neighbors per row, in parallel, then concatenated.
+    let parts: Vec<(Vec<u32>, Vec<u32>)> = par::map(h, |y| {
+        let own = row_start[y] as usize..row_start[y + 1] as usize;
+        let mut counts = Vec::with_capacity(own.len());
+        let mut list = Vec::new();
+        let rows: Vec<std::ops::Range<usize>> = (y.saturating_sub(1)..(y + 2).min(h))
+            .map(|yy| row_start[yy] as usize..row_start[yy + 1] as usize)
+            .collect();
+        let mut lo: Vec<usize> = rows.iter().map(|r| r.start).collect();
+        for k in own {
+            let sx = pix[k].0;
+            let before = list.len();
+            for (r, l) in rows.iter().zip(lo.iter_mut()) {
+                while *l < r.end && pix[*l].0 + 1 < sx {
+                    *l += 1;
+                }
+                let mut i = *l;
+                while i < r.end && pix[i].0 <= sx + 1 {
+                    list.push(i as u32);
+                    i += 1;
+                }
+            }
+            counts.push((list.len() - before) as u32);
+        }
+        (counts, list)
+    });
+    let mut adj_start = Vec::with_capacity(total + 1);
+    let mut adj = Vec::with_capacity(parts.iter().map(|p| p.1.len()).sum());
+    adj_start.push(0);
+    for (counts, list) in parts {
+        for c in counts {
+            adj_start.push(adj_start.last().unwrap() + c);
+        }
+        adj.extend_from_slice(&list);
+    }
+    Seeds { pts, pix, row_start, adj_start, adj, bbox: (total > 0).then_some([x0, y0, x1, y1]) }
 }
 
-/// Nearest seed per pixel of the window `[bx, by, bw, bh]`, refined so each pixel ends
-/// with the seed whose edge piece is nearest among its own and its neighbors'.
-fn nearest_seeds(s: &Seeds, w: usize, win: [usize; 4]) -> Vec<u32> {
+/// Columns per strip of the column pass.
+const SEED_STRIP: usize = 16;
+
+/// Per-strip scratch for the lower envelopes of the column pass.
+#[derive(Default)]
+struct Stacks {
+    v: Vec<u32>,
+    f: Vec<i64>,
+    z: Vec<f64>,
+    n: Vec<usize>,
+    k: Vec<usize>,
+}
+
+/// The seed nearest by pixel center for every pixel of the window `[bx, by, bw, bh]`,
+/// exactly. For each strip of columns, the nearest seed along each row comes from a
+/// walk over that row's few seeds, and the lower envelope of parabolas down each
+/// column picks the nearest overall; nothing is stored per pixel but the result.
+fn nearest_ids(s: &Seeds, win: [usize; 4]) -> Vec<u32> {
     let [bx, by, bw, bh] = win;
-    let near = nearest_index(bw, bh, |x, y| s.at[(by + y) * w + bx + x] != u32::MAX);
-    let mut cur: Vec<u32> = near.iter().map(|&i| s.at[(by + i as usize / bw) * w + bx + i as usize % bw]).collect();
-    drop(near);
-    let mut next = vec![0u32; bw * bh];
-    // The nearest seed by center is not always the one with the nearest edge piece:
-    // seeds sit up to a pixel off their edge points. A pass over the eight neighbors
-    // hands each pixel the best piece among theirs (this matters where two edges are
-    // about equally far); `climb` then slides along the edge.
-    {
-        let step = 1;
-        let prev = &cur;
-        par::rows_mut(&mut next, bw, |ly, row| {
-            let r0 = &prev[ly.saturating_sub(step) * bw..][..bw];
-            let r1 = &prev[ly * bw..][..bw];
-            let r2 = &prev[(ly + step).min(bh - 1) * bw..][..bw];
-            let py = (by + ly) as f32 + 0.5;
-            for (lx, o) in row.iter_mut().enumerate() {
-                let (xa, xb) = (lx.saturating_sub(step), (lx + step).min(bw - 1));
-                let c = [r0[xa], r0[lx], r0[xb], r1[xa], r1[xb], r2[xa], r2[lx], r2[xb]];
-                let mut best = r1[lx];
-                if c.iter().all(|&k| k == best) {
-                    *o = best;
+    let mut out = vec![u32::MAX; bw * bh];
+    par::strips_mut_init(&mut out, bw, bh, SEED_STRIP, Stacks::default, |st, x0, strip| {
+        let sw = strip.width();
+        st.v.resize(sw * bh, 0);
+        st.f.resize(sw * bh, 0);
+        st.z.resize(sw * (bh + 1), 0.0);
+        st.n.clear();
+        st.n.resize(sw, 0);
+        for ly in 0..bh {
+            let y = by + ly;
+            let r = s.row(y);
+            if r.is_empty() {
+                continue;
+            }
+            let q = y as i64;
+            let last = r.end - 1;
+            let gx0 = (bx + x0) as u32;
+            // Start at the last seed left of the strip.
+            let mut j = r.start + s.pix[r.clone()].partition_point(|p| p.0 < gx0).saturating_sub(1);
+            for c in 0..sw {
+                let x = gx0 + c as u32;
+                while j < last && s.pix[j].0 + s.pix[j + 1].0 < 2 * x {
+                    j += 1;
+                }
+                let dx = x as i64 - s.pix[j].0 as i64;
+                let fq = dx * dx;
+                let (v, f, z) = (&mut st.v[c * bh..], &mut st.f[c * bh..], &mut st.z[c * (bh + 1)..]);
+                let mut k = st.n[c] as isize - 1;
+                loop {
+                    if k < 0 {
+                        v[0] = j as u32;
+                        f[0] = fq;
+                        z[0] = f64::NEG_INFINITY;
+                        z[1] = f64::INFINITY;
+                        k = 0;
+                        break;
+                    }
+                    let ku = k as usize;
+                    let p = s.pix[v[ku] as usize].1 as i64;
+                    // Exact numerator; the division only orders breakpoints.
+                    let num = (fq + q * q) - (f[ku] + p * p);
+                    let b = num as f64 / (2 * (q - p)) as f64;
+                    if b <= z[ku] {
+                        k -= 1;
+                        continue;
+                    }
+                    let ku = ku + 1;
+                    v[ku] = j as u32;
+                    f[ku] = fq;
+                    z[ku] = b;
+                    z[ku + 1] = f64::INFINITY;
+                    k = ku as isize;
+                    break;
+                }
+                st.n[c] = k as usize + 1;
+            }
+        }
+        st.k.clear();
+        st.k.resize(sw, 0);
+        for ly in 0..bh {
+            let y = (by + ly) as f64;
+            let row = strip.row_mut(ly);
+            for (c, o) in row.iter_mut().enumerate() {
+                if st.n[c] == 0 {
                     continue;
                 }
-                let px = (bx + lx) as f32 + 0.5;
-                let mut bd = s.pts[best as usize].dist2(px, py);
-                for k in c {
-                    if k != best {
-                        let d = s.pts[k as usize].dist2(px, py);
-                        if d < bd {
-                            bd = d;
-                            best = k;
-                        }
-                    }
+                let z = &st.z[c * (bh + 1)..];
+                let mut k = st.k[c];
+                while z[k + 1] < y {
+                    k += 1;
                 }
-                *o = best;
+                st.k[c] = k;
+                *o = st.v[c * bh + k];
             }
-        });
-        std::mem::swap(&mut cur, &mut next);
-    }
-    cur
+        }
+    });
+    out
 }
 
-/// Walks from `seed` (or `alt`, when its piece is nearer) to seeds in neighboring
-/// pixels while their edge pieces are nearer to `(px, py)`; returns the squared
-/// distance and the seed. The edge is a chain of seeds in touching pixels, so this
-/// settles on the nearest piece along it.
+/// Walks from `seed` (or `alt`, when its piece is nearer) to neighboring seeds while
+/// their edge pieces are nearer to `(px, py)`; returns the squared distance and the
+/// seed. The edge is a chain of seeds in touching pixels, so this settles on the
+/// nearest piece along it.
 #[inline]
-fn climb(s: &Seeds, w: usize, h: usize, mut seed: u32, alt: u32, px: f32, py: f32) -> (f32, u32) {
-    let mut bd = s.pts[seed as usize].dist2(px, py);
+fn climb(s: &Seeds, mut seed: u32, mut bd: f32, alt: u32, px: f32, py: f32) -> (f32, u32) {
     if alt != seed && alt != u32::MAX {
         let d = s.pts[alt as usize].dist2(px, py);
         if d < bd {
@@ -690,21 +793,13 @@ fn climb(s: &Seeds, w: usize, h: usize, mut seed: u32, alt: u32, px: f32, py: f3
         }
     }
     for _ in 0..64 {
-        let (sx, sy) = s.pix[seed as usize];
-        let (sx, sy) = (sx as usize, sy as usize);
         let mut best = seed;
-        for yy in sy.saturating_sub(1)..(sy + 2).min(h) {
-            for xx in sx.saturating_sub(1)..(sx + 2).min(w) {
-                let mut k = s.at[yy * w + xx];
-                while k != u32::MAX && s.pix.get(k as usize) == Some(&(xx as u32, yy as u32)) {
-                    if k != seed {
-                        let d = s.pts[k as usize].dist2(px, py);
-                        if d < bd {
-                            bd = d;
-                            best = k;
-                        }
-                    }
-                    k += 1;
+        for &k in s.neighbors(seed) {
+            if k != seed {
+                let d = s.pts[k as usize].dist2(px, py);
+                if d < bd {
+                    bd = d;
+                    best = k;
                 }
             }
         }
@@ -716,23 +811,74 @@ fn climb(s: &Seeds, w: usize, h: usize, mut seed: u32, alt: u32, px: f32, py: f3
     (bd, seed)
 }
 
-fn solve(v: &[f32], w: usize, s: &Seeds, win: [usize; 4], edge: Edge) -> Vec<f32> {
-    let [bx, by, bw, _] = win;
-    let near = nearest_seeds(s, w, win);
-    let mut out = vec![0.0f32; near.len()];
-    par::rows_mut(&mut out, bw, |ly, row| {
-        let y = by + ly;
-        let py = y as f32 + 0.5;
-        let mut prev = u32::MAX;
-        for (lx, o) in row.iter_mut().enumerate() {
-            let x = bx + lx;
-            let (d2, k) = climb(s, w, v.len() / w, near[ly * bw + lx], prev, x as f32 + 0.5, py);
-            prev = k;
-            let d = d2.sqrt();
-            *o = if edge.inside(v[y * w + x]) { -d } else { d };
+/// Rows per parallel task of the final pass.
+const SOLVE_ROWS: usize = 4;
+
+/// Signed distances on the window `[bx, by, bw, bh]` (and each pixel's nearest piece
+/// of edge, with `keep_nearest`). Each pixel starts from the seed nearest its center,
+/// takes the best piece among its eight neighbors' seeds (the nearest seed by center is
+/// not always the one with the nearest piece: seeds sit up to a pixel off their edge
+/// points, and this matters where two edges are about equally far), then climbs along
+/// the edge. Pixels farther than `limit` from every piece skip the climb; their
+/// distance is then too large, never too small.
+fn solve(
+    v: &[f32],
+    w: usize,
+    s: &Seeds,
+    win: [usize; 4],
+    edge: Edge,
+    limit: f32,
+    keep_nearest: bool,
+) -> (Vec<f32>, Vec<u32>) {
+    let [bx, by, bw, bh] = win;
+    let ids = nearest_ids(s, win);
+    let lim2 = if limit.is_finite() { (limit + 2.5) * (limit + 2.5) } else { f32::INFINITY };
+    let mut d = vec![0.0f32; bw * bh];
+    let mut nearest = if keep_nearest { vec![0u32; bw * bh] } else { Vec::new() };
+    let mut rows: Vec<(&mut [f32], &mut [u32])> = if keep_nearest {
+        d.chunks_mut(bw).zip(nearest.chunks_mut(bw)).collect()
+    } else {
+        d.chunks_mut(bw).zip(std::iter::repeat_with(|| &mut [][..])).collect()
+    };
+    par::chunks_mut(&mut rows, SOLVE_ROWS, |band, items| {
+        for (i, (drow, nrow)) in items.iter_mut().enumerate() {
+            let ly = band * SOLVE_ROWS + i;
+            let y = by + ly;
+            let py = y as f32 + 0.5;
+            let r0 = &ids[ly.saturating_sub(1) * bw..][..bw];
+            let r1 = &ids[ly * bw..][..bw];
+            let r2 = &ids[(ly + 1).min(bh - 1) * bw..][..bw];
+            let vrow = &v[y * w + bx..y * w + bx + bw];
+            let mut prev = u32::MAX;
+            for lx in 0..bw {
+                let px = (bx + lx) as f32 + 0.5;
+                let (xa, xb) = (lx.saturating_sub(1), (lx + 1).min(bw - 1));
+                let c = [r0[xa], r0[lx], r0[xb], r1[xa], r1[xb], r2[xa], r2[lx], r2[xb]];
+                let mut best = r1[lx];
+                let mut bd = s.pts[best as usize].dist2(px, py);
+                if !c.iter().all(|&k| k == best) {
+                    for k in c {
+                        if k != best {
+                            let d = s.pts[k as usize].dist2(px, py);
+                            if d < bd {
+                                bd = d;
+                                best = k;
+                            }
+                        }
+                    }
+                }
+                let (d2, k) = if bd > lim2 { (bd, best) } else { climb(s, best, bd, prev, px, py) };
+                prev = k;
+                if keep_nearest {
+                    nrow[lx] = k;
+                }
+                let e = d2.sqrt();
+                drow[lx] = if edge.inside(vrow[lx]) { -e } else { e };
+            }
         }
     });
-    out
+    drop(rows);
+    (d, nearest)
 }
 
 fn check(v: &[f32], w: usize, h: usize) {
@@ -744,7 +890,15 @@ fn check(v: &[f32], w: usize, h: usize) {
 /// (`w x h`): negative inside, positive outside, sub-pixel accurate. With no edge at
 /// all every value is `-INFINITY` (all inside) or `INFINITY` (all outside).
 pub fn signed_distance(v: &[f32], w: usize, h: usize, edge: Edge) -> Vec<f32> {
-    signed_distance_with_edges(v, w, h, edge).d
+    check(v, w, h);
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let s = pack(seeds(v, w, h, edge), h);
+    if s.bbox.is_none() {
+        return v.iter().map(|&a| if edge.inside(a) { f32::NEG_INFINITY } else { f32::INFINITY }).collect();
+    }
+    solve(v, w, &s, [0, 0, w, h], edge, f32::INFINITY, false).0
 }
 
 /// Distance in pixels from every pixel center to the shape in `v`: zero inside.
@@ -775,28 +929,12 @@ pub fn signed_distance_with_edges(v: &[f32], w: usize, h: usize, edge: Edge) -> 
     if w == 0 || h == 0 {
         return Sdf { w, h, d: Vec::new(), nearest: Vec::new(), edges: Vec::new() };
     }
-    let s = pack(seeds(v, w, h, edge), w, h);
+    let s = pack(seeds(v, w, h, edge), h);
     if s.bbox.is_none() {
         let d = v.iter().map(|&a| if edge.inside(a) { f32::NEG_INFINITY } else { f32::INFINITY }).collect();
         return Sdf { w, h, d, nearest: vec![u32::MAX; w * h], edges: Vec::new() };
     }
-    let win = [0, 0, w, h];
-    let mut nearest = nearest_seeds(&s, w, win);
-    let mut d = vec![0.0f32; w * h];
-    let mut rows: Vec<(&mut [f32], &mut [u32])> = d.chunks_mut(w).zip(nearest.chunks_mut(w)).collect();
-    par::chunks_mut(&mut rows, 1, |y, item| {
-        let (drow, nrow) = &mut item[0];
-        let py = y as f32 + 0.5;
-        let mut prev = u32::MAX;
-        for x in 0..w {
-            let (d2, k) = climb(&s, w, h, nrow[x], prev, x as f32 + 0.5, py);
-            prev = k;
-            nrow[x] = k;
-            let e = d2.sqrt();
-            drow[x] = if edge.inside(v[y * w + x]) { -e } else { e };
-        }
-    });
-    drop(rows);
+    let (d, nearest) = solve(v, w, &s, [0, 0, w, h], edge, f32::INFINITY, true);
     Sdf { w, h, d, nearest, edges: s.pts }
 }
 
@@ -843,7 +981,7 @@ pub fn signed_distance_bounded(v: &[f32], w: usize, h: usize, edge: Edge, margin
     if w == 0 || h == 0 {
         return empty(false);
     }
-    let s = pack(seeds(v, w, h, edge), w, h);
+    let s = pack(seeds(v, w, h, edge), h);
     let Some([sx0, sy0, sx1, sy1]) = s.bbox else {
         return empty(edge.inside(v[0]));
     };
@@ -858,7 +996,7 @@ pub fn signed_distance_bounded(v: &[f32], w: usize, h: usize, edge: Edge, margin
         false
     };
     let win = [x0, y0, x1 - x0, y1 - y0];
-    let data = solve(v, w, &s, win, edge);
+    let data = solve(v, w, &s, win, edge, margin, false).0;
     Bounded { x0, y0, bw: x1 - x0, bh: y1 - y0, data, exterior_inside, empty: false }
 }
 
