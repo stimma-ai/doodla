@@ -289,7 +289,11 @@ pub const GUILLOCHE: OpSpec = OpSpec {
             "rosette: a ring of woven waves around center; band: a straight strip across rect; frame: a strip running around rect's border.",
         ),
         center(),
-        ParamSpec::length("radius", 200.0).range(1e-3, 1e7).sweep(50.0, 400.0).doc("Rosette outer radius."),
+        ParamSpec::length("radius", 0.0)
+            .optional()
+            .range(1e-3, 1e7)
+            .sweep(50.0, 400.0)
+            .doc("Rosette outer radius, in document units (default 1.5 inches)."),
         ParamSpec::float("inner", 0.45)
             .range(0.0, 0.98)
             .sweep(0.0, 0.9)
@@ -297,7 +301,11 @@ pub const GUILLOCHE: OpSpec = OpSpec {
         ParamSpec::new("rect", ParamKind::Any, DefaultValue::None).doc(
             "(x, y, w, h) of the band or of the frame's outer edge, in document units; default the layer inset by one strip width.",
         ),
-        ParamSpec::length("size", 40.0).range(1e-3, 1e7).sweep(10.0, 100.0).doc("Width of a band or frame strip."),
+        ParamSpec::length("size", 0.0)
+            .optional()
+            .range(1e-3, 1e7)
+            .sweep(10.0, 100.0)
+            .doc("Width of a band or frame strip, in document units (default 0.4 inch)."),
         ParamSpec::int("count", 24).range(1.0, 400.0).sweep(4.0, 60.0).doc("Number of interlaced lines."),
         ParamSpec::int("waves", 16)
             .range(1.0, 500.0)
@@ -307,7 +315,11 @@ pub const GUILLOCHE: OpSpec = OpSpec {
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
             .doc("A second, slower wave folded into the lines: 0 plain, 1 strongly braided."),
-        ParamSpec::length("width", 0.5).range(1e-4, 1e6).sweep(0.2, 2.0).doc("Line width, in document units."),
+        ParamSpec::length("width", 0.0)
+            .optional()
+            .range(1e-4, 1e6)
+            .sweep(0.2, 2.0)
+            .doc("Line width, in document units (default 1/200 inch)."),
         color(),
         paths(),
     ],

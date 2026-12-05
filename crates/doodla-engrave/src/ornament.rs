@@ -7,7 +7,7 @@
 //! wave into each line, which braids the net.
 
 use crate::geom::{Pt, Stroke, normals, resample};
-use crate::{finish, middle, point_arg};
+use crate::{doc_len, finish, middle, point_arg};
 use doodla_core::op::{OpCtx, Params, Value};
 use doodla_core::{Error, Rect, Result};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -95,20 +95,21 @@ fn rounded_rect(r: Rect, rad: f64, step: f64) -> Vec<Pt> {
 
 /// `guilloche`.
 pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let inch = ctx.inch;
     let layer = ctx.layer()?;
     let ext = layer.extent();
-    let width = p.f("width");
+    let width = doc_len(p, "width", inch / 200.0);
     let n = p.i("count").max(1) as usize;
     let waves = p.i("waves").max(1) as usize;
     let twist = p.f("twist");
-    let size = p.f("size");
+    let size = doc_len(p, "size", inch * 0.4);
     let step = (width * 2.0).max(0.6 / layer.density).min(size.max(width) * 0.25);
     let lines: Vec<Vec<Pt>>;
     let mut edges: Vec<Vec<Pt>> = Vec::new();
     match p.s("shape") {
         "rosette" => {
             let c = point_arg(p.get("center"), middle(ext), "guilloche: center")?;
-            let r1 = p.f("radius");
+            let r1 = doc_len(p, "radius", inch * 1.5);
             let r0 = r1 * p.f("inner");
             lines = rosette(c, r0, r1, n, waves, twist, step.min((r1 - r0).max(width) * 0.05));
         }

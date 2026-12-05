@@ -216,12 +216,24 @@ def sphere_program(op, kw):
     return prog
 
 
+@dd.program(size=("3in", "3in"))
+def pencil_redraw(p, seed: int = 2):
+    """Contour hatching returned as paths (paths=True) and drawn again with the
+    stroke engine's pencil, each path's ink width read as pencil pressure."""
+    p.background(PAPER)
+    spacing = 0.07 * 72
+    for path in p.pen_ink(_sphere(p), style="contour", spacing=spacing, outline=0.6, paths=True):
+        if len(path) > 1:
+            pts = path.copy()
+            pts[:, 2] = np.clip(pts[:, 2] / (0.45 * spacing), 0.2, 1.0)
+            p.pencil(pts, size="0.6mm")
+
+
 def form():
     specs = [
         ("the field (darkness)", None, {}),
         ("engrave, form lines", "engrave", dict(spacing="0.05in")),
         ("engrave, across the form", "engrave", dict(spacing="0.05in", lines="across")),
-        ("engrave, 3 layers", "engrave", dict(spacing="0.05in", layers=3)),
         ("engrave, concentric", "engrave", dict(spacing="0.05in", lines="concentric", layers=1,
                                                 center=(0.5 * 216, 0.52 * 216))),
         ("contour hatching", "pen_ink", dict(style="contour", spacing="0.05in")),
@@ -229,6 +241,7 @@ def form():
         ("stipple", "stipple", dict(spacing="0.03in")),
         ("woodcut", "carve", dict(spacing="0.07in", contrast=0.3)),
         ("spiral", "line_screen", dict(layout="spiral", spacing="0.04in", center=(0.5 * 216, 0.52 * 216))),
+        ("hatching paths redrawn in pencil", "redraw", {}),
     ]
     cells, labels = [], []
     for label, op, kw in specs:
@@ -241,6 +254,8 @@ def form():
                 p.image(a, 0, 0, p.width, p.height)
 
             cells.append(dd.render(show, width=PX, facts=False).layer)
+        elif op == "redraw":
+            cells.append(dd.render(pencil_redraw, width=PX, facts=False).layer)
         else:
             cells.append(dd.render(sphere_program(op, kw), width=PX, facts=False).layer)
         labels.append(label)

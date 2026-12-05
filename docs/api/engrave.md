@@ -70,21 +70,21 @@ layer.engrave(source=None, color='#14110e', spacing=None, lines='form', angle=-0
 *material*. Guilloche ornament, the interlaced line patterns of banknotes and certificates: a rosette, a straight band, or a frame running around a rectangle.
 
 ```python
-layer.guilloche(shape='rosette', center=None, radius=200.0, inner=0.45, rect=None, size=40.0, count=24, waves=16, twist=0.35, width=0.5, color='#14110e', paths=False, *, mask=None, amount=1.0)
+layer.guilloche(shape='rosette', center=None, radius=None, inner=0.45, rect=None, size=None, count=24, waves=16, twist=0.35, width=None, color='#14110e', paths=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | `'rosette'` \| `'band'` \| `'frame'` | `'rosette'` |  | rosette: a ring of woven waves around center; band: a straight strip across rect; frame: a strip running around rect's border. |
 | `center` | any | `None` |  | (x, y) the rings or spiral turn around, in document units; default the middle of the layer. |
-| `radius` | length | `200.0` | 0.001 to 1e+07 | Rosette outer radius. |
+| `radius` | length | `None` | 0.001 to 1e+07 | Rosette outer radius, in document units (default 1.5 inches). |
 | `inner` | float | `0.45` | 0 to 0.98 | Rosette inner radius as a fraction of the outer radius. |
 | `rect` | any | `None` |  | (x, y, w, h) of the band or of the frame's outer edge, in document units; default the layer inset by one strip width. |
-| `size` | length | `40.0` | 0.001 to 1e+07 | Width of a band or frame strip. |
+| `size` | length | `None` | 0.001 to 1e+07 | Width of a band or frame strip, in document units (default 0.4 inch). |
 | `count` | int | `24` | 1 to 400 | Number of interlaced lines. |
 | `waves` | int | `16` | 1 to 500 | Waves each line makes around a rosette, or per strip length of a band or frame side. |
 | `twist` | float | `0.35` | 0 to 1 | A second, slower wave folded into the lines: 0 plain, 1 strongly braided. |
-| `width` | length | `0.5` | 0.0001 to 1e+06 | Line width, in document units. |
+| `width` | length | `None` | 0.0001 to 1e+06 | Line width, in document units (default 1/200 inch). |
 | `color` | color | `'#14110e'` |  | Ink color. |
 | `paths` | bool | `False` |  | Return the lines instead of drawing them: a list of (n, 3) arrays of x, y and ink width in document units (a single row is a dot). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
