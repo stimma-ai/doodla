@@ -130,6 +130,8 @@ def test_engraving_is_identical_across_thread_counts():
             p.background(255)
             p.engrave(g, spacing=5, layers=3, dots=0.5)
             p.pen_ink(g, spacing=6, style="contour")
+            p.pen_ink(g, spacing=7, style="scribble")
+            p.carve(g, spacing=10, style="woodcut")
             p.stipple(g, spacing=6)
 
         img = dd.render(prog, width=300)
@@ -157,3 +159,97 @@ def test_preview_matches_the_final_render():
         return np.asarray(Image.fromarray(a).resize((24, 24), Image.Resampling.BOX), np.float32) / 255
 
     assert np.abs(toned(240) - toned(960)).mean() < 0.04
+
+
+def _shaded_field(w=240, h=240):
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    u = (xs + 0.5 - w * 0.5) / (w * 0.36)
+    v = (ys + 0.5 - h * 0.5) / (h * 0.36)
+    rr = u * u + v * v
+    z = np.sqrt(np.clip(1.0 - rr, 0.0, 1.0))
+    lam = np.clip(-0.55 * u - 0.55 * v + 0.63 * z, 0.0, 1.0)
+    dark = np.where(rr < 1.0, 1.0 - (0.1 + 0.9 * lam), 0.72).astype(np.float32)
+    return dd.Field(dark, extent=(0.0, 0.0, float(w), float(h)))
+
+
+@pytest.mark.parametrize(
+    ("op", "kw"),
+    [
+        ("engrave", dict(lines="form", layers=2, dots=0.5, spacing=6)),
+        ("engrave", dict(lines="across", layers=2, spacing=6)),
+        ("engrave", dict(lines="concentric", layers=1, spacing=6)),
+        ("stipple", dict(spacing=5)),
+        ("carve", dict(style="woodcut", spacing=10)),
+        ("carve", dict(style="linocut", spacing=10)),
+        ("pen_ink", dict(style="crosshatch", spacing=6)),
+        ("pen_ink", dict(style="contour", spacing=6)),
+        ("pen_ink", dict(style="scribble", spacing=6)),
+        ("line_screen", dict(layout="spiral", spacing=6)),
+        ("line_screen", dict(layout="circles", modulate="wave", spacing=6)),
+        ("guilloche", dict(shape="rosette", radius=90)),
+        ("guilloche", dict(shape="frame", size=18)),
+    ],
+)
+def test_region_matches_full_render(op, kw):
+    """A cropped region render matches the full render line for line (and dot for dot)."""
+    field = _shaded_field(240, 240)
+
+    @dd.program(size=(240, 240))
+    def prog(p, seed: int = 7):
+        p.background(255)
+        if op == "guilloche":
+            p.guilloche(**kw)
+        else:
+            getattr(p, op)(field, **kw)
+
+    full = dd.render(prog, density=1.0, facts=False).numpy()
+    crop = dd.render(prog, density=1.0, region=(60.0, 50.0, 110.0, 100.0), facts=False).numpy()
+    ref = full[50:150, 60:170]
+    assert crop.shape == ref.shape
+    assert np.abs(crop - ref).max() < 1e-4, (op, kw, float(np.abs(crop - ref).max()))
+
+
+def test_region_matches_full_render_with_graphics_source():
+    """Region renders using an offscreen graphics layer source match full renders."""
+    @dd.program(size=(240, 240))
+    def prog(p, seed: int = 3):
+        g = p.create_graphics(p.width, p.height)
+        g.background(35)
+        g.no_stroke()
+        g.fill(230)
+        g.circle(120, 120, 140)
+        g.fill(40)
+        g.circle(100, 110, 22)
+        g.circle(142, 110, 22)
+        p.background(255)
+        p.engrave(g, lines="across", layers=2, spacing=6)
+
+    full = dd.render(prog, density=1.0, facts=False).numpy()
+    crop = dd.render(prog, density=1.0, region=(55.0, 55.0, 120.0, 110.0), facts=False).numpy()
+    ref = full[55:165, 55:175]
+    assert np.abs(crop - ref).max() < 1e-4
+
+
+@pytest.mark.parametrize("style", ["woodcut", "linocut"])
+def test_carve_preserves_dark_features_in_bright_surround(style):
+    """Small dark features (eyes, mouth) inside a bright face remain bold black shapes."""
+    h, w = 200, 200
+    dark = np.full((h, w), 0.12, np.float32)
+    # Two eyes and a mouth inside a bright face.
+    ys, xs = np.mgrid[0:h, 0:w]
+    eye_l = (xs - 74) ** 2 + (ys - 82) ** 2 < 9 ** 2
+    eye_r = (xs - 126) ** 2 + (ys - 82) ** 2 < 9 ** 2
+    mouth = ((xs - 100) / 22.0) ** 2 + ((ys - 134) / 6.0) ** 2 < 1.0
+    dark[eye_l | eye_r] = 0.80
+    dark[mouth] = 0.75
+    field = dd.Field(dark, extent=(0.0, 0.0, float(w), float(h)))
+
+    layer = dd.Layer(w, h, background="white")
+    layer.carve(field, style=style, spacing=12, color="black")
+    ink_map = 1.0 - layer.numpy()[..., 0]
+    assert ink_map[eye_l].mean() > 0.65, (style, float(ink_map[eye_l].mean()))
+    assert ink_map[eye_r].mean() > 0.65, (style, float(ink_map[eye_r].mean()))
+    assert ink_map[mouth].mean() > 0.55, (style, float(ink_map[mouth].mean()))
+    # Surrounding bright cheek stays predominantly white.
+    assert ink_map[20:50, 20:50].mean() < 0.15
+

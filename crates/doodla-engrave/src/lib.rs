@@ -360,17 +360,17 @@ pub fn doc_len(p: &Params, name: &str, default: f64) -> f64 {
 }
 
 /// The source to read and the target prepared for drawing: without a source the
-/// layer's picture is taken and the layer is filled with the background.
-pub fn take_source(layer: &mut Layer, p: &Params) -> Value {
+/// layer's picture is taken (`is_self = true`) and the layer is filled with the background.
+pub fn take_source(layer: &mut Layer, p: &Params) -> (Value, bool) {
     match p.get("source") {
         Value::None => {
             let pic = Value::Layer(Arc::new(layer.clone()));
             if !p.b("paths") {
                 layer.fill(p.color("background"));
             }
-            pic
+            (pic, true)
         }
-        v => v.clone(),
+        v => (v.clone(), false),
     }
 }
 

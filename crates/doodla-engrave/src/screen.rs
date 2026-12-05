@@ -11,13 +11,13 @@ use std::f64::consts::TAU;
 
 /// `line_screen`.
 pub fn line_screen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let inch = ctx.inch;
+    let (inch, canvas) = (ctx.inch, ctx.canvas);
     let layer = ctx.layer()?;
     let ext = layer.extent();
     let d = doc_len(p, "spacing", inch / 24.0);
     crate::engrave::check_budget(ext, d, 1, "line_screen")?;
-    let src = take_source(layer, p);
-    let mut tone = Tone::from_value(&src, ext, d / 4.0, "line_screen")?;
+    let (src, is_self) = take_source(layer, p);
+    let mut tone = Tone::from_value(&src, canvas, canvas, is_self, d / 4.0, "line_screen")?;
     tone.blur(0.3 * d);
     tone.shape(p.f("gamma"), p.f("contrast"));
     let modulate = p.s("modulate");
@@ -25,24 +25,12 @@ pub fn line_screen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let amp = p.f("amplitude");
     let wavelength = doc_len(p, "wavelength", 0.5 * d);
     let step = if modulate == "wave" { (wavelength / 8.0).min(d / 3.0) } else { d / 3.0 };
-    let center = point_arg(p.get("center"), middle(ext), "line_screen: center")?;
+    let center = point_arg(p.get("center"), middle(canvas), "line_screen: center")?;
     let angle = p.angle("angle");
-    // Centerlines with the coordinate waves are phased by.
+    // Centerlines with the unclipped document-space coordinate waves are phased by.
     let lines: Vec<(Vec<[f64; 2]>, Vec<f64>)> = match p.s("layout") {
-        "spiral" => layout::spiral(ext, center, d, step)
-            .into_iter()
-            .map(|l| {
-                let s = crate::geom::arc_lengths(&l);
-                (l, s)
-            })
-            .collect(),
-        "circles" => layout::concentric(ext, center, d, step)
-            .into_iter()
-            .map(|l| {
-                let s = crate::geom::arc_lengths(&l);
-                (l, s)
-            })
-            .collect(),
+        "spiral" => layout::spiral_arc(ext, center, d, step),
+        "circles" => layout::concentric_arc(ext, center, d, step),
         _ => {
             let u = [angle.cos(), angle.sin()];
             layout::parallel(ext, angle, d, [0.0, 0.0], step)

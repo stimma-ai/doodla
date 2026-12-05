@@ -130,7 +130,7 @@ def banknote(p, seed: int = 5):
                     color=NOTE_INK)
         p.guilloche(center=(cx, h * 0.5), radius=h * 0.165, inner=0.72, count=10, waves=36, twist=0.0, width=0.25,
                     color=NOTE_INK)
-    # The portrait in an oval with a soft vignette edge.
+    # The portrait in a crisp oval vignette inside a double-ruled border.
     ox, oy, ow, oh = w * 0.5, h * 0.5, h * 0.47, h * 0.58
     face = p.create_graphics(w, h)
     s = oh * 1.75
@@ -138,13 +138,12 @@ def banknote(p, seed: int = 5):
     oval = p.create_graphics(w, h)
     oval.no_stroke()
     oval.fill(0)
-    oval.ellipse(ox, oy, ow, oh)
-    oval.blur(h * 0.015)
+    oval.ellipse(ox, oy, ow * 0.99, oh * 0.99)
     p.fill(ground)
     p.no_stroke()
     p.ellipse(ox, oy, ow * 1.06, oh * 1.05)
-    p.engrave(face, color=NOTE_INK, spacing=h / 170, lines="across", smooth=h / 14, layers=2, dots=0.5, gamma=1.3,
-              mask=oval)
+    p.engrave(face, color=NOTE_INK, spacing=h / 170, lines="across", smooth=h / 9, layers=2, cross="55deg",
+              dots=0.3, gamma=1.25, mask=oval)
     p.no_fill()
     p.stroke(NOTE_INK)
     p.stroke_weight(0.9)

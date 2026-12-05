@@ -6,17 +6,18 @@
 //! thin a little to make room, so cross-hatching appears in the shadows without a
 //! step in tone.
 
-use crate::geom::{Pt, Stroke, inside, noise1, normals, smoothstep, split_runs};
+use crate::geom::{Pt, Stroke, grow, inside, noise1, normals, smoothstep, split_runs};
 use crate::layout::{self, MAX_POINTS};
 use crate::tone::{Orient, Tone};
 use crate::{doc_len, finish_groups, middle, pen, point_arg, take_source};
 use doodla_core::op::{OpCtx, Params, Value};
-use doodla_core::{Error, Rect, Result};
+use doodla_core::{Error, Field, Rect, Result};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 /// Thresholds at which each set of lines comes in, by number of sets.
+/// For 2 layers, cross-hatching enters only in the genuine darks (>= 0.56).
 const THRESHOLDS: [[f64; 4]; 4] =
-    [[0.0, 2.0, 2.0, 2.0], [0.0, 0.5, 2.0, 2.0], [0.0, 0.45, 0.68, 2.0], [0.0, 0.4, 0.6, 0.78]];
+    [[0.0, 2.0, 2.0, 2.0], [0.0, 0.56, 2.0, 2.0], [0.0, 0.46, 0.70, 2.0], [0.0, 0.40, 0.60, 0.78]];
 
 /// Width of each line set (as a fraction of the spacing) by tone.
 pub struct Widths {
@@ -32,7 +33,7 @@ impl Widths {
             .map(|i| {
                 let t = i as f64 / 256.0;
                 let r: Vec<f64> =
-                    (0..4).map(|k| if k == 0 { 1.0 } else { smoothstep(tau[k], tau[k] + 0.15, t) }).collect();
+                    (0..4).map(|k| if k == 0 { 1.0 } else { smoothstep(tau[k], tau[k] + 0.16, t) }).collect();
                 let cover = |f: f64| 1.0 - r.iter().map(|rk| 1.0 - (rk * f).min(1.0)).product::<f64>();
                 let f = if cover(cap) <= t {
                     cap
@@ -61,17 +62,17 @@ impl Widths {
     }
 }
 
-/// A centerline with a coordinate along it that waves are phased by.
+/// A centerline with a coordinate along it that waves are phased by, plus flags for
+/// graceful internal-end tapering.
 pub struct Center {
     /// Points.
     pub pts: Vec<Pt>,
     /// Wave phase coordinate at each point (document units).
     pub s: Vec<f64>,
-}
-
-fn with_arc(pts: Vec<Pt>) -> Center {
-    let s = crate::geom::arc_lengths(&pts);
-    Center { pts, s }
+    /// True if the start stopped internally (crowding/bend) rather than leaving canvas.
+    pub clip_start: bool,
+    /// True if the end stopped internally (crowding/bend) rather than leaving canvas.
+    pub clip_end: bool,
 }
 
 /// How lines are laid out.
@@ -84,8 +85,10 @@ pub enum Lines {
     Form(Orient),
 }
 
-/// Centerlines of one set over `ext`.
-pub fn centerlines(lines: &Lines, ext: Rect, d: f64, seed: u64) -> Vec<Center> {
+/// Centerlines of one set: analytic layouts (`Parallel`, `Rings`) are clipped to `ext`
+/// in global document coordinates; `Form` streamlines are laid out over `canvas` so
+/// region renders match the full render line for line.
+pub fn centerlines(lines: &Lines, ext: Rect, canvas: Rect, d: f64, seed: u64) -> Vec<Center> {
     match lines {
         Lines::Parallel(a) => {
             let u = [a.cos(), a.sin()];
@@ -93,12 +96,21 @@ pub fn centerlines(lines: &Lines, ext: Rect, d: f64, seed: u64) -> Vec<Center> {
                 .into_iter()
                 .map(|(pts, _)| {
                     let s = pts.iter().map(|p| p[0] * u[0] + p[1] * u[1]).collect();
-                    Center { pts, s }
+                    Center { pts, s, clip_start: false, clip_end: false }
                 })
                 .collect()
         }
-        Lines::Rings(c) => layout::concentric(ext, *c, d, d / 3.0).into_iter().map(with_arc).collect(),
-        Lines::Form(o) => layout::streamlines(o, ext, d, 0.55, d / 4.0, seed).into_iter().map(with_arc).collect(),
+        Lines::Rings(c) => layout::concentric_arc(ext, *c, d, d / 3.0)
+            .into_iter()
+            .map(|(pts, s)| Center { pts, s, clip_start: false, clip_end: false })
+            .collect(),
+        Lines::Form(o) => layout::streamlines_ex(o, canvas, d, 0.64, d / 3.0, seed)
+            .into_iter()
+            .map(|sl| {
+                let s = crate::geom::arc_lengths(&sl.pts);
+                Center { pts: sl.pts, s, clip_start: sl.clip_start, clip_end: sl.clip_end }
+            })
+            .collect(),
     }
 }
 
@@ -112,6 +124,41 @@ pub fn apply_wave(c: &mut Center, amp: f64, len: f64) {
         let o = amp * (TAU * s / len).sin();
         p[0] += n[0] * o;
         p[1] += n[1] * o;
+    }
+}
+
+/// Gracefully tapers widths at internally-terminated ends of a streamline so
+/// converging lines thin to needle-fine points in lights/midtones while keeping
+/// a smooth floor in deep darks (avoiding white wedge notches in solid shadows).
+fn taper_clipped_ends(c: &Center, w: &mut [f64], d: f64, taper_len: f64) {
+    if (!c.clip_start && !c.clip_end) || c.s.len() < 2 {
+        return;
+    }
+    let s0 = c.s[0];
+    let s1 = *c.s.last().unwrap();
+    let total = (s1 - s0).max(1e-9);
+    let len = taper_len.min(total * 0.45);
+    if len <= 1e-9 {
+        return;
+    }
+    for i in 0..w.len() {
+        let mut k = 1.0f64;
+        if c.clip_start {
+            let d0 = c.s[i] - s0;
+            if d0 < len {
+                k = k.min(smoothstep(0.0, len, d0));
+            }
+        }
+        if c.clip_end {
+            let d1 = s1 - c.s[i];
+            if d1 < len {
+                k = k.min(smoothstep(0.0, len, d1));
+            }
+        }
+        if k < 1.0 {
+            let floor = 0.72 * smoothstep(0.55 * d, 0.82 * d, w[i]);
+            w[i] *= floor + (1.0 - floor) * k;
+        }
     }
 }
 
@@ -134,11 +181,11 @@ fn source_orient(p: &Params, tone: &Tone, d: f64, angle: f64, smooth: f64, who: 
     })
 }
 
-fn line_kind(p: &Params, tone: &Tone, d: f64, angle: f64, ext: Rect, smooth: f64, who: &str) -> Result<Lines> {
+fn line_kind(p: &Params, tone: &Tone, d: f64, angle: f64, canvas: Rect, smooth: f64, who: &str) -> Result<Lines> {
     let mode = if p.is_set("flow") { "form" } else { p.s("lines") };
     Ok(match mode {
         "parallel" => Lines::Parallel(angle),
-        "concentric" => Lines::Rings(point_arg(p.get("center"), middle(ext), &format!("{who}: center"))?),
+        "concentric" => Lines::Rings(point_arg(p.get("center"), middle(canvas), &format!("{who}: center"))?),
         "across" => Lines::Form(source_orient(p, tone, d, angle + FRAC_PI_2, smooth, who)?.rotated(FRAC_PI_2)),
         _ => Lines::Form(source_orient(p, tone, d, angle, smooth, who)?),
     })
@@ -146,58 +193,82 @@ fn line_kind(p: &Params, tone: &Tone, d: f64, angle: f64, ext: Rect, smooth: f64
 
 /// `engrave`.
 pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let inch = ctx.inch;
-    let seed = p.seed("seed");
+    let (inch, seed, canvas) = (ctx.inch, p.seed("seed"), ctx.canvas);
     let layer = ctx.layer()?;
     let ext = layer.extent();
     let d = doc_len(p, "spacing", inch / 24.0);
     let sets = p.i("layers").clamp(1, 4) as usize;
     check_budget(ext, d, sets, "engrave")?;
-    let src = take_source(layer, p);
-    let mut tone = Tone::from_value(&src, ext, d / 4.0, "engrave")?;
+    let (src, is_self) = take_source(layer, p);
+    // Sample tone on canvas so orientation, streamlines and blurring are identical
+    // between full renders and cropped region renders.
+    let mut tone = Tone::from_value(&src, canvas, canvas, is_self, d / 4.0, "engrave")?;
     tone.blur(0.3 * d);
     let angle = p.angle("angle");
-    let first = line_kind(p, &tone, d, angle, ext, 8.0, "engrave")?;
+    // Broad default smoothing (11 * d) derives calm large-scale form lines.
+    let first = line_kind(p, &tone, d, angle, canvas, 11.0, "engrave")?;
     tone.shape(p.f("gamma"), p.f("contrast"));
     // Crossing sets read a softer tone, so they come in as whole patches of long
     // lines rather than flickering in and out along the way.
     let mut soft = tone.clone();
     soft.blur(1.2 * d);
+    let tone_s = tone.sampler();
+    let soft_s = soft.sampler();
     let cross = p.angle("cross");
     let offsets = [0.0, cross, -cross, FRAC_PI_2];
     let widths = Widths::new(sets, p.f("weight"));
     let wave = p.f("wave") * d;
     let wave_len = doc_len(p, "wavelength", 8.0 * d);
     let min_w = 0.04 * d;
+    let dots = p.f("dots");
+    let need_base_centers = dots > 0.0 && !matches!(&first, Lines::Parallel(_) if sets >= 2);
+    let clip = grow(ext, d * 2.5 + wave);
 
     // Each set is laid out independently, so the sets run in parallel.
-    let per_set: Vec<Vec<Stroke>> = doodla_core::par::map(sets, |k| {
+    let per_set_with_base: Vec<(Vec<Stroke>, Option<Vec<Center>>)> = doodla_core::par::map(sets, |k| {
         let kind = match (&first, k) {
             (_, 0) => None,
             (Lines::Form(o), _) => Some(Lines::Form(o.rotated(offsets[k]))),
             _ => Some(Lines::Parallel(angle + offsets[k])),
         };
         let mut out = Vec::new();
-        let mut lines = centerlines(kind.as_ref().unwrap_or(&first), ext, d, seed.wrapping_add(k as u64));
+        let mut lines = centerlines(kind.as_ref().unwrap_or(&first), ext, canvas, d, seed.wrapping_add(k as u64));
+        let ts = if k == 0 { &tone_s } else { &soft_s };
         for c in &mut lines {
             apply_wave(c, wave, wave_len);
-            let t = if k == 0 { &tone } else { &soft };
-            let w: Vec<f64> = c.pts.iter().map(|q| widths.at(t.at(q[0], q[1]))[k] * d).collect();
+            if !c.pts.iter().any(|&q| inside(clip, q)) {
+                continue;
+            }
+            let mut w: Vec<f64> = c.pts.iter().map(|q| widths.at(ts.at(q[0], q[1]))[k] * d).collect();
+            taper_clipped_ends(c, &mut w, d, 1.2 * d);
             split_runs(&c.pts, &w, min_w, &mut out);
         }
-        out
+        let saved = if k == 0 && need_base_centers { Some(lines) } else { None };
+        (out, saved)
     });
+
+    let mut per_set: Vec<Vec<Stroke>> = Vec::with_capacity(sets);
+    let mut base_centers: Option<Vec<Center>> = None;
+    for (strokes, saved) in per_set_with_base {
+        per_set.push(strokes);
+        if saved.is_some() {
+            base_centers = saved;
+        }
+    }
+
     let mut dot_strokes: Vec<Stroke> = Vec::new();
-    let dots = p.f("dots");
     if dots > 0.0 {
         let spots = match &first {
             Lines::Parallel(a) if sets >= 2 => lozenge_centers(ext, *a, *a + cross, d),
-            _ => between_lines(&centerlines(&first, ext, d, seed), d),
+            _ => {
+                let centers = base_centers.as_deref().unwrap_or(&[]);
+                between_lines_clean(centers, canvas, ext, d)
+            }
         };
         for q in spots {
-            let t = tone.at(q[0], q[1]);
-            let g = dots * smoothstep(0.06, 0.45, t) * (1.0 - smoothstep(0.55, 0.78, t));
-            let dia = 0.62 * d * g.sqrt();
+            let t = tone_s.at(q[0], q[1]);
+            let g = dots * smoothstep(0.08, 0.45, t) * (1.0 - smoothstep(0.54, 0.76, t));
+            let dia = 0.56 * d * g.sqrt();
             if dia >= min_w {
                 dot_strokes.push(Stroke::dot(q[0], q[1], dia));
             }
@@ -218,7 +289,7 @@ fn lozenge_centers(ext: Rect, a: f64, b: f64, d: f64) -> Vec<Pt> {
     if det.abs() < 0.2 {
         return Vec::new();
     }
-    let r = crate::geom::grow(ext, d);
+    let r = grow(ext, d);
     let corners = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]];
     let range = |n: Pt| {
         let v: Vec<f64> = corners.iter().map(|c| c[0] * n[0] + c[1] * n[1]).collect();
@@ -234,7 +305,7 @@ fn lozenge_centers(ext: Rect, a: f64, b: f64, d: f64) -> Vec<Pt> {
             let (p, q) = ((i as f64 + 0.5) * d, (j as f64 + 0.5) * d);
             // Solve n0 . x = p, n1 . x = q.
             let x = [(p * n1[1] - q * n0[1]) / det, (n0[0] * q - n1[0] * p) / det];
-            if crate::geom::inside(r, x) {
+            if inside(r, x) {
                 out.push(x);
             }
         }
@@ -242,93 +313,343 @@ fn lozenge_centers(ext: Rect, a: f64, b: f64, d: f64) -> Vec<Pt> {
     out
 }
 
-/// Points halfway between neighboring lines, about `d` apart along them.
-fn between_lines(lines: &[Center], d: f64) -> Vec<Pt> {
+/// Points cleanly centered in the open channels between curved lines: rejects any
+/// candidate closer than `0.36 * d` to any line or closer than `0.85 * d` to another dot.
+fn between_lines_clean(lines: &[Center], canvas: Rect, ext: Rect, d: f64) -> Vec<Pt> {
+    let bounds = grow(canvas, d);
+    let cell = d.max(bounds.w.max(bounds.h) / 4096.0);
+    let inv = 1.0 / cell;
+    let nx = ((bounds.w * inv).ceil() as usize).max(1);
+    let ny = ((bounds.h * inv).ceil() as usize).max(1);
+    let key = |p: Pt| -> (isize, isize) {
+        (((p[0] - bounds.x) * inv).floor() as isize, ((p[1] - bounds.y) * inv).floor() as isize)
+    };
+
+    // Index line points in a flat linked-list grid.
+    let total_pts: usize = lines.iter().map(|c| c.pts.len()).sum();
+    let mut l_head = vec![u32::MAX; nx * ny];
+    let mut l_pts: Vec<[f32; 2]> = Vec::with_capacity(total_pts);
+    let mut l_next: Vec<u32> = Vec::with_capacity(total_pts);
+    for c in lines {
+        for &p in &c.pts {
+            let (i, j) = key(p);
+            let i = i.clamp(0, nx as isize - 1) as usize;
+            let j = j.clamp(0, ny as isize - 1) as usize;
+            let cell_idx = j * nx + i;
+            let id = l_pts.len() as u32;
+            l_pts.push([p[0] as f32, p[1] as f32]);
+            l_next.push(l_head[cell_idx]);
+            l_head[cell_idx] = id;
+        }
+    }
+
+    // Index accepted dots so neighboring lines never double-dot the same channel.
+    let mut d_head = vec![u32::MAX; nx * ny];
+    let mut d_pts: Vec<[f32; 2]> = Vec::new();
+    let mut d_next: Vec<u32> = Vec::new();
+
+    let near_grid = |head: &[u32], pts: &[[f32; 2]], next: &[u32], p: Pt, r2: f32| -> bool {
+        let (ci, cj) = key(p);
+        let px = p[0] as f32;
+        let py = p[1] as f32;
+        let j0 = (cj - 1).max(0) as usize;
+        let j1 = (cj + 1).min(ny as isize - 1) as usize;
+        let i0 = (ci - 1).max(0) as usize;
+        let i1 = (ci + 1).min(nx as isize - 1) as usize;
+        for j in j0..=j1 {
+            let row = j * nx;
+            for i in i0..=i1 {
+                let mut cur = head[row + i];
+                while cur != u32::MAX {
+                    let q = pts[cur as usize];
+                    let dx = q[0] - px;
+                    let dy = q[1] - py;
+                    if dx * dx + dy * dy < r2 {
+                        return true;
+                    }
+                    cur = next[cur as usize];
+                }
+            }
+        }
+        false
+    };
+
+    let min_line_r2 = (0.36 * d * 0.36 * d) as f32;
+    let min_dot_r2 = (0.85 * d * 0.85 * d) as f32;
+    let clip = grow(ext, d);
     let mut out = Vec::new();
     for c in lines {
         if c.pts.len() < 2 {
             continue;
         }
         let ns = normals(&c.pts);
-        let mut next = (c.s[0] / d).ceil() * d;
+        let mut next_s = (c.s[0] / d).ceil() * d;
         for i in 0..c.pts.len() {
-            if c.s[i] >= next {
-                out.push([c.pts[i][0] + ns[i][0] * d * 0.5, c.pts[i][1] + ns[i][1] * d * 0.5]);
-                next += d;
+            if c.s[i] >= next_s {
+                for sgn in [0.5f64, -0.5] {
+                    let cand = [c.pts[i][0] + ns[i][0] * d * sgn, c.pts[i][1] + ns[i][1] * d * sgn];
+                    if !inside(bounds, cand) {
+                        continue;
+                    }
+                    if near_grid(&l_head, &l_pts, &l_next, cand, min_line_r2) {
+                        continue;
+                    }
+                    if near_grid(&d_head, &d_pts, &d_next, cand, min_dot_r2) {
+                        continue;
+                    }
+                    let (ci, cj) = key(cand);
+                    let cell_idx = cj.clamp(0, ny as isize - 1) as usize * nx + ci.clamp(0, nx as isize - 1) as usize;
+                    let id = d_pts.len() as u32;
+                    d_pts.push([cand[0] as f32, cand[1] as f32]);
+                    d_next.push(d_head[cell_idx]);
+                    d_head[cell_idx] = id;
+                    if inside(clip, cand) {
+                        out.push(cand);
+                    }
+                }
+                next_s += d;
             }
         }
     }
     out
 }
 
-/// `carve`.
+/// Smooth deterministic 2D value noise in `[-1, 1]` for knife-cut block edges.
+#[inline]
+fn val_noise2(seed: u64, x: f64, y: f64) -> f64 {
+    let ix = x.floor() as i64;
+    let iy = y.floor() as i64;
+    let fx = x - ix as f64;
+    let fy = y - iy as f64;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let h = |a: i64, b: i64| doodla_core::rng::unit_f64(doodla_core::rng::hash(seed, &[a, b])) * 2.0 - 1.0;
+    let a = h(ix, iy) + (h(ix + 1, iy) - h(ix, iy)) * ux;
+    let b = h(ix, iy + 1) + (h(ix + 1, iy + 1) - h(ix, iy + 1)) * ux;
+    a + (b - a) * uy
+}
+
+/// `carve`: woodcut and linocut block cutting.
+///
+/// Uses edge-aware tonal simplification plus local dark-feature extraction so key
+/// subject features (eyes, nose, mouth, jaw edge) stay bold, razor-sharp black
+/// carved shapes, with subtractive white gouges biting into shadow transitions,
+/// form-following ink ridges across the lights/midtones, and clearing chatter
+/// marks left in open cleared areas.
 pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let inch = ctx.inch;
-    let seed = p.seed("seed");
+    let (inch, seed, canvas) = (ctx.inch, p.seed("seed"), ctx.canvas);
     let lino = p.s("style") == "linocut";
     let layer = ctx.layer()?;
     let ext = layer.extent();
     let d = doc_len(p, "spacing", inch / if lino { 7.5 } else { 10.0 });
     check_budget(ext, d, 1, "carve")?;
-    let src = take_source(layer, p);
-    let mut tone = Tone::from_value(&src, ext, d / 4.0, "carve")?;
-    tone.blur(if lino { 0.5 } else { 0.35 } * d);
+    let (src, is_self) = take_source(layer, p);
+
+    // Sample finely enough that eyes, lips and jaw edges stay razor-sharp.
+    let raw = Tone::from_value(&src, canvas, canvas, is_self, d / 5.0, "carve")?;
+
+    // Edge-aware tonal simplification: flattens smooth skin/clouds into graphic
+    // planes while preserving sharp tonal boundaries.
+    let simp = raw.guided_simplify(if lino { 1.35 } else { 0.85 } * d, if lino { 0.024 } else { 0.013 });
+
+    // Local dark features (eyes, eyebrows, nostrils, mouth, jaw shadow): valleys
+    // darker than their local neighborhood stay bold black even inside bright skin.
+    let mut broad = simp.clone();
+    broad.blur(1.8 * d);
+    let n = simp.f.data.len();
+    let mut valley_data = vec![0.0f32; n];
+    for i in 0..n {
+        valley_data[i] = (simp.f.data[i] - broad.f.data[i]).max(0.0);
+    }
+    let valley = Tone { f: Field::from_data(simp.f.width, simp.f.height, canvas, valley_data) };
+
+    // Carving tone: gamma on simplified tone + local dark-valley boost before contrast.
+    let gamma = p.f("gamma").max(1e-3) as f32;
+    let contrast = p.f("contrast");
+    let v_boost = if lino { 2.0f32 } else { 1.65f32 };
+    let mut carve_data = vec![0.0f32; n];
+    for i in 0..n {
+        let base = simp.f.data[i].clamp(0.0, 1.0).powf(gamma);
+        let v = if simp.f.data[i] > 0.14 { valley.f.data[i] * v_boost } else { 0.0 };
+        carve_data[i] = (base + v).clamp(0.0, 1.0);
+    }
+    let mut tone = Tone { f: Field::from_data(simp.f.width, simp.f.height, canvas, carve_data) };
+    tone.shape(1.0, contrast);
+
     let angle = p.angle("angle");
-    let kind = line_kind(p, &tone, d, angle, ext, 3.0, "carve")?;
-    let outline_tone = tone.clone();
-    tone.shape(p.f("gamma"), p.f("contrast"));
+    // Linocut uses slightly broader gouge rhythm than woodcut at the same nominal spacing.
+    let gd = if lino { d * 1.15 } else { d * 0.92 };
+    let kind = line_kind(p, &simp, gd, angle, canvas, 6.0, "carve")?;
     let rough = p.f("roughness");
-    let taper_len = if lino { 0.7 * d } else { 2.2 * d };
-    let min_w = 0.06 * d;
-    let mut strokes: Vec<Stroke> = Vec::new();
-    for (li, mut c) in centerlines(&kind, ext, d, seed).into_iter().enumerate() {
+    let taper_len = if lino { 0.85 * gd } else { 2.1 * gd };
+    let min_w = 0.06 * gd;
+    let clip = grow(ext, gd * 2.5);
+    let want_paths = p.b("paths");
+
+    let tone_s = tone.sampler();
+    let simp_s = simp.sampler();
+    let valley_s = valley.sampler();
+
+    // Single pass of calm form-following streamlines drives both:
+    // - raised ink ridges & clearing marks in lights/midtones (`add_strokes`), and
+    // - subtractive white gouge cuts biting into dark transition edges (`sub_strokes`).
+    let mut add_strokes: Vec<Stroke> = Vec::new();
+    let mut sub_strokes: Vec<Stroke> = Vec::new();
+    let base_lines = centerlines(&kind, ext, canvas, gd, seed);
+    for (li, mut c) in base_lines.into_iter().enumerate() {
+        if !c.pts.iter().any(|&q| inside(clip, q)) {
+            continue;
+        }
         let stream = li as u64;
-        if lino && rough > 0.0 {
-            // A hand-pushed gouge wanders.
-            let ns = normals(&c.pts);
+        let ns = normals(&c.pts);
+        if rough > 0.0 {
+            let wander = if lino { 0.30 } else { 0.11 } * rough * gd;
             for (i, q) in c.pts.iter_mut().enumerate() {
-                let o = rough * 0.4 * d * noise1(seed, stream, c.s[i] / (3.0 * d));
+                let o = wander * noise1(seed, stream, c.s[i] / (2.8 * gd));
                 q[0] += ns[i][0] * o;
                 q[1] += ns[i][1] * o;
             }
         }
-        let w: Vec<f64> = c
-            .pts
-            .iter()
-            .zip(&c.s)
-            .map(|(q, s)| {
-                let mut t = tone.at(q[0], q[1]);
-                if lino {
-                    // A linocut keeps its blacks and whites broad: cuts live in the midtones.
-                    t = smoothstep(0.18, 0.82, t);
+        let ns = normals(&c.pts);
+
+        // Raised black form-following ridges in lights/midtones + clearing chatter marks.
+        let mut add_w = Vec::with_capacity(c.pts.len());
+        let mut sub_pts = Vec::with_capacity(c.pts.len());
+        let mut sub_w = Vec::with_capacity(c.pts.len());
+        for (i, (&q, &s)) in c.pts.iter().zip(&c.s).enumerate() {
+            let t = tone_s.at(q[0], q[1]);
+            let raw_t = simp_s.at(q[0], q[1]);
+            let v = valley_s.at(q[0], q[1]);
+            let knife = 1.0 + rough * (if lino { 0.24 } else { 0.28 }) * noise1(seed ^ 0x5eed, stream, s / (0.9 * gd));
+
+            let mut rib = if lino {
+                // Linocut: crisp white highlights on face, bold cuts entering in midtones.
+                0.96 * smoothstep(0.24, 0.72, t)
+            } else {
+                // Woodcut: expressive V-gouge modeling across lights and midtones.
+                1.02 * smoothstep(0.11, 0.74, t).powf(0.92)
+            };
+            if want_paths && t > 0.55 {
+                rib = rib.max(1.32 * smoothstep(0.50, 0.85, t));
+            }
+            if want_paths && v > 0.10 && raw_t > 0.18 {
+                rib = rib.max(1.15 * smoothstep(0.08, 0.24, v));
+            }
+            // Clearing / chatter marks left by the gouge in open cleared light areas.
+            if rib < 0.12 && raw_t > 0.015 {
+                let chatter = noise1(seed ^ 0xc4a7, stream.wrapping_mul(31), s / (1.7 * gd));
+                let thr = if lino { 0.54 } else { 0.66 };
+                if chatter > thr {
+                    let c_amp = smoothstep(thr, 0.90, chatter) * (0.45 + 0.55 * rough);
+                    rib = rib.max((if lino { 0.24 } else { 0.16 }) * c_amp);
                 }
-                let knife =
-                    1.0 + rough * (if lino { 0.18 } else { 0.3 }) * noise1(seed ^ 0x5eed, stream, s / (0.9 * d));
-                (1.22 * t * knife).min(1.3) * d
-            })
-            .collect();
+            }
+            add_w.push((rib * knife).min(1.36) * gd);
+
+            // Subtractive white gouge channel halfway between ridges, biting into the
+            // edges of dark masses while protecting sharp local facial features (`v`).
+            let gq = [q[0] + ns[i][0] * 0.5 * gd, q[1] + ns[i][1] * 0.5 * gd];
+            sub_pts.push(gq);
+            let gt = tone_s.at(gq[0], gq[1]);
+            let gv = valley_s.at(gq[0], gq[1]);
+            let protect = 1.0 - smoothstep(0.07, 0.16, gv);
+            let cut = if lino {
+                // Bold U-gouges carving into the transition edge (0.42..0.82).
+                let in_band = smoothstep(0.38, 0.52, gt) * (1.0 - smoothstep(0.68, 0.84, gt));
+                0.72 * in_band * protect
+            } else {
+                // Crisp woodcut V-gouges biting deeper into shadows (0.45..0.90).
+                let in_band = smoothstep(0.42, 0.58, gt) * (1.0 - smoothstep(0.76, 0.92, gt));
+                0.66 * in_band * protect
+            };
+            sub_w.push((cut * knife).min(0.82) * gd);
+        }
+
         let mut runs = Vec::new();
-        split_runs(&c.pts, &w, min_w, &mut runs);
+        split_runs(&c.pts, &add_w, min_w, &mut runs);
         for mut r in runs {
-            // Slivers shorter than a gouge is wide read as dust, not cutting.
-            if r.length() < 1.2 * d {
+            let min_len = if lino { 0.75 * gd } else { 0.85 * gd };
+            if r.length() < min_len {
                 continue;
             }
-            // Cuts that run off the block keep their full width there.
-            let ends = (r.pts.first().is_some_and(|&q| inside(ext, q)), r.pts.last().is_some_and(|&q| inside(ext, q)));
+            let ends =
+                (r.pts.first().is_some_and(|&q| inside(canvas, q)), r.pts.last().is_some_and(|&q| inside(canvas, q)));
             taper(&mut r, taper_len, lino, ends);
-            strokes.push(r);
+            add_strokes.push(r);
+        }
+
+        if !want_paths {
+            let mut sruns = Vec::new();
+            split_runs(&sub_pts, &sub_w, 0.08 * gd, &mut sruns);
+            for mut r in sruns {
+                if r.length() < 0.7 * gd {
+                    continue;
+                }
+                let ends = (
+                    r.pts.first().is_some_and(|&q| inside(canvas, q)),
+                    r.pts.last().is_some_and(|&q| inside(canvas, q)),
+                );
+                taper(&mut r, taper_len * 0.85, lino, ends);
+                sub_strokes.push(r);
+            }
         }
     }
+
+    // Bold carved outlines around the main shapes and facial features.
     let outline = p.f("outline");
     let edges = if outline > 0.0 {
-        let width = outline * if lino { 0.75 } else { 0.55 } * d;
-        pen::outlines(&outline_tone, d * 1.4, width, rough * 0.5, seed)
+        let width = outline * if lino { 0.58 } else { 0.40 } * d;
+        let hi = (0.28 - 0.12 * outline).max(0.12) as f32;
+        let lo = (hi * 0.45).max(0.06);
+        pen::outlines_tuned(&simp, d * 0.90, width, rough * 0.55, hi, lo, seed)
     } else {
         Vec::new()
     };
+
     let ink = p.color("color");
-    Ok(finish_groups(layer, p, &[&strokes, &edges], ink, d))
+    if want_paths {
+        return Ok(finish_groups(layer, p, &[&add_strokes, &edges], ink, gd));
+    }
+
+    // Crisp antialiased bold black carved shapes (shadows + eyes/nose/mouth/jaw features)
+    // combined with subtractive white gouges, raised ink ridges, and carved outlines.
+    // Precompute the smooth mass signal on the tone grid (d/5 resolution), then apply
+    // the crisp threshold after bilinear sampling so edges stay sharp at any zoom.
+    let mass_th = if lino { 0.52 } else { 0.62 };
+    let feat_gain = if lino { 2.5 } else { 2.1 };
+    let kn_amp = rough * if lino { 0.045 } else { 0.032 };
+    let kn_inv = 1.0 / (0.65 * d).max(1e-6);
+    let kn_seed = seed ^ 0x4b4e_1fe1;
+    let (gw, gh) = (simp.f.width, simp.f.height);
+    let cw = canvas.w / gw as f64;
+    let ch = canvas.h / gh as f64;
+    let mut sig_data = vec![0.0f32; gw * gh];
+    doodla_core::par::rows_mut(&mut sig_data, gw, |y, row| {
+        let dy = canvas.y + (y as f64 + 0.5) * ch;
+        let base = y * gw;
+        for (x, out) in row.iter_mut().enumerate() {
+            let idx = base + x;
+            let t = tone.f.data[idx] as f64;
+            let raw_t = simp.f.data[idx] as f64;
+            let v = valley.f.data[idx] as f64;
+            let feat = if raw_t > 0.17 && v > 0.08 { 0.43 + v * feat_gain } else { 0.0 };
+            let kn = if kn_amp > 0.0 {
+                let dx = canvas.x + (x as f64 + 0.5) * cw;
+                kn_amp * val_noise2(kn_seed, dx * kn_inv, dy * kn_inv)
+            } else {
+                0.0
+            };
+            *out = (t.max(feat) + kn).clamp(0.0, 1.0) as f32;
+        }
+    });
+    let sig_tone = Tone { f: Field::from_data(gw, gh, canvas, sig_data) };
+    let sig_s = sig_tone.sampler();
+    let mass_fn = |x: f64, y: f64| -> f32 {
+        let sig = sig_s.at(x, y);
+        smoothstep(mass_th - 0.032, mass_th + 0.032, sig) as f32
+    };
+    crate::render::draw_carve(layer, mass_fn, &sub_strokes, &add_strokes, &edges, ink);
+    Ok(Value::None)
 }
 
 /// Narrows a cut toward its ends: a gouge enters and leaves the block in a point.

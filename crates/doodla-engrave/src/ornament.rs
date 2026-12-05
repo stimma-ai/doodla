@@ -95,9 +95,8 @@ fn rounded_rect(r: Rect, rad: f64, step: f64) -> Vec<Pt> {
 
 /// `guilloche`.
 pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let inch = ctx.inch;
+    let (inch, canvas) = (ctx.inch, ctx.canvas);
     let layer = ctx.layer()?;
-    let ext = layer.extent();
     let width = doc_len(p, "width", inch / 200.0);
     let n = p.i("count").max(1) as usize;
     let waves = p.i("waves").max(1) as usize;
@@ -108,16 +107,16 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut edges: Vec<Vec<Pt>> = Vec::new();
     match p.s("shape") {
         "rosette" => {
-            let c = point_arg(p.get("center"), middle(ext), "guilloche: center")?;
+            let c = point_arg(p.get("center"), middle(canvas), "guilloche: center")?;
             let r1 = doc_len(p, "radius", inch * 1.5);
             let r0 = r1 * p.f("inner");
             lines = rosette(c, r0, r1, n, waves, twist, step.min((r1 - r0).max(width) * 0.05));
         }
         "band" => {
             let r = rect_arg(p.get("rect"), "guilloche: rect")?.unwrap_or(Rect::new(
-                ext.x + size,
-                ext.y + ext.h / 2.0 - size / 2.0,
-                (ext.w - 2.0 * size).max(size),
+                canvas.x + size,
+                canvas.y + canvas.h / 2.0 - size / 2.0,
+                (canvas.w - 2.0 * size).max(size),
                 size,
             ));
             if r.w <= 0.0 || r.h <= 0.0 {
@@ -137,10 +136,10 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
         _ => {
             let outer = rect_arg(p.get("rect"), "guilloche: rect")?.unwrap_or(Rect::new(
-                ext.x + size * 0.5,
-                ext.y + size * 0.5,
-                ext.w - size,
-                ext.h - size,
+                canvas.x + size * 0.5,
+                canvas.y + size * 0.5,
+                canvas.w - size,
+                canvas.h - size,
             ));
             let mid = Rect::new(outer.x + size / 2.0, outer.y + size / 2.0, outer.w - size, outer.h - size);
             if mid.w <= 0.0 || mid.h <= 0.0 {

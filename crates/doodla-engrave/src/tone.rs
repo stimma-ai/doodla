@@ -4,10 +4,11 @@
 //! Tone is darkness 0..1 sampled on a grid in document units. From a Layer it is one
 //! minus the picture's perceived lightness (luma of the sRGB-encoded values over
 //! white), the way an engraver judges a value; a Field is read directly as ink
-//! coverage. Orientation comes from the structure tensor of the tone: lines run
-//! along the image's iso-tone contours, so they wrap around forms the way an
-//! engraver's burin does, and settle to a default angle where the image is flat.
+//! coverage. Orientation comes from a heavily smoothed, magnitude-compressed
+//! structure tensor of the tone: lines wrap calmly around large forms, resolve
+//! singular points cleanly, and settle to a default angle where the image is flat.
 
+use crate::geom::smoothstep;
 use doodla_core::blur::{Edge, gaussian_field};
 use doodla_core::op::{Object, Value};
 use doodla_core::resample::resample_field;
@@ -18,24 +19,29 @@ use std::sync::Arc;
 /// The largest tone grid along either side.
 const MAX_GRID: f64 = 2048.0;
 
-/// Darkness 0..1 on a grid over the work's extent.
+/// Darkness 0..1 on a grid over a document rectangle.
 #[derive(Clone, Debug)]
 pub struct Tone {
     /// The samples.
     pub f: Field,
 }
 
-/// How a Layer source maps onto the extent being drawn.
-fn placement(src: Rect, ext: Rect) -> impl Fn(f64, f64) -> (f64, f64) {
-    let same = (src.x - ext.x).abs() <= 0.005 * ext.w
-        && (src.y - ext.y).abs() <= 0.005 * ext.h
-        && (src.w - ext.w).abs() <= 0.005 * ext.w
-        && (src.h - ext.h).abs() <= 0.005 * ext.h;
-    // Anything else is stretched to cover the extent, keeping its proportions.
-    let k = if same { 1.0 } else { (src.w / ext.w).min(src.h / ext.h) };
+fn same_rect(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() <= 0.005 * b.w.max(1e-9)
+        && (a.y - b.y).abs() <= 0.005 * b.h.max(1e-9)
+        && (a.w - b.w).abs() <= 0.005 * b.w.max(1e-9)
+        && (a.h - b.h).abs() <= 0.005 * b.h.max(1e-9)
+}
+
+/// How a Layer source maps onto document coordinates (anchored to `canvas`).
+fn placement(src: Rect, canvas: Rect, is_self: bool) -> impl Fn(f64, f64) -> (f64, f64) {
+    let identity = is_self || same_rect(src, canvas);
+    // An explicit source of a different size is cover-fitted to the full canvas,
+    // never stretched to a cropped render region.
+    let k = if identity { 1.0 } else { (src.w / canvas.w).min(src.h / canvas.h) };
     let (sx, sy) = (src.x + src.w / 2.0, src.y + src.h / 2.0);
-    let (ex, ey) = (ext.x + ext.w / 2.0, ext.y + ext.h / 2.0);
-    move |x, y| if same { (x, y) } else { (sx + (x - ex) * k, sy + (y - ey) * k) }
+    let (cx, cy) = (canvas.x + canvas.w / 2.0, canvas.y + canvas.h / 2.0);
+    move |x, y| if identity { (x, y) } else { (sx + (x - cx) * k, sy + (y - cy) * k) }
 }
 
 /// Darkness of a layer's picture over white, on its own pixel grid.
@@ -58,12 +64,76 @@ pub fn grid_for(ext: Rect, cell: f64) -> (usize, usize) {
     (((ext.w / cell).round() as usize).max(2), ((ext.h / cell).round() as usize).max(2))
 }
 
+/// Separable O(N) box blur on a `w x h` scalar slice (radius `r` samples, edge-clamped).
+fn box_blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    if r == 0 || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    let span = (2 * r + 1) as f32;
+    let inv = 1.0 / span;
+    let mut tmp = vec![0.0f32; w * h];
+    par::rows_zip_mut(&mut tmp, w, src, w, |_, dst, row| {
+        let mut acc = row[0] * (r + 1) as f32;
+        for i in 1..=r {
+            acc += row[i.min(w - 1)];
+        }
+        dst[0] = acc * inv;
+        for x in 1..w {
+            let add = row[(x + r).min(w - 1)];
+            let sub = row[x.saturating_sub(r + 1)];
+            acc += add - sub;
+            dst[x] = acc * inv;
+        }
+    });
+    let mut out = vec![0.0f32; w * h];
+    // Vertical pass in parallel column strips for good cache locality.
+    let strip = 64usize;
+    let ns = w.div_ceil(strip);
+    let cols: Vec<Vec<f32>> = par::map(ns, |si| {
+        let x0 = si * strip;
+        let sw = (w - x0).min(strip);
+        let mut buf = vec![0.0f32; sw * h];
+        let mut acc = vec![0.0f32; sw];
+        for i in 0..sw {
+            let v0 = tmp[x0 + i];
+            acc[i] = v0 * (r + 1) as f32;
+        }
+        for y in 1..=r {
+            let ry = y.min(h - 1) * w + x0;
+            for i in 0..sw {
+                acc[i] += tmp[ry + i];
+            }
+        }
+        for i in 0..sw {
+            buf[i] = acc[i] * inv;
+        }
+        for y in 1..h {
+            let add_y = (y + r).min(h - 1) * w + x0;
+            let sub_y = y.saturating_sub(r + 1) * w + x0;
+            let dst_y = y * sw;
+            for i in 0..sw {
+                acc[i] += tmp[add_y + i] - tmp[sub_y + i];
+                buf[dst_y + i] = acc[i] * inv;
+            }
+        }
+        buf
+    });
+    for (si, buf) in cols.into_iter().enumerate() {
+        let x0 = si * strip;
+        let sw = (w - x0).min(strip);
+        for y in 0..h {
+            out[y * w + x0..y * w + x0 + sw].copy_from_slice(&buf[y * sw..(y + 1) * sw]);
+        }
+    }
+    out
+}
+
 impl Tone {
     /// Tone from a Layer (its picture) or a Field (ink coverage), sampled every
-    /// `cell` document units over `ext`.
-    pub fn from_value(v: &Value, ext: Rect, cell: f64, who: &str) -> Result<Tone> {
+    /// `cell` document units over `ext`, with any explicit Layer anchored to `canvas`.
+    pub fn from_value(v: &Value, ext: Rect, canvas: Rect, is_self: bool, cell: f64, who: &str) -> Result<Tone> {
         match v {
-            Value::Layer(l) => Ok(Tone::from_layer(l, ext, cell)),
+            Value::Layer(l) => Ok(Tone::from_layer(l, ext, canvas, is_self, cell)),
             Value::Field(f) => Ok(Tone::from_field(f, ext, cell)),
             other => Err(Error::type_(format!(
                 "{who}: source must be a Layer (a picture) or a Field (ink coverage 0..1), not {}",
@@ -73,10 +143,10 @@ impl Tone {
     }
 
     /// Tone of a picture.
-    pub fn from_layer(layer: &Layer, ext: Rect, cell: f64) -> Tone {
+    pub fn from_layer(layer: &Layer, ext: Rect, canvas: Rect, is_self: bool, cell: f64) -> Tone {
         let mut dark = darkness_of(layer);
         let src = layer.extent();
-        let map = placement(src, ext);
+        let map = placement(src, canvas, is_self);
         let (gw, gh) = grid_for(ext, cell);
         // Shrink a much finer picture first so sampling does not alias.
         let (a, _) = map(ext.x, ext.y);
@@ -126,6 +196,34 @@ impl Tone {
         }
     }
 
+    /// Edge-aware tonal simplification (self-guided filter): flattens gradual
+    /// surfaces over `radius` document units while keeping crisp tonal edges
+    /// whose contrast exceeds `sqrt(eps)`.
+    pub fn guided_simplify(&self, radius: f64, eps: f32) -> Tone {
+        let (w, h) = (self.f.width, self.f.height);
+        let r = ((radius / self.cell()).round() as usize).clamp(1, (w.min(h) / 4).max(1));
+        let src = &self.f.data;
+        let mean_i = box_blur(src, w, h, r);
+        let sq: Vec<f32> = src.iter().map(|&v| v * v).collect();
+        let mean_ii = box_blur(&sq, w, h, r);
+        let mut a = vec![0.0f32; w * h];
+        let mut b = vec![0.0f32; w * h];
+        for i in 0..w * h {
+            let m = mean_i[i];
+            let var = (mean_ii[i] - m * m).max(0.0);
+            let ai = var / (var + eps);
+            a[i] = ai;
+            b[i] = m - ai * m;
+        }
+        let mean_a = box_blur(&a, w, h, r);
+        let mean_b = box_blur(&b, w, h, r);
+        let mut out = vec![0.0f32; w * h];
+        for i in 0..w * h {
+            out[i] = (mean_a[i] * src[i] + mean_b[i]).clamp(0.0, 1.0);
+        }
+        Tone { f: Field::from_data(w, h, self.f.extent, out) }
+    }
+
     /// Applies a tone curve: `gamma` above 1 lightens, below 1 darkens; `contrast`
     /// steepens around the middle (0 leaves it alone).
     pub fn shape(&mut self, gamma: f64, contrast: f64) {
@@ -151,6 +249,55 @@ impl Tone {
     pub fn at(&self, x: f64, y: f64) -> f64 {
         self.f.sample(x, y).clamp(0.0, 1.0) as f64
     }
+
+    /// Fast bilinear sampler for repeated queries.
+    pub fn sampler(&self) -> ToneSampler<'_> {
+        let f = &self.f;
+        ToneSampler {
+            data: &f.data,
+            w: f.width,
+            max_x: (f.width as isize - 1).max(0),
+            max_y: (f.height as isize - 1).max(0),
+            ex: f.extent.x,
+            ey: f.extent.y,
+            kx: f.width as f64 / f.extent.w,
+            ky: f.height as f64 / f.extent.h,
+        }
+    }
+}
+
+/// Fast bilinear sampler for [`Tone`] with precomputed grid transforms.
+pub struct ToneSampler<'a> {
+    data: &'a [f32],
+    w: usize,
+    max_x: isize,
+    max_y: isize,
+    ex: f64,
+    ey: f64,
+    kx: f64,
+    ky: f64,
+}
+
+impl<'a> ToneSampler<'a> {
+    /// Darkness 0..1 at document position `(x, y)`.
+    #[inline]
+    pub fn at(&self, x: f64, y: f64) -> f64 {
+        let gx = (x - self.ex) * self.kx - 0.5;
+        let gy = (y - self.ey) * self.ky - 0.5;
+        let x0 = gx.floor();
+        let y0 = gy.floor();
+        let tx = (gx - x0) as f32;
+        let ty = (gy - y0) as f32;
+        let i0 = (x0 as isize).clamp(0, self.max_x) as usize;
+        let i1 = (x0 as isize + 1).clamp(0, self.max_x) as usize;
+        let j0 = (y0 as isize).clamp(0, self.max_y) as usize;
+        let j1 = (y0 as isize + 1).clamp(0, self.max_y) as usize;
+        let r0 = j0 * self.w;
+        let r1 = j1 * self.w;
+        let a = self.data[r0 + i0] + (self.data[r0 + i1] - self.data[r0 + i0]) * tx;
+        let b = self.data[r1 + i0] + (self.data[r1 + i1] - self.data[r1 + i0]) * tx;
+        (a + (b - a) * ty).clamp(0.0, 1.0) as f64
+    }
 }
 
 /// Line orientation over the work: an angle at every point, stored as double-angle
@@ -164,6 +311,59 @@ pub struct Orient {
     rs: f64,
 }
 
+/// Fast bilinear orientation sampler with precomputed grid transforms.
+pub struct OrientSampler<'a> {
+    c: &'a [f32],
+    s: &'a [f32],
+    w: usize,
+    max_x: isize,
+    max_y: isize,
+    ex: f64,
+    ey: f64,
+    kx: f64,
+    ky: f64,
+    has_rot: bool,
+    rc: f64,
+    rs: f64,
+}
+
+impl<'a> OrientSampler<'a> {
+    /// Unit vector along the orientation field at `(x, y)`.
+    #[inline]
+    pub fn dir(&self, x: f64, y: f64) -> [f64; 2] {
+        let gx = (x - self.ex) * self.kx - 0.5;
+        let gy = (y - self.ey) * self.ky - 0.5;
+        let x0 = gx.floor();
+        let y0 = gy.floor();
+        let tx = (gx - x0) as f32;
+        let ty = (gy - y0) as f32;
+        let i0 = (x0 as isize).clamp(0, self.max_x) as usize;
+        let i1 = (x0 as isize + 1).clamp(0, self.max_x) as usize;
+        let j0 = (y0 as isize).clamp(0, self.max_y) as usize;
+        let j1 = (y0 as isize + 1).clamp(0, self.max_y) as usize;
+        let r0 = j0 * self.w;
+        let r1 = j1 * self.w;
+        let k00 = r0 + i0;
+        let k10 = r0 + i1;
+        let k01 = r1 + i0;
+        let k11 = r1 + i1;
+        let c0 = self.c[k00] + (self.c[k10] - self.c[k00]) * tx;
+        let c1 = self.c[k01] + (self.c[k11] - self.c[k01]) * tx;
+        let c = (c0 + (c1 - c0) * ty) as f64;
+        let s0 = self.s[k00] + (self.s[k10] - self.s[k00]) * tx;
+        let s1 = self.s[k01] + (self.s[k11] - self.s[k01]) * tx;
+        let s = (s0 + (s1 - s0) * ty) as f64;
+        let m = (c * c + s * s).sqrt();
+        let (hc, hs) = if m > 1e-30 {
+            let cn = (c / m).clamp(-1.0, 1.0);
+            (((1.0 + cn) * 0.5).sqrt(), ((1.0 - cn) * 0.5).sqrt().copysign(s))
+        } else {
+            (1.0, 0.0)
+        };
+        if self.has_rot { [hc * self.rc - hs * self.rs, hc * self.rs + hs * self.rc] } else { [hc, hs] }
+    }
+}
+
 impl Orient {
     /// The same angle everywhere.
     pub fn constant(angle: f64, ext: Rect) -> Orient {
@@ -172,36 +372,70 @@ impl Orient {
         Orient { c: Arc::new(c), s: Arc::new(s), rot: 0.0, rc: 1.0, rs: 0.0 }
     }
 
-    /// Lines along the iso-tone contours of `tone`, smoothed over about `scale`
-    /// document units, turning to `fallback` where the tone is flat.
+    /// Lines along the large-scale iso-tone contours of `tone`, smoothed over
+    /// `scale` document units, with singular points resolved cleanly and flat areas
+    /// settling to `fallback`.
     pub fn from_tone(tone: &Tone, scale: f64, fallback: f64) -> Orient {
         let ext = tone.f.extent;
         // Work on a grid a few samples per smoothing radius.
         let (gw, gh) = grid_for(ext, (scale / 5.0).max(tone.cell()));
         let mut t = if gw < tone.f.width { resample_field(&tone.f, gw, gh) } else { tone.f.clone() };
         let cell = ext.w / t.width as f64;
-        let pre = (0.35 * scale / cell) as f32;
+        // Pre-smoothing removes pixel-level texture and small facial details so
+        // gradients reflect the large forms (head, cheek, neck, cloth folds).
+        let pre = (0.45 * scale / cell) as f32;
         gaussian_field(&mut t, pre, pre, Edge::Extend);
         let (gx, gy) = doodla_fields::flow::gradient(&t);
         let n = t.data.len();
+
+        let mean_g =
+            gx.data.iter().zip(&gy.data).map(|(x, y)| (x * x + y * y).sqrt() as f64).sum::<f64>() / n.max(1) as f64;
+        let m_ref = (0.65 * mean_g).max(1e-7) as f32;
+
         let mut a = Field::from_data(t.width, t.height, ext, vec![0.0; n]);
         let mut b = a.clone();
+        let mut wf = a.clone();
+        // Magnitude-compressed double-angle representation with flat-noise gating:
+        // subtle background noise/vignetting drops to zero while real tonal forms
+        // contribute bounded, balanced weight.
         for i in 0..n {
             let (x, y) = (gx.data[i], gy.data[i]);
-            a.data[i] = x * x - y * y;
-            b.data[i] = 2.0 * x * y;
+            let m2 = x * x + y * y;
+            if m2 > 1e-18 {
+                let m = m2.sqrt();
+                let gate = smoothstep(0.025, 0.11, m as f64 * scale) as f32;
+                let w = gate * (m / (m + m_ref));
+                let inv = w / m2;
+                // Tangent runs perpendicular to the gradient: flip the double angle.
+                a.data[i] = -(x * x - y * y) * inv;
+                b.data[i] = -(2.0 * x * y) * inv;
+                wf.data[i] = w;
+            }
         }
-        let sig = (scale / cell) as f32;
+        let sig = (0.85 * scale / cell) as f32;
         gaussian_field(&mut a, sig, sig, Edge::Extend);
         gaussian_field(&mut b, sig, sig, Edge::Extend);
-        // Energy where the image has structure; flat areas lean to the fallback angle.
-        let mean = a.data.iter().zip(&b.data).map(|(x, y)| (x * x + y * y).sqrt() as f64).sum::<f64>() / n as f64;
-        let e0 = (0.15 * mean).max(1e-9) as f32;
+        gaussian_field(&mut wf, sig, sig, Edge::Extend);
+
+        // Dampen incoherent singularities (vortices/saddles where competing edges cancel)
+        // so the second diffusion pass fills them smoothly from coherent neighbors, while
+        // a gentle fallback floor relaxes flat areas without creating a sharp halo ring.
         let (fc, fs) = ((2.0 * fallback).cos() as f32, (2.0 * fallback).sin() as f32);
-        // Lines run across the gradient: the double angle turns by half a turn.
         for i in 0..n {
-            a.data[i] = -a.data[i] + e0 * fc;
-            b.data[i] = -b.data[i] + e0 * fs;
+            let (ai, bi) = (a.data[i], b.data[i]);
+            let r = (ai * ai + bi * bi).sqrt();
+            let coh = (r / (wf.data[i] + 1e-6)) as f64;
+            let keep = smoothstep(0.18, 0.58, coh) as f32;
+            a.data[i] = ai * keep + 0.14 * fc;
+            b.data[i] = bi * keep + 0.14 * fs;
+        }
+        let sig2 = (0.65 * scale / cell) as f32;
+        gaussian_field(&mut a, sig2, sig2, Edge::Extend);
+        gaussian_field(&mut b, sig2, sig2, Edge::Extend);
+        // Tiny floor prevents any residual zero-crossing from spinning abruptly.
+        for i in 0..n {
+            a.data[i] += 0.02 * fc;
+            b.data[i] += 0.02 * fs;
         }
         Orient { c: Arc::new(a), s: Arc::new(b), rot: 0.0, rc: 1.0, rs: 0.0 }
     }
@@ -250,6 +484,25 @@ impl Orient {
         Orient { c: self.c.clone(), s: self.s.clone(), rot, rc: rot.cos(), rs: rot.sin() }
     }
 
+    /// Fast sampler for repeated queries (e.g. streamline integration).
+    pub fn sampler(&self) -> OrientSampler<'_> {
+        let f = &self.c;
+        OrientSampler {
+            c: &self.c.data,
+            s: &self.s.data,
+            w: f.width,
+            max_x: (f.width as isize - 1).max(0),
+            max_y: (f.height as isize - 1).max(0),
+            ex: f.extent.x,
+            ey: f.extent.y,
+            kx: f.width as f64 / f.extent.w,
+            ky: f.height as f64 / f.extent.h,
+            has_rot: self.rot != 0.0,
+            rc: self.rc,
+            rs: self.rs,
+        }
+    }
+
     /// The line angle at a document position.
     #[inline]
     pub fn angle(&self, x: f64, y: f64) -> f64 {
@@ -261,17 +514,7 @@ impl Orient {
     /// A unit vector along the lines at a document position.
     #[inline]
     pub fn dir(&self, x: f64, y: f64) -> [f64; 2] {
-        let c = self.c.sample(x, y) as f64;
-        let s = self.s.sample(x, y) as f64;
-        let m = (c * c + s * s).sqrt();
-        // Half the double angle, without trigonometry.
-        let (hc, hs) = if m > 1e-30 {
-            let cn = c / m;
-            (((1.0 + cn) * 0.5).max(0.0).sqrt(), ((1.0 - cn) * 0.5).max(0.0).sqrt().copysign(s))
-        } else {
-            (1.0, 0.0)
-        };
-        if self.rot == 0.0 { [hc, hs] } else { [hc * self.rc - hs * self.rs, hc * self.rs + hs * self.rc] }
+        self.sampler().dir(x, y)
     }
 }
 
@@ -305,5 +548,19 @@ mod tests {
         let o = Orient::from_tone(&Tone { f }, 10.0, 1.0);
         let d = o.dir(50.0, 50.0);
         assert!(d[0].abs() > 0.99, "{d:?}");
+    }
+
+    #[test]
+    fn guided_simplify_keeps_step_edge_sharp() {
+        let ext = Rect::new(0.0, 0.0, 64.0, 64.0);
+        let mut f = Field::new(64, 64, ext);
+        for j in 0..64 {
+            for i in 0..64 {
+                f.data[j * 64 + i] = if i < 32 { 0.1 } else { 0.9 };
+            }
+        }
+        let s = Tone { f }.guided_simplify(4.0, 0.01);
+        assert!(s.f.data[32 * 64 + 30] < 0.2);
+        assert!(s.f.data[32 * 64 + 33] > 0.8);
     }
 }
