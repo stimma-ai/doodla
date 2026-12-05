@@ -469,18 +469,312 @@ def packing():
     return p
 
 
+def mesh_and_patterns():
+    p = canvas()
+    # Soft multi-point OKLab mesh gradient in the upper half.
+    p.no_stroke()
+    mg = p.mesh_gradient(
+        [
+            (40, 40, "#ff595e"),
+            (256, 30, "#ffca3a"),
+            (472, 55, "#8ac926"),
+            (110, 210, "#1982c4"),
+            (420, 220, "#6a4c93"),
+        ],
+        power=2.2,
+    )
+    p.fill(mg)
+    p.rect(20, 20, 472, 205, 16)
+    label(p, "mesh_gradient (5 OKLab points)", 256, 246)
+
+    # Diagonal stripe pattern tile.
+    tile1 = dd.Canvas(24, 24)
+    tile1.background("#f4e8c1")
+    tile1.no_stroke()
+    tile1.fill("#264653")
+    tile1.rect(0, 0, 10, 24)
+    pat1 = p.pattern(tile1, scale=1.1, rotation=0.55)
+
+    # Polka-dot pattern tile.
+    tile2 = dd.Canvas(24, 24)
+    tile2.background("#2a9d8f")
+    tile2.no_stroke()
+    tile2.fill("#e9c46a")
+    tile2.circle(6, 6, 8)
+    tile2.circle(18, 18, 8)
+    pat2 = p.pattern(tile2, scale=1.25, rotation=-0.25)
+
+    p.stroke(INK)
+    p.stroke_weight(2.5)
+    p.fill(pat1)
+    p.circle(136, 368, 178)
+    label(p, "pattern (rotated)", 136, 486)
+
+    p.fill(pat2)
+    p.rect(264, 280, 216, 174, 24)
+    label(p, "pattern (scaled tile)", 372, 486)
+    return p
+
+
+def gradient_text():
+    p = canvas("#161822")
+    # Linear gradient fill + crisp light outline.
+    p.text_size(84)
+    p.text_style("bold")
+    p.fill(p.linear_gradient(36, 40, 476, 110, ["#ffbe0b", "#fb5607", "#ff006e", "#3a86ff"]))
+    p.stroke("#f6f2ea")
+    p.stroke_weight(2.0)
+    p.text("DOODLA", 256, 116, align="center")
+    label(p, "linear gradient fill + stroke", 256, 148, color="#b8b3c2")
+
+    # Pattern fill on bold display letters.
+    tile = dd.Canvas(20, 20)
+    tile.background("#2a9d8f")
+    tile.no_stroke()
+    tile.fill("#e9c46a")
+    tile.rect(0, 0, 10, 10)
+    tile.rect(10, 10, 10, 10)
+    tile.fill("#e76f51")
+    tile.circle(10, 10, 7)
+    p.no_stroke()
+    p.fill(p.pattern(tile, scale=0.85, rotation=0.35))
+    p.text_size(94)
+    p.text_style("bold")
+    p.text("INK", 256, 266, align="center")
+    label(p, "pattern-filled glyphs", 256, 296, color="#b8b3c2")
+
+    # Gradient text along a curve.
+    p.text_size(34)
+    p.text_style("bold")
+    p.no_stroke()
+    p.fill(p.linear_gradient(40, 340, 472, 420, ["#8ecae6", "#219ebc", "#ffb703", "#fb8500"]))
+    arc_pts = [(48 + 416 * t, 425 - 68 * math.sin(math.pi * t)) for t in np.linspace(0, 1, 48)]
+    p.text_on_path("GRADIENTS ALONG A PATH", arc_pts, align="center")
+    label(p, "text_on_path with gradient fill", 256, 480, color="#b8b3c2")
+    return p
+
+
+def booleans_and_offsets():
+    p = canvas()
+    # Top row: path boolean operators (|, &, -, ^).
+    ops = [
+        ("union |", lambda a, b: a | b, "#2a9d8f"),
+        ("intersect &", lambda a, b: a & b, "#e76f51"),
+        ("subtract -", lambda a, b: a - b, "#264653"),
+        ("xor ^", lambda a, b: a ^ b, "#e9c46a"),
+    ]
+    for i, (name, fn, col) in enumerate(ops):
+        cx = 74 + i * 122
+        cy = 96
+        a = dd.Path.circle(cx - 18, cy, 36)
+        b = dd.Path.rect(cx - 8, cy - 30, 52, 60, 10)
+        p.no_fill()
+        p.stroke(MUTED)
+        p.stroke_weight(1.0)
+        p.stroke_dash(3, 3)
+        p.draw_path(a)
+        p.draw_path(b)
+        p.stroke_dash()
+        p.fill(col)
+        p.stroke(INK)
+        p.stroke_weight(2.0)
+        p.draw_path(fn(a, b))
+        label(p, name, cx, 162)
+
+    # Bottom left: concave dumbbell with tidied inward offsets splitting cleanly.
+    dumbbell = dd.Path.polyline(
+        [
+            (30, 225), (120, 225), (120, 275), (156, 275), (156, 225), (246, 225),
+            (246, 375), (156, 375), (156, 325), (120, 325), (120, 375), (30, 375),
+        ],
+        close=True,
+    )
+    p.fill("#e9c46a")
+    p.stroke(INK)
+    p.stroke_weight(2.0)
+    p.draw_path(dumbbell)
+    p.no_fill()
+    for k, d in enumerate([8, 16, 24, 32]):
+        p.stroke(PALETTE[k % len(PALETTE)])
+        p.stroke_weight(2.0)
+        p.draw_path(dumbbell.offset(-d))
+    label(p, "tidied inner offset (pinch split)", 138, 412)
+
+    # Bottom right: star with outward and tidied inward offsets.
+    star_pts = []
+    for k in range(10):
+        r = 88 if k % 2 == 0 else 38
+        a = -math.pi / 2 + k * math.pi / 5
+        star_pts.append((384 + r * math.cos(a), 312 + r * math.sin(a)))
+    star = dd.Path.polyline(star_pts, close=True)
+    p.fill("#f4a261")
+    p.stroke(INK)
+    p.stroke_weight(2.0)
+    p.draw_path(star.offset(10))
+    p.fill("#264653")
+    p.draw_path(star)
+    p.no_fill()
+    for k, d in enumerate([8, 16, 24]):
+        p.stroke("#f6f2ea")
+        p.stroke_weight(1.8)
+        p.draw_path(star.offset(-d))
+    label(p, "star outward & inward offsets", 384, 434)
+    return p
+
+
+def superellipse_blob_rounded():
+    p = canvas()
+    # Top row: superellipse exponents.
+    exps = [(0.6, "n=0.6"), (1.0, "n=1"), (2.0, "n=2"), (4.0, "n=4"), (8.0, "n=8")]
+    p.stroke(INK)
+    p.stroke_weight(2.0)
+    for i, (n, name) in enumerate(exps):
+        cx = 58 + i * 98
+        p.fill(PALETTE[i])
+        p.superellipse(cx, 88, 76, 76, n)
+        label(p, name, cx, 152)
+
+    # Bottom left: smooth seeded blobs.
+    p.no_stroke()
+    for seed, col, cx, cy, sz in [
+        (3, "#264653", 120, 315, 165),
+        (11, "#2a9d8f", 162, 345, 145),
+        (29, "#e76f51", 108, 365, 120),
+    ]:
+        p.fill(p.color(col).with_alpha(200))
+        p.blob(cx, cy, sz, sz, points=9, wobble=0.28, seed=seed)
+    label(p, "smooth seeded blobs", 136, 476)
+
+    # Bottom right: rounded polygons (uniform and per-vertex radii).
+    pent = [(384 + 92 * math.cos(-math.pi / 2 + k * math.tau / 5), 296 + 92 * math.sin(-math.pi / 2 + k * math.tau / 5))
+            for k in range(5)]
+    p.no_fill()
+    p.stroke(MUTED)
+    p.stroke_weight(1.2)
+    p.stroke_dash(4, 4)
+    p.polygon(pent)
+    p.stroke_dash()
+    p.fill("#e9c46a")
+    p.stroke(INK)
+    p.stroke_weight(2.5)
+    p.polygon(pent, radius=22)
+
+    star = [(384 + (54 if k % 2 == 0 else 26) * math.cos(-math.pi / 2 + k * math.pi / 5),
+             296 + (54 if k % 2 == 0 else 26) * math.sin(-math.pi / 2 + k * math.pi / 5)) for k in range(10)]
+    p.fill("#264653")
+    p.stroke(PAPER)
+    p.stroke_weight(2.0)
+    p.rounded_polygon(star, [10, 4] * 5)
+    label(p, "polygon(radius=) & per-corner", 384, 476)
+    return p
+
+
+def p5_filters():
+    p = canvas("#ffffff")
+    modes = [
+        ("THRESHOLD", dd.THRESHOLD, 0.48),
+        ("GRAY", dd.GRAY, None),
+        ("INVERT", dd.INVERT, None),
+        ("POSTERIZE 4", dd.POSTERIZE, 4),
+        ("BLUR 3", dd.BLUR, 3.0),
+        ("ERODE", dd.ERODE, 2.0),
+        ("DILATE", dd.DILATE, 2.0),
+        ("OPAQUE", dd.OPAQUE, None),
+    ]
+    cw, ch = 120, 232
+    for i, (name, mode, param) in enumerate(modes):
+        col, row = i % 4, i // 4
+        x0, y0 = 10 + col * 124, 10 + row * 246
+        sub = dd.Canvas(cw, ch - 28)
+        sub.no_stroke()
+        sub.fill(sub.linear_gradient(0, 0, cw, ch - 28, ["#1d3557", "#2a9d8f", "#f4a261"]))
+        sub.rect(0, 0, cw, ch - 28)
+        sub.fill("#e63946")
+        sub.circle(cw * 0.5, 62, 58)
+        sub.fill(255, 255, 255, 160)
+        sub.rect(18, 96, 84, 52, 10)
+        sub.fill("#111111")
+        sub.circle(cw * 0.5, 122, 26)
+        if mode == dd.OPAQUE:
+            # Show semi-transparent strip becoming solid opaque.
+            sub.clear()
+            sub.fill(42, 157, 143, 120)
+            sub.rect(0, 0, cw, ch - 28)
+            sub.fill(231, 111, 81, 140)
+            sub.circle(cw * 0.5, 92, 68)
+        if param is None:
+            sub.filter(mode)
+        else:
+            sub.filter(mode, param)
+        p.image(sub, x0, y0)
+        p.no_fill()
+        p.stroke("#d8d3dd")
+        p.stroke_weight(1.0)
+        p.rect(x0, y0, cw, ch - 28)
+        label(p, name, x0 + cw * 0.5, y0 + ch - 8, size=11, color=INK)
+    return p
+
+
+def aa_half_density():
+    from PIL import Image
+
+    def draw_probe(density):
+        # 64x128 logical units; at density=0.5 -> 32x64 px, at density=1.0 -> 64x128 px.
+        src = canvas("#ffffff", 64, 128, density=density)
+        src.stroke(INK)
+        src.no_fill()
+        for k, w in enumerate([0.25, 0.5, 0.75, 1.0, 1.5]):
+            src.stroke_weight(w)
+            y = 10.3 + k * 9.7
+            src.line(4.3, y, 59.7, y + 14.6)
+        src.no_stroke()
+        src.fill(INK)
+        for k, d in enumerate([0.8, 1.2, 1.8, 2.5, 3.6]):
+            src.circle(8.37 + k * 11.7, 82.63, d)
+        src.no_fill()
+        src.stroke("#e76f51")
+        src.stroke_weight(0.75)
+        src.circle(32.3, 108.7, 26)
+        a = (np.clip(src.numpy()[..., :3], 0, 1) * 255 + 0.5).astype(np.uint8)
+        return Image.fromarray(a).resize((W // 2, W), Image.Resampling.NEAREST)
+
+    left = draw_probe(0.5)
+    right = draw_probe(1.0)
+    out = Image.new("RGB", (W, W))
+    out.paste(left, (0, 0))
+    out.paste(right, (W // 2, 0))
+    p = canvas("#ffffff")
+    p.image(out, 0, 0)
+    p.stroke("#2a9d8f")
+    p.stroke_weight(2.0)
+    p.line(W / 2, 0, W / 2, W)
+    p.no_stroke()
+    p.fill(255, 225)
+    p.rect(8, W - 30, W / 2 - 16, 22, 4)
+    p.rect(W / 2 + 8, W - 30, W / 2 - 16, 22, 4)
+    label(p, "density = 0.5 (8x)", W * 0.25, W - 14, size=12, color=INK)
+    label(p, "density = 1.0 (4x)", W * 0.75, W - 14, size=12, color=INK)
+    return p
+
+
 def sheet():
     cells = [
         ("Shapes", shapes()),
         ("Caps, joins and dashes", caps_joins_dashes()),
         ("Curves", curves()),
         ("Gradients (fill and stroke)", gradients()),
+        ("Mesh gradients & patterns", mesh_and_patterns()),
+        ("Gradient & pattern text", gradient_text()),
+        ("Path booleans & tidied offsets", booleans_and_offsets()),
+        ("Superellipse, blobs & rounded poly", superellipse_blob_rounded()),
+        ("p5 filter() modes", p5_filters()),
         ("Blend modes", blend_grid()),
         ("Clipping and even-odd", clipping()),
         ("Transforms", transforms()),
         ("Alpha stacking and ADD", alpha_stacking()),
         ("Variable-width strokes", variable_width()),
-        ("Antialiasing: 0.1 to 3 px lines, 0.4 to 6 px dots, 4x", aa_closeup()),
+        ("AA: 0.1-3 px lines, 0.4-6 px dots, 4x", aa_closeup()),
+        ("AA: density 0.5 vs 1.0 (fractional)", aa_half_density()),
         ("Sketch: noise flow field", flow_field()),
         ("Sketch: truchet arcs", truchet()),
         ("Sketch: recursive tree", tree()),

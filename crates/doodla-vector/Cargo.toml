@@ -8,6 +8,7 @@ description = "Paths, coverage rasterization, fills, strokes, gradients and the 
 
 [dependencies]
 doodla-core.workspace = true
+i_overlay = "9.2.1"
 kurbo = "0.13.1"
 
 [lints]

@@ -16,12 +16,12 @@ from typing import Any
 import numpy as np
 
 from . import _native
-from ._native import Gradient, Layer, Path
+from ._native import Gradient, Layer, Path, Pattern
 from .families import vector as _v
 from .families.vector import *  # noqa: F403 - the p5 constants
 from .families.vector import CONSTANTS, Color, lerp_color
 
-__all__ = ["Canvas", "Gradient", "Path", "lerp_color"] + CONSTANTS
+__all__ = ["Canvas", "Gradient", "Path", "Pattern", "lerp_color"] + CONSTANTS
 
 
 def _camel(name: str) -> str:
@@ -129,27 +129,6 @@ class Canvas(_native.Canvas):
         out = list(items)
         self._rand().shuffle(out)
         return out
-
-    def noise_seed(self, seed: int) -> None:
-        """Seeds ``noise`` (a render seeds it from the program seed)."""
-        self.__dict__["_noise_seed"] = int(seed) & 0xFFFFFFFFFFFFFFFF
-
-    def noise_detail(self, lod: int, falloff: float = 0.5) -> None:
-        """Octaves (``lod``, default 4) and how much each weaker octave counts
-        (``falloff``, default 0.5)."""
-        self.__dict__["_noise_detail"] = (max(1, int(lod)), float(falloff))
-
-    def noise(self, x: Any, y: Any = 0.0, z: Any = 0.0) -> Any:
-        """Smooth noise in 0..1 at ``(x, y, z)``; nearby inputs give nearby values.
-        Coordinates may be numbers or numpy arrays (broadcast together)."""
-        seed = self.__dict__.get("_noise_seed", 0)
-        lod, falloff = self.__dict__.get("_noise_detail", (4, 0.5))
-        if isinstance(x, (int, float)) and isinstance(y, (int, float)) and isinstance(z, (int, float)):
-            return _native.noise(seed, x, y, z, lod, falloff)
-        xs, ys, zs = np.broadcast_arrays(np.asarray(x, np.float32), np.asarray(y, np.float32),
-                                         np.asarray(z, np.float32))
-        out = _native.noise_array(seed, xs.ravel(), ys.ravel(), zs.ravel(), lod, falloff)
-        return out.reshape(xs.shape)
 
     # -- Color values --------------------------------------------------------------
 
@@ -374,6 +353,208 @@ class Canvas(_native.Canvas):
         self._resize_pixels(max(1, round(w * d)), max(1, round(h * d)), True)
         self.__dict__.pop("_pixels", None)
 
+    def pattern(
+        self,
+        img: Any,
+        scale: float | tuple[float, float] | None = None,
+        rotation: float = 0.0,
+        offset: tuple[float, float] = (0.0, 0.0),
+        repeat: bool = True,
+        filter: str = "bilinear",
+        tint: Any = None,
+    ) -> Pattern:
+        """A tiled image fill (a ``Pattern``) for ``fill()``, ``stroke()`` or
+        ``background()``, from a Layer, Canvas, file path, numpy array or Pillow
+        image. ``scale`` (number or ``(sx, sy)``), ``rotation`` (in the angle mode)
+        and ``offset`` transform the tile in user space."""
+        return self._pattern(to_layer(img), scale, rotation, offset, repeat, filter, tint)
+
+    def filter(self, kind: str, param: float | None = None, **kwargs: Any) -> "Canvas":
+        """Applies a p5 filter to the canvas in place: ``THRESHOLD``, ``GRAY``,
+        ``OPAQUE``, ``INVERT``, ``POSTERIZE``, ``BLUR``, ``ERODE`` or ``DILATE``
+        (with an optional parameter such as blur radius, threshold level 0..1, or
+        posterize levels)."""
+        k = str(kind).lower().strip()
+        if k == "threshold":
+            self.threshold(level=0.5 if param is None else float(param), **kwargs)
+        elif k in ("gray", "grey"):
+            self.black_and_white(**kwargs)
+        elif k == "opaque":
+            self._opaque_filter()
+        elif k == "invert":
+            self.invert(**kwargs)
+        elif k == "posterize":
+            self.posterize(levels=4 if param is None else max(2, int(round(param))), **kwargs)
+        elif k == "blur":
+            if param is None:
+                self.blur(**kwargs)
+            else:
+                self.blur(radius=float(param), **kwargs)
+        elif k == "erode":
+            self.erode(radius=1.0 if param is None else float(param), **kwargs)
+        elif k == "dilate":
+            self.dilate(radius=1.0 if param is None else float(param), **kwargs)
+        else:
+            raise ValueError(
+                f"filter() takes THRESHOLD, GRAY, OPAQUE, INVERT, POSTERIZE, BLUR, ERODE or DILATE, got '{kind}'"
+            )
+        self.__dict__.pop("_pixels", None)
+        return self
+
+
+_UNSET = object()
+
+
+def _is_rich_source(v: Any) -> bool:
+    return isinstance(v, (Gradient, Pattern, Layer))
+
+
+def _after_install() -> None:
+    """Wraps text verbs installed on ``Canvas`` so gradients, patterns, blend modes,
+    erasing and clipping work on text just as they do on vector shapes."""
+    from .families import text as _text
+
+    orig_text = getattr(Canvas, "text", None)
+    orig_on_path = getattr(Canvas, "text_on_path", None)
+    orig_on_circle = getattr(Canvas, "text_on_circle", None)
+    if orig_text is None:
+        return
+
+    def _base_kw(canvas: Canvas, options: dict, one_line: bool) -> tuple[dict, dict]:
+        kw = _text._state(canvas).kwargs()
+        kw.update({k: _text._unwrap(v) for k, v in options.items() if k not in ("fill", "stroke")})
+        if one_line:
+            for k in ("align", "valign", "wrap", "leading", "hyphenate"):
+                if k not in options:
+                    kw.pop(k, None)
+        paint = canvas._paint_state()
+        for k in ("stroke_weight", "stroke_join", "transform"):
+            if k in paint:
+                kw.setdefault(k, paint[k])
+        return kw, paint
+
+    def _needs_rich(canvas: Canvas, options: dict) -> bool:
+        fill_opt = options.get("fill", _UNSET)
+        stroke_opt = options.get("stroke", _UNSET)
+        if _is_rich_source(fill_opt) or _is_rich_source(stroke_opt):
+            return True
+        if fill_opt is _UNSET and canvas._has_rich_paint(False):
+            return True
+        if stroke_opt is _UNSET and canvas._has_rich_paint(True):
+            return True
+        return False
+
+    def _paint_passes(canvas: Canvas, options: dict, paint: dict, kw: dict, render_fn: Any) -> Canvas:
+        fill_opt = options.get("fill", _UNSET)
+        stroke_opt = options.get("stroke", _UNSET)
+        if fill_opt is _UNSET:
+            do_fill, fill_src = canvas._has_fill(), None
+        elif fill_opt is None:
+            do_fill, fill_src = False, None
+        else:
+            do_fill, fill_src = True, fill_opt
+
+        sw = kw.get("stroke_weight", paint.get("stroke_weight", 1.0))
+        if stroke_opt is _UNSET:
+            do_stroke, stroke_src = canvas._has_stroke() and sw > 0, None
+        elif stroke_opt is None:
+            do_stroke, stroke_src = False, None
+        else:
+            do_stroke, stroke_src = sw > 0, stroke_opt
+
+        def run_fill() -> None:
+            if not do_fill:
+                return
+            m = canvas._blank_mask_layer()
+            render_fn(m, fill=(255, 255, 255, 255), stroke=None)
+            canvas._paint_mask(m, stroke=False, source=fill_src)
+
+        def run_stroke() -> None:
+            if not do_stroke:
+                return
+            m = canvas._blank_mask_layer()
+            render_fn(m, fill=None, stroke=(255, 255, 255, 255))
+            canvas._paint_mask(m, stroke=True, source=stroke_src)
+
+        if kw.get("stroke_behind"):
+            run_stroke()
+            run_fill()
+        else:
+            run_fill()
+            run_stroke()
+        canvas.__dict__.pop("_pixels", None)
+        return canvas
+
+    def text(
+        self: Canvas,
+        text_val: Any,
+        x: float = 0.0,
+        y: float = 0.0,
+        width: float | None = None,
+        height: float | None = None,
+        **options: Any,
+    ):
+        if not _needs_rich(self, options):
+            return orig_text(self, text_val, x, y, width, height, **options)
+        kw, paint = _base_kw(self, options, one_line=False)
+        s = str(text_val)
+        return _paint_passes(
+            self,
+            options,
+            paint,
+            kw,
+            lambda m, **p: Layer.text(m, s, x, y, width, height, **kw, **p),
+        )
+
+    text.__doc__ = orig_text.__doc__
+    text.__name__ = "text"
+    text.__qualname__ = "Canvas.text"
+    Canvas.text = text
+
+    if orig_on_path is not None:
+
+        def text_on_path(self: Canvas, text_val: Any, path: Any, **options: Any):
+            if not _needs_rich(self, options):
+                return orig_on_path(self, text_val, path, **options)
+            kw, paint = _base_kw(self, options, one_line=True)
+            if "align" not in options:
+                kw["align"] = "start"
+            s = str(text_val)
+            return _paint_passes(
+                self,
+                options,
+                paint,
+                kw,
+                lambda m, **p: Layer.text_on_path(m, s, path, **kw, **p),
+            )
+
+        text_on_path.__doc__ = orig_on_path.__doc__
+        text_on_path.__name__ = "text_on_path"
+        text_on_path.__qualname__ = "Canvas.text_on_path"
+        Canvas.text_on_path = text_on_path
+        Canvas.textOnPath = text_on_path
+
+    if orig_on_circle is not None:
+
+        def text_on_circle(self: Canvas, text_val: Any, cx: float, cy: float, radius: float, **options: Any):
+            if not _needs_rich(self, options):
+                return orig_on_circle(self, text_val, cx, cy, radius, **options)
+            kw, paint = _base_kw(self, options, one_line=True)
+            s = str(text_val)
+            return _paint_passes(
+                self,
+                options,
+                paint,
+                kw,
+                lambda m, **p: Layer.text_on_circle(m, s, cx, cy, radius, **kw, **p),
+            )
+
+        text_on_circle.__doc__ = orig_on_circle.__doc__
+        text_on_circle.__name__ = "text_on_circle"
+        text_on_circle.__qualname__ = "Canvas.text_on_circle"
+        Canvas.text_on_circle = text_on_circle
+        Canvas.textOnCircle = text_on_circle
+
 
 def _install() -> None:
     for name in CONSTANTS:
@@ -388,7 +569,7 @@ def _install() -> None:
         if alias != name and alias not in Canvas.__dict__:
             setattr(Canvas, alias, getattr(Canvas, name) if not isinstance(Canvas.__dict__.get(name), property)
                     else Canvas.__dict__[name])
-    for cls in (Path,):
+    for cls in (Path, Pattern):
         for name in dir(cls):
             if name.startswith("_") or "_" not in name:
                 continue

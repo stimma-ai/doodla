@@ -125,6 +125,284 @@ pub fn curve_path(pts: &[Point], tightness: f64, path: &mut BezPath, move_first:
     }
 }
 
+/// A superellipse (Lamé curve) `|x/rx|^n + |y/ry|^n = 1` centered at `(cx, cy)`.
+/// `n = 2` is an ellipse, `n > 2` approaches a rectangle (`n = 4` is a classic
+/// squircle), `n = 1` is a diamond, and `0 < n < 1` pinches into a four-point star.
+pub fn superellipse(cx: f64, cy: f64, rx: f64, ry: f64, n: f64, tol: f64) -> Polyline {
+    let n = n.max(0.05);
+    let rx = rx.abs();
+    let ry = ry.abs();
+    let exp = 2.0 / n;
+    let base = circle_steps(rx.max(ry), tol);
+    // Boost sampling for sharp corners (high n or low n).
+    let factor = if n > 2.0 { (n * 0.5).clamp(1.0, 4.0) } else { (2.0 / n).clamp(1.0, 4.0) };
+    let steps = ((base as f64 * factor).ceil() as usize).clamp(16, 20000);
+    // Align to multiple of 4 so the four cardinal points are exact.
+    let steps = (steps + 3) & !3;
+    let mut pts = Vec::with_capacity(steps);
+    let sharp_axes = n <= 1.05;
+    let mut corner = Vec::with_capacity(steps);
+    let quarter = steps / 4;
+    for i in 0..steps {
+        let a = TAU * i as f64 / steps as f64;
+        let (sa, ca) = a.sin_cos();
+        let x = cx + rx * ca.signum() * ca.abs().powf(exp);
+        let y = cy + ry * sa.signum() * sa.abs().powf(exp);
+        pts.push(Point::new(x, y));
+        corner.push(sharp_axes && i % quarter == 0);
+    }
+    Polyline { pts, corner, closed: true }
+}
+
+/// A superellipse as a closed [`BezPath`].
+pub fn superellipse_path(cx: f64, cy: f64, rx: f64, ry: f64, n: f64, tol: f64) -> BezPath {
+    let pl = superellipse(cx, cy, rx, ry, n, tol);
+    polyline_to_path(&pl)
+}
+
+/// A smooth closed organic blob through the given radii spaced evenly around `(cx, cy)`.
+pub fn blob_radii(cx: f64, cy: f64, rx_scale: f64, ry_scale: f64, radii: &[f64], angle_offset: f64) -> BezPath {
+    let n = radii.len();
+    let mut path = BezPath::new();
+    if n < 3 {
+        return path;
+    }
+    let anchors: Vec<Point> = (0..n)
+        .map(|i| {
+            let a = angle_offset + TAU * i as f64 / n as f64;
+            let r = radii[i].max(0.0);
+            Point::new(cx + rx_scale * r * a.cos(), cy + ry_scale * r * a.sin())
+        })
+        .collect();
+    path.move_to(anchors[0]);
+    for i in 0..n {
+        let p0 = anchors[(i + n - 1) % n];
+        let p1 = anchors[i];
+        let p2 = anchors[(i + 1) % n];
+        let p3 = anchors[(i + 2) % n];
+        let (c1, c2) = curve_controls(p0, p1, p2, p3, 0.0);
+        path.curve_to(c1, c2, p2);
+    }
+    path.close_path();
+    path
+}
+
+/// Deterministic smooth organic blob centered at `(cx, cy)` with radii `(rx, ry)`,
+/// `points` angular anchors (>= 3), `wobble` perturbation strength (0 is an ellipse),
+/// and `seed`.
+pub fn blob(cx: f64, cy: f64, rx: f64, ry: f64, points: usize, wobble: f64, seed: u64) -> BezPath {
+    let n = points.max(3);
+    let mut state = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut next_f64 = || -> f64 {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        ((z >> 11) as f64) * (1.0 / (1u64 << 53) as f64)
+    };
+    let p2 = next_f64() * TAU;
+    let p3 = next_f64() * TAU;
+    let p4 = next_f64() * TAU;
+    let a2 = 0.45 + 0.25 * next_f64();
+    let a3 = 0.25 + 0.25 * next_f64();
+    let a4 = 0.15 + 0.20 * next_f64();
+    let w = wobble.max(0.0);
+    let radii: Vec<f64> = (0..n)
+        .map(|i| {
+            let a = TAU * i as f64 / n as f64;
+            let harmonic = a2 * (2.0 * a + p2).sin() + a3 * (3.0 * a + p3).sin() + a4 * (4.0 * a + p4).sin();
+            let jitter = (next_f64() * 2.0 - 1.0) * 0.25;
+            (1.0 + w * (harmonic + jitter)).max(0.12)
+        })
+        .collect();
+    blob_radii(cx, cy, rx.abs(), ry.abs(), &radii, 0.0)
+}
+
+struct CornerFillet {
+    b: Point,
+    t1: Point,
+    center: Point,
+    radius: f64,
+    a1: f64,
+    sweep: f64,
+    rounded: bool,
+}
+
+fn compute_fillets(pts: &[Point], radii: &[f64], closed: bool) -> Vec<CornerFillet> {
+    let n = pts.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let req_r = |i: usize| -> f64 { if radii.is_empty() { 0.0 } else { radii[i % radii.len()].max(0.0) } };
+    let mut desired_d = vec![0.0f64; n];
+    let mut half_tan = vec![0.0f64; n];
+    let mut half_sin = vec![0.0f64; n];
+    let mut ua_v = vec![Vec2::ZERO; n];
+    let mut vc_v = vec![Vec2::ZERO; n];
+    let mut valid = vec![false; n];
+
+    for i in 0..n {
+        if !closed && (i == 0 || i + 1 == n) {
+            continue;
+        }
+        let r = req_r(i);
+        if r <= 0.0 || n < 3 {
+            continue;
+        }
+        let a = pts[(i + n - 1) % n];
+        let b = pts[i];
+        let c = pts[(i + 1) % n];
+        let u = a - b;
+        let v = c - b;
+        let lu = u.hypot();
+        let lv = v.hypot();
+        if lu < 1e-9 || lv < 1e-9 {
+            continue;
+        }
+        let ua = u / lu;
+        let vc = v / lv;
+        let cos_t = ua.dot(vc).clamp(-1.0, 1.0);
+        let theta = cos_t.acos();
+        let ht = (theta * 0.5).tan();
+        let hs = (theta * 0.5).sin();
+        if ht < 1e-6 || hs > 0.999999 {
+            continue;
+        }
+        desired_d[i] = r / ht;
+        half_tan[i] = ht;
+        half_sin[i] = hs;
+        ua_v[i] = ua;
+        vc_v[i] = vc;
+        valid[i] = true;
+    }
+
+    // Clamp setbacks along every edge so neighboring fillets never overlap.
+    let mut eff_d = desired_d.clone();
+    let edge_count = if closed { n } else { n.saturating_sub(1) };
+    for i in 0..edge_count {
+        let j = (i + 1) % n;
+        let len = (pts[j] - pts[i]).hypot();
+        let sum = desired_d[i] + desired_d[j];
+        if sum > len && sum > 0.0 {
+            let s = len / sum;
+            eff_d[i] = eff_d[i].min(desired_d[i] * s);
+            eff_d[j] = eff_d[j].min(desired_d[j] * s);
+        }
+    }
+
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let b = pts[i];
+        if !valid[i] || eff_d[i] <= 1e-9 {
+            out.push(CornerFillet { b, t1: b, center: b, radius: 0.0, a1: 0.0, sweep: 0.0, rounded: false });
+            continue;
+        }
+        let d = eff_d[i];
+        let r = d * half_tan[i];
+        let t1 = b + ua_v[i] * d;
+        let t2 = b + vc_v[i] * d;
+        let bis = ua_v[i] + vc_v[i];
+        let bl = bis.hypot();
+        if bl < 1e-12 || r <= 1e-9 {
+            out.push(CornerFillet { b, t1: b, center: b, radius: 0.0, a1: 0.0, sweep: 0.0, rounded: false });
+            continue;
+        }
+        let center = b + (bis / bl) * (r / half_sin[i]);
+        let a1 = (t1.y - center.y).atan2(t1.x - center.x);
+        let a2 = (t2.y - center.y).atan2(t2.x - center.x);
+        let mut sweep = a2 - a1;
+        while sweep > PI {
+            sweep -= TAU;
+        }
+        while sweep < -PI {
+            sweep += TAU;
+        }
+        out.push(CornerFillet { b, t1, center, radius: r, a1, sweep, rounded: true });
+    }
+    out
+}
+
+/// A polygon (or open polyline) with circularly rounded corners. `radii` may be a
+/// single radius for every corner or one per vertex; radii are automatically clamped
+/// so adjacent corners never overlap.
+pub fn rounded_polygon(pts: &[Point], radii: &[f64], closed: bool, tol: f64) -> Polyline {
+    let fillets = compute_fillets(pts, radii, closed);
+    if fillets.is_empty() {
+        return Polyline { closed, ..Default::default() };
+    }
+    let mut pl = Polyline { closed, ..Default::default() };
+    for f in &fillets {
+        if !f.rounded {
+            pl.pts.push(f.b);
+            pl.corner.push(true);
+            continue;
+        }
+        let n = ((circle_steps(f.radius, tol) as f64 * f.sweep.abs() / TAU).ceil() as usize).max(2);
+        for k in 0..=n {
+            let a = f.a1 + f.sweep * k as f64 / n as f64;
+            pl.pts.push(f.center + Vec2::new(a.cos(), a.sin()) * f.radius);
+            pl.corner.push(false);
+        }
+    }
+    dedupe(pl)
+}
+
+/// A polygon (or open polyline) with circularly rounded corners as a [`BezPath`].
+pub fn rounded_polygon_path(pts: &[Point], radii: &[f64], closed: bool) -> BezPath {
+    let fillets = compute_fillets(pts, radii, closed);
+    let mut path = BezPath::new();
+    if fillets.is_empty() {
+        return path;
+    }
+    let start = if fillets[0].rounded { fillets[0].t1 } else { fillets[0].b };
+    path.move_to(start);
+    for (idx, f) in fillets.iter().enumerate() {
+        if !f.rounded {
+            if idx > 0 {
+                path.line_to(f.b);
+            }
+            continue;
+        }
+        if idx > 0 {
+            path.line_to(f.t1);
+        }
+        // Split arcs > 90 deg into 2 cubics for high circular accuracy.
+        let segs = if f.sweep.abs() > 0.5 * PI { 2 } else { 1 };
+        let ds = f.sweep / segs as f64;
+        let kappa = (4.0 / 3.0) * (ds * 0.25).tan();
+        for s in 0..segs {
+            let a0 = f.a1 + ds * s as f64;
+            let a1 = a0 + ds;
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+            let p0 = f.center + Vec2::new(c0, s0) * f.radius;
+            let p1 = f.center + Vec2::new(c1, s1) * f.radius;
+            let c1_pt = p0 + Vec2::new(-s0, c0) * (f.radius * kappa);
+            let c2_pt = p1 - Vec2::new(-s1, c1) * (f.radius * kappa);
+            path.curve_to(c1_pt, c2_pt, p1);
+        }
+    }
+    if closed {
+        path.close_path();
+    }
+    path
+}
+
+fn polyline_to_path(pl: &Polyline) -> BezPath {
+    let mut path = BezPath::new();
+    if let Some((&first, rest)) = pl.pts.split_first() {
+        path.move_to(first);
+        for &p in rest {
+            path.line_to(p);
+        }
+        if pl.closed {
+            path.close_path();
+        }
+    }
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +427,43 @@ mod tests {
         }
         // The bottom-right radius is limited to half the height.
         assert!(pl.pts.iter().any(|p| (p.x - 50.0).abs() < 1e-9 && (p.y - 20.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn superellipse_matches_circle_and_squircle() {
+        let c = superellipse(0.0, 0.0, 10.0, 10.0, 2.0, 0.02);
+        let s = superellipse(0.0, 0.0, 10.0, 10.0, 4.0, 0.02);
+        let area = |pl: &Polyline| -> f64 {
+            let mut a = 0.0;
+            for i in 0..pl.pts.len() {
+                let (p, q) = (pl.pts[i], pl.pts[(i + 1) % pl.pts.len()]);
+                a += p.x * q.y - q.x * p.y;
+            }
+            0.5 * a.abs()
+        };
+        assert!((area(&c) - PI * 100.0).abs() < 1.0);
+        // Squircle (n=4) fills more area than a circle and less than a square.
+        assert!(area(&s) > PI * 100.0 + 30.0 && area(&s) < 400.0);
+    }
+
+    #[test]
+    fn blob_is_closed_and_deterministic() {
+        let a = blob(50.0, 50.0, 20.0, 20.0, 8, 0.25, 42);
+        let b = blob(50.0, 50.0, 20.0, 20.0, 8, 0.25, 42);
+        assert_eq!(a.elements(), b.elements());
+        assert!(a.elements().len() >= 10);
+    }
+
+    #[test]
+    fn rounded_polygon_clamps_radii_safely() {
+        let tri = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(50.0, 80.0)];
+        let pl = rounded_polygon(&tri, &[200.0], true, 0.05);
+        assert!(pl.closed);
+        assert!(pl.pts.len() >= 6);
+        for p in &pl.pts {
+            assert!(p.x >= -1e-6 && p.x <= 100.0 + 1e-6 && p.y >= -1e-6 && p.y <= 80.0 + 1e-6);
+        }
+        let bp = rounded_polygon_path(&tri, &[12.0, 0.0, 8.0], true);
+        assert!(!bp.elements().is_empty());
     }
 }

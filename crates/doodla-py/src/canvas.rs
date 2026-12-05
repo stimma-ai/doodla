@@ -12,10 +12,11 @@ use doodla_core::op::to_color;
 use doodla_core::{Color, Field, Layer};
 use doodla_vector::canvas::{ArcMode, Canvas2D, Mode, ShapeKind};
 use doodla_vector::kurbo::{self, ParamCurve, ParamCurveArclen, ParamCurveDeriv, PathSeg, Shape};
-use doodla_vector::paint::{Filter, Gradient, GradientShape, MixSpace, Pattern, Source, Spread};
+use doodla_vector::paint::{Filter, Gradient, GradientShape, MeshPoint, MixSpace, Pattern, Source, Spread};
+use doodla_vector::path_ops::{self, BoolOp};
 use doodla_vector::stroke::{Cap, Join};
 use doodla_vector::{Affine, BezPath, FillRule, Point, Vec2};
-use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
+use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString, PyTuple};
@@ -41,12 +42,34 @@ pub fn color_of(obj: &Bound<'_, PyAny>, mode: &ColorMode) -> PyResult<Color> {
         return Color::parse(s.to_str()?).map_err(to_pyerr);
     }
     if is_color_value(obj) {
-        let v: Vec<f64> = obj.extract()?;
-        let g = |i: usize| v.get(i).copied().unwrap_or(255.0) as f32 / 255.0;
-        return Ok(Color::rgba(g(0), g(1), g(2), g(3)));
+        let t = obj.cast::<PyTuple>()?;
+        let n = t.len();
+        let g = |i: usize| -> PyResult<f32> {
+            Ok(if i < n { t.get_item(i)?.extract::<f64>()? as f32 / 255.0 } else { 1.0 })
+        };
+        return Ok(Color::rgba(g(0)?, g(1)?, g(2)?, g(3)?));
     }
     if let Ok(v) = obj.extract::<f64>() {
         return Color::from_p5(&[v], mode).map_err(to_pyerr);
+    }
+    if let Ok(t) = obj.cast::<PyTuple>() {
+        let n = t.len();
+        if (1..=4).contains(&n) {
+            let mut buf = [0.0; 4];
+            let mut ok = true;
+            for (i, slot) in buf.iter_mut().enumerate().take(n) {
+                match t.get_item(i)?.extract::<f64>() {
+                    Ok(v) => *slot = v,
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                return Color::from_p5(&buf[..n], mode).map_err(to_pyerr);
+            }
+        }
     }
     if let Ok(v) = obj.extract::<Vec<f64>>() {
         return Color::from_p5(&v, mode).map_err(to_pyerr);
@@ -61,12 +84,37 @@ pub fn color_args(args: &Bound<'_, PyTuple>, mode: &ColorMode) -> PyResult<Color
     match args.len() {
         0 => Err(PyTypeError::new_err("a color needs at least one argument")),
         1 => color_of(&args.get_item(0)?, mode),
-        2 if !args.get_item(0)?.is_instance_of::<pyo3::types::PyFloat>()
-            && !args.get_item(0)?.is_instance_of::<pyo3::types::PyInt>() =>
-        {
-            let c = color_of(&args.get_item(0)?, mode)?;
-            let a: f64 = args.get_item(1)?.extract()?;
-            Ok(c.with_alpha((a / mode.max[3]) as f32))
+        2 => {
+            let a0 = args.get_item(0)?;
+            if let Ok(v0) = a0.extract::<f64>() {
+                let v1: f64 =
+                    args.get_item(1)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
+                Color::from_p5(&[v0, v1], mode).map_err(to_pyerr)
+            } else {
+                let c = color_of(&a0, mode)?;
+                let a: f64 = args.get_item(1)?.extract()?;
+                Ok(c.with_alpha((a / mode.max[3]) as f32))
+            }
+        }
+        3 => {
+            let v0: f64 =
+                args.get_item(0)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
+            let v1: f64 =
+                args.get_item(1)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
+            let v2: f64 =
+                args.get_item(2)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
+            Color::from_p5(&[v0, v1, v2], mode).map_err(to_pyerr)
+        }
+        4 => {
+            let v0: f64 =
+                args.get_item(0)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
+            let v1: f64 =
+                args.get_item(1)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
+            let v2: f64 =
+                args.get_item(2)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
+            let v3: f64 =
+                args.get_item(3)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
+            Color::from_p5(&[v0, v1, v2, v3], mode).map_err(to_pyerr)
         }
         _ => {
             let nums: Vec<f64> = args.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
@@ -75,23 +123,30 @@ pub fn color_args(args: &Bound<'_, PyTuple>, mode: &ColorMode) -> PyResult<Color
     }
 }
 
+fn source_of_one(a: &Bound<'_, PyAny>, mode: &ColorMode) -> PyResult<Source> {
+    if let Ok(g) = a.cast::<PyGradient>() {
+        return Ok(Source::Gradient(g.get().inner.clone()));
+    }
+    if let Ok(pat) = a.cast::<PyPattern>() {
+        return Ok(Source::Pattern(pat.get().inner.clone()));
+    }
+    if let Ok(l) = a.cast::<PyLayer>() {
+        let img = l.borrow().inner.clone();
+        let d = img.density;
+        return Ok(Source::Pattern(Arc::new(Pattern {
+            image: img,
+            transform: Affine::scale(d),
+            repeat: true,
+            filter: Filter::Bilinear,
+            tint: None,
+        })));
+    }
+    Ok(Source::Solid(color_of(a, mode)?))
+}
+
 fn source_args(args: &Bound<'_, PyTuple>, mode: &ColorMode) -> PyResult<Source> {
     if args.len() == 1 {
-        let a = args.get_item(0)?;
-        if let Ok(g) = a.cast::<PyGradient>() {
-            return Ok(Source::Gradient(g.get().inner.clone()));
-        }
-        if let Ok(l) = a.cast::<PyLayer>() {
-            let img = l.borrow().inner.clone();
-            let d = img.density;
-            return Ok(Source::Pattern(Arc::new(Pattern {
-                image: img,
-                transform: Affine::scale(d),
-                repeat: true,
-                filter: Filter::Bilinear,
-                tint: None,
-            })));
-        }
+        return source_of_one(&args.get_item(0)?, mode);
     }
     Ok(Source::Solid(color_args(args, mode)?))
 }
@@ -102,10 +157,10 @@ fn color_tuple(c: Color) -> (f64, f64, f64, f64) {
 }
 
 // ---------------------------------------------------------------------------
-// Gradient
+// Gradient & Pattern
 
 /// A gradient to pass to `fill()`, `stroke()` or `background()`. Make one with
-/// `p.linear_gradient`, `p.radial_gradient` or `p.conic_gradient`.
+/// `p.linear_gradient`, `p.radial_gradient`, `p.conic_gradient` or `p.mesh_gradient`.
 #[pyclass(name = "Gradient", module = "doodla._native", frozen)]
 pub struct PyGradient {
     pub inner: Arc<Gradient>,
@@ -119,12 +174,30 @@ impl PyGradient {
     }
 
     fn __repr__(&self) -> String {
-        let kind = match self.inner.shape {
-            GradientShape::Linear { .. } => "linear",
-            GradientShape::Radial { .. } => "radial",
-            GradientShape::Conic { .. } => "conic",
-        };
-        format!("<doodla Gradient {kind}, {} stops>", self.inner.stops.len())
+        match &self.inner.shape {
+            GradientShape::Linear { .. } => format!("<doodla Gradient linear, {} stops>", self.inner.stops.len()),
+            GradientShape::Radial { .. } => format!("<doodla Gradient radial, {} stops>", self.inner.stops.len()),
+            GradientShape::Conic { .. } => format!("<doodla Gradient conic, {} stops>", self.inner.stops.len()),
+            GradientShape::Mesh { points, power } => {
+                format!("<doodla Gradient mesh, {} points, power={power}>", points.len())
+            }
+        }
+    }
+}
+
+/// A configurable image pattern to pass to `fill()`, `stroke()` or `background()`.
+/// Make one with `p.pattern(layer, scale=..., rotation=..., offset=..., repeat=..., filter=..., tint=...)`.
+#[pyclass(name = "Pattern", module = "doodla._native", frozen)]
+pub struct PyPattern {
+    pub inner: Arc<Pattern>,
+}
+
+#[pymethods]
+impl PyPattern {
+    fn __repr__(&self) -> String {
+        let img = &self.inner.image;
+        let rep = if self.inner.repeat { "repeat" } else { "clamp" };
+        format!("<doodla Pattern {}x{}, {rep}>", img.width, img.height)
     }
 }
 
@@ -326,11 +399,18 @@ impl PyPath {
     }
 
     /// A polyline through `points` (a list of `(x, y)` or an `(n, 2)` array),
-    /// closed with `close=True`.
+    /// closed with `close=True`. Pass `radius` (a number or one radius per vertex)
+    /// to round its corners.
     #[staticmethod]
-    #[pyo3(signature = (points, close = false))]
-    fn polyline(points: &Bound<'_, PyAny>, close: bool) -> PyResult<Self> {
+    #[pyo3(signature = (points, close = false, radius = None))]
+    fn polyline(points: &Bound<'_, PyAny>, close: bool, radius: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         let pts = points_arg(points)?;
+        if let Some(r_obj) = radius.filter(|o| !o.is_none()) {
+            let rs = radii_list_arg(r_obj)?;
+            if rs.iter().any(|&v| v > 0.0) {
+                return Ok(Self { inner: doodla_vector::shapes::rounded_polygon_path(&pts, &rs, close) });
+            }
+        }
         let mut p = BezPath::new();
         for (i, q) in pts.iter().enumerate() {
             if i == 0 {
@@ -343,6 +423,34 @@ impl PyPath {
             p.close_path();
         }
         Ok(Self { inner: p })
+    }
+
+    /// A polygon (or open polyline) with circularly rounded corners. `radius` may be
+    /// a single number or a list of per-vertex radii.
+    #[staticmethod]
+    #[pyo3(signature = (points, radius, close = true))]
+    fn rounded_polygon(points: &Bound<'_, PyAny>, radius: &Bound<'_, PyAny>, close: bool) -> PyResult<Self> {
+        let pts = points_arg(points)?;
+        let rs = radii_list_arg(radius)?;
+        Ok(Self { inner: doodla_vector::shapes::rounded_polygon_path(&pts, &rs, close) })
+    }
+
+    /// A superellipse (Lamé curve) centered at `(x, y)` with radii `(rx, ry)` and
+    /// exponent `n` (`n=2` is an ellipse, `n=4` is a squircle, `n=1` is a diamond).
+    #[staticmethod]
+    #[pyo3(signature = (x, y, rx, ry = None, n = 4.0, tolerance = 0.05))]
+    fn superellipse(x: f64, y: f64, rx: f64, ry: Option<f64>, n: f64, tolerance: f64) -> Self {
+        let inner = doodla_vector::shapes::superellipse_path(x, y, rx, ry.unwrap_or(rx), n, tolerance.max(1e-4));
+        Self { inner }
+    }
+
+    /// A smooth closed organic blob centered at `(x, y)` with radii `(rx, ry)`.
+    #[staticmethod]
+    #[pyo3(signature = (x, y, rx, ry = None, points = 8, wobble = 0.25, seed = 0))]
+    #[allow(clippy::too_many_arguments)]
+    fn blob(x: f64, y: f64, rx: f64, ry: Option<f64>, points: usize, wobble: f64, seed: u64) -> Self {
+        let inner = doodla_vector::shapes::blob(x, y, rx, ry.unwrap_or(rx), points, wobble, seed);
+        Self { inner }
     }
 
     /// A smooth curve through every point (Catmull-Rom). `close=True` makes a loop.
@@ -492,17 +600,54 @@ impl PyPath {
     }
 
     /// The outline grown outward by `d` (inward when negative), with `join`
-    /// `"round"`, `"miter"` or `"bevel"`. Closed shapes only.
+    /// `"round"`, `"miter"` or `"bevel"`. Self-overlapping inner offsets are tidied
+    /// cleanly (splitting pinched shapes and dropping collapsed loops).
     #[pyo3(signature = (d, join = "round", miter_limit = 4.0))]
     fn offset(&self, d: f64, join: &str, miter_limit: f64) -> PyResult<Self> {
-        let j = match join {
-            "round" => kurbo::Join::Round,
-            "miter" => kurbo::Join::Miter,
-            "bevel" => kurbo::Join::Bevel,
-            _ => return Err(verr(format!("join must be round, miter or bevel, got '{join}'"))),
-        };
-        let out = kurbo::expand_path(&self.inner, kurbo::Diagonal2::new(d, d), j, miter_limit, 0.01);
+        let j = Join::parse(join).ok_or_else(|| verr(format!("join must be round, miter or bevel, got '{join}'")))?;
+        let out = path_ops::offset_path(&self.inner, d, j, miter_limit);
         Ok(Self { inner: out })
+    }
+
+    /// Boolean union of two closed paths (`self | other`).
+    fn union(&self, other: &Bound<'_, PyPath>) -> Self {
+        Self { inner: path_ops::boolean_op(&self.inner, &other.borrow().inner, BoolOp::Union) }
+    }
+
+    /// Boolean intersection of two closed paths (`self & other`).
+    fn intersect(&self, other: &Bound<'_, PyPath>) -> Self {
+        Self { inner: path_ops::boolean_op(&self.inner, &other.borrow().inner, BoolOp::Intersect) }
+    }
+
+    /// Boolean difference of two closed paths: the region in `self` outside `other` (`self - other`).
+    fn subtract(&self, other: &Bound<'_, PyPath>) -> Self {
+        Self { inner: path_ops::boolean_op(&self.inner, &other.borrow().inner, BoolOp::Subtract) }
+    }
+
+    /// Alias for `subtract`.
+    fn difference(&self, other: &Bound<'_, PyPath>) -> Self {
+        self.subtract(other)
+    }
+
+    /// Boolean symmetric difference (exclusive or) of two closed paths (`self ^ other`).
+    fn xor(&self, other: &Bound<'_, PyPath>) -> Self {
+        Self { inner: path_ops::boolean_op(&self.inner, &other.borrow().inner, BoolOp::Xor) }
+    }
+
+    fn __or__(&self, other: &Bound<'_, PyPath>) -> Self {
+        self.union(other)
+    }
+
+    fn __and__(&self, other: &Bound<'_, PyPath>) -> Self {
+        self.intersect(other)
+    }
+
+    fn __sub__(&self, other: &Bound<'_, PyPath>) -> Self {
+        self.subtract(other)
+    }
+
+    fn __xor__(&self, other: &Bound<'_, PyPath>) -> Self {
+        self.xor(other)
     }
 
     /// A copy moved by `(dx, dy)`.
@@ -554,11 +699,54 @@ impl PyPath {
     }
 }
 
-/// `(n, 2)` array or list of `(x, y)` pairs to points.
+/// A single corner radius or a list of per-vertex corner radii.
+fn radii_list_arg(obj: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    if let Ok(r) = obj.extract::<f64>() {
+        return Ok(vec![r]);
+    }
+    obj.extract::<Vec<f64>>().map_err(|_| PyTypeError::new_err("radius must be a number or a sequence of numbers"))
+}
+
+/// `(n, 2)` array or list of `(x, y)` pairs to points (fast zero-copy paths for
+/// contiguous float32/float64 arrays and Python lists of 2-tuples).
 fn points_arg(obj: &Bound<'_, PyAny>) -> PyResult<Vec<Point>> {
+    if let Ok(arr) = obj.cast::<PyArrayDyn<f32>>() {
+        let ro = arr.readonly();
+        let shape = ro.shape();
+        if let Ok(slice) = ro.as_slice() {
+            if (shape.len() == 2 && shape[1] == 2) || (shape.len() == 1 && shape[0] % 2 == 0) {
+                return Ok(slice.chunks_exact(2).map(|c| Point::new(c[0] as f64, c[1] as f64)).collect());
+            }
+        }
+    }
+    if let Ok(arr) = obj.cast::<PyArrayDyn<f64>>() {
+        let ro = arr.readonly();
+        let shape = ro.shape();
+        if let Ok(slice) = ro.as_slice() {
+            if (shape.len() == 2 && shape[1] == 2) || (shape.len() == 1 && shape[0] % 2 == 0) {
+                return Ok(slice.chunks_exact(2).map(|c| Point::new(c[0], c[1])).collect());
+            }
+        }
+    }
+    if let Ok(list) = obj.cast::<PyList>() {
+        let mut pts = Vec::with_capacity(list.len());
+        let mut ok = true;
+        for item in list.iter() {
+            if let Ok((x, y)) = item.extract::<(f64, f64)>() {
+                pts.push(Point::new(x, y));
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return Ok(pts);
+        }
+    }
     let a = as_f32_array(obj)?;
-    let shape = a.shape().to_vec();
-    let data = a.to_vec()?;
+    let ro = a.readonly();
+    let shape = ro.shape();
+    let data = ro.as_slice().map_err(|_| verr("expected contiguous array"))?;
     if shape.len() == 2 && shape[1] == 2 {
         Ok(data.chunks_exact(2).map(|c| Point::new(c[0] as f64, c[1] as f64)).collect())
     } else if shape.len() == 1 && shape[0] % 2 == 0 {
@@ -570,11 +758,23 @@ fn points_arg(obj: &Bound<'_, PyAny>) -> PyResult<Vec<Point>> {
 
 /// An `(n, k)` float array, with `k` one of `ks`.
 fn rows_arg(obj: &Bound<'_, PyAny>, ks: &[usize], what: &str) -> PyResult<(usize, usize, Vec<f32>)> {
+    if let Ok(arr) = obj.cast::<PyArrayDyn<f32>>() {
+        let ro = arr.readonly();
+        if let Ok(slice) = ro.as_slice() {
+            return match ro.shape() {
+                [n, k] if ks.contains(k) => Ok((*n, *k, slice.to_vec())),
+                [k] if ks.contains(k) => Ok((1, *k, slice.to_vec())),
+                shape => Err(verr(format!("{what} expects an (n, {}) array, got shape {shape:?}", join_ks(ks)))),
+            };
+        }
+    }
     let a = as_f32_array(obj)?;
-    let shape = a.shape().to_vec();
-    match shape.as_slice() {
-        [n, k] if ks.contains(k) => Ok((*n, *k, a.to_vec()?)),
-        [k] if ks.contains(k) => Ok((1, *k, a.to_vec()?)),
+    let ro = a.readonly();
+    let shape = ro.shape();
+    let slice = ro.as_slice().map_err(|_| verr("expected contiguous array"))?;
+    match shape {
+        [n, k] if ks.contains(k) => Ok((*n, *k, slice.to_vec())),
+        [k] if ks.contains(k) => Ok((1, *k, slice.to_vec())),
         _ => Err(verr(format!("{what} expects an (n, {}) array, got shape {shape:?}", join_ks(ks)))),
     }
 }
@@ -607,26 +807,42 @@ fn colors_arg(obj: Option<&Bound<'_, PyAny>>, n: usize) -> PyResult<Option<Vec<C
 /// with the p5 drawing verbs. It is also a Layer: filters and materials are methods.
 #[pyclass(name = "Canvas", module = "doodla._native", extends = PyLayer, subclass)]
 pub struct PyCanvas {
-    /// The p5 state (style, transform stack, shape and clip recording).
-    pub state: Canvas2D,
+    /// The p5 state (style, transform stack, shape and clip recording), boxed so
+    /// `PyCanvas::with` swaps a single pointer instead of copying `Style::default()`.
+    pub state: Option<Box<Canvas2D>>,
+    noise_seed: u64,
+    noise_octaves: u32,
+    noise_falloff: f64,
 }
 
 impl PyCanvas {
+    #[inline(always)]
+    fn st(&self) -> &Canvas2D {
+        self.state.as_deref().unwrap()
+    }
+
+    #[inline(always)]
+    fn st_mut(&mut self) -> &mut Canvas2D {
+        self.state.as_deref_mut().unwrap()
+    }
+
     /// Runs `f` with the state and the layer's pixels (copying them first only if
     /// the pixels are shared with another value).
+    #[inline(always)]
     pub fn with<R>(slf: &mut PyRefMut<'_, Self>, f: impl FnOnce(&mut Canvas2D, &mut Layer) -> R) -> R {
-        let mut st = std::mem::take(&mut slf.state);
+        let mut st = slf.state.take().unwrap();
         let r = {
             let sup = slf.as_super();
             let layer = Arc::make_mut(&mut sup.inner);
             f(&mut st, layer)
         };
-        slf.state = st;
+        slf.state = Some(st);
         r
     }
 
+    #[inline(always)]
     fn mode(&self) -> ColorMode {
-        self.state.style.color_mode
+        self.st().style.color_mode
     }
 }
 
@@ -653,7 +869,12 @@ impl PyCanvas {
                 l.fill(color_of(bg, &ColorMode::default())?);
             }
         }
-        Ok(PyClassInitializer::from(PyLayer { inner: Arc::new(l) }).add_subclass(Self { state: Canvas2D::new() }))
+        Ok(PyClassInitializer::from(PyLayer { inner: Arc::new(l) }).add_subclass(Self {
+            state: Some(Box::new(Canvas2D::new())),
+            noise_seed: 0,
+            noise_octaves: 4,
+            noise_falloff: 0.5,
+        }))
     }
 
     /// Replaces this canvas's pixels with a layer's (shared until either changes).
@@ -669,26 +890,26 @@ impl PyCanvas {
     #[pyo3(signature = (*args))]
     fn fill(mut slf: PyRefMut<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let s = source_args(args, &slf.mode())?;
-        slf.state.style.fill = Some(s);
+        slf.st_mut().style.fill = Some(s);
         Ok(())
     }
 
     /// No fill: shapes are only outlined.
     fn no_fill(mut slf: PyRefMut<'_, Self>) {
-        slf.state.style.fill = None;
+        slf.st_mut().style.fill = None;
     }
 
     /// Sets the stroke color (any fill argument works: colors, gradients, images).
     #[pyo3(signature = (*args))]
     fn stroke(mut slf: PyRefMut<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let s = source_args(args, &slf.mode())?;
-        slf.state.style.stroke = Some(s);
+        slf.st_mut().style.stroke = Some(s);
         Ok(())
     }
 
     /// No stroke: shapes are only filled.
     fn no_stroke(mut slf: PyRefMut<'_, Self>) {
-        slf.state.style.stroke = None;
+        slf.st_mut().style.stroke = None;
     }
 
     /// Stroke width in document units.
@@ -696,21 +917,21 @@ impl PyCanvas {
         if !(weight >= 0.0 && weight.is_finite()) {
             return Err(verr(format!("stroke_weight must be zero or more, got {weight}")));
         }
-        slf.state.style.line.width = weight;
+        slf.st_mut().style.line.width = weight;
         Ok(())
     }
 
     /// Line ends: ROUND (default), SQUARE (flat at the end) or PROJECT (flat, past
     /// the end by half the weight).
     fn stroke_cap(mut slf: PyRefMut<'_, Self>, cap: &str) -> PyResult<()> {
-        slf.state.style.line.cap =
+        slf.st_mut().style.line.cap =
             Cap::parse(cap).ok_or_else(|| verr(format!("stroke_cap takes ROUND, SQUARE or PROJECT, got '{cap}'")))?;
         Ok(())
     }
 
     /// Corners: MITER (default), BEVEL or ROUND.
     fn stroke_join(mut slf: PyRefMut<'_, Self>, join: &str) -> PyResult<()> {
-        slf.state.style.line.join =
+        slf.st_mut().style.line.join =
             Join::parse(join).ok_or_else(|| verr(format!("stroke_join takes MITER, BEVEL or ROUND, got '{join}'")))?;
         Ok(())
     }
@@ -720,7 +941,7 @@ impl PyCanvas {
         if !(limit >= 1.0) {
             return Err(verr("miter_limit must be at least 1"));
         }
-        slf.state.style.line.miter_limit = limit;
+        slf.st_mut().style.line.miter_limit = limit;
         Ok(())
     }
 
@@ -742,14 +963,14 @@ impl PyCanvas {
         if !v.is_empty() && v.iter().sum::<f64>() <= 0.0 {
             return Err(verr("a dash pattern needs some length"));
         }
-        slf.state.style.line.dash = v;
-        slf.state.style.line.dash_offset = offset;
+        slf.st_mut().style.line.dash = v;
+        slf.st_mut().style.line.dash_offset = offset;
         Ok(())
     }
 
     /// How overlapping contours fill: "nonzero" (default) or "evenodd".
     fn fill_rule(mut slf: PyRefMut<'_, Self>, rule: &str) -> PyResult<()> {
-        slf.state.style.fill_rule = FillRule::parse(rule)
+        slf.st_mut().style.fill_rule = FillRule::parse(rule)
             .ok_or_else(|| verr(format!("fill_rule takes 'nonzero' or 'evenodd', got '{rule}'")))?;
         Ok(())
     }
@@ -789,25 +1010,25 @@ impl PyCanvas {
     /// `fill_strength` and `stroke_strength` (0..255).
     #[pyo3(signature = (fill_strength = 255.0, stroke_strength = 255.0))]
     fn erase(mut slf: PyRefMut<'_, Self>, fill_strength: f64, stroke_strength: f64) {
-        slf.state.style.erase = Some(((fill_strength / 255.0) as f32, (stroke_strength / 255.0) as f32));
+        slf.st_mut().style.erase = Some(((fill_strength / 255.0) as f32, (stroke_strength / 255.0) as f32));
     }
 
     /// Back to painting after `erase()`.
     fn no_erase(mut slf: PyRefMut<'_, Self>) {
-        slf.state.style.erase = None;
+        slf.st_mut().style.erase = None;
     }
 
     /// Multiplies images drawn with `image()` by a color (and its alpha).
     #[pyo3(signature = (*args))]
     fn tint(mut slf: PyRefMut<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let c = color_args(args, &slf.mode())?;
-        slf.state.style.tint = Some(c);
+        slf.st_mut().style.tint = Some(c);
         Ok(())
     }
 
     /// Removes the tint.
     fn no_tint(mut slf: PyRefMut<'_, Self>) {
-        slf.state.style.tint = None;
+        slf.st_mut().style.tint = None;
     }
 
     /// How numeric colors are read: RGB (default, 0..255), HSB or HSL (hue 0..360,
@@ -840,7 +1061,7 @@ impl PyCanvas {
         if m.max.iter().any(|v| !(*v > 0.0)) {
             return Err(verr("color maxima must be positive"));
         }
-        slf.state.style.color_mode = m;
+        slf.st_mut().style.color_mode = m;
         Ok(())
     }
 
@@ -848,12 +1069,12 @@ impl PyCanvas {
     /// `(r, g, b, a)` in 0..255.
     #[pyo3(signature = (*args))]
     fn _color(slf: PyRef<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<(f64, f64, f64, f64)> {
-        Ok(color_tuple(color_args(args, &slf.state.style.color_mode)?))
+        Ok(color_tuple(color_args(args, &slf.st().style.color_mode)?))
     }
 
     /// The current color mode as `(space, max1, max2, max3, max_alpha)`.
     fn _color_mode(slf: PyRef<'_, Self>) -> (String, f64, f64, f64, f64) {
-        let m = slf.state.style.color_mode;
+        let m = slf.st().style.color_mode;
         let s = match m.space {
             ColorSpace::Rgb => "rgb",
             ColorSpace::Hsb => "hsb",
@@ -865,20 +1086,20 @@ impl PyCanvas {
     /// How `rect` and `square` read their numbers: CORNER (default), CORNERS,
     /// CENTER or RADIUS.
     fn rect_mode(mut slf: PyRefMut<'_, Self>, mode: &str) -> PyResult<()> {
-        slf.state.style.rect_mode = mode_arg(mode)?;
+        slf.st_mut().style.rect_mode = mode_arg(mode)?;
         Ok(())
     }
 
     /// How `ellipse`, `circle` and `arc` read their numbers: CENTER (default),
     /// RADIUS, CORNER or CORNERS.
     fn ellipse_mode(mut slf: PyRefMut<'_, Self>, mode: &str) -> PyResult<()> {
-        slf.state.style.ellipse_mode = mode_arg(mode)?;
+        slf.st_mut().style.ellipse_mode = mode_arg(mode)?;
         Ok(())
     }
 
     /// How `image` reads its position and size: CORNER (default), CORNERS or CENTER.
     fn image_mode(mut slf: PyRefMut<'_, Self>, mode: &str) -> PyResult<()> {
-        slf.state.style.image_mode = mode_arg(mode)?;
+        slf.st_mut().style.image_mode = mode_arg(mode)?;
         Ok(())
     }
 
@@ -887,12 +1108,12 @@ impl PyCanvas {
     /// SOFT_LIGHT, DODGE, BURN, REPLACE, REMOVE, and HUE, SATURATION, COLOR,
     /// LUMINOSITY.
     fn blend_mode(mut slf: PyRefMut<'_, Self>, mode: &str) -> PyResult<()> {
-        slf.state.blend_mode(mode).map_err(to_pyerr)
+        slf.st_mut().blend_mode(mode).map_err(to_pyerr)
     }
 
     /// Whether angles are RADIANS (default) or DEGREES.
     fn angle_mode(mut slf: PyRefMut<'_, Self>, mode: &str) -> PyResult<()> {
-        slf.state.style.degrees = match mode.to_ascii_lowercase().as_str() {
+        slf.st_mut().style.degrees = match mode.to_ascii_lowercase().as_str() {
             "radians" => false,
             "degrees" => true,
             _ => return Err(verr(format!("angle_mode takes RADIANS or DEGREES, got '{mode}'"))),
@@ -902,23 +1123,23 @@ impl PyCanvas {
 
     /// The angle mode: "radians" or "degrees".
     fn _angle_mode(slf: PyRef<'_, Self>) -> &'static str {
-        if slf.state.style.degrees { "degrees" } else { "radians" }
+        if slf.st().style.degrees { "degrees" } else { "radians" }
     }
 
     /// How tightly `curve` and `curve_vertex` follow their points: 0 (default) is
     /// Catmull-Rom, 1 is straight lines.
     fn curve_tightness(mut slf: PyRefMut<'_, Self>, amount: f64) {
-        slf.state.style.curve_tightness = amount;
+        slf.st_mut().style.curve_tightness = amount;
     }
 
     /// Smooth (bicubic, filtered) image drawing, the default.
     fn smooth(mut slf: PyRefMut<'_, Self>) {
-        slf.state.style.smooth = true;
+        slf.st_mut().style.smooth = true;
     }
 
     /// Nearest-pixel image drawing, for crisp pixel art.
     fn no_smooth(mut slf: PyRefMut<'_, Self>) {
-        slf.state.style.smooth = false;
+        slf.st_mut().style.smooth = false;
     }
 
     /// Opacity of everything drawn from now on, 0..1 (multiplies fill, stroke and
@@ -927,7 +1148,7 @@ impl PyCanvas {
         if !(0.0..=1.0).contains(&amount) {
             return Err(verr(format!("opacity must be between 0 and 1, got {amount}")));
         }
-        slf.state.style.opacity = amount as f32;
+        slf.st_mut().style.opacity = amount as f32;
         Ok(())
     }
 
@@ -935,24 +1156,24 @@ impl PyCanvas {
 
     /// Saves the style and transform; `pop()` restores them.
     fn push(mut slf: PyRefMut<'_, Self>) {
-        slf.state.push();
+        slf.st_mut().push();
     }
 
     /// Restores the style and transform saved by the matching `push()`.
     fn pop(mut slf: PyRefMut<'_, Self>) -> PyResult<()> {
-        slf.state.pop().map_err(to_pyerr)
+        slf.st_mut().pop().map_err(to_pyerr)
     }
 
     /// Moves the origin by `(x, y)`.
     #[pyo3(signature = (x, y = 0.0, z = None))]
     fn translate(mut slf: PyRefMut<'_, Self>, x: f64, y: f64, z: Option<f64>) {
         let _ = z;
-        slf.state.translate(x, y);
+        slf.st_mut().translate(x, y);
     }
 
     /// Rotates clockwise (on screen) by `angle` in the angle mode.
     fn rotate(mut slf: PyRefMut<'_, Self>, angle: f64) {
-        slf.state.rotate(angle);
+        slf.st_mut().rotate(angle);
     }
 
     /// Scales by `s`, or by `sx` and `sy`.
@@ -965,18 +1186,18 @@ impl PyCanvas {
             let v: Vec<f64> = sx.extract()?;
             (v[0], *v.get(1).unwrap_or(&v[0]))
         };
-        slf.state.scale(a, b);
+        slf.st_mut().scale(a, b);
         Ok(())
     }
 
     /// Shears along x by `angle`.
     fn shear_x(mut slf: PyRefMut<'_, Self>, angle: f64) {
-        slf.state.shear_x(angle);
+        slf.st_mut().shear_x(angle);
     }
 
     /// Shears along y by `angle`.
     fn shear_y(mut slf: PyRefMut<'_, Self>, angle: f64) {
-        slf.state.shear_y(angle);
+        slf.st_mut().shear_y(angle);
     }
 
     /// Multiplies the transform by the matrix `a, b, c, d, e, f` (or one list of
@@ -987,13 +1208,13 @@ impl PyCanvas {
         if v.len() != 6 {
             return Err(verr(format!("apply_matrix takes six numbers a, b, c, d, e, f, got {}", v.len())));
         }
-        slf.state.apply_matrix([v[0], v[1], v[2], v[3], v[4], v[5]]);
+        slf.st_mut().apply_matrix([v[0], v[1], v[2], v[3], v[4], v[5]]);
         Ok(())
     }
 
     /// Back to no transform.
     fn reset_matrix(mut slf: PyRefMut<'_, Self>) {
-        slf.state.reset_matrix();
+        slf.st_mut().reset_matrix();
     }
 
     /// The drawing state other families paint with, as op keywords: `fill` and
@@ -1001,7 +1222,7 @@ impl PyCanvas {
     /// `transform` (a float array `[a, b, c, d, e, f]`), and `mask` (the clip as a
     /// Field) when a clip is set. Gradient and image paints report their middle color.
     fn _paint_state<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-        let st = &slf.state.style;
+        let st = &slf.st().style;
         let d = pyo3::types::PyDict::new(py);
         let opacity = st.opacity;
         let erase = st.erase.is_some();
@@ -1033,15 +1254,83 @@ impl PyCanvas {
         Ok(d)
     }
 
+    /// Whether a fill (or erase) is active.
+    fn _has_fill(slf: PyRef<'_, Self>) -> bool {
+        let st = &slf.st().style;
+        st.fill.is_some() || st.erase.is_some()
+    }
+
+    /// Whether a stroke (or erase) with positive weight is active.
+    fn _has_stroke(slf: PyRef<'_, Self>) -> bool {
+        let st = &slf.st().style;
+        (st.stroke.is_some() || st.erase.is_some()) && st.line.width > 0.0
+    }
+
+    /// Whether the active fill or stroke needs full shader compositing (gradient,
+    /// pattern, blend, compose, erase, clip, or opacity < 1).
+    #[pyo3(signature = (stroke = false))]
+    fn _has_rich_paint(slf: PyRef<'_, Self>, stroke: bool) -> bool {
+        slf.st().has_rich_paint(stroke)
+    }
+
+    /// A blank transparent Layer with the exact pixel grid, density and document
+    /// origin of this canvas (for shading coverage masks such as gradient text).
+    fn _blank_mask_layer(slf: PyRef<'_, Self>) -> PyLayer {
+        let l = &slf.as_super().inner;
+        let mut out = Layer::new(l.width, l.height, l.density);
+        out.origin = l.origin;
+        PyLayer { inner: Arc::new(out) }
+    }
+
+    /// Paints `mask`'s alpha channel onto this canvas using the active fill or
+    /// stroke paint (or an explicit `source`: Gradient, Pattern, Layer or color).
+    #[pyo3(signature = (mask, stroke = false, source = None))]
+    fn _paint_mask(
+        mut slf: PyRefMut<'_, Self>,
+        mask: &Bound<'_, PyLayer>,
+        stroke: bool,
+        source: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let m = mask.borrow().inner.clone();
+        let mode = slf.mode();
+        let override_src = match source.filter(|s| !s.is_none()) {
+            Some(obj) => Some(source_of_one(obj, &mode)?),
+            None => None,
+        };
+        PyCanvas::with(&mut slf, |st, l| st.paint_mask(l, &m, stroke, override_src.as_ref()));
+        Ok(())
+    }
+
+    /// Sets every pixel's alpha to 1 (p5 `filter(OPAQUE)`), preserving straight RGB
+    /// where alpha > 0 and turning fully transparent pixels opaque black.
+    fn _opaque_filter(mut slf: PyRefMut<'_, Self>) {
+        let sup = slf.as_super();
+        let l = Arc::make_mut(&mut sup.inner);
+        for px in l.data.chunks_exact_mut(4) {
+            let a = px[3];
+            if a > 0.0 && a < 1.0 {
+                let inv = 1.0 / a;
+                px[0] *= inv;
+                px[1] *= inv;
+                px[2] *= inv;
+            } else if a <= 0.0 {
+                px[0] = 0.0;
+                px[1] = 0.0;
+                px[2] = 0.0;
+            }
+            px[3] = 1.0;
+        }
+    }
+
     /// The current transform `(a, b, c, d, e, f)` from user space to document units.
     fn get_matrix(slf: PyRef<'_, Self>) -> (f64, f64, f64, f64, f64, f64) {
-        let [a, b, c, d, e, f] = slf.state.style.transform.as_coeffs();
+        let [a, b, c, d, e, f] = slf.st().style.transform.as_coeffs();
         (a, b, c, d, e, f)
     }
 
     /// Document position of the user-space point `(x, y)` under the transform.
     fn to_document(slf: PyRef<'_, Self>, x: f64, y: f64) -> (f64, f64) {
-        let p = slf.state.style.transform * Point::new(x, y);
+        let p = slf.st().style.transform * Point::new(x, y);
         (p.x, p.y)
     }
 
@@ -1106,6 +1395,29 @@ impl PyCanvas {
     /// A circle of diameter `d` centered at `(x, y)` (read through `ellipse_mode`).
     fn circle(mut slf: PyRefMut<'_, Self>, x: f64, y: f64, d: f64) {
         PyCanvas::with(&mut slf, |st, l| st.ellipse(l, x, y, d, d));
+    }
+
+    /// A superellipse (Lamé curve) `w` wide and `h` tall (read through `ellipse_mode`)
+    /// with exponent `n` (`n=2` ellipse, `n=4` squircle, `n=1` diamond, `n<1` star).
+    #[pyo3(signature = (x, y, w, h = None, n = 4.0))]
+    fn superellipse(mut slf: PyRefMut<'_, Self>, x: f64, y: f64, w: f64, h: Option<f64>, n: f64) {
+        PyCanvas::with(&mut slf, |st, l| st.superellipse(l, x, y, w, h.unwrap_or(w), n));
+    }
+
+    /// A smooth organic blob `w` wide and `h` tall (read through `ellipse_mode`).
+    #[pyo3(signature = (x, y, w, h = None, points = 8, wobble = 0.25, seed = 0))]
+    #[allow(clippy::too_many_arguments)]
+    fn blob(
+        mut slf: PyRefMut<'_, Self>,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: Option<f64>,
+        points: usize,
+        wobble: f64,
+        seed: u64,
+    ) {
+        PyCanvas::with(&mut slf, |st, l| st.blob(l, x, y, w, h.unwrap_or(w), points, wobble, seed));
     }
 
     /// An arc of the ellipse at `(x, y)` sized `w x h`, clockwise from `start` to
@@ -1173,7 +1485,7 @@ impl PyCanvas {
             Some(s) => ShapeKind::parse(s).map_err(to_pyerr)?,
             None => ShapeKind::Polygon,
         };
-        slf.state.begin_shape(k);
+        slf.st_mut().begin_shape(k);
         Ok(())
     }
 
@@ -1188,7 +1500,7 @@ impl PyCanvas {
         v: Option<f64>,
     ) -> PyResult<()> {
         let _ = (z, u, v);
-        slf.state.vertex(x, y).map_err(to_pyerr)
+        slf.st_mut().vertex(x, y).map_err(to_pyerr)
     }
 
     /// A vertex of a smooth curve through consecutive curve vertices (the first and
@@ -1196,7 +1508,7 @@ impl PyCanvas {
     #[pyo3(signature = (x, y, z = None))]
     fn curve_vertex(mut slf: PyRefMut<'_, Self>, x: f64, y: f64, z: Option<f64>) -> PyResult<()> {
         let _ = z;
-        slf.state.curve_vertex(x, y).map_err(to_pyerr)
+        slf.st_mut().curve_vertex(x, y).map_err(to_pyerr)
     }
 
     /// A cubic Bézier from the last vertex to `(x4, y4)` with controls `(x2, y2)`,
@@ -1211,23 +1523,23 @@ impl PyCanvas {
         x4: f64,
         y4: f64,
     ) -> PyResult<()> {
-        slf.state.bezier_vertex(Point::new(x2, y2), Point::new(x3, y3), Point::new(x4, y4)).map_err(to_pyerr)
+        slf.st_mut().bezier_vertex(Point::new(x2, y2), Point::new(x3, y3), Point::new(x4, y4)).map_err(to_pyerr)
     }
 
     /// A quadratic Bézier from the last vertex to `(x3, y3)` with control `(cx, cy)`.
     fn quadratic_vertex(mut slf: PyRefMut<'_, Self>, cx: f64, cy: f64, x3: f64, y3: f64) -> PyResult<()> {
-        slf.state.quadratic_vertex(Point::new(cx, cy), Point::new(x3, y3)).map_err(to_pyerr)
+        slf.st_mut().quadratic_vertex(Point::new(cx, cy), Point::new(x3, y3)).map_err(to_pyerr)
     }
 
     /// Starts a contour: a hole in the shape. Wind it opposite to the outline (or
     /// use `fill_rule("evenodd")`).
     fn begin_contour(mut slf: PyRefMut<'_, Self>) -> PyResult<()> {
-        slf.state.begin_contour().map_err(to_pyerr)
+        slf.st_mut().begin_contour().map_err(to_pyerr)
     }
 
     /// Ends the contour.
     fn end_contour(mut slf: PyRefMut<'_, Self>) -> PyResult<()> {
-        slf.state.end_contour().map_err(to_pyerr)
+        slf.st_mut().end_contour().map_err(to_pyerr)
     }
 
     /// Draws the shape. `end_shape(CLOSE)` joins the last vertex to the first.
@@ -1259,7 +1571,7 @@ impl PyCanvas {
         thin: f64,
     ) -> PyResult<()> {
         let p = path.borrow().inner.clone();
-        let base = slf.state.style.line.width;
+        let base = slf.st_mut().style.line.width;
         let width = width.filter(|w| !w.is_none());
         if width.is_none() && nib.is_none() {
             PyCanvas::with(&mut slf, |st, l| st.draw_path(l, &p));
@@ -1267,7 +1579,7 @@ impl PyCanvas {
         }
         let profile = width_profile(py, width, base)?;
         if let Some(a) = nib {
-            let a = slf.state.angle(a);
+            let a = slf.st_mut().angle(a);
             let thin = thin.clamp(0.0, 1.0);
             PyCanvas::with(&mut slf, |st, l| st.draw_path_nib(l, &p, &|t| profile.at(t), a, thin));
             return Ok(());
@@ -1285,7 +1597,7 @@ impl PyCanvas {
     /// by `push()`.
     #[pyo3(signature = (invert = false))]
     fn begin_clip(mut slf: PyRefMut<'_, Self>, invert: bool) {
-        slf.state.begin_clip(invert);
+        slf.st_mut().begin_clip(invert);
     }
 
     /// Ends the clip recording started by `begin_clip()`.
@@ -1302,12 +1614,12 @@ impl PyCanvas {
 
     /// Removes the clip.
     fn no_clip(mut slf: PyRefMut<'_, Self>) {
-        slf.state.no_clip();
+        slf.st_mut().no_clip();
     }
 
     /// The current clip mask as a Field (1 inside), or None.
     fn clip_mask(slf: PyRef<'_, Self>) -> Option<PyField> {
-        let clip = slf.state.style.clip.clone()?;
+        let clip = slf.st().style.clip.clone()?;
         let l = &slf.as_super().inner;
         Some(PyField { inner: Arc::new(Field::from_data(l.width, l.height, l.extent(), (*clip).clone())) })
     }
@@ -1341,7 +1653,7 @@ impl PyCanvas {
                 )));
             }
         };
-        let mode = slf.state.style.image_mode;
+        let mode = slf.st_mut().style.image_mode;
         let (mut dx, mut dy, mut dw, mut dh) = match (c, d) {
             (Some(c), Some(d)) => mode.resolve(a, b, c, d),
             _ => match mode {
@@ -1545,8 +1857,190 @@ impl PyCanvas {
         spread: &str,
     ) -> PyResult<PyGradient> {
         let stops = parse_stops(colors, offsets, &slf.mode())?;
-        let shape = GradientShape::Conic { center: Point::new(x, y), start: slf.state.angle(start) };
+        let shape = GradientShape::Conic { center: Point::new(x, y), start: slf.st().angle(start) };
         Ok(PyGradient { inner: Arc::new(Gradient::new(shape, stops, parse_space(space)?, parse_spread(spread)?)) })
+    }
+
+    /// A smooth multi-point color field (mesh gradient) for `fill()`, `stroke()` or
+    /// `background()`. Pass either `points` as `[(x, y, color[, weight]), ...]` (or
+    /// `[((x, y), color), ...]`), or `points` as `[(x, y), ...]` with `colors=[...]`.
+    /// `power` controls how localized each color is (default 2.0); mixed in `space`
+    /// (`"oklab"` by default, or `"srgb"`, `"linear"`).
+    #[pyo3(signature = (points, colors = None, power = 2.0, space = "oklab"))]
+    fn mesh_gradient(
+        slf: PyRef<'_, Self>,
+        points: &Bound<'_, PyAny>,
+        colors: Option<&Bound<'_, PyAny>>,
+        power: f64,
+        space: &str,
+    ) -> PyResult<PyGradient> {
+        if !(power > 0.0) {
+            return Err(verr("mesh_gradient power must be positive"));
+        }
+        let mode = slf.mode();
+        let mut pts = Vec::new();
+        if let Some(cols_obj) = colors {
+            let coords = points_arg(points)?;
+            let mut cols = Vec::with_capacity(coords.len());
+            for item in cols_obj.try_iter()? {
+                cols.push(color_of(&item?, &mode)?);
+            }
+            if coords.len() != cols.len() {
+                return Err(verr(format!("mesh_gradient got {} points and {} colors", coords.len(), cols.len())));
+            }
+            for (pos, color) in coords.into_iter().zip(cols) {
+                pts.push(MeshPoint { pos, color, weight: 1.0 });
+            }
+        } else {
+            for item in points.try_iter()? {
+                let item = item?;
+                let items: Vec<Bound<'_, PyAny>> = item.try_iter()?.collect::<PyResult<_>>()?;
+                match items.len() {
+                    2 => {
+                        let (x, y): (f64, f64) = items[0].extract().map_err(|_| {
+                            PyTypeError::new_err("mesh_gradient entry must be ((x, y), color) or (x, y, color)")
+                        })?;
+                        let color = color_of(&items[1], &mode)?;
+                        pts.push(MeshPoint { pos: Point::new(x, y), color, weight: 1.0 });
+                    }
+                    3 | 4 => {
+                        let x: f64 = items[0].extract()?;
+                        let y: f64 = items[1].extract()?;
+                        let color = color_of(&items[2], &mode)?;
+                        let weight = if items.len() == 4 { items[3].extract::<f32>()? } else { 1.0 };
+                        if !(weight > 0.0) {
+                            return Err(verr("mesh_gradient point weight must be positive"));
+                        }
+                        pts.push(MeshPoint { pos: Point::new(x, y), color, weight });
+                    }
+                    _ => {
+                        return Err(PyTypeError::new_err(
+                            "mesh_gradient points must be (x, y, color[, weight]) or ((x, y), color)",
+                        ));
+                    }
+                }
+            }
+        }
+        if pts.is_empty() {
+            return Err(verr("mesh_gradient needs at least one point"));
+        }
+        let shape = GradientShape::Mesh { points: pts, power: power as f32 };
+        Ok(PyGradient { inner: Arc::new(Gradient::new(shape, Vec::new(), parse_space(space)?, Spread::Pad)) })
+    }
+
+    /// Builds a configurable pattern fill from a Layer.
+    #[pyo3(signature = (img, scale = None, rotation = 0.0, offset = (0.0, 0.0), repeat = true, filter = "bilinear", tint = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn _pattern(
+        slf: PyRef<'_, Self>,
+        img: &Bound<'_, PyLayer>,
+        scale: Option<&Bound<'_, PyAny>>,
+        rotation: f64,
+        offset: (f64, f64),
+        repeat: bool,
+        filter: &str,
+        tint: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PyPattern> {
+        let layer = img.borrow().inner.clone();
+        let (sx, sy) = match scale {
+            None => (1.0, 1.0),
+            Some(s) => {
+                if let Ok(v) = s.extract::<f64>() {
+                    (v, v)
+                } else {
+                    s.extract::<(f64, f64)>()
+                        .map_err(|_| PyTypeError::new_err("pattern scale must be a number or (sx, sy)"))?
+                }
+            }
+        };
+        if sx == 0.0 || sy == 0.0 {
+            return Err(verr("pattern scale must be non-zero"));
+        }
+        let rot = slf.st().angle(rotation);
+        let d = layer.density;
+        let transform = Affine::scale_non_uniform(d / sx, d / sy)
+            * Affine::rotate(-rot)
+            * Affine::translate((-offset.0, -offset.1));
+        let filt = Filter::parse(filter).ok_or_else(|| {
+            verr(format!("pattern filter must be 'nearest', 'bilinear' or 'bicubic', got '{filter}'"))
+        })?;
+        let tint_col = match tint {
+            None => None,
+            Some(t) if t.is_none() => None,
+            Some(t) => Some(color_of(t, &slf.mode())?),
+        };
+        Ok(PyPattern { inner: Arc::new(Pattern { image: layer, transform, repeat, filter: filt, tint: tint_col }) })
+    }
+
+    // -- Noise -----------------------------------------------------------------------
+
+    /// Seeds `noise` (a render seeds it from the program seed).
+    fn noise_seed(mut slf: PyRefMut<'_, Self>, seed: i128) {
+        slf.noise_seed = (seed as u128) as u64;
+    }
+
+    /// Octaves (`lod`, default 4) and how much each weaker octave counts
+    /// (`falloff`, default 0.5).
+    #[pyo3(signature = (lod, falloff = 0.5))]
+    fn noise_detail(mut slf: PyRefMut<'_, Self>, lod: i64, falloff: f64) {
+        slf.noise_octaves = lod.max(1) as u32;
+        slf.noise_falloff = falloff;
+    }
+
+    /// Smooth noise in 0..1 at `(x, y, z)`; nearby inputs give nearby values.
+    /// Coordinates may be numbers or numpy arrays (broadcast together).
+    #[pyo3(signature = (x, y = None, z = None))]
+    fn noise<'py>(
+        slf: PyRef<'py, Self>,
+        py: Python<'py>,
+        x: &Bound<'py, PyAny>,
+        y: Option<&Bound<'py, PyAny>>,
+        z: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let seed = slf.noise_seed;
+        let octaves = slf.noise_octaves;
+        let falloff = slf.noise_falloff;
+        if let Ok(xf) = x.extract::<f64>() {
+            let yf = match y {
+                None => Some(0.0),
+                Some(yv) => yv.extract::<f64>().ok(),
+            };
+            let zf = match z {
+                None => Some(0.0),
+                Some(zv) => zv.extract::<f64>().ok(),
+            };
+            if let (Some(yf), Some(zf)) = (yf, zf) {
+                let n = doodla_core::noise::Noise::new(seed);
+                let v = noise_at(&n, xf, yf, zf, octaves, falloff);
+                return Ok(v.into_pyobject(py)?.into_any().unbind());
+            }
+        }
+        let np = py.import("numpy")?;
+        let f32_dt = np.getattr("float32")?;
+        let ax = np.call_method1("asarray", (x, &f32_dt))?;
+        let ay = match y {
+            Some(yv) => np.call_method1("asarray", (yv, &f32_dt))?,
+            None => np.call_method1("asarray", (0.0f32, &f32_dt))?,
+        };
+        let az = match z {
+            Some(zv) => np.call_method1("asarray", (zv, &f32_dt))?,
+            None => np.call_method1("asarray", (0.0f32, &f32_dt))?,
+        };
+        let bc = np.call_method1("broadcast_arrays", (ax, ay, az))?;
+        let xs = bc.get_item(0)?;
+        let ys = bc.get_item(1)?;
+        let zs = bc.get_item(2)?;
+        let shape = xs.getattr("shape")?;
+        let out = noise_array(
+            py,
+            seed,
+            &xs.call_method0("ravel")?,
+            &ys.call_method0("ravel")?,
+            &zs.call_method0("ravel")?,
+            octaves,
+            falloff,
+        )?;
+        Ok(out.call_method1("reshape", (shape,))?.unbind())
     }
 
     // -- Batch -------------------------------------------------------------------------
@@ -1624,25 +2118,67 @@ impl PyCanvas {
     }
 
     /// One polyline through an `(n, 2)` array of points (closed and filled with
-    /// `close=True`; open polylines are stroked only).
-    #[pyo3(signature = (points, close = false))]
-    fn polyline(mut slf: PyRefMut<'_, Self>, points: &Bound<'_, PyAny>, close: bool) -> PyResult<()> {
+    /// `close=True`; open polylines are stroked only). `radius` rounds corners
+    /// (one number or one per vertex).
+    #[pyo3(signature = (points, close = false, radius = None))]
+    fn polyline(
+        mut slf: PyRefMut<'_, Self>,
+        points: &Bound<'_, PyAny>,
+        close: bool,
+        radius: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
         let pts = points_arg(points)?;
+        let radii = match radius {
+            Some(r) if !r.is_none() => Some(radii_list_arg(r)?),
+            _ => None,
+        };
         PyCanvas::with(&mut slf, |st, l| {
-            if close {
+            if let Some(rs) = &radii {
+                st.rounded_polygon(l, &pts, rs, close);
+            } else if close {
                 st.polyline(l, &pts, true);
             } else {
-                let pl = doodla_vector::Polyline::from_points(pts.clone(), false);
-                st.draw(l, &[], &[pl]);
+                st.stroke_polyline(l, &pts, false);
             }
         });
         Ok(())
     }
 
-    /// A filled and stroked polygon through an `(n, 2)` array of points.
-    fn polygon(mut slf: PyRefMut<'_, Self>, points: &Bound<'_, PyAny>) -> PyResult<()> {
+    /// A filled and stroked polygon through an `(n, 2)` array of points. Optional
+    /// `radius` rounds every corner (one number or one per vertex).
+    #[pyo3(signature = (points, radius = None))]
+    fn polygon(
+        mut slf: PyRefMut<'_, Self>,
+        points: &Bound<'_, PyAny>,
+        radius: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
         let pts = points_arg(points)?;
-        PyCanvas::with(&mut slf, |st, l| st.polyline(l, &pts, true));
+        let radii = match radius {
+            Some(r) if !r.is_none() => Some(radii_list_arg(r)?),
+            _ => None,
+        };
+        PyCanvas::with(&mut slf, |st, l| {
+            if let Some(rs) = &radii {
+                st.rounded_polygon(l, &pts, rs, true);
+            } else {
+                st.polyline(l, &pts, true);
+            }
+        });
+        Ok(())
+    }
+
+    /// A polygon (or open polyline when `close=False`) whose corners are rounded
+    /// with circular arcs of `radius` (a single number or one per vertex).
+    #[pyo3(signature = (points, radius, close = true))]
+    fn rounded_polygon(
+        mut slf: PyRefMut<'_, Self>,
+        points: &Bound<'_, PyAny>,
+        radius: &Bound<'_, PyAny>,
+        close: bool,
+    ) -> PyResult<()> {
+        let pts = points_arg(points)?;
+        let rs = radii_list_arg(radius)?;
+        PyCanvas::with(&mut slf, |st, l| st.rounded_polygon(l, &pts, &rs, close));
         Ok(())
     }
 
@@ -1665,8 +2201,7 @@ impl PyCanvas {
                 if close {
                     st.polyline(l, &all[i], true);
                 } else {
-                    let pl = doodla_vector::Polyline::from_points(all[i].clone(), false);
-                    st.draw(l, &[], &[pl]);
+                    st.stroke_polyline(l, &all[i], false);
                 }
             },
             all.len(),
@@ -1766,6 +2301,47 @@ fn width_profile(py: Python<'_>, width: Option<&Bound<'_, PyAny>>, base: f64) ->
 // ---------------------------------------------------------------------------
 // Noise
 
+const GRAD3_XY: [[f32; 2]; 16] = [
+    [1.0, 1.0],
+    [-1.0, 1.0],
+    [1.0, -1.0],
+    [-1.0, -1.0],
+    [1.0, 0.0],
+    [-1.0, 0.0],
+    [1.0, 0.0],
+    [-1.0, 0.0],
+    [0.0, 1.0],
+    [0.0, -1.0],
+    [0.0, 1.0],
+    [0.0, -1.0],
+    [1.0, 1.0],
+    [-1.0, 1.0],
+    [0.0, -1.0],
+    [0.0, -1.0],
+];
+
+/// Exact bit-identical `Noise::gradient3(x, y, 0.0)` using only the 4 `k = 0` corners.
+#[inline(always)]
+fn gradient3_z0(seed: u64, x: f64, y: f64) -> f32 {
+    let fi = x.floor();
+    let fj = y.floor();
+    let (i, fx) = (fi as i64, (x - fi) as f32);
+    let (j, fy) = (fj as i64, (y - fj) as f32);
+    let g = |a: i64, b: i64, dx: f32, dy: f32| {
+        let gr = GRAD3_XY[(doodla_core::rng::hash3(seed, a, b, 0) >> 60) as usize];
+        gr[0] * dx + gr[1] * dy
+    };
+    let u = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+    let w = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+    let a = g(i, j, fx, fy);
+    let b = g(i + 1, j, fx - 1.0, fy);
+    let c = g(i, j + 1, fx, fy - 1.0);
+    let d = g(i + 1, j + 1, fx - 1.0, fy - 1.0);
+    let r0 = a + (b - a) * u;
+    let r1 = c + (d - c) * u;
+    r0 + (r1 - r0) * w
+}
+
 /// p5-style noise in 0..1: octaves of 3D gradient noise, each twice the frequency
 /// of the last and `falloff` times as strong, normalized.
 #[pyfunction]
@@ -1774,16 +2350,28 @@ pub fn noise(seed: u64, x: f64, y: f64, z: f64, octaves: u32, falloff: f64) -> f
     noise_at(&doodla_core::noise::Noise::new(seed), x, y, z, octaves, falloff)
 }
 
+#[inline]
 fn noise_at(n: &doodla_core::noise::Noise, x: f64, y: f64, z: f64, octaves: u32, falloff: f64) -> f64 {
     let mut amp = 1.0;
     let mut freq = 1.0;
     let mut sum = 0.0;
     let mut norm = 0.0;
-    for _ in 0..octaves.max(1) {
-        sum += amp * n.gradient3(x * freq, y * freq, z * freq) as f64;
-        norm += amp;
-        amp *= falloff;
-        freq *= 2.0;
+    let count = octaves.max(1);
+    if z == 0.0 {
+        let seed = n.seed;
+        for _ in 0..count {
+            sum += amp * gradient3_z0(seed, x * freq, y * freq) as f64;
+            norm += amp;
+            amp *= falloff;
+            freq *= 2.0;
+        }
+    } else {
+        for _ in 0..count {
+            sum += amp * n.gradient3(x * freq, y * freq, z * freq) as f64;
+            norm += amp;
+            amp *= falloff;
+            freq *= 2.0;
+        }
     }
     (0.5 + 0.5 * sum / norm.max(1e-12)).clamp(0.0, 1.0)
 }
@@ -1820,6 +2408,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCanvas>()?;
     m.add_class::<PyPath>()?;
     m.add_class::<PyGradient>()?;
+    m.add_class::<PyPattern>()?;
     m.add_function(wrap_pyfunction!(noise, m)?)?;
     m.add_function(wrap_pyfunction!(noise_array, m)?)?;
     Ok(())

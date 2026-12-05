@@ -14,18 +14,20 @@
 
 pub mod canvas;
 pub mod paint;
+pub mod path_ops;
 pub mod raster;
 pub mod shapes;
 pub mod stroke;
 
 pub use kurbo;
 pub use kurbo::{Affine, BezPath, Point, Vec2};
-pub use paint::{Compose, Gradient, GradientShape, MixSpace, Paint, Pattern, Source, Spread};
+pub use paint::{Compose, Filter, Gradient, GradientShape, MeshPoint, MixSpace, Paint, Pattern, Source, Spread};
+pub use path_ops::BoolOp;
 pub use raster::{FillRule, Rasterizer};
-pub use stroke::{Cap, Join, Polyline, StrokeStyle};
+pub use stroke::{Cap, Join, Polyline, StrokeScratch, StrokeStyle};
 
 use doodla_core::op::Registry;
-use doodla_core::{Field, Layer, Rect};
+use doodla_core::{Field, Layer, Rect, par};
 use std::cell::RefCell;
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
@@ -35,6 +37,7 @@ pub fn register(reg: &mut Registry) {
 
 thread_local! {
     static RASTER: RefCell<Rasterizer> = RefCell::new(Rasterizer::new());
+    static STROKE_SCRATCH: RefCell<StrokeScratch> = RefCell::new(StrokeScratch::default());
 }
 
 /// Runs `f` with this thread's reusable rasterizer.
@@ -42,6 +45,14 @@ pub fn with_rasterizer<R>(f: impl FnOnce(&mut Rasterizer) -> R) -> R {
     RASTER.with(|r| match r.try_borrow_mut() {
         Ok(mut r) => f(&mut r),
         Err(_) => f(&mut Rasterizer::new()),
+    })
+}
+
+/// Runs `f` with this thread's reusable stroke scratch buffers.
+pub fn with_stroke_scratch<R>(f: impl FnOnce(&mut StrokeScratch) -> R) -> R {
+    STROKE_SCRATCH.with(|s| match s.try_borrow_mut() {
+        Ok(mut s) => f(&mut s),
+        Err(_) => f(&mut StrokeScratch::default()),
     })
 }
 
@@ -63,8 +74,8 @@ pub fn tolerance_for(to_pixels: Affine) -> f64 {
     raster::TOLERANCE / max_scale(to_pixels).max(1e-12)
 }
 
-/// Paints `cov`erage of the edges currently in `ras` into `layer`.
-fn paint_raster(ras: &mut Rasterizer, layer: &mut Layer, paint: &Paint, to_pixels: Affine, rule: FillRule) {
+/// Paints coverage of the edges currently in `ras` into `layer`.
+pub(crate) fn paint_raster(ras: &mut Rasterizer, layer: &mut Layer, paint: &Paint, to_pixels: Affine, rule: FillRule) {
     let shader = paint::Shader::new(paint, to_pixels, layer.width);
     let (w, h) = (layer.width, layer.height);
     ras.render(&mut layer.data, w * 4, h, rule, |y, x0, cov, row| shader.span(y, x0, cov, row));
@@ -103,6 +114,23 @@ pub fn stroke_path(layer: &mut Layer, path: &BezPath, paint: &Paint, style: &Str
 /// Strokes already-flattened polylines (path coordinates) into `layer`.
 pub fn stroke_polylines(layer: &mut Layer, lines: &[Polyline], paint: &Paint, style: &StrokeStyle, transform: Affine) {
     let r = style.width * 0.5;
+    if r <= 0.0 || lines.is_empty() {
+        return;
+    }
+    if style.dash.is_empty() {
+        let px = doc_to_pixels(layer) * transform;
+        let tol = tolerance_for(px);
+        with_rasterizer(|ras| {
+            with_stroke_scratch(|scratch| {
+                ras.reset(layer.width);
+                for pl in lines {
+                    stroke::outline_const_scratch(pl, r, style, tol, scratch, &mut |c| ras.add_polygon_xf(c, px));
+                }
+                paint_raster(ras, layer, paint, px, FillRule::NonZero);
+            });
+        });
+        return;
+    }
     let with_r: Vec<(Polyline, Vec<f64>)> = lines.iter().map(|pl| (pl.clone(), vec![r; pl.pts.len()])).collect();
     stroke_with_radii(layer, &with_r, paint, style, transform);
 }
@@ -125,11 +153,13 @@ pub fn stroke_with_radii(
         &dashed[..]
     };
     with_rasterizer(|ras| {
-        ras.reset(layer.width);
-        for (pl, radii) in lines {
-            stroke::outline(pl, radii, style, tol, &mut |c| ras.add_polygon_xf(c, px));
-        }
-        paint_raster(ras, layer, paint, px, FillRule::NonZero);
+        with_stroke_scratch(|scratch| {
+            ras.reset(layer.width);
+            for (pl, radii) in lines {
+                stroke::outline_scratch(pl, radii, style, tol, scratch, &mut |c| ras.add_polygon_xf(c, px));
+            }
+            paint_raster(ras, layer, paint, px, FillRule::NonZero);
+        });
     });
 }
 
@@ -152,6 +182,52 @@ pub fn stroke_path_width(
     stroke_with_radii(layer, &with_r, paint, style, transform);
 }
 
+/// Strokes already-flattened polylines with a broad nib (see [`stroke_path_nib`]).
+pub fn stroke_polylines_nib(
+    layer: &mut Layer,
+    lines: &[Polyline],
+    paint: &Paint,
+    width: &dyn Fn(f64) -> f64,
+    angle: f64,
+    hairline: f64,
+    transform: Affine,
+) {
+    let px = doc_to_pixels(layer) * transform;
+    let tol = tolerance_for(px);
+    let step = 1.0 / max_scale(px).max(1e-12);
+    let with_r = vary_width(lines, &|t, _| width(t), step);
+    let nib = Vec2::new(angle.cos(), angle.sin());
+    let thin = StrokeStyle { cap: Cap::Round, join: Join::Round, ..Default::default() };
+    with_rasterizer(|ras| {
+        with_stroke_scratch(|scratch| {
+            ras.reset(layer.width);
+            for (pl, radii) in &with_r {
+                let n = pl.pts.len();
+                let m = if pl.closed { n } else { n.saturating_sub(1) };
+                for i in 0..m {
+                    let j = (i + 1) % n;
+                    let (a, b) = (pl.pts[i], pl.pts[j]);
+                    let (na, nb) = (nib * radii[i], nib * radii[j]);
+                    let mut quad = [a - na, a + na, b + nb, b - nb];
+                    // Wind every piece the way stroke outlines wind, so overlaps with each
+                    // other and with the hairline add up (nonzero union).
+                    let area: f64 = (0..4).map(|k| quad[k].to_vec2().cross(quad[(k + 1) % 4].to_vec2())).sum();
+                    if area > 0.0 {
+                        quad.reverse();
+                    }
+                    ras.add_polygon_xf(&quad, px);
+                }
+                if hairline > 0.0 {
+                    stroke::outline_const_scratch(pl, hairline * 0.5, &thin, tol, scratch, &mut |c| {
+                        ras.add_polygon_xf(c, px)
+                    });
+                }
+            }
+            paint_raster(ras, layer, paint, px, FillRule::NonZero);
+        });
+    });
+}
+
 /// Strokes `path` with a broad nib: a line segment `width(t)` long, held at `angle`
 /// (radians, in path coordinates), swept along the path. Strokes are wide moving
 /// across the nib and hairlines moving along it, with sharp terminals, as with a
@@ -166,37 +242,54 @@ pub fn stroke_path_nib(
     transform: Affine,
 ) {
     let px = doc_to_pixels(layer) * transform;
-    let tol = tolerance_for(px);
-    let lines = stroke::flatten(path, tol);
-    let step = 1.0 / max_scale(px).max(1e-12);
-    let with_r = vary_width(&lines, &|t, _| width(t), step);
-    let nib = Vec2::new(angle.cos(), angle.sin());
-    let thin = StrokeStyle { cap: Cap::Round, join: Join::Round, ..Default::default() };
-    with_rasterizer(|ras| {
-        ras.reset(layer.width);
-        for (pl, radii) in &with_r {
-            let n = pl.pts.len();
-            let m = if pl.closed { n } else { n.saturating_sub(1) };
-            for i in 0..m {
-                let j = (i + 1) % n;
-                let (a, b) = (pl.pts[i], pl.pts[j]);
-                let (na, nb) = (nib * radii[i], nib * radii[j]);
-                let mut quad = [a - na, a + na, b + nb, b - nb];
-                // Wind every piece the way stroke outlines wind, so overlaps with each
-                // other and with the hairline add up (nonzero union).
-                let area: f64 = (0..4).map(|k| quad[k].to_vec2().cross(quad[(k + 1) % 4].to_vec2())).sum();
-                if area > 0.0 {
-                    quad.reverse();
-                }
-                ras.add_polygon_xf(&quad, px);
-            }
-            if hairline > 0.0 {
-                let r = vec![hairline * 0.5; n];
-                stroke::outline(pl, &r, &thin, tol, &mut |c| ras.add_polygon_xf(c, px));
-            }
+    let lines = stroke::flatten(path, tolerance_for(px));
+    stroke_polylines_nib(layer, &lines, paint, width, angle, hairline, transform);
+}
+
+/// Paints `paint` into `layer` using `mask`'s alpha channel as coverage. `mask` must
+/// have the same pixel dimensions as `layer`.
+pub fn paint_mask(layer: &mut Layer, mask: &Layer, paint: &Paint, transform: Affine) {
+    if layer.width != mask.width || layer.height != mask.height || layer.width == 0 || layer.height == 0 {
+        return;
+    }
+    let px = doc_to_pixels(layer) * transform;
+    let shader = paint::Shader::new(paint, px, layer.width);
+    let w = layer.width;
+    let stride = w * 4;
+    let mask_data = &mask.data;
+
+    let shade_row = |y: usize, dst_row: &mut [f32]| {
+        let mrow = &mask_data[y * stride..(y + 1) * stride];
+        let mut x0 = 0usize;
+        while x0 < w && mrow[x0 * 4 + 3] <= 0.0 {
+            x0 += 1;
         }
-        paint_raster(ras, layer, paint, px, FillRule::NonZero);
-    });
+        if x0 == w {
+            return;
+        }
+        let mut x1 = w;
+        while x1 > x0 && mrow[(x1 - 1) * 4 + 3] <= 0.0 {
+            x1 -= 1;
+        }
+        let mut cov = vec![0.0f32; x1 - x0];
+        for (i, c) in cov.iter_mut().enumerate() {
+            *c = mrow[(x0 + i) * 4 + 3].clamp(0.0, 1.0);
+        }
+        shader.span(y, x0, &cov, dst_row);
+    };
+
+    if layer.height >= 64 && w * layer.height >= 16_384 {
+        par::bands_mut(&mut layer.data, stride, 16, |band_y, band| {
+            let nrows = band.len() / stride;
+            for r in 0..nrows {
+                shade_row(band_y + r, &mut band[r * stride..(r + 1) * stride]);
+            }
+        });
+    } else {
+        for (y, dst_row) in layer.data.chunks_mut(stride).enumerate() {
+            shade_row(y, dst_row);
+        }
+    }
 }
 
 /// Per-vertex half widths from a width function over the total length, densifying so

@@ -87,13 +87,24 @@ EVENODD = "evenodd"
 CONTAIN = "contain"
 COVER = "cover"
 
+# p5 filter() kinds.
+THRESHOLD = "threshold"
+GRAY = "gray"
+OPAQUE = "opaque"
+INVERT = "invert"
+POSTERIZE = "posterize"
+BLUR = "blur"
+ERODE = "erode"
+DILATE = "dilate"
+
 CONSTANTS = [
     "PI", "HALF_PI", "QUARTER_PI", "TWO_PI", "TAU", "DEG_TO_RAD", "RAD_TO_DEG", "RGB", "HSB", "HSL", "RADIANS",
     "DEGREES", "CORNER", "CORNERS", "CENTER", "RADIUS", "ROUND", "SQUARE", "PROJECT", "MITER", "BEVEL", "OPEN",
     "CHORD", "PIE", "POINTS", "LINES", "TRIANGLES", "TRIANGLE_FAN", "TRIANGLE_STRIP", "QUADS", "QUAD_STRIP",
     "CLOSE", "BLEND", "ADD", "DARKEST", "LIGHTEST", "DIFFERENCE", "EXCLUSION", "MULTIPLY", "SCREEN", "REPLACE",
     "REMOVE", "OVERLAY", "HARD_LIGHT", "SOFT_LIGHT", "DODGE", "BURN", "HUE", "SATURATION", "COLOR", "LUMINOSITY",
-    "NONZERO", "EVENODD", "CONTAIN", "COVER",
+    "NONZERO", "EVENODD", "CONTAIN", "COVER", "THRESHOLD", "GRAY", "OPAQUE", "INVERT", "POSTERIZE", "BLUR",
+    "ERODE", "DILATE",
 ]
 
 

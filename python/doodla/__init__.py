@@ -38,3 +38,4 @@ _glow._install(globals())
 from .families import strokes as _strokes  # noqa: E402
 
 _strokes._install(globals())
+_canvas._after_install()

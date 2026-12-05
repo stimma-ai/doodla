@@ -130,6 +130,18 @@ impl Polyline {
     }
 }
 
+/// Reusable scratch buffers so stroking allocates nothing per shape.
+#[derive(Default)]
+pub struct StrokeScratch {
+    pts: Vec<Point>,
+    radii: Vec<f64>,
+    corners: Vec<bool>,
+    segs: Vec<Seg>,
+    rsegs: Vec<Seg>,
+    rcorners: Vec<bool>,
+    buf: Vec<Point>,
+}
+
 fn seg_tangents(seg: &PathSeg) -> (Vec2, Vec2) {
     let d = |s: &PathSeg, t: f64| -> Vec2 {
         match s {
@@ -140,7 +152,6 @@ fn seg_tangents(seg: &PathSeg) -> (Vec2, Vec2) {
     };
     let mut a = d(seg, 0.0);
     let mut b = d(seg, 1.0);
-    // Degenerate control points: fall back to the chord toward the far end.
     if a.hypot2() < 1e-18 {
         a = seg.eval(0.01) - seg.eval(0.0);
     }
@@ -193,8 +204,6 @@ pub fn flatten(path: &BezPath, tol: f64) -> Vec<Polyline> {
                     cur.push(start, true);
                     last_tan = Some(t);
                 }
-                // The closing vertex duplicates the start; drop it and decide the start's
-                // corner from the tangents on either side.
                 if cur.pts.len() > 1 && (cur.pts[cur.pts.len() - 1] - cur.pts[0]).hypot2() < 1e-18 {
                     cur.pts.pop();
                     cur.corner.pop();
@@ -259,20 +268,37 @@ fn arc_steps(angle: f64, r: f64, tol: f64) -> usize {
 }
 
 /// Pushes points on the arc around `c` from direction `a0` turning by `sweep` radians,
-/// excluding the start and including the end.
+/// excluding the start and including the end, using angle recurrence.
 fn push_arc(out: &mut Vec<Point>, c: Point, r: f64, a0: f64, sweep: f64, tol: f64) {
     let n = arc_steps(sweep, r, tol);
-    for i in 1..=n {
-        let a = a0 + sweep * i as f64 / n as f64;
-        out.push(c + Vec2::new(a.cos(), a.sin()) * r);
+    if n == 1 {
+        let a = a0 + sweep;
+        let (sa, ca) = a.sin_cos();
+        out.push(Point::new(c.x + ca * r, c.y + sa * r));
+        return;
     }
+    let da = sweep / n as f64;
+    let (ds, dc) = da.sin_cos();
+    let (mut sn, mut cs) = a0.sin_cos();
+    for i in 1..n {
+        let _ = i;
+        let ncs = cs * dc - sn * ds;
+        let nsn = sn * dc + cs * ds;
+        cs = ncs;
+        sn = nsn;
+        out.push(Point::new(c.x + cs * r, c.y + sn * r));
+    }
+    let a = a0 + sweep;
+    let (sa, ca) = a.sin_cos();
+    out.push(Point::new(c.x + ca * r, c.y + sa * r));
 }
 
+#[inline]
 fn line_intersect(a0: Point, a1: Point, b0: Point, b1: Point) -> Option<(f64, f64)> {
     let da = a1 - a0;
     let db = b1 - b0;
     let den = da.cross(db);
-    if den.abs() < 1e-12 * da.hypot() * db.hypot() || den == 0.0 {
+    if den == 0.0 || den * den < 1e-24 * da.hypot2() * db.hypot2() {
         return None;
     }
     let w = b0 - a0;
@@ -292,18 +318,25 @@ struct Seg {
 }
 
 impl Seg {
+    #[inline]
     fn new(a: Point, b: Point, ra: f64, rb: f64) -> Self {
         let d = b - a;
         let len = d.hypot();
-        let t = d / len;
+        let inv = 1.0 / len;
+        let t = d * inv;
         let n = Vec2::new(-t.y, t.x);
-        let s = ((rb - ra) / len).clamp(-0.98, 0.98);
+        if ra == rb {
+            return Self { a, b, ra, rb, t, ml: n };
+        }
+        let s = ((rb - ra) * inv).clamp(-0.98, 0.98);
         let c = (1.0 - s * s).sqrt();
         Self { a, b, ra, rb, t, ml: n * c - t * s }
     }
+    #[inline]
     fn left_a(&self) -> Point {
         self.a + self.ml * self.ra
     }
+    #[inline]
     fn left_b(&self) -> Point {
         self.b + self.ml * self.rb
     }
@@ -329,15 +362,11 @@ fn left_side(segs: &[Seg], corners: &[bool], closed: bool, style: &StrokeStyle, 
         out.push(s.left_b());
     }
     if closed {
-        // The loop ends where it began (at the first point, which a join may have moved).
         out.pop();
     }
 }
 
 /// Adds the left-side join at the vertex between `p` and `s`, after `p`'s end point.
-/// `prev_w` is where along `p`'s offset edge the outline currently starts (0..1).
-/// Returns where along `s`'s offset edge the outline continues from.
-#[allow(clippy::too_many_arguments)]
 fn join(
     out: &mut Vec<Point>,
     start: usize,
@@ -354,8 +383,6 @@ fn join(
     let cos = p.t.dot(s.t).clamp(-1.0, 1.0);
     let a_next = s.left_a();
     if turn > 0.0 || (turn == 0.0 && cos > 0.0) {
-        // Left is the inner side: meet at the offsets' intersection when it lies on both,
-        // otherwise go through the centerline vertex.
         if let Some((u, w)) = line_intersect(p.left_a(), p.left_b(), s.left_a(), s.left_b()) {
             if u >= prev_w && u <= 1.0 && (0.0..=1.0).contains(&w) && out.len() > start {
                 let q = p.left_a() + (p.left_b() - p.left_a()) * u;
@@ -369,14 +396,12 @@ fn join(
         out.push(a_next);
         return 0.0;
     }
-    // Left is the outer side.
     let join = if corner { style.join } else { Join::Round };
     match join {
         Join::Round => {
             let a0 = p.ml.y.atan2(p.ml.x);
             let a1 = s.ml.y.atan2(s.ml.x);
             let mut sweep = a1 - a0;
-            // The outer arc turns the same way as the path (clockwise in math terms here).
             while sweep > 0.0 {
                 sweep -= std::f64::consts::TAU;
             }
@@ -386,8 +411,6 @@ fn join(
             push_arc(out, v, r, a0, sweep, tol);
         }
         Join::Miter => {
-            // Miter length over width is 1 / sin(theta / 2), theta the angle between
-            // the segments; cos(theta) = -cos(turn).
             let half = ((1.0 - (-cos)) / 2.0).max(0.0).sqrt();
             if half > 0.0 && 1.0 / half <= style.miter_limit {
                 if let Some((u, _)) = line_intersect(p.left_a(), p.left_b(), s.left_a(), s.left_b()) {
@@ -413,7 +436,6 @@ fn cap(out: &mut Vec<Point>, s: &Seg, style: &StrokeStyle, tol: f64) {
             out.push(v + (s.t - n) * r);
         }
         Cap::Round => {
-            // From the left offset direction around the front to the mirrored right one.
             let ml = s.ml;
             let mr = ml - n * (2.0 * ml.dot(n));
             let a0 = ml.y.atan2(ml.x);
@@ -428,71 +450,304 @@ fn cap(out: &mut Vec<Point>, s: &Seg, style: &StrokeStyle, tol: f64) {
     }
 }
 
-fn segments(pts: &[Point], radii: &[f64], closed: bool) -> Vec<Seg> {
+fn fill_segments(pts: &[Point], radii: &[f64], closed: bool, out: &mut Vec<Seg>) {
+    out.clear();
     let n = pts.len();
     let m = if closed { n } else { n - 1 };
-    (0..m).map(|i| Seg::new(pts[i], pts[(i + 1) % n], radii[i], radii[(i + 1) % n])).collect()
+    out.reserve(m);
+    for i in 0..m {
+        let j = if i + 1 < n { i + 1 } else { 0 };
+        out.push(Seg::new(pts[i], pts[j], radii[i], radii[j]));
+    }
+}
+
+fn fill_segments_const(pts: &[Point], r: f64, closed: bool, out: &mut Vec<Seg>) {
+    out.clear();
+    let n = pts.len();
+    let m = if closed { n } else { n - 1 };
+    out.reserve(m);
+    for i in 0..m {
+        let j = if i + 1 < n { i + 1 } else { 0 };
+        out.push(Seg::new(pts[i], pts[j], r, r));
+    }
+}
+
+fn fill_segments_rev(pts: &[Point], radii: &[f64], closed: bool, out: &mut Vec<Seg>) {
+    out.clear();
+    let n = pts.len();
+    let m = if closed { n } else { n - 1 };
+    out.reserve(m);
+    for i in 0..m {
+        let a = n - 1 - i;
+        let b = if a > 0 { a - 1 } else { n - 1 };
+        out.push(Seg::new(pts[a], pts[b], radii[a], radii[b]));
+    }
+}
+
+fn fill_segments_rev_const(pts: &[Point], r: f64, closed: bool, out: &mut Vec<Seg>) {
+    out.clear();
+    let n = pts.len();
+    let m = if closed { n } else { n - 1 };
+    out.reserve(m);
+    for i in 0..m {
+        let a = n - 1 - i;
+        let b = if a > 0 { a - 1 } else { n - 1 };
+        out.push(Seg::new(pts[a], pts[b], r, r));
+    }
+}
+
+/// Fast path for outlining a single line segment `(a, b)` with constant half-width `r`
+/// and zero heap allocation (uses `scratch.buf` only for round caps).
+pub fn outline_segment(
+    a: Point,
+    b: Point,
+    r: f64,
+    cap_style: Cap,
+    tol: f64,
+    scratch: &mut StrokeScratch,
+    emit: &mut dyn FnMut(&[Point]),
+) {
+    if r <= 0.0 {
+        return;
+    }
+    let d = b - a;
+    let l2 = d.hypot2();
+    if l2 < 1e-18 {
+        dot(a, r, cap_style, tol, &mut scratch.buf, emit);
+        return;
+    }
+    let len = l2.sqrt();
+    let t = d / len;
+    let n = Vec2::new(-t.y, t.x) * r;
+    match cap_style {
+        Cap::Butt => {
+            let quad = [a + n, b + n, b - n, a - n];
+            emit(&quad);
+        }
+        Cap::Square => {
+            let ext = t * r;
+            let quad = [a - ext + n, b + ext + n, b + ext - n, a - ext - n];
+            emit(&quad);
+        }
+        Cap::Round => {
+            let out = &mut scratch.buf;
+            out.clear();
+            let a0 = t.x.atan2(-t.y); // angle of ml = (-t.y, t.x)
+            out.push(a + n);
+            out.push(b + n);
+            push_arc(out, b, r, a0, -std::f64::consts::PI, tol);
+            out.push(a - n);
+            push_arc(out, a, r, a0 - std::f64::consts::PI, -std::f64::consts::PI, tol);
+            out.pop();
+            emit(out);
+        }
+    }
+}
+
+/// Outlines one polyline with constant half-width `r` using reusable scratch buffers
+/// (zero heap allocations in the steady state).
+pub fn outline_const_scratch(
+    pl: &Polyline,
+    r: f64,
+    style: &StrokeStyle,
+    tol: f64,
+    scratch: &mut StrokeScratch,
+    emit: &mut dyn FnMut(&[Point]),
+) {
+    if r <= 0.0 || pl.pts.is_empty() {
+        return;
+    }
+    if !pl.closed && pl.pts.len() == 2 {
+        outline_segment(pl.pts[0], pl.pts[1], r, style.cap, tol, scratch, emit);
+        return;
+    }
+    scratch.pts.clear();
+    scratch.corners.clear();
+    scratch.pts.extend_from_slice(&pl.pts);
+    scratch.corners.extend_from_slice(&pl.corner);
+    outline_scratch_const_inner(pl.closed, r, style, tol, scratch, emit);
+}
+
+/// Outlines a raw slice of corner points with constant half-width `r` using reusable
+/// scratch buffers, avoiding `Polyline` allocation.
+pub fn outline_slice_const_scratch(
+    pts: &[Point],
+    closed: bool,
+    r: f64,
+    style: &StrokeStyle,
+    tol: f64,
+    scratch: &mut StrokeScratch,
+    emit: &mut dyn FnMut(&[Point]),
+) {
+    if r <= 0.0 || pts.is_empty() {
+        return;
+    }
+    if !closed && pts.len() == 2 {
+        outline_segment(pts[0], pts[1], r, style.cap, tol, scratch, emit);
+        return;
+    }
+    scratch.pts.clear();
+    scratch.corners.clear();
+    scratch.pts.extend_from_slice(pts);
+    scratch.corners.resize(pts.len(), true);
+    outline_scratch_const_inner(closed, r, style, tol, scratch, emit);
+}
+
+fn outline_scratch_const_inner(
+    mut closed: bool,
+    r: f64,
+    style: &StrokeStyle,
+    tol: f64,
+    scratch: &mut StrokeScratch,
+    emit: &mut dyn FnMut(&[Point]),
+) {
+    if closed && scratch.pts.len() > 1 && (scratch.pts[0] - *scratch.pts.last().unwrap()).hypot2() < 1e-18 {
+        scratch.pts.pop();
+        scratch.corners.pop();
+    }
+    if scratch.pts.len() == 2 && closed {
+        closed = false;
+        let p0 = scratch.pts[0];
+        scratch.pts.push(p0);
+        scratch.corners.push(true);
+    }
+    if scratch.pts.len() == 1 || scratch.pts.iter().all(|p| (*p - scratch.pts[0]).hypot2() < 1e-18) {
+        dot(scratch.pts[0], r, style.cap, tol, &mut scratch.buf, emit);
+        return;
+    }
+    // Remove consecutive duplicate points that would produce zero-length segments.
+    dedupe_pts(&mut scratch.pts, &mut scratch.corners, None, closed);
+    if scratch.pts.len() < 2 {
+        dot(scratch.pts[0], r, style.cap, tol, &mut scratch.buf, emit);
+        return;
+    }
+    scratch.buf.clear();
+    scratch.rcorners.clear();
+    scratch.rcorners.extend(scratch.corners.iter().rev().copied());
+    if closed {
+        fill_segments_const(&scratch.pts, r, true, &mut scratch.segs);
+        left_side(&scratch.segs, &scratch.corners, true, style, tol, &mut scratch.buf);
+        emit(&scratch.buf);
+        scratch.buf.clear();
+        fill_segments_rev_const(&scratch.pts, r, true, &mut scratch.rsegs);
+        left_side(&scratch.rsegs, &scratch.rcorners, true, style, tol, &mut scratch.buf);
+        emit(&scratch.buf);
+        return;
+    }
+    fill_segments_const(&scratch.pts, r, false, &mut scratch.segs);
+    left_side(&scratch.segs, &scratch.corners, false, style, tol, &mut scratch.buf);
+    cap(&mut scratch.buf, scratch.segs.last().unwrap(), style, tol);
+    fill_segments_rev_const(&scratch.pts, r, false, &mut scratch.rsegs);
+    left_side(&scratch.rsegs, &scratch.rcorners, false, style, tol, &mut scratch.buf);
+    cap(&mut scratch.buf, scratch.rsegs.last().unwrap(), style, tol);
+    emit(&scratch.buf);
+}
+
+/// Outlines one polyline with per-vertex half widths `radii` using reusable scratch.
+pub fn outline_scratch(
+    pl: &Polyline,
+    radii: &[f64],
+    style: &StrokeStyle,
+    tol: f64,
+    scratch: &mut StrokeScratch,
+    emit: &mut dyn FnMut(&[Point]),
+) {
+    let n = pl.pts.len();
+    if n == 0 {
+        return;
+    }
+    scratch.pts.clear();
+    scratch.radii.clear();
+    scratch.corners.clear();
+    scratch.pts.extend_from_slice(&pl.pts);
+    scratch.radii.extend_from_slice(radii);
+    scratch.corners.extend_from_slice(&pl.corner);
+    let mut closed = pl.closed;
+    if closed && n > 1 && (scratch.pts[0] - scratch.pts[n - 1]).hypot2() < 1e-18 {
+        scratch.pts.pop();
+        scratch.radii.pop();
+        scratch.corners.pop();
+    }
+    if scratch.pts.len() == 2 && closed {
+        closed = false;
+        let p0 = scratch.pts[0];
+        let r0 = scratch.radii[0];
+        scratch.pts.push(p0);
+        scratch.radii.push(r0);
+        scratch.corners.push(true);
+    }
+    let rmax = scratch.radii.iter().cloned().fold(0.0, f64::max);
+    if rmax <= 0.0 {
+        return;
+    }
+    if scratch.pts.len() == 1 || scratch.pts.iter().all(|p| (*p - scratch.pts[0]).hypot2() < 1e-18) {
+        dot(scratch.pts[0], scratch.radii[0], style.cap, tol, &mut scratch.buf, emit);
+        return;
+    }
+    dedupe_pts(&mut scratch.pts, &mut scratch.corners, Some(&mut scratch.radii), closed);
+    if scratch.pts.len() < 2 {
+        dot(scratch.pts[0], scratch.radii[0], style.cap, tol, &mut scratch.buf, emit);
+        return;
+    }
+    scratch.buf.clear();
+    scratch.rcorners.clear();
+    scratch.rcorners.extend(scratch.corners.iter().rev().copied());
+    if closed {
+        fill_segments(&scratch.pts, &scratch.radii, true, &mut scratch.segs);
+        left_side(&scratch.segs, &scratch.corners, true, style, tol, &mut scratch.buf);
+        emit(&scratch.buf);
+        scratch.buf.clear();
+        fill_segments_rev(&scratch.pts, &scratch.radii, true, &mut scratch.rsegs);
+        left_side(&scratch.rsegs, &scratch.rcorners, true, style, tol, &mut scratch.buf);
+        emit(&scratch.buf);
+        return;
+    }
+    fill_segments(&scratch.pts, &scratch.radii, false, &mut scratch.segs);
+    left_side(&scratch.segs, &scratch.corners, false, style, tol, &mut scratch.buf);
+    cap(&mut scratch.buf, scratch.segs.last().unwrap(), style, tol);
+    fill_segments_rev(&scratch.pts, &scratch.radii, false, &mut scratch.rsegs);
+    left_side(&scratch.rsegs, &scratch.rcorners, false, style, tol, &mut scratch.buf);
+    cap(&mut scratch.buf, scratch.rsegs.last().unwrap(), style, tol);
+    emit(&scratch.buf);
+}
+
+fn dedupe_pts(pts: &mut Vec<Point>, corners: &mut Vec<bool>, mut radii: Option<&mut Vec<f64>>, closed: bool) {
+    let mut w = 1usize;
+    for r in 1..pts.len() {
+        if (pts[r] - pts[w - 1]).hypot2() >= 1e-18 {
+            pts[w] = pts[r];
+            corners[w] = corners[r];
+            if let Some(rad) = radii.as_deref_mut() {
+                rad[w] = rad[r];
+            }
+            w += 1;
+        } else if corners[r] {
+            corners[w - 1] = true;
+        }
+    }
+    pts.truncate(w);
+    corners.truncate(w);
+    if let Some(rad) = radii.as_deref_mut() {
+        rad.truncate(w);
+    }
+    if closed && pts.len() > 1 && (pts[0] - *pts.last().unwrap()).hypot2() < 1e-18 {
+        pts.pop();
+        corners.pop();
+        if let Some(rad) = radii {
+            rad.pop();
+        }
+    }
 }
 
 /// Outlines one polyline with per-vertex half widths `radii`, calling `emit` with each
 /// closed contour (in the polyline's coordinates). Fill the contours nonzero.
 pub fn outline(pl: &Polyline, radii: &[f64], style: &StrokeStyle, tol: f64, emit: &mut dyn FnMut(&[Point])) {
-    let n = pl.pts.len();
-    if n == 0 {
-        return;
-    }
-    let mut pts = pl.pts.clone();
-    let mut radii = radii.to_vec();
-    let mut corners = pl.corner.clone();
-    let mut closed = pl.closed;
-    if closed && n > 1 && (pts[0] - pts[n - 1]).hypot2() < 1e-18 {
-        pts.pop();
-        radii.pop();
-        corners.pop();
-    }
-    if pts.len() == 2 && closed {
-        closed = false;
-        pts.push(pts[0]);
-        radii.push(radii[0]);
-        corners.push(true);
-    }
-    let rmax = radii.iter().cloned().fold(0.0, f64::max);
-    if rmax <= 0.0 {
-        return;
-    }
-    if pts.len() == 1 || pts.iter().all(|p| (*p - pts[0]).hypot2() < 1e-18) {
-        dot(pts[0], radii[0], style.cap, tol, emit);
-        return;
-    }
-    let mut buf = Vec::with_capacity(pts.len() * 4 + 16);
-    if closed {
-        let segs = segments(&pts, &radii, true);
-        left_side(&segs, &corners, true, style, tol, &mut buf);
-        emit(&buf);
-        buf.clear();
-        let rp: Vec<Point> = pts.iter().rev().copied().collect();
-        let rr: Vec<f64> = radii.iter().rev().copied().collect();
-        // Vertex i of the reversed loop is vertex n-1-i; its segment list starts there.
-        let rc: Vec<bool> = corners.iter().rev().copied().collect();
-        let segs = segments(&rp, &rr, true);
-        left_side(&segs, &rc, true, style, tol, &mut buf);
-        emit(&buf);
-        return;
-    }
-    let segs = segments(&pts, &radii, false);
-    left_side(&segs, &corners, false, style, tol, &mut buf);
-    cap(&mut buf, segs.last().unwrap(), style, tol);
-    let rp: Vec<Point> = pts.iter().rev().copied().collect();
-    let rr: Vec<f64> = radii.iter().rev().copied().collect();
-    let rc: Vec<bool> = corners.iter().rev().copied().collect();
-    let rsegs = segments(&rp, &rr, false);
-    left_side(&rsegs, &rc, false, style, tol, &mut buf);
-    cap(&mut buf, rsegs.last().unwrap(), style, tol);
-    emit(&buf);
+    let mut scratch = StrokeScratch::default();
+    outline_scratch(pl, radii, style, tol, &mut scratch, emit);
 }
 
 /// A stroked point: a disk or square of radius `r`.
-fn dot(c: Point, r: f64, cap: Cap, tol: f64, emit: &mut dyn FnMut(&[Point])) {
+fn dot(c: Point, r: f64, cap: Cap, tol: f64, buf: &mut Vec<Point>, emit: &mut dyn FnMut(&[Point])) {
     match cap {
         Cap::Butt => {}
         Cap::Square => emit(&[
@@ -502,13 +757,19 @@ fn dot(c: Point, r: f64, cap: Cap, tol: f64, emit: &mut dyn FnMut(&[Point])) {
             Point::new(c.x - r, c.y + r),
         ]),
         Cap::Round => {
-            let mut pts = Vec::new();
+            buf.clear();
             let n = arc_steps(std::f64::consts::TAU, r, tol).max(8);
-            for i in 0..n {
-                let a = std::f64::consts::TAU * i as f64 / n as f64;
-                pts.push(c + Vec2::new(a.cos(), a.sin()) * r);
+            let da = std::f64::consts::TAU / n as f64;
+            let (ds, dc) = da.sin_cos();
+            let (mut cs, mut sn) = (1.0f64, 0.0f64);
+            for _ in 0..n {
+                buf.push(Point::new(c.x + cs * r, c.y + sn * r));
+                let ncs = cs * dc - sn * ds;
+                let nsn = sn * dc + cs * ds;
+                cs = ncs;
+                sn = nsn;
             }
-            emit(&pts);
+            emit(buf);
         }
     }
 }
@@ -532,7 +793,6 @@ pub fn dash(lines: &[(Polyline, Vec<f64>)], pattern: &[f64], offset: f64) -> Vec
             rs.push(rs[0]);
             cs.push(cs[0]);
         }
-        // Position in the pattern.
         let mut idx = 0;
         let mut left = pattern[0];
         let mut o = offset.rem_euclid(total);
@@ -646,8 +906,8 @@ mod tests {
     fn area(pl: &Polyline, r: f64, style: &StrokeStyle) -> f32 {
         let mut ras = Rasterizer::new();
         ras.reset(200);
-        let radii = vec![r; pl.pts.len()];
-        outline(pl, &radii, style, 0.01, &mut |c| ras.add_polygon(c));
+        let mut sc = StrokeScratch::default();
+        outline_const_scratch(pl, r, style, 0.01, &mut sc, &mut |c| ras.add_polygon(c));
         let mut out = vec![0.0f32; 200 * 200];
         ras.render(&mut out, 200, 200, FillRule::NonZero, |_, x0, c, row| row[x0..x0 + c.len()].copy_from_slice(c));
         out.iter().sum()
@@ -667,20 +927,17 @@ mod tests {
 
     #[test]
     fn corners_and_rings() {
-        // An L with a miter join: two 105 x 10 arms sharing a 10 x 10 corner.
         let pl = Polyline::from_points(
             vec![Point::new(40.0, 40.0), Point::new(140.0, 40.0), Point::new(140.0, 140.0)],
             false,
         );
         let st = StrokeStyle { cap: Cap::Butt, join: Join::Miter, ..Default::default() };
         assert!((area(&pl, 5.0, &st) - 2000.0).abs() < 1.0, "{}", area(&pl, 5.0, &st));
-        // Turning the other way gives the same area.
         let pl2 = Polyline::from_points(
             vec![Point::new(140.0, 140.0), Point::new(140.0, 40.0), Point::new(40.0, 40.0)],
             false,
         );
         assert!((area(&pl, 5.0, &st) - area(&pl2, 5.0, &st)).abs() < 0.5);
-        // A closed square ring: outer 110^2 minus inner 90^2.
         let sq = Polyline::from_points(
             vec![Point::new(40.0, 40.0), Point::new(140.0, 40.0), Point::new(140.0, 140.0), Point::new(40.0, 140.0)],
             true,
@@ -692,7 +949,6 @@ mod tests {
 
     #[test]
     fn hairpin_stays_covered() {
-        // A sharp reversal with a thick width must not punch holes.
         let pl = Polyline::from_points(
             vec![Point::new(30.0, 100.0), Point::new(150.0, 100.0), Point::new(30.0, 106.0)],
             false,
