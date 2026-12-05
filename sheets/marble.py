@@ -32,7 +32,9 @@ ARGS = {
     "marble": {"pattern": "nonpareil"},
     "marble_bath": {"colors": ["#1c2a4a", "#d2a04a", "#ece2c8"]},
     "bath.drop": {"x": 500.0, "y": 500.0, "radius": 60.0},
+    "bath.spiral": {"x": 500.0, "y": 500.0, "radius": 200.0, "width": 30.0},
 }
+OBJECTS = {"bath": lambda base: dd.marble_bath(width=base.extent[2], height=base.extent[3])._handle}
 TARGETS = {"marble": 300.0, "marble_bath": 5.0}
 SKIP_SWEEP = ["marble_bath"]
 

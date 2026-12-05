@@ -4,70 +4,96 @@
     "draw_fluid": {
       "kind": "material",
       "ms": {
-        "1024": 54.36,
-        "2048": 142.68
+        "1024": 52.61,
+        "2048": 87.96
       },
       "target_ms": 500.0
     },
     "fluid": {
       "kind": "constructor",
       "ms": {
-        "1024": 8.65,
-        "2048": 8.8
+        "1024": 3.63,
+        "2048": 3.91
+      },
+      "target_ms": 150.0
+    },
+    "fluid.bloom": {
+      "kind": "method",
+      "ms": {
+        "1024": 8.66,
+        "2048": 8.54
       },
       "target_ms": 150.0
     },
     "fluid.brush": {
       "kind": "method",
       "ms": {
-        "1024": 31.2,
-        "2048": 31.18
+        "1024": 30.39,
+        "2048": 30.28
+      },
+      "target_ms": 150.0
+    },
+    "fluid.cover": {
+      "kind": "method",
+      "ms": {
+        "1024": 273.33,
+        "2048": 277.13
+      },
+      "target_ms": 3000.0
+    },
+    "fluid.drip": {
+      "kind": "method",
+      "ms": {
+        "1024": 46.74,
+        "2048": 46.84
       },
       "target_ms": 150.0
     },
     "fluid.drop": {
-      "error": "NeedsInput: fluid.drop needs x, y; give a value in ARGS in sheets/fluid.py",
       "kind": "method",
-      "ms": {},
+      "ms": {
+        "1024": 1.36,
+        "2048": 1.38
+      },
       "target_ms": 150.0
     },
     "fluid.field": {
       "kind": "method",
       "ms": {
-        "1024": 1.77,
-        "2048": 1.31
+        "1024": 1.4,
+        "2048": 1.4
       },
       "target_ms": 150.0
     },
     "fluid.fill": {
       "kind": "method",
       "ms": {
-        "1024": 2.42,
-        "2048": 2.41
+        "1024": 2.22,
+        "2048": 2.2
       },
       "target_ms": 150.0
     },
     "fluid.pour": {
       "kind": "method",
       "ms": {
-        "1024": 19.35,
-        "2048": 17.46
+        "1024": 28.22,
+        "2048": 28.32
       },
       "target_ms": 150.0
     },
     "fluid.run": {
       "kind": "method",
       "ms": {
-        "1024": 1.86,
-        "2048": 2.01
+        "1024": 1.74,
+        "2048": 1.76
       },
       "target_ms": 150.0
     },
     "fluid.splatter": {
       "kind": "method",
       "ms": {
-        "1024": 1.41,
-        "2048": 1.94
+        "1024": 1.44,
+        "2048": 1.45
       },
       "target_ms": 150.0
     }
@@ -76,24 +102,24 @@
     "drip_composition": {
       "kind": "program",
       "ms": {
-        "1024": 79.12,
-        "2048": 174.22
+        "1024": 75.4,
+        "2048": 182.76
       },
       "target_ms": 2000.0
     },
     "full_pour": {
       "kind": "program",
       "ms": {
-        "1024": 288.75,
-        "2048": 506.18
+        "1024": 205.43,
+        "2048": 336.63
       },
       "target_ms": 2000.0
     },
     "splatter_composition": {
       "kind": "program",
       "ms": {
-        "1024": 138.19,
-        "2048": 437.46
+        "1024": 86.05,
+        "2048": 282.24
       },
       "target_ms": 2000.0
     }
@@ -102,5 +128,5 @@
     1024,
     2048
   ],
-  "threads": 4
+  "threads": 32
 }

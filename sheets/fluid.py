@@ -258,7 +258,7 @@ def _prepared():
     return f
 
 
-ARGS = {"draw_fluid": {"fluid": _prepared()._handle}}
+ARGS = {"draw_fluid": {"fluid": _prepared()._handle}, "fluid.drop": {"x": 500.0, "y": 500.0}}
 INPUTS = {"draw_fluid": "paper"}
 
 #: Targets at 1024 x 1024: drawing a busy sheet is a material (500 ms); making the
