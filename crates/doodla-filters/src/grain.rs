@@ -27,6 +27,12 @@ fn in_range(c: [f32; 3], o: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|k| o[k].clamp(c[k].min(0.0), c[k].max(1.0)))
 }
 
+/// The document pixel of the layer's first pixel, so per-pixel noise hashed from
+/// document pixels is the same in a region of a render as in the whole.
+fn doc_pixel(l: &doodla_core::Layer) -> (i64, i64) {
+    ((l.origin.0 * l.density).round() as i64, (l.origin.1 * l.density).round() as i64)
+}
+
 /// A standard normal value from a hash.
 #[inline]
 fn normal(h: u64) -> f32 {
@@ -227,19 +233,20 @@ fn add_noise(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     if s == 0.0 {
         return Ok(Value::None);
     }
+    let (ox, oy) = doc_pixel(layer);
     #[cfg(target_arch = "x86_64")]
     if crate::simd::has_avx2_fma() {
         let w = layer.width;
         par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
             for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
-                unsafe { add_noise_row_avx2(row, w, y0 + dy, seed, s, uniform, mono) };
+                unsafe { add_noise_row_avx2(row, w, y0 + dy, (ox, oy), seed, s, uniform, mono) };
             }
         });
         return Ok(Value::None);
     }
     let draw = move |hsh: u64| if uniform { (unit_f32(hsh) * 2.0 - 1.0) * 3f32.sqrt() } else { normal(hsh) };
     util::map_rgb_xy(layer, |x, y, c| {
-        let base = hash2(seed, x as i64, y as i64);
+        let base = hash2(seed, x as i64 + ox, y as i64 + oy);
         let n: [f32; 3] =
             std::array::from_fn(|k| draw(rng::mix64(base ^ ((if mono { 0 } else { k } as u64 + 1) * 0x9e37_79b9))));
         in_range(c, [c[0] + s * n[0], c[1] + s * n[1], c[2] + s * n[2]])
@@ -249,7 +256,17 @@ fn add_noise(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn add_noise_row_avx2(row: &mut [f32], w: usize, y: usize, seed: u64, s: f32, uniform: bool, mono: bool) {
+#[allow(clippy::too_many_arguments)]
+unsafe fn add_noise_row_avx2(
+    row: &mut [f32],
+    w: usize,
+    y: usize,
+    origin: (i64, i64),
+    seed: u64,
+    s: f32,
+    uniform: bool,
+    mono: bool,
+) {
     use crate::simd::avx2::{load_rgba8, normal8, store_rgba8};
     use std::arch::x86_64::*;
 
@@ -258,7 +275,8 @@ unsafe fn add_noise_row_avx2(row: &mut [f32], w: usize, y: usize, seed: u64, s: 
         let one = _mm256_set1_ps(1.0);
         let vs = _mm256_set1_ps(s);
         let sqrt3 = 3f32.sqrt();
-        let yi = y as i64;
+        let yi = y as i64 + origin.1;
+        let xo = origin.0;
         let ptr = row.as_mut_ptr();
         let mut x = 0usize;
         while x + 8 <= w {
@@ -275,7 +293,7 @@ unsafe fn add_noise_row_avx2(row: &mut [f32], w: usize, y: usize, seed: u64, s: 
             let (nr, ng, nb) = if mono {
                 let mut h = [0u64; 8];
                 for i in 0..8 {
-                    h[i] = rng::mix64(hash2(seed, (x + i) as i64, yi) ^ 0x9e37_79b9);
+                    h[i] = rng::mix64(hash2(seed, (x + i) as i64 + xo, yi) ^ 0x9e37_79b9);
                 }
                 let n = if uniform {
                     let mut u = [0.0f32; 8];
@@ -292,7 +310,7 @@ unsafe fn add_noise_row_avx2(row: &mut [f32], w: usize, y: usize, seed: u64, s: 
                 let mut hg = [0u64; 8];
                 let mut hb = [0u64; 8];
                 for i in 0..8 {
-                    let base = hash2(seed, (x + i) as i64, yi);
+                    let base = hash2(seed, (x + i) as i64 + xo, yi);
                     hr[i] = rng::mix64(base ^ 0x9e37_79b9);
                     hg[i] = rng::mix64(base ^ (2 * 0x9e37_79b9));
                     hb[i] = rng::mix64(base ^ (3 * 0x9e37_79b9));
@@ -330,7 +348,7 @@ unsafe fn add_noise_row_avx2(row: &mut [f32], w: usize, y: usize, seed: u64, s: 
             if a > 0.0 {
                 let inv = 1.0 / a;
                 let c = [px[0] * inv, px[1] * inv, px[2] * inv];
-                let base = hash2(seed, x as i64, yi);
+                let base = hash2(seed, x as i64 + xo, yi);
                 let n: [f32; 3] = std::array::from_fn(|k| {
                     draw(rng::mix64(base ^ ((if mono { 0 } else { k } as u64 + 1) * 0x9e37_79b9)))
                 });
@@ -370,11 +388,12 @@ fn salt_and_pepper(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         return Ok(Value::None);
     }
     let w = layer.width;
+    let (ox, oy) = doc_pixel(layer);
     par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
         for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
-            let yi = (y0 + dy) as i64;
+            let yi = (y0 + dy) as i64 + oy;
             for x in 0..w {
-                let hsh = hash2(seed, x as i64, yi);
+                let hsh = hash2(seed, x as i64 + ox, yi);
                 if unit_f32(hsh) < d {
                     let px = &mut row[x * 4..x * 4 + 4];
                     let a = px[3];
@@ -478,7 +497,8 @@ fn dust(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let ext = layer.extent();
     let mut cov = Cover { w, h, c: vec![0.0; w * h] };
     let area_in2 = ext.w * ext.h / (inch * inch);
-    let n = (density * area_in2).round() as u64;
+    // Specks and fibers of no size leave no mark.
+    let n = if size > 0.0 { (density * area_in2).round() as u64 } else { 0 };
     let mut r = rng::rng(seed, 0x0d57);
     // Positions are drawn in document fractions so the layout is the same at any
     // density.
@@ -548,7 +568,8 @@ fn dust(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                         + amp[2] * (5.0 * a + ph[2]).sin());
                 let dd = lx.hypot(ly) - rr;
                 let edge = (0.5 - dd).clamp(0.0, 1.0);
-                let core = if rad < 1.0 { rad.max(0.3) } else { 1.0 };
+                // Pinpricks below a pixel fade with their size instead of vanishing.
+                let core = rad.min(1.0);
                 edge * core * op
             });
         }

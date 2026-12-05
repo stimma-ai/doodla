@@ -70,7 +70,15 @@ def film_cube(n: int = 17) -> str:
     return "\n".join(lines) + "\n"
 
 
-ARGS["lut"] = {"cube": film_cube()}
+def identity_cube(n: int = 17) -> str:
+    """A lookup table that changes nothing: the lut sweep then shows the built-in
+    looks on their own, and the benchmark still times a full 3D lookup."""
+    t = np.linspace(0, 1, n)
+    rows = [f"{r:.6f} {g:.6f} {b:.6f}" for b in t for g in t for r in t]
+    return f"LUT_3D_SIZE {n}\n" + "\n".join(rows) + "\n"
+
+
+ARGS["lut"] = {"cube": identity_cube()}
 
 
 def night_lights(px: int, doc: float = 1000.0) -> dd.Layer:
@@ -285,6 +293,9 @@ def sheet():
         ("tone_map soft", run(hdr, "tone_map", method="soft", white=8)),
         ("tone_map filmic", run(hdr, "tone_map", white=8)),
     ])
+
+    looks = ["warm_film", "cool", "faded", "bleach_bypass", "cross_process", "teal_orange"]
+    row("built-in looks", [("photo", photo)] + [(lk, run(photo, "lut", look=lk)) for lk in looks])
 
     ink = ink_on_paper(PX)
     fr = fringed(PX)

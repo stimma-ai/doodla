@@ -23,11 +23,33 @@ pub struct Cube {
     pub max: [f32; 3],
     /// RGB entries; for 3D, red varies fastest, then green, then blue.
     pub data: Vec<[f32; 3]>,
+    /// A 1D shaper that runs before a 3D table (a file with both sizes): its entries
+    /// and its own input domain. Its output is in the 3D table's input domain.
+    pub shaper: Option<Shaper>,
 }
+
+/// A per-channel 1D table applied before a 3D table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shaper {
+    /// Input domain minimum per channel.
+    pub min: [f32; 3],
+    /// Input domain maximum per channel.
+    pub max: [f32; 3],
+    /// The entries.
+    pub data: Vec<[f32; 3]>,
+}
+
+/// Largest 3D table side accepted.
+const MAX_3D: usize = 256;
+/// Largest 1D table accepted.
+const MAX_1D: usize = 65536;
 
 /// Parses `.cube` text.
 pub fn parse_cube(text: &str) -> Result<Cube> {
-    let mut c = Cube { size3: 0, size1: 0, min: [0.0; 3], max: [1.0; 3], data: Vec::new() };
+    let mut c = Cube { size3: 0, size1: 0, min: [0.0; 3], max: [1.0; 3], data: Vec::new(), shaper: None };
+    // Separate input ranges for the 1D and 3D stages of a file that has both.
+    let mut range1: Option<([f32; 3], [f32; 3])> = None;
+    let mut range3: Option<([f32; 3], [f32; 3])> = None;
     let three = |rest: &str, what: &str| -> Result<[f32; 3]> {
         let mut it = rest.split_whitespace();
         let (Some(a), Some(b), Some(d), None) = (it.next(), it.next(), it.next(), it.next()) else {
@@ -55,6 +77,9 @@ pub fn parse_cube(text: &str) -> Result<Cube> {
                     n + 1
                 )));
             };
+            if !(a.is_finite() && b.is_finite() && d.is_finite()) {
+                return Err(Error::value(format!("lut: line {} holds a value that is not a finite number", n + 1)));
+            }
             c.data.push([a, b, d]);
             continue;
         }
@@ -65,25 +90,31 @@ pub fn parse_cube(text: &str) -> Result<Cube> {
             "TITLE" => {}
             "LUT_3D_SIZE" => {
                 c.size3 = rest.parse().map_err(|_| Error::value(format!("lut: bad LUT_3D_SIZE on line {}", n + 1)))?;
-                if c.size3 >= 2 && c.size3 <= 256 {
-                    c.data.reserve(c.size3 * c.size3 * c.size3);
+                if c.size3 > MAX_3D {
+                    return Err(Error::value(format!("lut: LUT_3D_SIZE {} is larger than {MAX_3D}", c.size3)));
                 }
             }
             "LUT_1D_SIZE" => {
                 c.size1 = rest.parse().map_err(|_| Error::value(format!("lut: bad LUT_1D_SIZE on line {}", n + 1)))?;
-                if c.size1 >= 2 && c.size1 <= 65536 {
-                    c.data.reserve(c.size1);
+                if c.size1 > MAX_1D {
+                    return Err(Error::value(format!("lut: LUT_1D_SIZE {} is larger than {MAX_1D}", c.size1)));
                 }
             }
             "DOMAIN_MIN" => c.min = three(rest, "DOMAIN_MIN")?,
             "DOMAIN_MAX" => c.max = three(rest, "DOMAIN_MAX")?,
             "LUT_3D_INPUT_RANGE" | "LUT_1D_INPUT_RANGE" => {
                 let mut vit = rest.split_whitespace();
-                if let (Some(a), Some(b), None) = (vit.next(), vit.next(), vit.next()) {
-                    if let (Ok(a), Ok(b)) = (a.parse::<f32>(), b.parse::<f32>()) {
-                        c.min = [a; 3];
-                        c.max = [b; 3];
-                    }
+                let (Some(a), Some(b), None) = (vit.next(), vit.next(), vit.next()) else {
+                    return Err(Error::value(format!("lut: {key} on line {} needs two numbers", n + 1)));
+                };
+                let (Ok(a), Ok(b)) = (a.parse::<f32>(), b.parse::<f32>()) else {
+                    return Err(Error::value(format!("lut: {key} on line {} needs two numbers", n + 1)));
+                };
+                let r = Some(([a; 3], [b; 3]));
+                if key.eq_ignore_ascii_case("LUT_1D_INPUT_RANGE") {
+                    range1 = r;
+                } else {
+                    range3 = r;
                 }
             }
             _ => {
@@ -99,12 +130,30 @@ pub fn parse_cube(text: &str) -> Result<Cube> {
             "lut: the text has no LUT_3D_SIZE or LUT_1D_SIZE line; pass the contents of a .cube file",
         ));
     }
-    let want = if c.size3 > 0 { c.size3.pow(3) } else { c.size1 };
     if c.size3 == 1 || c.size1 == 1 {
         return Err(Error::value("lut: a table needs at least two entries per side"));
     }
+    if !(c.min.iter().chain(&c.max).all(|v| v.is_finite())) {
+        return Err(Error::value("lut: the domain must be finite numbers"));
+    }
+    // Sizes are bounded above, so these cannot overflow.
+    let n3 = c.size3.pow(3);
+    let want = n3 + c.size1;
     if c.data.len() != want {
         return Err(Error::value(format!("lut: expected {want} entries, found {}", c.data.len())));
+    }
+    if c.size3 > 0 && c.size1 > 0 {
+        // A 1D shaper (listed first) feeds the 3D table.
+        let (smin, smax) = range1.unwrap_or((c.min, c.max));
+        let (min3, max3) = range3.unwrap_or(([0.0; 3], [1.0; 3]));
+        let rest = c.data.split_off(c.size1);
+        c.shaper = Some(Shaper { min: smin, max: smax, data: std::mem::replace(&mut c.data, rest) });
+        c.min = min3;
+        c.max = max3;
+        c.size1 = 0;
+    } else if let Some((a, b)) = range3.or(range1) {
+        c.min = a;
+        c.max = b;
     }
     Ok(c)
 }
@@ -113,6 +162,7 @@ impl Cube {
     /// Looks up an encoded color.
     #[inline]
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let rgb = self.shape(rgb);
         let u = [
             if self.max[0] > self.min[0] {
                 ((rgb[0] - self.min[0]) / (self.max[0] - self.min[0])).clamp(0.0, 1.0)
@@ -133,17 +183,19 @@ impl Cube {
         if self.size3 > 0 { self.tetra(u) } else { self.one_d(u) }
     }
 
+    /// Runs the shaper, if any.
+    #[inline]
+    pub fn shape(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let Some(sh) = &self.shaper else { return rgb };
+        let u: [f32; 3] = std::array::from_fn(|k| {
+            if sh.max[k] > sh.min[k] { ((rgb[k] - sh.min[k]) / (sh.max[k] - sh.min[k])).clamp(0.0, 1.0) } else { 0.0 }
+        });
+        one_d_table(&sh.data, u)
+    }
+
     #[inline]
     fn one_d(&self, u: [f32; 3]) -> [f32; 3] {
-        let n = self.size1 - 1;
-        let nf = n as f32;
-        let lookup = |x: f32, k: usize| -> f32 {
-            let f = x * nf;
-            let i = (f as usize).min(n - 1);
-            let t = f - i as f32;
-            self.data[i][k] + (self.data[i + 1][k] - self.data[i][k]) * t
-        };
-        [lookup(u[0], 0), lookup(u[1], 1), lookup(u[2], 2)]
+        one_d_table(&self.data, u)
     }
 
     /// Tetrahedral interpolation: the unit cell is split into six tetrahedra along
@@ -188,6 +240,20 @@ impl Cube {
             w0 * c000[2] + w1 * c1[2] + w2 * c2[2] + w3 * c111[2],
         ]
     }
+}
+
+/// Per-channel linear lookup in a 1D table of at least two entries.
+#[inline]
+fn one_d_table(data: &[[f32; 3]], u: [f32; 3]) -> [f32; 3] {
+    let n = data.len() - 1;
+    let nf = n as f32;
+    let lookup = |x: f32, k: usize| -> f32 {
+        let f = x * nf;
+        let i = (f as usize).min(n - 1);
+        let t = f - i as f32;
+        data[i][k] + (data[i + 1][k] - data[i][k]) * t
+    };
+    [lookup(u[0], 0), lookup(u[1], 1), lookup(u[2], 2)]
 }
 
 struct CompiledCube {
@@ -300,13 +366,176 @@ pub const LUT: OpSpec = OpSpec {
     name: "lut",
     family: "filters",
     kind: OpKind::Filter,
-    doc: "Applies a color lookup table in the .cube format (a film look, a grade): pass the file's path or its text. 3D tables use tetrahedral interpolation.",
-    params: &[ParamSpec::str("cube", "").required().doc("Path to a .cube file, or the text of one.")],
+    doc: "Applies a color grade: a lookup table in the .cube format (a path or the file's text; 3D tables use tetrahedral interpolation), or a built-in look by name: warm_film, cool, faded, bleach_bypass, cross_process or teal_orange. With both, the table runs first. amount= dials the grade back.",
+    params: &[
+        ParamSpec::str("cube", "").optional().doc("Path to a .cube file, or the text of one."),
+        ParamSpec::choice("look", &LOOK_NAMES, "none").doc("A built-in grade to apply (after the table, if any)."),
+    ],
     run: lut,
 };
 
+/// Names of the built-in looks.
+pub const LOOK_NAMES: [&str; 7] =
+    ["none", "warm_film", "cool", "faded", "bleach_bypass", "cross_process", "teal_orange"];
+
+/// A grade as plain numbers, applied to encoded color in this order: per-channel
+/// gamma, per-channel S-curves, overall contrast around middle gray, saturation,
+/// shadow and highlight tints, then black and white points.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    /// Per-channel gamma (above 1 darkens that channel's midtones).
+    pub gamma: [f32; 3],
+    /// Per-channel S-curve strength; negative flattens (a cross-processed look).
+    pub cross: [f32; 3],
+    /// Overall S-curve strength around middle gray; negative lowers contrast.
+    pub contrast: f32,
+    /// Saturation multiplier around each color's luma.
+    pub saturation: f32,
+    /// Color added in the shadows (fades out toward white).
+    pub shadows: [f32; 3],
+    /// Color added in the highlights (fades out toward black).
+    pub highlights: [f32; 3],
+    /// Output black level (a lifted, matte black above 0).
+    pub black: f32,
+    /// Output white level (rolled-off highlights below 1).
+    pub white: f32,
+}
+
+impl Look {
+    const NEUTRAL: Look = Look {
+        gamma: [1.0; 3],
+        cross: [0.0; 3],
+        contrast: 0.0,
+        saturation: 1.0,
+        shadows: [0.0; 3],
+        highlights: [0.0; 3],
+        black: 0.0,
+        white: 1.0,
+    };
+
+    /// The built-in look with this name.
+    pub fn named(name: &str) -> Option<Look> {
+        let n = Look::NEUTRAL;
+        Some(match name {
+            // Warm, gently compressed print stock: amber highlights, slightly green-
+            // blue shadows, a soft matte black and highlights that roll off.
+            "warm_film" => Look {
+                gamma: [0.96, 1.0, 1.07],
+                contrast: 0.22,
+                saturation: 0.9,
+                shadows: [-0.01, 0.01, 0.025],
+                highlights: [0.05, 0.02, -0.035],
+                black: 0.035,
+                white: 0.965,
+                ..n
+            },
+            // Daylight-balanced for a cool, clean, overcast feel.
+            "cool" => Look {
+                gamma: [1.05, 1.0, 0.95],
+                contrast: 0.08,
+                saturation: 0.92,
+                shadows: [-0.015, 0.005, 0.035],
+                highlights: [-0.02, 0.005, 0.03],
+                ..n
+            },
+            // Washed out: low contrast, lifted blacks, muted color.
+            "faded" => {
+                Look { contrast: -0.2, saturation: 0.72, shadows: [0.02, 0.012, 0.0], black: 0.11, white: 0.93, ..n }
+            }
+            // Silver kept in the print: low saturation, hard contrast, dense blacks.
+            "bleach_bypass" => Look { contrast: 0.45, saturation: 0.42, black: 0.015, white: 0.98, ..n },
+            // Slide film in negative chemistry: punchy red, flattened blue, yellow-
+            // green highlights over cyan-blue shadows.
+            "cross_process" => Look {
+                gamma: [0.92, 0.95, 1.12],
+                cross: [0.35, 0.18, -0.3],
+                saturation: 1.12,
+                shadows: [-0.01, 0.015, 0.06],
+                highlights: [0.02, 0.035, -0.07],
+                black: 0.03,
+                ..n
+            },
+            // Teal shadows against warm highlights, the common blockbuster split.
+            "teal_orange" => Look {
+                contrast: 0.18,
+                saturation: 1.08,
+                shadows: [-0.045, 0.02, 0.05],
+                highlights: [0.06, 0.02, -0.05],
+                ..n
+            },
+            "none" => n,
+            _ => return None,
+        })
+    }
+
+    /// The look applied to one encoded color.
+    pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+        let s_curve = |x: f32, k: f32| -> f32 {
+            let x = x.clamp(0.0, 1.0);
+            let s = x * x * (3.0 - 2.0 * x);
+            x + (s - x) * k
+        };
+        let mut v: [f32; 3] = std::array::from_fn(|i| s_curve(c[i].clamp(0.0, 1.0).powf(self.gamma[i]), self.cross[i]));
+        for x in &mut v {
+            *x = s_curve(*x, self.contrast);
+        }
+        let l = crate::util::luma(v);
+        for x in &mut v {
+            *x = l + (*x - l) * self.saturation;
+        }
+        let (ws, wh) = ((1.0 - l).powi(2), l * l);
+        for i in 0..3 {
+            v[i] += self.shadows[i] * ws + self.highlights[i] * wh;
+            v[i] = (self.black + (self.white - self.black) * v[i]).clamp(0.0, 1.0);
+        }
+        v
+    }
+
+    /// The look baked into a 3D table of `n` entries per side.
+    fn bake(&self, n: usize) -> Cube {
+        let k = (n - 1) as f32;
+        let mut data = Vec::with_capacity(n * n * n);
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    data.push(self.apply([r as f32 / k, g as f32 / k, b as f32 / k]));
+                }
+            }
+        }
+        Cube { size3: n, size1: 0, min: [0.0; 3], max: [1.0; 3], data, shaper: None }
+    }
+}
+
+/// The baked table of a built-in look, made once.
+fn look_cube(name: &str) -> Option<std::sync::Arc<CompiledCube>> {
+    use std::sync::{Arc, OnceLock};
+    static TABLES: OnceLock<Vec<(&'static str, Arc<CompiledCube>)>> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        LOOK_NAMES[1..]
+            .iter()
+            .map(|&n| {
+                let cube = Look::named(n).unwrap().bake(33);
+                let data4 = cube.data.iter().map(|c| [c[0], c[1], c[2], 0.0]).collect();
+                (n, Arc::new(CompiledCube { cube, data4 }))
+            })
+            .collect()
+    });
+    tables.iter().find(|(n, _)| *n == name).map(|(_, c)| Arc::clone(c))
+}
+
 fn lut(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let compiled = parse_cached(p.s("cube"))?;
+    let text = if p.is_set("cube") { p.s("cube") } else { "" };
+    if !text.is_empty() {
+        let compiled = parse_cached(text)?;
+        apply_compiled(ctx.layer()?, &compiled);
+    }
+    if let Some(c) = look_cube(p.s("look")) {
+        apply_compiled(ctx.layer()?, &c);
+    }
+    Ok(Value::None)
+}
+
+fn apply_compiled(layer: &mut doodla_core::Layer, compiled: &CompiledCube) {
     let cube = &compiled.cube;
     let inv = [
         if cube.max[0] > cube.min[0] { 1.0 / (cube.max[0] - cube.min[0]) } else { 0.0 },
@@ -316,16 +545,16 @@ fn lut(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let min = cube.min;
     if cube.size3 > 0 {
         #[cfg(target_arch = "x86_64")]
-        if crate::simd::has_avx2_fma() {
+        if cube.shaper.is_none() && crate::simd::has_avx2_fma() {
             let m = (cube.size3 - 1) as f32;
             let scale = [inv[0] * m, inv[1] * m, inv[2] * m];
-            let layer = ctx.layer()?;
             doodla_core::par::chunks_mut(&mut layer.data, 4 * 4096, |_, ch| unsafe {
                 lut3d_chunk_fma(ch, &compiled.data4, cube.size3, min, scale);
             });
-            return Ok(Value::None);
+            return;
         }
-        map_rgb(ctx.layer()?, |c| {
+        map_rgb(layer, |c| {
+            let c = cube.shape(c);
             let u = [
                 ((c[0] - min[0]) * inv[0]).clamp(0.0, 1.0),
                 ((c[1] - min[1]) * inv[1]).clamp(0.0, 1.0),
@@ -334,7 +563,7 @@ fn lut(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             cube.tetra(u)
         });
     } else {
-        map_rgb(ctx.layer()?, |c| {
+        map_rgb(layer, |c| {
             let u = [
                 ((c[0] - min[0]) * inv[0]).clamp(0.0, 1.0),
                 ((c[1] - min[1]) * inv[1]).clamp(0.0, 1.0),
@@ -343,7 +572,6 @@ fn lut(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             cube.one_d(u)
         });
     }
-    Ok(Value::None)
 }
 
 #[cfg(test)]
@@ -380,5 +608,87 @@ mod tests {
         assert_eq!(c.apply([1.0, 0.5, 0.0]), [0.5, 0.5, 0.0]);
         assert!(parse_cube("hello").unwrap_err().message.contains("neither"));
         assert!(parse_cube("LUT_3D_SIZE 2\n0 0 0\n").unwrap_err().message.contains("expected 8"));
+        assert!(parse_cube("LUT_3D_SIZE 4294967296\n").unwrap_err().message.contains("larger"));
+        assert!(parse_cube("LUT_1D_SIZE 2\n0 0 0\nNaN 1 1\n").is_err());
+        assert!(parse_cube("LUT_1D_SIZE 2\n0 0 0\ninf 1 1\n").is_err());
+    }
+
+    #[test]
+    fn looks_keep_gray_near_gray_and_differ_from_each_other() {
+        let mut seen = Vec::new();
+        for &n in &LOOK_NAMES[1..] {
+            let l = Look::named(n).unwrap();
+            let o = l.apply([0.5, 0.2, 0.7]);
+            assert!(o.iter().all(|v| (0.0..=1.0).contains(v)), "{n}: {o:?}");
+            let g = l.apply([0.5, 0.5, 0.5]);
+            let spread = g.iter().fold(0.0f32, |a, &v| a.max(v)) - g.iter().fold(1.0f32, |a, &v| a.min(v));
+            // Cross processing casts its midtones yellow-green; the others stay close.
+            assert!(spread < if n == "cross_process" { 0.12 } else { 0.06 }, "{n}: mid gray {g:?}");
+            assert!(
+                seen.iter().all(|s: &[f32; 3]| (0..3).any(|k| (s[k] - o[k]).abs() > 0.01)),
+                "{n} duplicates a look"
+            );
+            seen.push(o);
+            // The baked table reproduces the look.
+            let c = look_cube(n).unwrap();
+            let t = c.cube.apply([0.3, 0.6, 0.45]);
+            let d = l.apply([0.3, 0.6, 0.45]);
+            assert!((0..3).all(|k| (t[k] - d[k]).abs() < 0.01), "{n}: {t:?} {d:?}");
+        }
+        let id = Look::named("none").unwrap().apply([0.3, 0.6, 0.45]);
+        assert!((id[0] - 0.3).abs() < 1e-6 && (id[1] - 0.6).abs() < 1e-6 && (id[2] - 0.45).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shaper_feeds_the_cube() {
+        // A shaper that squares its input over a 0..4 domain into the cube's 0..1
+        // domain, then an identity cube.
+        let mut t =
+            String::from("LUT_1D_SIZE 3\nLUT_3D_SIZE 2\nLUT_1D_INPUT_RANGE 0 4\n0 0 0\n0.25 0.25 0.25\n1 1 1\n");
+        for b in 0..2 {
+            for g in 0..2 {
+                for r in 0..2 {
+                    t += &format!("{r} {g} {b}\n");
+                }
+            }
+        }
+        let c = parse_cube(&t).unwrap();
+        assert!(c.shaper.is_some());
+        let o = c.apply([2.0, 4.0, 0.0]);
+        assert!((o[0] - 0.25).abs() < 1e-6 && (o[1] - 1.0).abs() < 1e-6 && o[2].abs() < 1e-6, "{o:?}");
+    }
+
+    #[test]
+    fn vector_lookup_matches_scalar() {
+        let mut t = String::from("LUT_3D_SIZE 5\n");
+        let mut r = doodla_core::rng::rng(1, 0);
+        for _ in 0..125 {
+            t += &format!("{} {} {}\n", r.f32(), r.f32(), r.f32());
+        }
+        let compiled = parse_cached(&t).unwrap();
+        let c = &compiled.cube;
+        for &w in &[1usize, 7, 8, 9, 33] {
+            let mut px: Vec<f32> = (0..w * 4)
+                .map(|i| if i % 4 == 3 { [1.0, 0.5, 0.0, 0.25][i / 4 % 4] } else { r.f32() * 1.2 - 0.1 })
+                .collect();
+            let want: Vec<f32> = px
+                .chunks_exact(4)
+                .flat_map(|p| {
+                    let a = p[3];
+                    if a <= 0.0 {
+                        return [p[0], p[1], p[2], a];
+                    }
+                    let o = c.apply([p[0] / a, p[1] / a, p[2] / a]);
+                    [o[0] * a, o[1] * a, o[2] * a, a]
+                })
+                .collect();
+            #[cfg(target_arch = "x86_64")]
+            if crate::simd::has_avx2_fma() {
+                let m = (c.size3 - 1) as f32;
+                unsafe { lut3d_chunk_fma(&mut px, &compiled.data4, c.size3, c.min, [m, m, m]) };
+                let err = px.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                assert!(err < 1e-5, "w={w} err={err}");
+            }
+        }
     }
 }

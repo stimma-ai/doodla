@@ -647,7 +647,7 @@ pub const TEMPERATURE: OpSpec = OpSpec {
     name: "temperature",
     family: F,
     kind: OpKind::Filter,
-    doc: "White balance in linear light: warmth tints toward candlelight (positive) or blue sky (negative) along the blackbody colors; tint moves between green (negative) and magenta (positive). Brightness is kept.",
+    doc: "White balance in linear light: warmth tints toward candlelight (positive) or blue sky (negative) along the blackbody colors; tint moves between green (negative) and magenta (positive). Every color keeps its own brightness.",
     params: &[
         ParamSpec::float("warmth", 0.3).range(-1.0, 1.0).sweep(-1.0, 1.0).doc("-1 (cool) to 1 (warm)."),
         ParamSpec::float("tint", 0.0).range(-1.0, 1.0).sweep(-1.0, 1.0).doc("-1 (green) to 1 (magenta)."),
@@ -683,14 +683,19 @@ fn temperature(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
-    map_rgb(layer, |c| {
-        [
-            linear_to_srgb(srgb_to_linear_fast(c[0]) * g[0]),
-            linear_to_srgb(srgb_to_linear_fast(c[1]) * g[1]),
-            linear_to_srgb(srgb_to_linear_fast(c[2]) * g[2]),
-        ]
-    });
+    map_rgb(layer, |c| temperature_pixel(c, g));
     Ok(Value::None)
+}
+
+/// White balance of one encoded color by linear gains `g`, keeping its own luminance.
+#[inline]
+pub(crate) fn temperature_pixel(c: [f32; 3], g: [f32; 3]) -> [f32; 3] {
+    let l = [srgb_to_linear_fast(c[0]), srgb_to_linear_fast(c[1]), srgb_to_linear_fast(c[2])];
+    let o = [l[0] * g[0], l[1] * g[1], l[2] * g[2]];
+    let yi = 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2];
+    let yo = 0.2126 * o[0] + 0.7152 * o[1] + 0.0722 * o[2];
+    let k = if yo > 1e-12 { yi / yo } else { 1.0 };
+    [linear_to_srgb(o[0] * k), linear_to_srgb(o[1] * k), linear_to_srgb(o[2] * k)]
 }
 
 /// Channel mixer.
@@ -1203,9 +1208,14 @@ fn stats_from_sums(sw: f64, s1: [f64; 3], s2: [[f64; 3]; 3]) -> Option<Stats> {
     Some(Stats { mean, cov })
 }
 
-/// OKLab stats of a layer, alpha weighted, on a sparse deterministic grid of samples.
+/// OKLab stats of a layer, alpha weighted, on a sparse deterministic grid of samples;
+/// when the grid misses every visible pixel (thin artwork on transparency), all pixels.
 fn layer_stats(l: &Layer) -> Option<Stats> {
     let step = ((l.width * l.height) as f64 / 250_000.0).sqrt().max(1.0) as usize;
+    layer_stats_step(l, step).or_else(|| if step > 1 { layer_stats_step(l, 1) } else { None })
+}
+
+fn layer_stats_step(l: &Layer, step: usize) -> Option<Stats> {
     let ny = l.height.div_ceil(step);
     let partials = par::map(ny, |k| {
         let y = k * step;
@@ -1342,8 +1352,9 @@ pub const MATCH_COLOR: OpSpec = OpSpec {
     doc: "Moves this layer's colors toward a reference image's or a palette's: the mean, spread and correlation of color in OKLab are carried over with the smallest overall change.",
     params: &[
         ParamSpec::layer("reference").doc("An image whose color to take."),
-        ParamSpec::new("palette", ParamKind::Any, ANY_NONE)
-            .doc("A list of colors whose mix to take, when there is no reference image."),
+        ParamSpec::new("palette", ParamKind::Any, ANY_NONE).doc(
+            "A list of colors whose mix to take when there is no reference image, or the dict dd.palette() returns.",
+        ),
         ParamSpec::bool("lightness", true).doc("Also match lightness and contrast; False matches color only."),
     ],
     run: match_color,
@@ -1368,13 +1379,33 @@ fn match_color(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let target = if let Some(r) = p.layer("reference") {
         layer_stats(r)
     } else {
-        let pal = util::colors("match_color", "palette", p.get("palette"))?;
+        // A plain list of colors, or the dict the palette op returns (its colors,
+        // weighted by their share of the picture).
+        let (colors, weights) = match p.get("palette") {
+            Value::Dict(d) => {
+                let get = |k: &str| d.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+                let Some(c) = get("colors") else {
+                    return Err(Error::value("match_color: a palette dict needs a 'colors' entry"));
+                };
+                let w = match get("weights") {
+                    Some(w) => util::numbers("match_color", "palette weights", w)?,
+                    None => Vec::new(),
+                };
+                (c, w)
+            }
+            v => (v, Vec::new()),
+        };
+        let pal = util::colors("match_color", "palette", colors)?;
         if pal.is_empty() {
             return Err(Error::value("match_color: give a reference image or a palette"));
         }
-        stats_of(pal.iter().map(|c| {
+        if !weights.is_empty() && weights.len() != pal.len() {
+            return Err(Error::value("match_color: the palette has a different number of weights and colors"));
+        }
+        stats_of(pal.iter().enumerate().map(|(i, c)| {
             let o = c.to_oklab();
-            ([o.l as f64, o.a as f64, o.b as f64], c.a.max(1e-3) as f64)
+            let w = weights.get(i).map_or(1.0, |&w| w.max(0.0));
+            ([o.l as f64, o.a as f64, o.b as f64], (c.a as f64 * w).max(1e-6))
         }))
     };
     let keep_l = !p.b("lightness");
@@ -1845,22 +1876,25 @@ mod avx2_ops {
             let gr = _mm256_set1_ps(g[0]);
             let gg = _mm256_set1_ps(g[1]);
             let gb = _mm256_set1_ps(g[2]);
+            let (kr, kg, kb) = (_mm256_set1_ps(0.2126), _mm256_set1_ps(0.7152), _mm256_set1_ps(0.0722));
+            let tiny = _mm256_set1_ps(1e-12);
+            let one = _mm256_set1_ps(1.0);
             map_rgb_slice_avx2(
                 chunk,
                 |r, g_, b| {
+                    let (lr, lg, lb) = (srgb_to_linear8(r), srgb_to_linear8(g_), srgb_to_linear8(b));
+                    let (or, og, ob) = (_mm256_mul_ps(lr, gr), _mm256_mul_ps(lg, gg), _mm256_mul_ps(lb, gb));
+                    let yi = _mm256_fmadd_ps(kb, lb, _mm256_fmadd_ps(kg, lg, _mm256_mul_ps(kr, lr)));
+                    let yo = _mm256_fmadd_ps(kb, ob, _mm256_fmadd_ps(kg, og, _mm256_mul_ps(kr, or)));
+                    let ok = _mm256_cmp_ps::<_CMP_GT_OQ>(yo, tiny);
+                    let k = _mm256_blendv_ps(one, _mm256_div_ps(yi, _mm256_max_ps(yo, tiny)), ok);
                     (
-                        linear_to_srgb8(_mm256_mul_ps(srgb_to_linear8(r), gr)),
-                        linear_to_srgb8(_mm256_mul_ps(srgb_to_linear8(g_), gg)),
-                        linear_to_srgb8(_mm256_mul_ps(srgb_to_linear8(b), gb)),
+                        linear_to_srgb8(_mm256_mul_ps(or, k)),
+                        linear_to_srgb8(_mm256_mul_ps(og, k)),
+                        linear_to_srgb8(_mm256_mul_ps(ob, k)),
                     )
                 },
-                |c| {
-                    [
-                        linear_to_srgb(srgb_to_linear_fast(c[0]) * g[0]),
-                        linear_to_srgb(srgb_to_linear_fast(c[1]) * g[1]),
-                        linear_to_srgb(srgb_to_linear_fast(c[2]) * g[2]),
-                    ]
-                },
+                |c| super::temperature_pixel(c, g),
             );
         }
     }

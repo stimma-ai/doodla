@@ -19,34 +19,20 @@ pub fn register(reg: &mut Registry) {
 
 const F: &str = "filters";
 
-/// Edge choices for every blur: `auto` extends the edge of a layer whose border is
-/// opaque (a photo) and fades the edge of one that is not (artwork on transparent).
+/// Edge choices for every blur: `auto` repeats the edge pixels outward, so a photo
+/// keeps its edges and artwork that runs off the layer stays solid where it is cut
+/// (empty edge pixels repeat as empty, so artwork away from the edge is unaffected).
 pub const EDGES: [&str; 4] = ["auto", "transparent", "extend", "wrap"];
 
-pub(crate) const EDGES_DOC: &str =
-    "Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles).";
+pub(crate) const EDGES_DOC: &str = "Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles).";
 
-/// Resolves an `edges` argument for a layer.
-pub fn edge_for(layer: &Layer, name: &str) -> Edge {
+/// Resolves an `edges` argument for a layer. `auto` reads only the edge pixels
+/// themselves, so a region of a render decides it the same way as the whole.
+pub fn edge_for(_layer: &Layer, name: &str) -> Edge {
     match name {
-        "auto" => {
-            if border_opaque(layer) {
-                Edge::Extend
-            } else {
-                Edge::Transparent
-            }
-        }
+        "auto" => Edge::Extend,
         n => Edge::from_name(n).unwrap_or_default(),
     }
-}
-
-fn border_opaque(l: &Layer) -> bool {
-    let (w, h) = (l.width, l.height);
-    if w == 0 || h == 0 {
-        return false;
-    }
-    let a = |x: usize, y: usize| l.data[(y * w + x) * 4 + 3] >= 0.999;
-    (0..w).all(|x| a(x, 0) && a(x, h - 1)) && (0..h).all(|y| a(0, y) && a(w - 1, y))
 }
 
 /// Gaussian blur.

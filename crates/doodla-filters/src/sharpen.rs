@@ -106,10 +106,28 @@ fn sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     }
     let gate = move |d: f32| if t > 0.0 { d * smoothstep(t * 0.5, t, d.abs()) } else { d };
     if lum {
-        let l = luma_plane_filled(layer);
+        let l = luma_plane(layer);
         let mut b = vec![0.0f32; l.len()];
         let mut tmp = vec![0.0f32; l.len()];
-        sep::gauss_planes_into::<1>(&l, &mut b, &mut tmp, w, h, r, Edge::Extend);
+        if layer.data.chunks_exact(4).any(|p| p[3] < 1.0) {
+            // Coverage-weighted blur of the luma, so empty pixels around a cutout are
+            // not read as black (and the result only depends on nearby pixels).
+            let n = l.len();
+            let mut wl = vec![0.0f32; n * 2];
+            for i in 0..n {
+                let a = layer.data[i * 4 + 3].clamp(0.0, 1.0);
+                wl[i * 2] = l[i] * a;
+                wl[i * 2 + 1] = a;
+            }
+            let mut bw = vec![0.0f32; n * 2];
+            let mut tmp2 = vec![0.0f32; n * 2];
+            sep::gauss_planes_into::<2>(&wl, &mut bw, &mut tmp2, w, h, r, Edge::Extend);
+            for i in 0..n {
+                b[i] = if bw[i * 2 + 1] > 1e-6 { bw[i * 2] / bw[i * 2 + 1] } else { l[i] };
+            }
+        } else {
+            sep::gauss_planes_into::<1>(&l, &mut b, &mut tmp, w, h, r, Edge::Extend);
+        }
         par::chunks_mut(&mut layer.data, CHUNK_PX * 4, |ci, ch| {
             let base = ci * CHUNK_PX;
             let cnt = ch.len() / 4;
