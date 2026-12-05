@@ -23,6 +23,7 @@ pub mod led;
 pub mod light;
 pub mod neon;
 pub mod screen;
+mod script_font;
 
 use doodla_core::op::Registry;
 

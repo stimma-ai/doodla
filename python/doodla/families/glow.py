@@ -1,8 +1,8 @@
 """Hand-written parts of the ``glow`` family.
 
 The engine reads paths as point arrays. Here the path arguments of the glow ops
-also accept ``Path`` objects (each subpath becomes its own line) and lists that mix
-Paths with point arrays.
+also accept ``Path`` objects, SVG path data strings (each subpath becomes its own
+line), and lists that mix them with point arrays.
 """
 
 from __future__ import annotations
@@ -20,7 +20,9 @@ _PATH_ARGS = {"beam": "points", "light_trail": "points", "neon_tube": "points"}
 
 
 def path_lines(path, tolerance: float = 0.25) -> list[np.ndarray]:
-    """A ``Path`` as a list of ``(N, 2)`` polylines, one per subpath."""
+    """A ``Path`` or SVG path string as a list of ``(N, 2)`` polylines, one per subpath."""
+    if isinstance(path, str):
+        path = _native.Path(path)
     out = []
     for sub in path.subpaths():
         pts = np.asarray(sub.flatten(tolerance), np.float32)
@@ -30,12 +32,12 @@ def path_lines(path, tolerance: float = 0.25) -> list[np.ndarray]:
 
 
 def _convert(value):
-    if isinstance(value, _native.Path):
+    if isinstance(value, (_native.Path, str)):
         return path_lines(value)
-    if isinstance(value, (list, tuple)) and any(isinstance(v, _native.Path) for v in value):
+    if isinstance(value, (list, tuple)) and any(isinstance(v, (_native.Path, str)) for v in value):
         out = []
         for v in value:
-            out.extend(path_lines(v) if isinstance(v, _native.Path) else [v])
+            out.extend(path_lines(v) if isinstance(v, (_native.Path, str)) else [v])
         return out
     return value
 

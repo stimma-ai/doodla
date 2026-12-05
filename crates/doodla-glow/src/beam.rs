@@ -17,8 +17,8 @@ use doodla_core::{Layer, Result, rng};
 
 pub(crate) const POINTS: ParamSpec = ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::Required)
     .doc(
-        "The paths in document units: an (N, 2) array of x, y, a list of them, a Path, or letter outlines \
-         from text_paths() or vector_text(). A third column sets brightness per point.",
+        "The paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, \
+         or letter outlines from text_paths() or vector_text(). A third column sets brightness per point.",
     );
 pub(crate) const T: ParamSpec = ParamSpec::float("t", 0.0)
     .range(-1e9, 1e9)

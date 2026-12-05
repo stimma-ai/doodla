@@ -106,18 +106,12 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let electrodes = p.b("electrodes");
 
     // Runs: connectors first (underneath), then the tubes in order.
-    let mut tubes: Vec<Run> = Vec::new();
-    let mut behind: Vec<Run> = Vec::new();
+    let mut tubes: Vec<Run> = Vec::with_capacity(lines.len());
     let n = lines.len();
-    let mut prev_end: Option<P2> = None;
     for (i, l) in lines.iter().enumerate() {
         let px = l.to_px(layer);
         let lv: Vec<f32> = (0..l.pts.len()).map(|k| l.level_at(k)).collect();
         let (pts, lit) = fillet(&px, &lv, bend);
-        if let (true, Some(e)) = (connect, prev_end) {
-            behind.push(make_run(vec![e, pts[0]], vec![0.0, 0.0], true, (false, false), 1.0));
-        }
-        prev_end = pts.last().copied();
         let closed = input::is_closed(&pts);
         let boots = if !electrodes || closed {
             (false, false)
@@ -129,6 +123,7 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let gain = flicker_gain(seed, i as i64, f, flick);
         tubes.push(make_run(pts, lit, false, boots, gain));
     }
+    let mut behind = if connect { route_crossovers(&tubes, width) } else { Vec::new() };
     behind.extend(tubes);
     let runs = behind;
 
@@ -411,6 +406,145 @@ fn make_run(pts: Vec<P2>, lit: Vec<f32>, behind: bool, boots: (bool, bool), gain
     Run { pts, lit, acc, behind, boots, gain }
 }
 
+/// Routes painted-out behind-the-glass crossovers between `tubes` the way a sign maker
+/// bends them: strokes that touch or cross an existing run (such as crossbars on `E`, `A`,
+/// `F`, `H`, `T`, `t`) double back hidden behind the lit glass, while detached runs (next
+/// letter or floating dot) link across the shortest clear gap, preferring the baseline on
+/// parallel vertical edges so crossovers never slash through letter interiors.
+fn route_crossovers(tubes: &[Run], width: f32) -> Vec<Run> {
+    if tubes.len() < 2 {
+        return Vec::new();
+    }
+    let boxes: Vec<[f32; 4]> = tubes.iter().map(|r| poly_bbox(&r.pts)).collect();
+    let touch_lim = (width * 0.75).max(1.0);
+    let tie_eps = (width * 0.15).max(0.5);
+    let mut behind = Vec::new();
+
+    for i in 1..tubes.len() {
+        let cur = &tubes[i].pts;
+        if cur.len() < 2 {
+            continue;
+        }
+        let cb = boxes[i];
+        let mut best_d = f32::INFINITY;
+        let mut best_y = f32::NEG_INFINITY;
+        let mut best_pair: Option<(P2, P2)> = None;
+
+        // Check previously placed runs (most recent first so immediate neighbors win fast).
+        for j in (0..i).rev() {
+            if bbox_dist(boxes[j], cb) > best_d + tie_eps {
+                continue;
+            }
+            if let Some((pa, pb, d)) = poly_closest_pair(&tubes[j].pts, cur, best_d + tie_eps, tie_eps) {
+                let my = 0.5 * (pa[1] + pb[1]);
+                let better = d + tie_eps < best_d || ((d - best_d).abs() <= tie_eps && my > best_y);
+                if better {
+                    best_d = best_d.min(d);
+                    best_y = my;
+                    best_pair = Some((pa, pb));
+                    if best_d <= touch_lim {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((pa, pb)) = best_pair {
+            if best_d > touch_lim {
+                behind.push(make_run(vec![pa, pb], vec![0.0, 0.0], true, (false, false), 1.0));
+            }
+        }
+    }
+    behind
+}
+
+fn poly_bbox(pts: &[P2]) -> [f32; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &p in pts {
+        x0 = x0.min(p[0]);
+        y0 = y0.min(p[1]);
+        x1 = x1.max(p[0]);
+        y1 = y1.max(p[1]);
+    }
+    [x0, y0, x1, y1]
+}
+
+#[inline]
+fn bbox_dist(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let dx = (a[0] - b[2]).max(b[0] - a[2]).max(0.0);
+    let dy = (a[1] - b[3]).max(b[1] - a[3]).max(0.0);
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn poly_closest_pair(a: &[P2], b: &[P2], max_d: f32, tie_eps: f32) -> Option<(P2, P2, f32)> {
+    let mut best_d = max_d;
+    let mut best_y = f32::NEG_INFINITY;
+    let mut best: Option<(P2, P2)> = None;
+    for sa in a.windows(2) {
+        let ab = [sa[0][0].min(sa[1][0]), sa[0][1].min(sa[1][1]), sa[0][0].max(sa[1][0]), sa[0][1].max(sa[1][1])];
+        for sb in b.windows(2) {
+            let bb = [sb[0][0].min(sb[1][0]), sb[0][1].min(sb[1][1]), sb[0][0].max(sb[1][0]), sb[0][1].max(sb[1][1])];
+            if bbox_dist(ab, bb) > best_d + tie_eps {
+                continue;
+            }
+            let (pa, pb, d) = seg_seg_closest(sa[0], sa[1], sb[0], sb[1], tie_eps);
+            let my = 0.5 * (pa[1] + pb[1]);
+            if d + tie_eps < best_d || ((d - best_d).abs() <= tie_eps && my > best_y) {
+                best_d = best_d.min(d);
+                best_y = my;
+                best = Some((pa, pb));
+                if best_d == 0.0 {
+                    return Some((pa, pb, 0.0));
+                }
+            }
+        }
+    }
+    best.map(|(pa, pb)| (pa, pb, best_d))
+}
+
+#[inline]
+fn pt_seg_closest(p: P2, a: P2, b: P2) -> (P2, f32) {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 1e-12 { ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2 } else { 0.0 }.clamp(0.0, 1.0);
+    let q = [a[0] + dx * t, a[1] + dy * t];
+    (q, dist(p, q))
+}
+
+#[inline]
+fn cross2(a: P2, b: P2, c: P2) -> f32 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+fn segs_intersect(a0: P2, a1: P2, b0: P2, b1: P2) -> bool {
+    let d1 = cross2(b0, b1, a0);
+    let d2 = cross2(b0, b1, a1);
+    let d3 = cross2(a0, a1, b0);
+    let d4 = cross2(a0, a1, b1);
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+}
+
+fn seg_seg_closest(a0: P2, a1: P2, b0: P2, b1: P2, tie_eps: f32) -> (P2, P2, f32) {
+    if segs_intersect(a0, a1, b0, b1) {
+        let mid = [0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1])];
+        return (mid, mid, 0.0);
+    }
+    let (qb0, d0) = pt_seg_closest(a0, b0, b1);
+    let (qb1, d1) = pt_seg_closest(a1, b0, b1);
+    let (qa0, d2) = pt_seg_closest(b0, a0, a1);
+    let (qa1, d3) = pt_seg_closest(b1, a0, a1);
+    let cands = [(a0, qb0, d0), (a1, qb1, d1), (qa0, b0, d2), (qa1, b1, d3)];
+    let mut best = cands[0];
+    let mut best_y = 0.5 * (best.0[1] + best.1[1]);
+    for c in cands.into_iter().skip(1) {
+        let cy = 0.5 * (c.0[1] + c.1[1]);
+        if c.2 + tie_eps < best.2 || ((c.2 - best.2).abs() <= tie_eps && cy > best_y) {
+            best = c;
+            best_y = cy;
+        }
+    }
+    best
+}
+
 /// For every pixel inside `[tx0..tx0+tw, ty0..ty0+th]`, the nearest point of the topmost
 /// run within `reach` pixels. A later run takes a pixel where it covers it (within `cover_r`).
 fn nearest(runs: &[Run], tx0: usize, ty0: usize, tw: usize, th: usize, reach: f32, cover_r: f32) -> Vec<Hit> {
@@ -678,5 +812,38 @@ mod tests {
         );
         let c = l.pixel(50, 20);
         assert!(c[0] < 0.7 && c[0] > 0.1, "{c:?}");
+    }
+
+    #[test]
+    fn touching_letter_strokes_have_no_exposed_crossovers() {
+        for word in ["E", "A", "H", "T", "F"] {
+            let lines = crate::font::layout(word, 0.0, 100.0, 100.0, 0.25, 1.5, "left", 0.0);
+            let tubes: Vec<super::Run> = lines
+                .into_iter()
+                .map(|ln| {
+                    let pts: Vec<crate::geom::P2> = ln.into_iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
+                    let n = pts.len();
+                    super::make_run(pts, vec![1.0; n], false, (true, true), 1.0)
+                })
+                .collect();
+            let behind = super::route_crossovers(&tubes, 10.0);
+            assert!(
+                behind.is_empty(),
+                "letter {word:?} has touching strokes and should not emit exposed crossovers, got {}",
+                behind.len()
+            );
+        }
+        // Two separate letters ("E A") emit exactly one bridge between them.
+        let ea = crate::font::layout("EA", 0.0, 100.0, 100.0, 0.25, 1.5, "left", 0.0);
+        let tubes: Vec<super::Run> = ea
+            .into_iter()
+            .map(|ln| {
+                let pts: Vec<crate::geom::P2> = ln.into_iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
+                let n = pts.len();
+                super::make_run(pts, vec![1.0; n], false, (true, true), 1.0)
+            })
+            .collect();
+        let behind = super::route_crossovers(&tubes, 10.0);
+        assert_eq!(behind.len(), 1, "expected 1 bridge between E and A, got {}", behind.len());
     }
 }

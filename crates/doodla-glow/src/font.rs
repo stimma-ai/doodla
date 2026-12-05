@@ -17,7 +17,7 @@ fn glyph(c: char) -> Option<&'static str> {
         'E' => "4,0 0,0 0,6 4,6; 0,3 3,3",
         'F' => "4,0 0,0 0,6; 0,3 3,3",
         'G' => "4,1 3,0 1,0 0,1 0,5 1,6 3,6 4,5 4,3 2,3",
-        'H' => "0,0 0,6; 4,0 4,6; 0,3 4,3",
+        'H' => "0,0 0,6; 0,3 4,3; 4,0 4,6",
         'I' => "1,0 3,0; 2,0 2,6; 1,6 3,6",
         'J' => "4,0 4,5 3,6 1,6 0,5",
         'K' => "0,0 0,6; 4,0 0,3.6; 1.5,2.7 4,6",
@@ -145,24 +145,29 @@ pub const VECTOR_TEXT: OpSpec = OpSpec {
     name: "vector_text",
     family: "glow",
     kind: OpKind::Constructor,
-    doc: "Lettering as single center-line strokes, the way a vector display or a neon sign draws letters \
-          (capitals, digits and common punctuation; lowercase is drawn as capitals). Returns a list of (N, 2) \
-          point arrays to pass to beam(), neon_tube() or light_trail().",
+    doc: "Lettering as single center-line strokes, the way a vector display or a neon sign draws letters. \
+          style='block' draws angular capitals (classic vector displays); style='script' draws flowing \
+          connected neon script with upper, lower, digits and punctuation. Returns a list of (N, 2) point \
+          arrays to pass to beam(), neon_tube() or light_trail().",
     params: &[
         ParamSpec::str("text", "").required().doc("The text; newlines start new lines."),
         ParamSpec::length("x", 0.0).range(-1e9, 1e9).doc("Left edge (or center or right edge, by align)."),
         ParamSpec::length("y", 0.0).range(-1e9, 1e9).doc("Baseline of the first line."),
         ParamSpec::length("size", 40.0).range(1e-6, 1e9).sweep(10.0, 200.0).doc("Height of the capitals."),
+        ParamSpec::choice("style", &["block", "script"], "block")
+            .doc("Lettering style: 'block' angular capitals or 'script' flowing connected neon script."),
         ParamSpec::float("spacing", 0.25)
+            .optional()
             .range(-1.0, 10.0)
             .sweep(0.0, 1.0)
-            .doc("Space between letters, as a fraction of the size."),
+            .doc("Space between letters, as a fraction of size; default 0.25 for block, 0.0 for script."),
         ParamSpec::float("leading", 1.6).range(0.0, 20.0).doc("Distance between baselines, as a multiple of the size."),
         ParamSpec::choice("align", &["left", "center", "right"], "left").doc("Which point of each line x marks."),
         ParamSpec::float("slant", 0.0)
+            .optional()
             .range(-2.0, 2.0)
             .sweep(0.0, 0.4)
-            .doc("Lean of the letters (0.2 is a gentle italic)."),
+            .doc("Lean of the letters; default 0.0 for block, 0.16 for script."),
     ],
     run: vector_text,
 };
@@ -172,8 +177,14 @@ fn vector_text(_: &mut OpCtx, p: &Params) -> Result<Value> {
     if text.chars().count() > 100_000 {
         return Err(Error::value("vector_text: text is too long"));
     }
-    let lines =
-        layout(text, p.f("x"), p.f("y"), p.f("size"), p.f("spacing"), p.f("leading"), p.s("align"), p.f("slant"));
+    let script = p.s("style") == "script";
+    let spacing = if p.is_set("spacing") { p.f("spacing") } else if script { 0.0 } else { 0.25 };
+    let slant = if p.is_set("slant") { p.f("slant") } else if script { 0.16 } else { 0.0 };
+    let lines = if script {
+        crate::script_font::layout(text, p.f("x"), p.f("y"), p.f("size"), spacing, p.f("leading"), p.s("align"), slant)
+    } else {
+        layout(text, p.f("x"), p.f("y"), p.f("size"), spacing, p.f("leading"), p.s("align"), slant)
+    };
     Ok(Value::List(
         lines
             .into_iter()
