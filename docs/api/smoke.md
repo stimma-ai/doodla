@@ -8,8 +8,13 @@
 
 *material*. Paints clouds across a band of sky: puffy cumulus with flat bases and sunlit tops, flat stratus layers, or thin streaky cirrus, shaded by the sun with self-shadowing. Transparent between clouds, so draw a sky gradient first. t drifts them with the wind.
 
+Examples:
+p.background("#5b8fd0"); p.clouds(t=t)  # fair-weather cumulus
+p.clouds(kind="cirrus", coverage=0.6)  # thin high streaks
+p.clouds(sun=-0.15, light_color="#ffb070", shade="#5a4a78", coverage=0.5)  # sunset
+
 ```python
-layer.clouds(kind='cumulus', t=0.0, coverage=0.5, scale=None, top=None, bottom=None, wind=None, sun=-0.8, color='#ffffff', shade='#8794aa', light_color='#fff3e2', softness=0.5, opacity=1.0, seed=None, *, mask=None, amount=1.0)
+layer.clouds(kind='cumulus', t=0.0, coverage=0.5, scale=None, top=None, bottom=None, wind=None, sun=-0.8, color='#ffffff', shade='#8794aa', light_color='#fff3e2', softness=0.5, opacity=1.0, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -28,6 +33,7 @@ layer.clouds(kind='cumulus', t=0.0, coverage=0.5, scale=None, top=None, bottom=N
 | `softness` | float | `0.5` | 0 to 1 | 0 crisp edges, 1 soft and diffuse. |
 | `opacity` | float | `1.0` | 0 to 20 | How dense the clouds are. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+| `linear` | bool | `True` |  | Light the vapor in linear light (true, physical) or directly on sRGB-encoded colors (false). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -35,8 +41,13 @@ layer.clouds(kind='cumulus', t=0.0, coverage=0.5, scale=None, top=None, bottom=N
 
 *material*. Lays fog over the layer: ground fog pooling low with a soft drifting top, patchy mist, or an even haze. Give a light position to get shafts of light through the fog where occluders let it pass, and dust motes glinting in the light. t drifts and evolves it.
 
+Examples:
+p.fog(t=t)  # ground fog over the lower half of the scene
+p.fog(kind="haze", light_x=900, light_y=-100, dust=0.5, t=t)  # shafts through the dark parts
+p.fog(kind="mist", patchiness=0.8, density=0.6, t=t)  # patchy mist everywhere
+
 ```python
-layer.fog(kind='ground', t=0.0, density=1.0, top=None, height=None, scale=None, patchiness=0.6, wind=None, color='#dde1e6', light_x=None, light_y=None, shafts=1.0, light_color='#fff0d2', occluder=None, dust=0.0, seed=None, *, mask=None, amount=1.0)
+layer.fog(kind='ground', t=0.0, density=1.0, top=None, height=None, scale=None, patchiness=0.6, wind=None, color='#dde1e6', light_x=None, light_y=None, shafts=1.0, light_color='#fff0d2', occluder=None, dust=0.0, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -50,22 +61,31 @@ layer.fog(kind='ground', t=0.0, density=1.0, top=None, height=None, scale=None, 
 | `patchiness` | float | `0.6` | 0 to 1 | 0 even, 1 broken into banks and clear gaps. |
 | `wind` | length | `None` | -1e+07 to 1e+07 | Drift speed to the right, document units per second. Default slow. |
 | `color` | color | `'#dde1e6'` |  | Fog color in the ambient light. |
-| `light_x` | length | `None` |  | x of a light shining through the fog (it may be off canvas). No light, no shafts. |
-| `light_y` | length | `None` |  | y of the light. |
+| `light_x` | length | `None` | -1e+09 to 1e+09 | x of a light shining through the fog (it may be off canvas). No light, no shafts. |
+| `light_y` | length | `None` | -1e+09 to 1e+09 | y of the light. |
 | `shafts` | float | `1.0` | 0 to 50 | Brightness of the light in the fog. |
 | `light_color` | color | `'#fff0d2'` |  | Color of the light. |
 | `occluder` | any | `None` |  | What blocks the light: a Field (1 solid) or a Layer's alpha. Default: the dark parts of the layer being drawn on (silhouettes against a bright sky). |
 | `dust` | float | `0.0` | 0 to 1 | Dust motes glinting in the light: 0 none, 1 many. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+| `linear` | bool | `True` |  | Light the vapor in linear light (true, physical) or directly on sRGB-encoded colors (false). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 ### `smoke`
 
-*material*. Draws smoke or steam rising from sources at time t: thin curling wisps, soft rolling billows, or quick-fading steam, lit with self-shadowing and optional backlight. Any t can be rendered directly, so frames for motion are independent. Draw it on its own layer to put it over or behind anything.
+*material*. Draws smoke or steam rising from sources at time t: thin curling wisps, soft rolling billows, or quick-fading steam, lit with self-shadowing and optional backlight. Any t can be rendered directly, so frames for motion are independent. Draw it on its own layer to put it over or behind anything. A source with roll= (a smoke ring or rolling puff) gets calm air and a thick rim unless told otherwise; letter outlines from text_paths() get a light amount and a soft spread.
+
+Examples:
+p.smoke(sources=(500, 900), t=t)  # an incense wisp rising from a point
+p.smoke(sources=dd.smoke_ring(500, 640, 120, radius_y=20), kind="steam", t=t)  # steam off a cup rim
+p.smoke(sources=p.text_paths("FIRE", 500, 700), t=t)  # smoke rising off letters
+p.smoke(sources=dd.smoke_ring(500, 800, 60, radius_y=18, roll=1, start=0), t=t)  # a smoke ring
+p.smoke(sources=[(430, 760)], kind="billows", t=t, backlight=2)  # chimney smoke, lit from behind
+for i in range(48): dd.render(prog, t=i / 24, width=512).save(f"frame_{i:03d}.png")  # 2 s at 24 fps
 
 ```python
-layer.smoke(sources, kind='wisps', t=0.0, rise=None, wind=0.0, turbulence=None, scale=None, detail=None, laminar=None, spread=None, life=None, size=None, puff=None, texture=None, color=None, opacity=None, light=-2.3, light_color='#fff4e4', ambient='#7a828f', shadow=None, backlight=0.0, backlight_x=None, backlight_y=None, backlight_color='#ffd59a', obstacle=None, seed=None, *, mask=None, amount=1.0)
+layer.smoke(sources, kind='wisps', t=0.0, rise=None, wind=0.0, turbulence=None, scale=None, detail=None, laminar=None, spread=None, life=None, size=None, puff=None, texture=None, color=None, opacity=None, light=-2.3, light_color='#fff4e4', ambient='#7a828f', shadow=None, backlight=0.0, backlight_x=None, backlight_y=None, backlight_color='#ffd59a', obstacle=None, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -91,11 +111,12 @@ layer.smoke(sources, kind='wisps', t=0.0, rise=None, wind=0.0, turbulence=None, 
 | `ambient` | color | `'#7a828f'` |  | Ambient light from the surroundings (fills the shadows). |
 | `shadow` | float | `None` | 0 to 8 | Self-shadowing: how much thick smoke shades itself away from the light. |
 | `backlight` | float | `0.0` | 0 to 50 | Strength of a light behind the smoke: thin edges glow, thick cores stay dark. |
-| `backlight_x` | length | `None` |  | Backlight position x in document units; default the canvas center. |
-| `backlight_y` | length | `None` |  | Backlight position y in document units; default a third of the way down. |
+| `backlight_x` | length | `None` | -1e+09 to 1e+09 | Backlight position x in document units; default the canvas center. |
+| `backlight_y` | length | `None` | -1e+09 to 1e+09 | Backlight position y in document units; default a third of the way down. |
 | `backlight_color` | color | `'#ffd59a'` |  | Backlight color. |
 | `obstacle` | any | `None` |  | A Field (or a Layer's alpha) the smoke flows around instead of through; 1 is solid. |
 | `seed` | seed | `None` |  | Random seed for the turbulence; defaults to the program seed. |
+| `linear` | bool | `True` |  | Light the vapor in linear light (true, physical) or directly on sRGB-encoded colors (false). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -113,8 +134,8 @@ dd.smoke_area(field, amount=1.0, temperature=1.0, size=None, start=None, stop=No
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
-| `start` | float | `None` |  | Time emission starts, seconds; default always on. |
-| `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
+| `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |
+| `stop` | float | `None` | -1e+07 to 1e+07 | Time emission stops, seconds (a short window makes one puff). |
 
 Also available as `smokeArea`.
 
@@ -128,15 +149,15 @@ dd.smoke_line(x1, y1, x2, y2, amount=1.0, temperature=1.0, size=None, start=None
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x1` | length | required |  | Start x. |
-| `y1` | length | required |  | Start y. |
-| `x2` | length | required |  | End x. |
-| `y2` | length | required |  | End y. |
+| `x1` | length | required | -1e+09 to 1e+09 | Start x. |
+| `y1` | length | required | -1e+09 to 1e+09 | Start y. |
+| `x2` | length | required | -1e+09 to 1e+09 | End x. |
+| `y2` | length | required | -1e+09 to 1e+09 | End y. |
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
-| `start` | float | `None` |  | Time emission starts, seconds; default always on. |
-| `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
+| `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |
+| `stop` | float | `None` | -1e+07 to 1e+07 | Time emission stops, seconds (a short window makes one puff). |
 
 Also available as `smokeLine`.
 
@@ -155,8 +176,8 @@ dd.smoke_path(points, closed=False, amount=1.0, temperature=1.0, size=None, star
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
-| `start` | float | `None` |  | Time emission starts, seconds; default always on. |
-| `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
+| `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |
+| `stop` | float | `None` | -1e+07 to 1e+07 | Time emission stops, seconds (a short window makes one puff). |
 
 Also available as `smokePath`.
 
@@ -170,13 +191,13 @@ dd.smoke_point(x, y, amount=1.0, temperature=1.0, size=None, start=None, stop=No
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required |  | x in document units. |
-| `y` | length | required |  | y in document units. |
+| `x` | length | required | -1e+09 to 1e+09 | x in document units. |
+| `y` | length | required | -1e+09 to 1e+09 | y in document units. |
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
-| `start` | float | `None` |  | Time emission starts, seconds; default always on. |
-| `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
+| `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |
+| `stop` | float | `None` | -1e+07 to 1e+07 | Time emission stops, seconds (a short window makes one puff). |
 | `roll` | float | `0.0` | 0 to 4 | Vortex-ring rolling and radial widening (0 steady emitter, 1 rolling puff or traveling smoke ring). |
 
 Also available as `smokePoint`.
@@ -191,15 +212,15 @@ dd.smoke_ring(x, y, radius=50.0, radius_y=None, amount=1.0, temperature=1.0, siz
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required |  | Center x. |
-| `y` | length | required |  | Center y. |
+| `x` | length | required | -1e+09 to 1e+09 | Center x. |
+| `y` | length | required | -1e+09 to 1e+09 | Center y. |
 | `radius` | length | `50.0` | 0 to 1e+07 | Radius in document units. |
 | `radius_y` | length | `None` | 0 to 1e+07 | Vertical radius for an ellipse (a cup rim seen at an angle). |
 | `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
-| `start` | float | `None` |  | Time emission starts, seconds; default always on. |
-| `stop` | float | `None` |  | Time emission stops, seconds (a short window makes one puff). |
+| `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |
+| `stop` | float | `None` | -1e+07 to 1e+07 | Time emission stops, seconds (a short window makes one puff). |
 | `roll` | float | `0.0` | 0 to 4 | Vortex-ring rolling and radial widening (0 steady emitter, 1 rolling puff or traveling smoke ring). |
 
 Also available as `smokeRing`.

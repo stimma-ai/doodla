@@ -337,6 +337,21 @@ impl ZLattice {
 }
 
 /// Multi-octave fBm evaluator on a fixed `z` plane (matching `Noise::fbm3(Gradient, ...)`).
+/// Share of a gradient-noise octave's variance that survives averaging over pixels
+/// on which one of its cells spans `px` pixels.
+// TODO(consolidate): mirrors the private `pixel_share` in `doodla_core::noise`.
+fn pixel_share(px: f64) -> f32 {
+    if px >= 256.0 {
+        return 1.0;
+    }
+    if !(px > 0.0) {
+        return 0.0;
+    }
+    let p = px as f32;
+    let g = (-1.34 / (2.0 * p * p)).exp();
+    ((g - 0.02) * (1.0 / 0.98)).max(0.0)
+}
+
 pub struct Fbm3Plane {
     octaves: Vec<(f64, f32, ZLattice)>,
     norm: f32,
@@ -345,6 +360,26 @@ pub struct Fbm3Plane {
 impl Fbm3Plane {
     /// Precomputes octaves for `fbm3(Gradient, x, y, z, octaves, gain)` over `[x_lo, x_hi] x [y_lo, y_hi]`.
     pub fn new(seed: u64, z: f64, octaves: f32, gain: f32, x_lo: f64, x_hi: f64, y_lo: f64, y_hi: f64) -> Self {
+        Self::new_px(seed, z, octaves, f64::INFINITY, gain, x_lo, x_hi, y_lo, y_hi)
+    }
+
+    /// Like [`Fbm3Plane::new`], seen through pixels on which one first-octave cell
+    /// spans `cell_px` pixels: the same weighting as `doodla_core::noise::fbm3_px`
+    /// (each octave keeps the share of its variance a pixel's average keeps, octaves
+    /// finer than a pixel drop out, the normalization stays over all `octaves`), so a
+    /// low-density preview matches the final averaged down.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_px(
+        seed: u64,
+        z: f64,
+        octaves: f32,
+        cell_px: f64,
+        gain: f32,
+        x_lo: f64,
+        x_hi: f64,
+        y_lo: f64,
+        y_hi: f64,
+    ) -> Self {
         let octs = octaves.max(1.0);
         let full = octs.floor() as usize;
         let frac = octs - full as f32;
@@ -355,10 +390,13 @@ impl Fbm3Plane {
         let total = if frac > 1e-4 { full + 1 } else { full };
         for o in 0..total {
             let w = if o < full { amp } else { amp * frac };
-            let oct_seed = mix64(seed ^ (o as u64).wrapping_mul(GOLDEN));
-            let lat = ZLattice::new(oct_seed, z * freq, x_lo * freq, x_hi * freq, y_lo * freq, y_hi * freq, 65536);
-            list.push((freq, w, lat));
             norm += w;
+            let k = pixel_share(cell_px / freq);
+            if k > 0.0 {
+                let oct_seed = mix64(seed ^ (o as u64).wrapping_mul(GOLDEN));
+                let lat = ZLattice::new(oct_seed, z * freq, x_lo * freq, x_hi * freq, y_lo * freq, y_hi * freq, 65536);
+                list.push((freq, w * k, lat));
+            }
             freq *= 2.0;
             amp *= gain;
         }

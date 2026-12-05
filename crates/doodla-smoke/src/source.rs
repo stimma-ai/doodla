@@ -2,8 +2,8 @@
 //! arguments, and the closed-form emission each one contributes along a traced step.
 
 use crate::fast_noise::{grad2, seed_key};
-use doodla_core::op::Value;
-use doodla_core::{Error, Field, Result};
+use doodla_core::op::{MAX_PIXELS, Value, check_count, check_field, check_layer};
+use doodla_core::{Error, Field, Layer, Result};
 use std::f32::consts::{PI, SQRT_2};
 use std::sync::Arc;
 
@@ -52,8 +52,34 @@ fn pair(v: &Value) -> Option<[f64; 2]> {
     }
 }
 
+/// The most sources one smoke call takes.
+pub const MAX_SOURCES: usize = 10_000;
+/// The most points one polyline source takes.
+pub const MAX_POINTS: usize = 50_000;
+/// Positions beyond this many document units from the origin are rejected.
+pub const MAX_COORD: f64 = 1e9;
+
+/// A Field argument, checked so it can be sampled.
+pub fn checked_field(f: &Arc<Field>, who: &str) -> Result<Arc<Field>> {
+    check_field(f, true).map_err(|e| Error::value(format!("{who}: {e}")))?;
+    Ok(f.clone())
+}
+
+/// A Layer's alpha as a Field, checked so it can be sampled.
+pub fn alpha_field(l: &Layer, who: &str) -> Result<Arc<Field>> {
+    check_layer(l).map_err(|e| Error::value(format!("{who}: {e}")))?;
+    checked_field(&Arc::new(Field::from_alpha(l)), who)
+}
+
 /// Points of a polyline from a list of pairs or an `(n, 2)` array.
 pub fn polyline(v: &Value, who: &str) -> Result<Vec<[f64; 2]>> {
+    let n = match v {
+        Value::Points(p) => p.len(),
+        Value::Array(a) => a.shape.first().copied().unwrap_or(0),
+        Value::List(items) => items.len(),
+        _ => 0,
+    };
+    check_count(who, "points", n, MAX_POINTS)?;
     let pts: Option<Vec<[f64; 2]>> = match v {
         Value::Points(p) => Some(p.clone()),
         Value::Array(a) if a.shape.len() == 2 && a.shape[1] >= 2 => {
@@ -64,8 +90,10 @@ pub fn polyline(v: &Value, who: &str) -> Result<Vec<[f64; 2]>> {
         _ => None,
     };
     match pts {
-        Some(p) if p.len() >= 2 && p.iter().all(|q| q[0].is_finite() && q[1].is_finite()) => Ok(p),
-        Some(_) => Err(Error::value(format!("{who}: needs at least two finite (x, y) points"))),
+        Some(p) if p.len() >= 2 && p.iter().all(|q| q[0].abs() <= MAX_COORD && q[1].abs() <= MAX_COORD) => Ok(p),
+        Some(_) => Err(Error::value(format!(
+            "{who}: needs at least two finite (x, y) points within {MAX_COORD:e} of the origin"
+        ))),
         None => Err(Error::type_(format!("{who}: points must be a list of (x, y) pairs or an (n, 2) array"))),
     }
 }
@@ -74,12 +102,32 @@ fn dict_get<'a>(d: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
     d.iter().find(|(k, _)| k == key).map(|(_, v)| v).filter(|v| !matches!(v, Value::None))
 }
 
+/// Hard limits on the numbers a source dict may hold (the same as the constructors').
+fn limits(key: &str) -> (f64, f64) {
+    match key {
+        "amount" => (0.0, 1e6),
+        "temperature" => (-10.0, 10.0),
+        "size" | "radius" | "radius_y" => (0.0, 1e7),
+        "roll" => (0.0, 4.0),
+        "start" | "stop" => (-1e7, 1e7),
+        _ => (-MAX_COORD, MAX_COORD),
+    }
+}
+
 fn from_dict(d: &[(String, Value)]) -> Result<Source> {
-    let f = |k: &str| dict_get(d, k).and_then(num);
     let kind = match dict_get(d, "type") {
         Some(Value::Str(s)) => s.as_str(),
         _ => return Err(Error::value("smoke source: a dict source needs a 'type' (use smoke_point, smoke_line, ...)")),
     };
+    for (k, v) in d {
+        if let Some(x) = num(v) {
+            let (lo, hi) = limits(k);
+            if !(lo..=hi).contains(&x) {
+                return Err(Error::value(format!("smoke source '{kind}': {k}={x} is outside {lo} to {hi}")));
+            }
+        }
+    }
+    let f = |k: &str| dict_get(d, k).and_then(num);
     let need = |k: &str| f(k).ok_or_else(|| Error::value(format!("smoke source '{kind}' needs '{k}'")));
     let mut ring_radii = None;
     let shape = match kind {
@@ -104,8 +152,8 @@ fn from_dict(d: &[(String, Value)]) -> Result<Source> {
             Shape::Polyline { pts, closed }
         }
         "area" => match dict_get(d, "field") {
-            Some(Value::Field(field)) => Shape::Area { field: field.clone() },
-            Some(Value::Layer(l)) => Shape::Area { field: Arc::new(Field::from_alpha(l)) },
+            Some(Value::Field(field)) => Shape::Area { field: checked_field(field, "smoke_area")? },
+            Some(Value::Layer(l)) => Shape::Area { field: alpha_field(l, "smoke_area")? },
             _ => return Err(Error::value("smoke_area: needs a Field (or a Layer, whose alpha is used)")),
         },
         other => return Err(Error::value(format!("smoke source: unknown type '{other}'"))),
@@ -131,6 +179,15 @@ fn plain(shape: Shape) -> Source {
 pub fn parse(v: &Value) -> Result<Vec<Source>> {
     let mut out = Vec::new();
     collect(v, &mut out, 0)?;
+    // Emitting fields are copied and blurred at several widths; bound their total size.
+    let samples: usize = out
+        .iter()
+        .map(|s| match &s.shape {
+            Shape::Area { field } => field.width.saturating_mul(field.height),
+            _ => 0,
+        })
+        .fold(0, usize::saturating_add);
+    check_count("smoke", "samples of emitting fields", samples, MAX_PIXELS / 2)?;
     if out.is_empty() {
         return Err(Error::value("smoke: sources= is empty; give a point (x, y), a smoke_point(...), or a list"));
     }
@@ -138,22 +195,35 @@ pub fn parse(v: &Value) -> Result<Vec<Source>> {
 }
 
 fn collect(v: &Value, out: &mut Vec<Source>, depth: usize) -> Result<()> {
+    check_count("smoke", "sources", out.len(), MAX_SOURCES)?;
     if let Some([x, y]) = pair(v) {
+        if x.abs() > MAX_COORD || y.abs() > MAX_COORD {
+            return Err(Error::value(format!("smoke: source ({x}, {y}) is more than {MAX_COORD:e} from the origin")));
+        }
         out.push(plain(Shape::Point { x, y }));
         return Ok(());
     }
     match v {
         Value::Dict(d) => out.push(from_dict(d)?),
-        Value::Field(f) => out.push(plain(Shape::Area { field: f.clone() })),
-        Value::Layer(l) => out.push(plain(Shape::Area { field: Arc::new(Field::from_alpha(l)) })),
+        Value::Field(f) => out.push(plain(Shape::Area { field: checked_field(f, "smoke")? })),
+        Value::Layer(l) => out.push(plain(Shape::Area { field: alpha_field(l, "smoke")? })),
         Value::List(items) if depth < 2 => {
+            check_count("smoke", "sources", out.len().saturating_add(items.len()), MAX_SOURCES)?;
             for it in items {
                 collect(it, out, depth + 1)?;
             }
         }
-        Value::Points(p) => out.extend(p.iter().map(|&[x, y]| plain(Shape::Point { x, y }))),
+        Value::Points(p) => {
+            check_count("smoke", "sources", out.len().saturating_add(p.len()), MAX_SOURCES)?;
+            for &[x, y] in p {
+                collect(&Value::List(vec![Value::Float(x), Value::Float(y)]), out, depth)?;
+            }
+        }
         Value::Array(a) if a.shape.len() == 2 && a.shape[1] == 2 => {
-            out.extend(a.data.chunks_exact(2).map(|r| plain(Shape::Point { x: r[0] as f64, y: r[1] as f64 })))
+            check_count("smoke", "sources", out.len().saturating_add(a.shape[0]), MAX_SOURCES)?;
+            for r in a.data.chunks_exact(2) {
+                collect(&Value::List(vec![Value::Float(r[0] as f64), Value::Float(r[1] as f64)]), out, depth)?;
+            }
         }
         other => {
             return Err(Error::type_(format!(
@@ -502,7 +572,13 @@ pub fn prims(
                 let q = s.amount * v / (2.0 * sigma0).max(1e-6);
                 // The source's size softens the field, which also lets the tracer
                 // sample it at that spacing without aliasing.
-                let (sx, sy) = ((sigma0 * field.density_x()) as f32, (sigma0 * field.density_y()) as f32);
+                // A blur wider than the field itself only flattens it; capping it keeps a
+                // very narrow extent from asking the kernel for absurd work.
+                let cap = |n: usize| 4.0 * (n as f64 + 8.0);
+                let (sx, sy) = (
+                    (sigma0 * field.density_x()).min(cap(field.width)) as f32,
+                    (sigma0 * field.density_y()).min(cap(field.height)) as f32,
+                );
                 let field = if sx.max(sy) > 0.5 {
                     let mut f = (**field).clone();
                     doodla_core::blur::gaussian_field(&mut f, sx, sy, doodla_core::blur::Edge::Transparent);
@@ -557,7 +633,11 @@ fn area_levels(field: Arc<Field>, sigma0: f64) -> Vec<AreaLevel> {
         }
         // Add the blur that takes the width from `sig` to `target`.
         let add = (target * target - sig * sig).sqrt();
-        let (sx, sy) = ((add * f.width as f64 / e.w) as f32, (add * f.height as f64 / e.h) as f32);
+        let cap = |n: usize| 4.0 * (n as f64 + 8.0);
+        let (sx, sy) = (
+            (add * f.width as f64 / e.w).min(cap(f.width)) as f32,
+            (add * f.height as f64 / e.h).min(cap(f.height)) as f32,
+        );
         doodla_core::blur::gaussian_field(&mut f, sx, sy, doodla_core::blur::Edge::Transparent);
         let c = cell(&f);
         let f = Arc::new(f);

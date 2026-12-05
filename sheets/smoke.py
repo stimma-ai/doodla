@@ -285,8 +285,7 @@ def shaped():
     c.text_size(250)
     c.text_align("center", "center")
     paths = c.text_paths("SMOKE", 500, 760)
-    c.smoke(sources=dd.smoke_path(paths, size=3, amount=0.035), kind="wisps", t=2.5, turbulence=0.35, laminar=60,
-            puff=0.8, spread=0.07)
+    c.smoke(sources=paths, t=2.5)
     c.fill("#d06a2c")
     c.text("SMOKE", 500, 760)
     out.append(("smoke off letters", c))

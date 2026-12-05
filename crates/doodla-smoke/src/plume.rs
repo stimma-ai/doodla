@@ -13,7 +13,8 @@
 use crate::fast_noise::{grad2, seed_key};
 use crate::flow::{Air, Heat, VortexRing, Wind, WindSpec, temp_spread_factor};
 use crate::source::{Geo, Prim, Shape, Source, prims};
-use doodla_core::{Field, Rect, par};
+use doodla_core::op::{MAX_BYTES, check_alloc, check_count, check_grid};
+use doodla_core::{Field, Rect, Result, par};
 use std::sync::Arc;
 
 /// Everything about the smoke's motion and body, resolved to document units.
@@ -198,12 +199,16 @@ struct Tr {
     alive: bool,
 }
 
+/// The most primitives (segments of all paths and rings, points, areas) one render takes.
+pub const MAX_PRIMS: usize = 50_000;
+
 /// Column density (optical depth before `opacity`) on the pixel grid of a layer at
-/// `origin` with `density` pixels per unit.
-pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), dens: f64) -> Vec<f32> {
+/// `origin` with `density` pixels per unit. Fails on sources too complex to trace.
+pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), dens: f64) -> Result<Vec<f32>> {
     if width == 0 || height == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    check_alloc("smoke", "density buffer", width.saturating_mul(height), 4 * 4, MAX_BYTES)?;
     let m = scene.motion;
     let air = &m.air;
     let heat = heat_of(scene.sources);
@@ -213,14 +218,30 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         (vx * vx + vy * vy).sqrt().max(air.scale * 0.02).max(1e-6)
     };
     // Broad organic patch scale along lines/rings so long edges don't form narrow zebra bars.
-    let prims =
+    let mut prims =
         prims(scene.sources, scene.t, m.size, (m.puff, air.scale * 0.45, air.seed ^ 0x9a7c), ring_period, speed_at);
-    if prims.is_empty() {
-        return vec![0.0; width * height];
-    }
-    let sb = bbox_of(&prims);
+    check_count("smoke", "source segments", prims.len(), MAX_PRIMS)?;
     let c = scene.canvas;
     let long = c.w.max(c.h);
+    // Sources too far away for their smoke to reach the canvas within the longest
+    // trace add nothing; dropping them keeps the wind grid on the canvas.
+    {
+        let v_all = heat
+            .iter()
+            .fold(air.wind.abs() + air.rise.abs(), |v, h| v.max(air.wind.abs() + (air.rise * h.temperature).abs()));
+        let horizon = m.life * 3.5;
+        let travel = 2.0 * horizon * v_all * (1.0 + air.turbulence) + long * 0.5;
+        prims.retain(|p| {
+            let gx = (c.x - p.bbox[2] as f64).max(p.bbox[0] as f64 - (c.x + c.w)).max(0.0);
+            let gy = (c.y - p.bbox[3] as f64).max(p.bbox[1] as f64 - (c.y + c.h)).max(0.0);
+            let blur = 6.0 * (p.sigma0 as f64 + m.spread * v_all * horizon);
+            (gx * gx + gy * gy).sqrt() <= travel + blur
+        });
+    }
+    if prims.is_empty() {
+        return Ok(vec![0.0; width * height]);
+    }
+    let sb = bbox_of(&prims);
     let (cx, cy) = (((sb[0] + sb[2]) * 0.5) as f64, ((sb[1] + sb[3]) * 0.5) as f64);
     let (mvx, mvy) = air.mean_at(&heat, cx, cy);
     let v_base = (air.wind * air.wind + air.rise * air.rise).sqrt().max(air.scale * 0.02).max(1e-6);
@@ -251,7 +272,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     // Emission that has not started yet adds nothing, so the trace can stop there.
     let earliest = prims.iter().map(|p| p.start).fold(f32::INFINITY, f32::min) as f64;
     if earliest >= 0.0 || !(age > 0.0) {
-        return vec![0.0; width * height];
+        return Ok(vec![0.0; width * height]);
     }
 
     let rings = vortex_rings_of(scene.sources, air, &heat, m.size, ring_period, age, scene.t);
@@ -270,9 +291,10 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     let mut air = air.clone();
     let mut smallest = air.scale / 2f64.powf(air.octaves.max(1.0) - 1.0);
     let mut cell = (smallest / 3.5).max((region[2] * region[3] / max_cells).sqrt());
-    // Band-limit: drop octaves the grid cannot carry, and never resolve below 2 px.
+    // Band-limit: drop octaves the grid cannot carry, and never resolve below 2 px. A
+    // very long, thin region still gets a bounded number of cells along each side.
     let px = 1.0 / dens;
-    cell = cell.max(px * 2.0);
+    cell = cell.max(px * 2.0).max(region[2].max(region[3]) / 600.0);
     while smallest < cell * 2.5 && air.octaves > 1.0 {
         air.octaves = (air.octaves - 0.5).max(1.0);
         smallest = air.scale / 2f64.powf(air.octaves - 1.0);
@@ -313,9 +335,17 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         a += dt;
     }
     if sched.is_empty() {
-        return vec![0.0; width * height];
+        return Ok(vec![0.0; width * height]);
     }
 
+    let nodes = check_grid(
+        "smoke",
+        "wind grid",
+        (region[2] / cell).ceil() as usize + 3,
+        (region[3] / cell).ceil() as usize + 3,
+        1 << 20,
+    )?;
+    check_alloc("smoke", "wind slices", nodes.saturating_mul(times.len()), 6 * 4, MAX_BYTES)?;
     let src_dist = |x: f64, y: f64| distance_to(&prims, x, y);
     let wind = Wind::build(&WindSpec {
         air: &air,
@@ -399,7 +429,15 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     let inv_edge = 1.0 / m.edge.max(1e-9) as f32;
     let air_scale_f = air.scale as f32;
     let wind_has_ob = wind.has_obstacle();
-    let ob_sub_inv = if wind_has_ob { 1.0 / (wind.cell_size() * 0.45).max(1e-4) } else { 0.0 };
+    // Check steps against the obstacle at least every 0.7 of its sample spacing, so a
+    // wall one sample thick cannot be stepped over.
+    let ob_sub_inv = match (&scene.obstacle, wind_has_ob) {
+        (Some(ob), true) => {
+            let fc = (ob.extent.w / ob.width as f64).min(ob.extent.h / ob.height as f64) as f32;
+            1.0 / (wind.cell_size() * 0.45).min(0.7 * fc).max(1e-4)
+        }
+        _ => 0.0,
+    };
 
     // Trace on a grid as coarse as the narrowest source allows: the result is smooth
     // at that scale, so it is interpolated to pixels, where the texture is added.
@@ -468,24 +506,18 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         if wind_has_ob {
             clamp_ob_grad(&mut g, dtf);
         }
+        // Deform the footprint by the flow over this step, `exp(-dt G)`: never singular
+        // however strong the shear, so no trace has to be dropped (which would punch
+        // holes in the smoke), and continuous in `G`.
         let [j0, j1, j2, j3] = st.jac;
-        st.jac = [
-            j0 - dtf * (g[0] * j0 + g[1] * j2),
-            j1 - dtf * (g[0] * j1 + g[1] * j3),
-            j2 - dtf * (g[2] * j0 + g[3] * j2),
-            j3 - dtf * (g[2] * j1 + g[3] * j3),
-        ];
+        let e = expm2([-dtf * g[0], -dtf * g[1], -dtf * g[2], -dtf * g[3]]);
+        st.jac = [e[0] * j0 + e[1] * j2, e[0] * j1 + e[1] * j3, e[2] * j0 + e[3] * j2, e[2] * j1 + e[3] * j3];
         // Keep det J = 1 against numerical drift in nearly incompressible air, every
         // step, so the result does not depend on where the step lattice starts.
         {
             let det = st.jac[0] * st.jac[3] - st.jac[1] * st.jac[2];
-            if det <= 1e-4 {
-                if wind_has_ob {
-                    st.jac = [1.0, 0.0, 0.0, 1.0];
-                } else {
-                    st.alive = false;
-                    return;
-                }
+            if !(det > 1e-12) {
+                st.jac = [1.0, 0.0, 0.0, 1.0];
             } else {
                 let rs = 1.0 / det.sqrt();
                 st.jac[0] *= rs;
@@ -991,7 +1023,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                 }
             }
         });
-        return out;
+        return Ok(out);
     }
 
     // Soft/wide sources (`f > 1`): coarse samples at the centers of `f x f` blocks,
@@ -1159,11 +1191,33 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
             *o = tex_at(d, [lerp(1), lerp(2)], [lerp(3), lerp(4)], lerp(5));
         }
     });
-    out
+    Ok(out)
+}
+
+/// `exp(a)` of a 2x2 matrix up to a positive factor (the trace part, which only scales
+/// the determinant, is left out since callers renormalize it to 1).
+#[inline]
+fn expm2(a: [f32; 4]) -> [f32; 4] {
+    let tr = 0.5 * (a[0] + a[3]);
+    let b = [a[0] - tr, a[1], a[2], a[3] - tr];
+    // For a traceless `b`, `b^2 = s2 I`, so `exp(b) = c I + k b`.
+    let s2 = -(b[0] * b[3] - b[1] * b[2]);
+    let (c, k) = if s2 > 1e-4 {
+        let s = s2.sqrt().min(20.0);
+        let (e, ie) = (s.exp(), (-s).exp());
+        (0.5 * (e + ie), 0.5 * (e - ie) / s)
+    } else if s2 < -1e-4 {
+        let w = (-s2).sqrt();
+        let (sn, cs) = w.sin_cos();
+        (cs, sn / w)
+    } else {
+        (1.0 + 0.5 * s2, 1.0 + s2 / 6.0)
+    };
+    [c + k * b[0], k * b[1], k * b[2], c + k * b[3]]
 }
 
 /// Interpolation is used below this roughness and fully replaced by tracing at 1.
-const BLEND_LO: f32 = 0.6;
+const BLEND_LO: f32 = 0.75;
 
 /// How rough a cell's four corner traces are, relative to the limits under which
 /// bilinear interpolation is safe: 1 at the first limit reached.
@@ -1541,7 +1595,7 @@ fn segment_hits_obstacle(ob: &Field, p0: [f32; 2], p1: [f32; 2], ob_sub_inv: f32
     let dx = p1[0] - p0[0];
     let dy = p1[1] - p0[1];
     let seg_len = (dx * dx + dy * dy).sqrt();
-    let subs = ((seg_len * ob_sub_inv).ceil() as usize).clamp(1, 12);
+    let subs = ((seg_len * ob_sub_inv).ceil() as usize).clamp(1, 64);
     let inv_subs = 1.0 / subs as f32;
     for i in 1..=subs {
         let u = i as f32 * inv_subs;
@@ -1589,7 +1643,7 @@ mod tests {
             t: 3.0,
             canvas: Rect::new(0.0, 0.0, 256.0, 256.0),
         };
-        let d = density(&scene, 256, 256, (0.0, 0.0), 1.0);
+        let d = density(&scene, 256, 256, (0.0, 0.0), 1.0).unwrap();
         assert_eq!(d.len(), 256 * 256);
         assert!(d.iter().all(|v| v.is_finite() && *v >= 0.0));
         let peak = d.iter().copied().fold(0.0f32, f32::max);

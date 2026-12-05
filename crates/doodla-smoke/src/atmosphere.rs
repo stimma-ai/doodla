@@ -4,10 +4,9 @@
 
 use crate::fast_noise::{Fbm3Plane, grad2, seed_key};
 use crate::shade::{self, Lighting, bilinear};
-use doodla_core::noise::octaves_for;
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
 use doodla_core::rng::{hash3, unit_f32};
-use doodla_core::{Field, Layer, Result, color, par};
+use doodla_core::{Field, Layer, Result, par};
 
 const fn opt_len(name: &'static str) -> ParamSpec {
     ParamSpec::new(name, ParamKind::Length, DefaultValue::None)
@@ -33,7 +32,11 @@ pub const FOG: OpSpec = OpSpec {
     kind: OpKind::Material,
     doc: "Lays fog over the layer: ground fog pooling low with a soft drifting top, patchy mist, or an even haze. \
           Give a light position to get shafts of light through the fog where occluders let it pass, and dust \
-          motes glinting in the light. t drifts and evolves it.",
+          motes glinting in the light. t drifts and evolves it.\n\n\
+          Examples:\n\
+          p.fog(t=t)  # ground fog over the lower half of the scene\n\
+          p.fog(kind=\"haze\", light_x=900, light_y=-100, dust=0.5, t=t)  # shafts through the dark parts\n\
+          p.fog(kind=\"mist\", patchiness=0.8, density=0.6, t=t)  # patchy mist everywhere",
     params: &[
         ParamSpec::choice("kind", &["ground", "mist", "haze"], "ground")
             .doc("ground (pools low with a wavy top), mist (patchy, everywhere), or haze (even and soft)."),
@@ -53,8 +56,10 @@ pub const FOG: OpSpec = OpSpec {
             .doc("0 even, 1 broken into banks and clear gaps."),
         opt_len("wind").range(-1e7, 1e7).doc("Drift speed to the right, document units per second. Default slow."),
         ParamSpec::color("color", "#dde1e6").doc("Fog color in the ambient light."),
-        opt_len("light_x").doc("x of a light shining through the fog (it may be off canvas). No light, no shafts."),
-        opt_len("light_y").doc("y of the light."),
+        opt_len("light_x")
+            .range(-1e9, 1e9)
+            .doc("x of a light shining through the fog (it may be off canvas). No light, no shafts."),
+        opt_len("light_y").range(-1e9, 1e9).doc("y of the light."),
         ParamSpec::float("shafts", 1.0).range(0.0, 50.0).sweep(0.0, 3.0).doc("Brightness of the light in the fog."),
         ParamSpec::color("light_color", "#fff0d2").doc("Color of the light."),
         ParamSpec::new("occluder", ParamKind::Any, DefaultValue::None).doc(
@@ -66,6 +71,7 @@ pub const FOG: OpSpec = OpSpec {
             .sweep(0.0, 1.0)
             .doc("Dust motes glinting in the light: 0 none, 1 many."),
         ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
+        crate::LINEAR,
     ],
     run: fog_op,
 };
@@ -78,7 +84,6 @@ struct FogShape {
     scale: f64,
     patch: f32,
     drift: f64,
-    t: f64,
     noise: Fbm3Plane,
     warp: Fbm3Plane,
 }
@@ -104,8 +109,11 @@ impl FogShape {
         if profile <= 0.0 {
             return 0.0;
         }
-        let n = self.noise.eval(u + 0.9 * wx, v + 0.5 * wy);
-        let patches = (1.0 - self.patch) + self.patch * (0.5 + 0.9 * n).clamp(0.0, 1.6);
+        // A gentle warp and a smooth transfer: soft banks and gaps, never thin veins
+        // (a strong warp of the fine octaves reads as marble).
+        let n = self.noise.eval(u + 0.45 * wx, v + 0.3 * wy);
+        let bank = smoothstep(-0.6, 0.55, n);
+        let patches = (1.0 - self.patch) + self.patch * (0.08 + 1.35 * bank);
         self.density * profile * patches
     }
 }
@@ -142,20 +150,32 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let occluder = crate::field_arg(p, "occluder")?;
     let light = (p.is_set("light_x") || p.is_set("light_y"))
         .then(|| (or(p, "light_x", c.x + c.w * 0.5) as f32, or(p, "light_y", c.y - c.h * 0.1) as f32));
-    let fog_col = shade::linear(p.color("color"));
-    let light_col = shade::linear(p.color("light_color"));
     let shafts = p.f("shafts") as f32;
     let dust = p.f("dust") as f32;
+    let lin = p.b("linear");
+    let fog_col = shade::working(p.color("color"), lin);
+    let light_col = shade::working(p.color("light_color"), lin);
     let layer = ctx.layer()?;
     let (w, h, d) = (layer.width, layer.height, layer.density);
     let org = layer.origin;
     let drift = wind * t;
     let z = t * 0.03;
-    let u0 = (org.0 - drift) / scale;
-    let u1 = (org.0 + w as f64 / d - drift) / scale;
-    let v0 = org.1 / (scale * 0.32);
-    let v1 = (org.1 + h as f64 / d) / (scale * 0.32);
-    let octs = octaves_for(scale * 0.32 * d, 6.0);
+
+    // Fog is soft: evaluate it on a grid of `f x f` document pixels and interpolate.
+    // The grid is anchored to the document's pixel grid (not the layer's corner), so a
+    // region render samples exactly the same points as a full render.
+    let f = ((d * long / 512.0).round() as usize).clamp(1, 4);
+    let fd = f as f64;
+    let (px0, py0) = ((org.0 * d).round(), (org.1 * d).round());
+    let (i0, j0) = ((px0 / fd).floor() - 1.0, (py0 / fd).floor() - 1.0);
+    let (gw, gh) = (w.div_ceil(f) + 3, h.div_ceil(f) + 3);
+    // Grid coordinate (cell centers at `i + 0.5`) of local pixel `x`, `y`.
+    let (gx_off, gy_off) = ((px0 - i0 * fd) as f32, (py0 - j0 * fd) as f32);
+    let gorg = (i0 * fd / d, j0 * fd / d);
+    let u0 = (gorg.0 - drift) / scale;
+    let u1 = (gorg.0 + (gw * f) as f64 / d - drift) / scale;
+    let v0 = gorg.1 / (scale * 0.32);
+    let v1 = (gorg.1 + (gh * f) as f64 / d) / (scale * 0.32);
     let shape = FogShape {
         kind,
         density: p.f("density") as f32,
@@ -164,19 +184,14 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         scale,
         patch: if kind == 2 { p.f("patchiness") as f32 * 0.4 } else { p.f("patchiness") as f32 },
         drift,
-        t,
-        noise: Fbm3Plane::new(seed ^ 0xf06, z, octs, 0.55, u0 - 1.2, u1 + 1.2, v0 - 0.8, v1 + 0.8),
+        noise: Fbm3Plane::new_px(seed ^ 0xf06, z, 6.0, scale * 0.32 * d, 0.45, u0 - 1.2, u1 + 1.2, v0 - 0.8, v1 + 0.8),
         warp: Fbm3Plane::new(seed ^ 0xf07, z, 3.0, 0.5, u0 * 0.7, u1 * 0.7 + 5.5, v0 * 0.7, v1 * 0.7 + 1.5),
     };
-
-    // Fog is soft: evaluate on a grid of a few pixels and interpolate.
-    let f = ((d * long / 512.0).round() as usize).clamp(1, 4);
-    let (gw, gh) = (w.div_ceil(f), h.div_ceil(f));
     let mut fog = vec![0f32; gw * gh];
     par::rows_mut(&mut fog, gw, |j, row| {
-        let y = org.1 + (j as f64 + 0.5) * f as f64 / d;
+        let y = gorg.1 + (j as f64 + 0.5) * fd / d;
         for (i, o) in row.iter_mut().enumerate() {
-            *o = shape.at(org.0 + (i as f64 + 0.5) * f as f64 / d, y);
+            *o = shape.at(gorg.0 + (i as f64 + 0.5) * fd / d, y);
         }
     });
 
@@ -188,21 +203,33 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             Some(o) => (**o).clone(),
             None => occluder_from(layer),
         };
-        let occ =
-            occ.on_grid_of(&Layer { width: gw, height: gh, density: d / f as f64, origin: org, data: Vec::new() });
+        let occ = occ.on_grid_of(&Layer { width: gw, height: gh, density: d / fd, origin: gorg, data: Vec::new() });
         let (ow, oh) = (occ.width, occ.height);
-        let open: Vec<f32> = occ.data.iter().map(|v| (1.0 - v).clamp(0.0, 1.0)).collect();
-        let mut v = vec![0f32; gw * gh];
-        let cell = f as f32 / d as f32;
+        let cell = (fd / d) as f32;
         let max_len = 1.5 * long as f32;
+        const RAY_STEPS: usize = 120;
+        // Rays step up to `max_len / RAY_STEPS` at a time; soften the openings to that
+        // scale first so sharp edges (a window frame) do not alias into a plaid.
+        let mut open = Field::from_data(
+            ow,
+            oh,
+            doodla_core::Rect::new(0.0, 0.0, ow as f64, oh as f64),
+            occ.data.iter().map(|v| (1.0 - v).clamp(0.0, 1.0)).collect(),
+        );
+        let soft = 0.5 * max_len / cell / RAY_STEPS as f32;
+        if soft > 0.6 {
+            doodla_core::blur::gaussian_field(&mut open, soft, soft, doodla_core::blur::Edge::Extend);
+        }
+        let open = open.data;
+        let mut v = vec![0f32; gw * gh];
         par::rows_mut(&mut v, gw, |j, row| {
-            let py = org.1 as f32 + (j as f32 + 0.5) * cell;
+            let py = gorg.1 as f32 + (j as f32 + 0.5) * cell;
             for (i, o) in row.iter_mut().enumerate() {
-                let px = org.0 as f32 + (i as f32 + 0.5) * cell;
+                let px = gorg.0 as f32 + (i as f32 + 0.5) * cell;
                 let (dx, dy) = (lx - px, ly - py);
                 let dist = (dx * dx + dy * dy).sqrt().max(1e-6);
                 let len = dist.min(max_len);
-                let steps = ((len / cell) as usize).clamp(4, 80);
+                let steps = ((len / cell) as usize).clamp(4, RAY_STEPS);
                 let st = len / cell / steps as f32;
                 let (sx, sy) = (dx / dist, dy / dist);
                 let mut acc = 0.0;
@@ -217,74 +244,76 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         v
     });
 
-    let reach = long as f32 * 0.5;
+    // Brightness falls off with distance from the light, relative to the canvas
+    // center, computed in f64 so far-off lights stay finite.
+    let reach2 = (long * 0.5).powi(2);
     let rc2 = light.map_or(0.0, |(lx, ly)| {
-        let (cx, cy) = ((c.x + c.w * 0.5) as f32, (c.y + c.h * 0.5) as f32);
-        (lx - cx).powi(2) + (ly - cy).powi(2)
+        let (cx, cy) = (c.x + c.w * 0.5, c.y + c.h * 0.5);
+        (lx as f64 - cx).powi(2) + (ly as f64 - cy).powi(2)
     });
     let dust_cell = (long / 70.0) as f32;
     let dust_r = ((long / 900.0) as f32).max(0.7 / d as f32);
     let dseed = seed ^ 0xd057;
     let inv_f = 1.0 / f as f32;
-    let inv_d = 1.0 / d as f32;
-    let org_x = org.0 as f32;
-    let org_y = org.1 as f32;
-    let tf = shape.t as f32;
-    let srgb_fog = [
-        color::linear_to_srgb_fast(fog_col[0]),
-        color::linear_to_srgb_fast(fog_col[1]),
-        color::linear_to_srgb_fast(fog_col[2]),
-    ];
+    let inv_d = 1.0 / d;
+    let enc_fog = [shade::encode(fog_col[0], lin), shade::encode(fog_col[1], lin), shade::encode(fog_col[2], lin)];
 
     par::rows_mut(&mut layer.data, w * 4, |y, dst| {
-        let gy = (y as f32 + 0.5) * inv_f;
-        let py = org_y + (y as f32 + 0.5) * inv_d;
+        let gy = (y as f32 + gy_off + 0.5) * inv_f;
+        let py = org.1 + (y as f64 + 0.5) * inv_d;
         for x in 0..w {
-            let gx = (x as f32 + 0.5) * inv_f;
+            let gx = (x as f32 + gx_off + 0.5) * inv_f;
             let od = bilinear(&fog, gw, gh, gx, gy).max(0.0);
-            let alpha = 1.0 - (-od).exp();
+            let alpha = shade::coverage(od);
             if let (Some((lx, ly)), Some(v)) = (light, &vis) {
-                let px = org_x + (x as f32 + 0.5) * inv_d;
+                let px = org.0 + (x as f64 + 0.5) * inv_d;
                 let vv = bilinear(v, gw, gh, gx, gy);
-                let r2 = (px - lx).powi(2) + (py - ly).powi(2);
-                let fall = (rc2 + reach * reach) / (r2 + reach * reach);
-                let scatter = shafts * vv * fall * (alpha * 0.9 + 0.08);
-                let mut add = scatter;
-                if dust > 0.0 && vv > 0.05 {
-                    let glint = dust_at(px, py, dust_cell, dust_r, dust, dseed, tf);
-                    add += glint * vv * vv * fall * 4.0 * shafts.max(0.3);
+                let r2 = (px - lx as f64).powi(2) + (py - ly as f64).powi(2);
+                let fall = ((rc2 + reach2) / (r2 + reach2)) as f32;
+                // Light scattered by the fog toward the viewer. Thin fog scatters in
+                // proportion to how much of it there is, so no light without coverage.
+                let scatter = shafts * vv * fall * (alpha * 0.9 + alpha.min(0.08));
+                // Fog: its own color in the ambient light plus the scattered light.
+                let (mut a_out, mut rgb) = (alpha, [0f32; 3]);
+                if alpha > 0.0 {
+                    let inv_a = 1.0 / alpha;
+                    for k in 0..3 {
+                        let lv = fog_col[k] * alpha + [light_col[0], light_col[1], light_col[2]][k] * scatter;
+                        rgb[k] = shade::encode(lv * inv_a, lin) * alpha;
+                    }
                 }
-                if alpha <= 0.0 && add <= 0.0 {
+                // Dust motes glinting in the light, each with the coverage of the speck.
+                // Motes fade in with the light (no threshold, so none pops into view).
+                let lit_dust = smoothstep(0.02, 0.08, vv);
+                if dust > 0.0 && lit_dust > 0.0 {
+                    let mote = dust_at(px as f32, py as f32, dust_cell, dust_r, dust, dseed, t) * lit_dust;
+                    let am = (mote * vv).min(1.0) * 0.45;
+                    if am > 0.0 {
+                        let glow = mote * vv * vv * fall * 4.0 * shafts.max(0.3) / am;
+                        for k in 0..3 {
+                            rgb[k] = shade::encode(light_col[k] * glow, lin) * am + rgb[k] * (1.0 - am);
+                        }
+                        a_out = am + a_out * (1.0 - am);
+                    }
+                }
+                if a_out <= 0.0 {
                     continue;
                 }
-                let lr = fog_col[0] * alpha + light_col[0] * add;
-                let lg = fog_col[1] * alpha + light_col[1] * add;
-                let lb = fog_col[2] * alpha + light_col[2] * add;
-                let (pr, pg, pb) = if alpha > 0.0 {
-                    let inv_a = 1.0 / alpha;
-                    (
-                        color::linear_to_srgb_fast(lr * inv_a) * alpha,
-                        color::linear_to_srgb_fast(lg * inv_a) * alpha,
-                        color::linear_to_srgb_fast(lb * inv_a) * alpha,
-                    )
-                } else {
-                    (color::linear_to_srgb_fast(lr), color::linear_to_srgb_fast(lg), color::linear_to_srgb_fast(lb))
-                };
                 let o = x * 4;
-                let k = 1.0 - alpha;
-                dst[o] = pr + dst[o] * k;
-                dst[o + 1] = pg + dst[o + 1] * k;
-                dst[o + 2] = pb + dst[o + 2] * k;
-                dst[o + 3] = alpha + dst[o + 3] * k;
+                let k = 1.0 - a_out;
+                dst[o] = rgb[0] + dst[o] * k;
+                dst[o + 1] = rgb[1] + dst[o + 1] * k;
+                dst[o + 2] = rgb[2] + dst[o + 2] * k;
+                dst[o + 3] = a_out + dst[o + 3] * k;
             } else {
                 if alpha <= 0.0 {
                     continue;
                 }
                 let o = x * 4;
                 let k = 1.0 - alpha;
-                dst[o] = srgb_fog[0] * alpha + dst[o] * k;
-                dst[o + 1] = srgb_fog[1] * alpha + dst[o + 1] * k;
-                dst[o + 2] = srgb_fog[2] * alpha + dst[o + 2] * k;
+                dst[o] = enc_fog[0] * alpha + dst[o] * k;
+                dst[o + 1] = enc_fog[1] * alpha + dst[o + 1] * k;
+                dst[o + 2] = enc_fog[2] * alpha + dst[o + 2] * k;
                 dst[o + 3] = alpha + dst[o + 3] * k;
             }
         }
@@ -293,11 +322,22 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 }
 
 /// Brightness of dust motes at a point: at most one mote per cell, drifting slowly.
-fn dust_at(x: f32, y: f32, cell: f32, r: f32, amount: f32, seed: u64, t: f32) -> f32 {
-    let (ci, cj) = ((x / cell).floor() as i64, (y / cell).floor() as i64);
+fn dust_at(x: f32, y: f32, cell: f32, r: f32, amount: f32, seed: u64, t: f64) -> f32 {
+    // Motes rise slowly (`DRIFT` cells per second): look for them in the cells they
+    // started in. Phases are reduced in f64 so large times keep their precision.
+    const DRIFT: f64 = 0.02;
+    let rise = DRIFT * t;
+    let lift = rise.rem_euclid(1.0) as f32;
+    let (ci, cj) = ((x / cell).floor() as i64, ((y / cell) as f64 + rise).floor() as i64);
+    let base = (rise.floor() as i64, ((t * 0.31).rem_euclid(std::f64::consts::TAU)) as f32);
+    let ph23 = (t * 0.23).rem_euclid(std::f64::consts::TAU) as f32;
+    let ph13 = (t * 1.3).rem_euclid(std::f64::consts::TAU) as f32;
+    // Motes wander up to half a cell from their cell center and are drawn out to three
+    // radii: visit every cell whose mote can reach this point.
+    let n = ((3.0 * 1.7 * r / cell + 0.5).ceil() as i64).clamp(1, 8);
     let mut acc = 0.0;
-    for dj in -1..=1 {
-        for di in -1..=1 {
+    for dj in -n..=n {
+        for di in -n..=n {
             let (i, j) = (ci + di, cj + dj);
             let hsh = hash3(seed, i, j, 0);
             if unit_f32(hsh) > amount * 0.4 {
@@ -308,12 +348,13 @@ fn dust_at(x: f32, y: f32, cell: f32, r: f32, amount: f32, seed: u64, t: f32) ->
             let ph = unit_f32(hash3(seed, i, j, 3)) * std::f32::consts::TAU;
             let size = 0.5 + unit_f32(hash3(seed, i, j, 4)) * 1.2;
             // Brownian-looking drift: two slow sinusoids per mote, bounded inside the cell.
-            let mx = (i as f32 + 0.5 + 0.35 * (ox - 0.5) * 2.0 + 0.12 * (t * 0.31 + ph).sin()) * cell;
-            let my = (j as f32 + 0.5 + 0.35 * (oy - 0.5) * 2.0 + 0.12 * (t * 0.23 + ph * 1.7).cos() - 0.02 * t) * cell;
+            let mx = (i as f32 + 0.5 + 0.35 * (ox - 0.5) * 2.0 + 0.12 * (base.1 + ph).sin()) * cell;
+            let my =
+                ((j - base.0) as f32 + 0.5 + 0.35 * (oy - 0.5) * 2.0 + 0.12 * (ph23 + ph * 1.7).cos() - lift) * cell;
             let rr = r * size;
             let d2 = (x - mx).powi(2) + (y - my).powi(2);
             if d2 < 9.0 * rr * rr {
-                let twinkle = 0.55 + 0.45 * (t * 1.3 + ph * 3.0).sin();
+                let twinkle = 0.55 + 0.45 * (ph13 + ph * 3.0).sin();
                 acc += (-d2 / (2.0 * rr * rr)).exp() * twinkle;
             }
         }
@@ -331,7 +372,11 @@ pub const CLOUDS: OpSpec = OpSpec {
     kind: OpKind::Material,
     doc: "Paints clouds across a band of sky: puffy cumulus with flat bases and sunlit tops, flat stratus layers, \
           or thin streaky cirrus, shaded by the sun with self-shadowing. Transparent between clouds, so draw a sky \
-          gradient first. t drifts them with the wind.",
+          gradient first. t drifts them with the wind.\n\n\
+          Examples:\n\
+          p.background(\"#5b8fd0\"); p.clouds(t=t)  # fair-weather cumulus\n\
+          p.clouds(kind=\"cirrus\", coverage=0.6)  # thin high streaks\n\
+          p.clouds(sun=-0.15, light_color=\"#ffb070\", shade=\"#5a4a78\", coverage=0.5)  # sunset",
     params: &[
         ParamSpec::choice("kind", &["cumulus", "stratus", "cirrus"], "cumulus")
             .doc("cumulus (puffy heaps), stratus (flat gray layers), or cirrus (high thin streaks)."),
@@ -355,6 +400,7 @@ pub const CLOUDS: OpSpec = OpSpec {
         ParamSpec::float("softness", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc("0 crisp edges, 1 soft and diffuse."),
         ParamSpec::float("opacity", 1.0).range(0.0, 20.0).sweep(0.2, 3.0).doc("How dense the clouds are."),
         ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
+        crate::LINEAR,
     ],
     run: clouds_op,
 };
@@ -419,11 +465,12 @@ fn cirrus_density(
         v_hi * 0.55 + 1.0,
     );
     // Silky fine fibers combed strongly along the wind (anisotropy ~12:1).
-    let fiber_octs = octaves_for(scale * d * 0.12, 4.5);
-    let fiber_plane = Fbm3Plane::new(
+    // Fiber cells are `scale / 6.5` across the wind.
+    let fiber_plane = Fbm3Plane::new_px(
         seed ^ 0xc10d,
         z * 1.3,
-        fiber_octs,
+        4.5,
+        scale * d / 6.5,
         0.54,
         u_lo * 0.65 - 2.5,
         u_hi * 0.65 + 2.5,
@@ -453,7 +500,9 @@ fn cirrus_density(
     // Cell sizes for mares' tail hooked fallstreaks in rotated sky units (scale = 1).
     let cell_u = 1.05f32;
     let cell_v = 0.44f32;
-    let tuft_prob = (0.18 + 0.72 * cover).clamp(0.0, 0.92);
+    // Coverage 0 is a clear sky: tufts and veil both fade in from nothing.
+    let tuft_prob = ((0.18 + 0.72 * cover) * smoothstep(0.0, 0.2, cover)).clamp(0.0, 0.92);
+    let clear = smoothstep(0.0, 0.12, cover);
     let mut dens = vec![0f32; w * h];
     let inv_wf = 1.0 / wf as f32;
 
@@ -565,7 +614,7 @@ fn cirrus_density(
             // even softer and thinner.
             let tail_part = tails.min(1.3) * (0.28 + 0.72 * strands);
             let veil_part = mask * fine_wisps * fine_wisps * 0.42;
-            let total = (tail_part + veil_part) * env;
+            let total = (tail_part + veil_part) * env * clear;
             // Nearly transparent: keep optical depth low (typically 0.03..0.48).
             let edge = 0.06 + soft * 0.20;
             *o = smoothstep(0.01, edge, total) * (0.20 + total * 0.46);
@@ -589,7 +638,9 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let soft = p.f("softness") as f32;
     let seed = p.seed("seed");
     let opacity = p.f("opacity") as f32;
-    let sun = p.angle("sun") as f32;
+    let sun = p.angle("sun").rem_euclid(std::f64::consts::TAU);
+    let sun_dir = [sun.cos() as f32, sun.sin() as f32];
+    let lin = p.b("linear");
     let layer = ctx.layer()?;
     let (w, h, d) = (layer.width, layer.height, layer.density);
     let org = layer.origin;
@@ -598,9 +649,9 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
     if kind == "cirrus" {
         let dens = cirrus_density(w, h, org, d, scale, top, bottom, drift, z, cover, soft, seed);
-        let albedo = shade::linear(p.color("color"));
-        let key = shade::linear(p.color("light_color"));
-        let shade_col = shade::linear(p.color("shade"));
+        let albedo = shade::working(p.color("color"), lin);
+        let key = shade::working(p.color("light_color"), lin);
+        let shade_col = shade::working(p.color("shade"), lin);
         // High-altitude ice crystals scatter sunlight brightly with minimal dark underside.
         let ambient = [
             0.55 * key[0] + 0.35 * shade_col[0] + 0.10 * albedo[0],
@@ -610,7 +661,7 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let lit = Lighting {
             albedo,
             opacity,
-            light_dir: [sun.cos(), sun.sin()],
+            light_dir: sun_dir,
             light_front: 0.75,
             key: key.map(|v| v * 0.32),
             ambient,
@@ -618,6 +669,7 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             depth: (scale * 0.04) as f32,
             shadow_len: (scale * 0.12) as f32,
             back: None,
+            linear: lin,
         };
         shade::shade_over(layer, &dens, &lit);
         return Ok(Value::None);
@@ -626,7 +678,6 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let is_stratus = kind == "stratus";
     let (sx, sy, warp_k, gain): (f64, f64, f64, f32) =
         if is_stratus { (1.0, 0.3, 0.5, 0.5) } else { (1.0, 1.0, 0.35, 0.52) };
-    let octs = octaves_for(scale * d * sy.min(1.0), 7.0);
 
     let inv_sx = 1.0 / (scale * sx);
     let inv_sy = 1.0 / (scale * sy);
@@ -636,10 +687,11 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let v1 = (org.1 + h as f64 / d) * inv_sy;
 
     let warp_plane = Fbm3Plane::new(seed ^ 0xc10e, z, 3.0, 0.5, u0 * 0.5, u1 * 0.5 + 3.5, v0 * 0.5, v1 * 0.5 + 8.0);
-    let noise_plane = Fbm3Plane::new(
+    let noise_plane = Fbm3Plane::new_px(
         seed ^ 0xc10d,
         z,
-        octs,
+        7.0,
+        scale * d * sy.min(1.0),
         gain,
         u0 - warp_k * 1.3,
         u1 + warp_k * 1.3,
@@ -721,16 +773,17 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
     });
     let lit = Lighting {
-        albedo: shade::linear(p.color("color")),
+        albedo: shade::working(p.color("color"), lin),
         opacity,
-        light_dir: [sun.cos(), sun.sin()],
+        light_dir: sun_dir,
         light_front: 0.35,
-        key: shade::linear(p.color("light_color")).map(|v| v * 0.9),
-        ambient: shade::linear(p.color("shade")).map(|v| v * 0.75),
+        key: shade::working(p.color("light_color"), lin).map(|v| v * 0.9),
+        ambient: shade::working(p.color("shade"), lin).map(|v| v * 0.75),
         shadow: 0.9,
         depth: (scale * 0.22) as f32,
         shadow_len: (scale * 0.45) as f32,
         back: None,
+        linear: lin,
     };
     shade::shade_over(layer, &dens, &lit);
     Ok(Value::None)

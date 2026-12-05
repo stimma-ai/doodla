@@ -15,7 +15,7 @@ pub mod plume;
 pub mod shade;
 pub mod source;
 
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value};
+use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Value};
 use doodla_core::{Color, Error, Field, Result};
 use std::sync::Arc;
 
@@ -29,6 +29,26 @@ pub fn register(reg: &mut Registry) {
     reg.add(SMOKE_AREA);
     reg.add(atmosphere::FOG);
     reg.add(atmosphere::CLOUDS);
+    // Smoke at a pixel depends on sources and wind anywhere upstream, and its
+    // self-shadowing and lighting grid read the density far around it: global, so a
+    // region render draws the whole document and crops it.
+    reg.set_reach("smoke", Reach::Fn(global));
+    // Clouds light themselves with long shadow rays: global for the same reason.
+    reg.set_reach("clouds", Reach::Fn(global));
+    // Fog alone is computed from document coordinates on a document-anchored grid;
+    // with a light, its shafts look along rays across the whole layer.
+    reg.set_reach("fog", Reach::Fn(fog_reach));
+    for name in ["smoke_point", "smoke_line", "smoke_ring", "smoke_path", "smoke_area"] {
+        reg.set_reach(name, Reach::Local);
+    }
+}
+
+fn global(_: &Params) -> f64 {
+    f64::INFINITY
+}
+
+fn fog_reach(p: &Params) -> f64 {
+    if p.is_set("light_x") || p.is_set("light_y") { f64::INFINITY } else { 0.0 }
 }
 
 const fn opt_float(name: &'static str) -> ParamSpec {
@@ -137,8 +157,8 @@ pub(crate) fn canvas_of(ctx: &mut OpCtx) -> Result<doodla_core::Rect> {
 pub(crate) fn field_arg(p: &Params, name: &str) -> Result<Option<Arc<Field>>> {
     Ok(match p.get(name) {
         Value::None => None,
-        Value::Field(f) => Some(f.clone()),
-        Value::Layer(l) => Some(Arc::new(Field::from_alpha(l))),
+        Value::Field(f) => Some(source::checked_field(f, name)?),
+        Value::Layer(l) => Some(source::alpha_field(l, name)?),
         v => return Err(Error::type_(format!("{name}= takes a Field or a Layer, not a {}", v.type_name()))),
     })
 }
@@ -153,7 +173,16 @@ pub const SMOKE: OpSpec = OpSpec {
     kind: OpKind::Material,
     doc: "Draws smoke or steam rising from sources at time t: thin curling wisps, soft rolling billows, or \
           quick-fading steam, lit with self-shadowing and optional backlight. Any t can be rendered directly, so \
-          frames for motion are independent. Draw it on its own layer to put it over or behind anything.",
+          frames for motion are independent. Draw it on its own layer to put it over or behind anything. \
+          A source with roll= (a smoke ring or rolling puff) gets calm air and a thick rim unless told \
+          otherwise; letter outlines from text_paths() get a light amount and a soft spread.\n\n\
+          Examples:\n\
+          p.smoke(sources=(500, 900), t=t)  # an incense wisp rising from a point\n\
+          p.smoke(sources=dd.smoke_ring(500, 640, 120, radius_y=20), kind=\"steam\", t=t)  # steam off a cup rim\n\
+          p.smoke(sources=p.text_paths(\"FIRE\", 500, 700), t=t)  # smoke rising off letters\n\
+          p.smoke(sources=dd.smoke_ring(500, 800, 60, radius_y=18, roll=1, start=0), t=t)  # a smoke ring\n\
+          p.smoke(sources=[(430, 760)], kind=\"billows\", t=t, backlight=2)  # chimney smoke, lit from behind\n\
+          for i in range(48): dd.render(prog, t=i / 24, width=512).save(f\"frame_{i:03d}.png\")  # 2 s at 24 fps",
     params: &[
         ParamSpec::new("sources", ParamKind::Any, DefaultValue::Required).doc(
             "Where smoke comes from: an (x, y) point, a Field or Layer (emits where it is filled), a source made \
@@ -219,28 +248,47 @@ pub const SMOKE: OpSpec = OpSpec {
             .range(0.0, 50.0)
             .sweep(0.0, 4.0)
             .doc("Strength of a light behind the smoke: thin edges glow, thick cores stay dark."),
-        opt_len("backlight_x").doc("Backlight position x in document units; default the canvas center."),
-        opt_len("backlight_y").doc("Backlight position y in document units; default a third of the way down."),
+        opt_len("backlight_x")
+            .range(-1e9, 1e9)
+            .doc("Backlight position x in document units; default the canvas center."),
+        opt_len("backlight_y")
+            .range(-1e9, 1e9)
+            .doc("Backlight position y in document units; default a third of the way down."),
         ParamSpec::color("backlight_color", "#ffd59a").doc("Backlight color."),
         ParamSpec::new("obstacle", ParamKind::Any, DefaultValue::None)
             .doc("A Field (or a Layer's alpha) the smoke flows around instead of through; 1 is solid."),
         ParamSpec::seed("seed").doc("Random seed for the turbulence; defaults to the program seed."),
+        LINEAR,
     ],
     run: smoke_op,
 };
 
+/// The light-math switch shared by the smoke, fog and clouds ops.
+pub(crate) const LINEAR: ParamSpec = ParamSpec::bool("linear", true)
+    .doc("Light the vapor in linear light (true, physical) or directly on sRGB-encoded colors (false).");
+
 fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let sources = source::parse(p.get("sources"))?;
+    let mut sources = source::parse(p.get("sources"))?;
     let canvas = canvas_of(ctx)?;
     let pre = preset(p.s("kind"));
     let (ch, long) = (canvas.h, canvas.w.max(canvas.h));
+    // A rolling puff or smoke ring holds together in calm air and has a thick rim:
+    // unless told otherwise, quiet the eddies and size the rim from the ring.
+    let rolling = sources.iter().any(|s| s.roll > 0.0);
+    for s in sources.iter_mut().filter(|s| s.roll > 0.0 && s.size.is_none() && !p.is_set("size")) {
+        s.size = Some(match s.ring_radii {
+            Some([rx, ry]) => 0.3 * rx.max(ry),
+            None => (pre.size * long * 4.0).max(0.02 * long),
+        });
+    }
+    let calm = if rolling { 0.2 } else { 1.0 };
     let detail = or(p, "detail", pre.detail);
     let scale = or(p, "scale", pre.scale * long).max(1e-6);
     let motion = plume::Motion {
         air: flow::Air {
             wind: p.f("wind"),
             rise: or(p, "rise", pre.rise * ch),
-            turbulence: or(p, "turbulence", pre.turbulence),
+            turbulence: or(p, "turbulence", pre.turbulence * calm),
             scale,
             detail: 0.22 + 0.32 * detail,
             octaves: 2.0 + 3.0 * detail,
@@ -256,23 +304,24 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         edge: 0.35 / or(p, "opacity", pre.opacity).max(1e-6),
     };
     let obstacle = field_arg(p, "obstacle")?;
-    let albedo = shade::linear(color_or(p, "color", pre.color));
+    let lin = p.b("linear");
+    let albedo = shade::working(color_or(p, "color", pre.color), lin);
     let opacity = or(p, "opacity", pre.opacity) as f32;
-    let ang = p.angle("light") as f32;
-    let key = shade::linear(p.color("light_color"));
+    let ang = p.angle("light").rem_euclid(std::f64::consts::TAU);
+    let key = shade::working(p.color("light_color"), lin);
     let back = p.f("backlight") as f32;
     let lit = shade::Lighting {
         albedo,
         opacity,
-        light_dir: [ang.cos(), ang.sin()],
+        light_dir: [ang.cos() as f32, ang.sin() as f32],
         light_front: 0.45,
         key,
-        ambient: shade::linear(p.color("ambient")),
+        ambient: shade::working(p.color("ambient"), lin),
         shadow: or(p, "shadow", pre.shadow) as f32,
         depth: (motion.size.max(scale * 0.25)) as f32,
         shadow_len: (scale * 0.8) as f32,
         back: (back > 0.0).then(|| {
-            let c = shade::linear(p.color("backlight_color"));
+            let c = shade::working(p.color("backlight_color"), lin);
             shade::BackLight {
                 x: if p.is_set("backlight_x") { p.f("backlight_x") } else { canvas.x + canvas.w * 0.5 } as f32,
                 y: if p.is_set("backlight_y") { p.f("backlight_y") } else { canvas.y + canvas.h / 3.0 } as f32,
@@ -280,11 +329,12 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 distance: (long * 0.35) as f32,
             }
         }),
+        linear: lin,
     };
     let t = p.f("t");
     let layer = ctx.layer()?;
     let scene = plume::Scene { sources: &sources, motion: &motion, obstacle, t, canvas };
-    let dens = plume::density(&scene, layer.width, layer.height, layer.origin, layer.density);
+    let dens = plume::density(&scene, layer.width, layer.height, layer.origin, layer.density)?;
     shade::shade_over(layer, &dens, &lit);
     Ok(Value::None)
 }
@@ -299,8 +349,9 @@ const TEMPERATURE: ParamSpec = ParamSpec::float("temperature", 1.0)
     .range(-10.0, 10.0)
     .doc("Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks.");
 const SIZE: ParamSpec = opt_len("size").range(0.0, 1e7).doc("Width of the source; default the smoke op's size.");
-const START: ParamSpec = opt_float("start").doc("Time emission starts, seconds; default always on.");
-const STOP: ParamSpec = opt_float("stop").doc("Time emission stops, seconds (a short window makes one puff).");
+const START: ParamSpec = opt_float("start").range(-1e7, 1e7).doc("Time emission starts, seconds; default always on.");
+const STOP: ParamSpec =
+    opt_float("stop").range(-1e7, 1e7).doc("Time emission stops, seconds (a short window makes one puff).");
 const ROLL: ParamSpec = ParamSpec::float("roll", 0.0)
     .range(0.0, 4.0)
     .doc("Vortex-ring rolling and radial widening (0 steady emitter, 1 rolling puff or traveling smoke ring).");
@@ -323,8 +374,8 @@ pub const SMOKE_POINT: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "A smoke source at a point (a cigarette, incense stick, chimney top), for smoke(sources=...).",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("x in document units."),
-        ParamSpec::length("y", 0.0).required().doc("y in document units."),
+        ParamSpec::length("x", 0.0).required().range(-1e9, 1e9).doc("x in document units."),
+        ParamSpec::length("y", 0.0).required().range(-1e9, 1e9).doc("y in document units."),
         AMOUNT,
         TEMPERATURE,
         SIZE,
@@ -348,10 +399,10 @@ pub const SMOKE_LINE: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "A smoke source along a straight line (a smoldering edge, a vent, a hot rim), for smoke(sources=...).",
     params: &[
-        ParamSpec::length("x1", 0.0).required().doc("Start x."),
-        ParamSpec::length("y1", 0.0).required().doc("Start y."),
-        ParamSpec::length("x2", 0.0).required().doc("End x."),
-        ParamSpec::length("y2", 0.0).required().doc("End y."),
+        ParamSpec::length("x1", 0.0).required().range(-1e9, 1e9).doc("Start x."),
+        ParamSpec::length("y1", 0.0).required().range(-1e9, 1e9).doc("Start y."),
+        ParamSpec::length("x2", 0.0).required().range(-1e9, 1e9).doc("End x."),
+        ParamSpec::length("y2", 0.0).required().range(-1e9, 1e9).doc("End y."),
         AMOUNT,
         TEMPERATURE,
         SIZE,
@@ -372,8 +423,8 @@ pub const SMOKE_RING: OpSpec = OpSpec {
     doc: "A smoke source around a circle or ellipse (the rim of a cup, a ring of embers, or a rolling smoke ring), \
           for smoke(sources=...).",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Center x."),
-        ParamSpec::length("y", 0.0).required().doc("Center y."),
+        ParamSpec::length("x", 0.0).required().range(-1e9, 1e9).doc("Center x."),
+        ParamSpec::length("y", 0.0).required().range(-1e9, 1e9).doc("Center y."),
         ParamSpec::length("radius", 50.0).range(0.0, 1e7).doc("Radius in document units."),
         opt_len("radius_y").range(0.0, 1e7).doc("Vertical radius for an ellipse (a cup rim seen at an angle)."),
         AMOUNT,
@@ -438,8 +489,8 @@ pub const SMOKE_AREA: OpSpec = OpSpec {
     ],
     run: |_, p| {
         let f = match p.get("field") {
-            Value::Field(f) => Value::Field(f.clone()),
-            Value::Layer(l) => Value::Field(Arc::new(Field::from_alpha(l))),
+            Value::Field(f) => Value::Field(source::checked_field(f, "smoke_area")?),
+            Value::Layer(l) => Value::Field(source::alpha_field(l, "smoke_area")?),
             v => {
                 return Err(Error::type_(format!(
                     "smoke_area: field= takes a Field or a Layer, not a {}",
@@ -565,7 +616,7 @@ mod density_tests {
             t: 0.0,
             canvas: doodla_core::Rect::new(0.0, 0.0, 128.0, 128.0),
         };
-        let d = plume::density(&scene, 128, 128, (0.0, 0.0), 1.0);
+        let d = plume::density(&scene, 128, 128, (0.0, 0.0), 1.0).unwrap();
         assert!(d.iter().all(|v| v.is_finite() && *v >= 0.0));
         assert!(d.iter().any(|v| *v > 0.1));
     }

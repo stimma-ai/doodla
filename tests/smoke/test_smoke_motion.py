@@ -27,7 +27,7 @@ CLIPS = {
     "wisps": (_smoke([(50, 95)], kind="wisps"), 2.0, 0.3, 2),
     "billows": (_smoke([(50, 95)], kind="billows"), 2.0, 0.25, 2),
     "steam": (_smoke([dd.smoke_ring(50, 80, 12, radius_y=3)], kind="steam"), 2.0, 0.12, 2),
-    "fog": (lambda layer, t: layer.fog(kind="mist", light_x=50, light_y=-10, dust=0.5, t=t), 2.0, 0.05, 1),
+    "fog": (lambda layer, t: layer.fog(kind="mist", light_x=50, light_y=-10, dust=0.5, t=t), 2.0, 0.08, 1),
     "clouds": (lambda layer, t: layer.clouds(coverage=0.6, t=t), 2.0, 0.05, 1),
     "vortex ring": (
         _smoke([dd.smoke_ring(50, 86, 6, radius_y=2, size=3, start=0.0, stop=0.25, roll=1.0)], kind="wisps"),

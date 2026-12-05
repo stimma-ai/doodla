@@ -29,6 +29,9 @@ pub struct Lighting {
     pub shadow_len: f32,
     /// A light behind the smoke: position (document units), color (linear), strength.
     pub back: Option<BackLight>,
+    /// Whether the colors above are linear and the result is encoded to sRGB (true),
+    /// or the math runs directly on encoded values (false).
+    pub linear: bool,
 }
 
 /// A light behind the smoke, seen through it.
@@ -47,6 +50,25 @@ pub struct BackLight {
 /// Linear RGB of a color (alpha ignored).
 pub fn linear(c: Color) -> [f32; 3] {
     [color::srgb_to_linear(c.r), color::srgb_to_linear(c.g), color::srgb_to_linear(c.b)]
+}
+
+/// A color in the space the light math runs in: linear, or as encoded when `linear`
+/// is off.
+pub fn working(c: Color, linear_light: bool) -> [f32; 3] {
+    if linear_light { linear(c) } else { [c.r, c.g, c.b] }
+}
+
+/// Encodes a working-space value for the layer (identity when the math is not linear).
+#[inline]
+pub fn encode(v: f32, linear_light: bool) -> f32 {
+    if linear_light { color::linear_to_srgb_fast(v) } else { v }
+}
+
+/// Coverage of an optical depth: `1 - exp(-od)`, exact for thin media so faint
+/// light always comes with the coverage that carries it.
+#[inline]
+pub fn coverage(od: f32) -> f32 {
+    -(-od).exp_m1()
 }
 
 /// A downsampled copy of `src` (`w x h`) by an integer factor, box-averaged.
@@ -200,7 +222,7 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
             }
             let gx = (x as f32 + 0.5) * inv_f;
             let od = lit.opacity * dv;
-            let alpha = 1.0 - (-od).exp();
+            let alpha = coverage(od);
             if alpha <= 0.0 {
                 continue;
             }
@@ -230,9 +252,9 @@ pub fn shade_over(layer: &mut Layer, dens: &[f32], lit: &Lighting) {
             } else {
                 (sr.max(0.0), sg.max(0.0), sb.max(0.0))
             };
-            let pr = color::linear_to_srgb_fast(sr) * alpha;
-            let pg = color::linear_to_srgb_fast(sg) * alpha;
-            let pb = color::linear_to_srgb_fast(sb) * alpha;
+            let pr = encode(sr, lit.linear) * alpha;
+            let pg = encode(sg, lit.linear) * alpha;
+            let pb = encode(sb, lit.linear) * alpha;
             let o = x * 4;
             let k = 1.0 - alpha;
             dst[o] = pr + dst[o] * k;

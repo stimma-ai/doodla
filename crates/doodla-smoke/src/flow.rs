@@ -383,11 +383,29 @@ impl Wind {
         // deflection/pooling boundary layer with its outward normal gradient.
         let raw_solid = match &spec.obstacle {
             Some(f) => {
+                // Each node keeps the most solid sample in its cell, so a wall thinner
+                // than a cell still blocks the flow instead of falling between nodes.
                 let mut s = vec![0f32; n];
+                let e = f.extent;
+                let (cw, chh) = (e.w / f.width as f64, e.h / f.height as f64);
+                let idx =
+                    |v: f64, lo: f64, c: f64, n: usize| ((v - lo) / c).floor().clamp(0.0, n as f64 - 1.0) as usize;
                 par::rows_mut(&mut s, nx, |j, row| {
                     let y = y0 + j as f64 * h;
+                    let in_y = y + 0.5 * h > e.y && y - 0.5 * h < e.y + e.h;
+                    let (sj0, sj1) = (idx(y - 0.5 * h, e.y, chh, f.height), idx(y + 0.5 * h, e.y, chh, f.height));
                     for (i, o) in row.iter_mut().enumerate() {
-                        *o = f.sample(x0 + i as f64 * h, y).clamp(0.0, 1.0);
+                        let x = x0 + i as f64 * h;
+                        let mut v = f.sample(x, y);
+                        if in_y && x + 0.5 * h > e.x && x - 0.5 * h < e.x + e.w {
+                            let (si0, si1) = (idx(x - 0.5 * h, e.x, cw, f.width), idx(x + 0.5 * h, e.x, cw, f.width));
+                            for sj in sj0..=sj1 {
+                                for &q in &f.data[sj * f.width + si0..=sj * f.width + si1] {
+                                    v = v.max(q);
+                                }
+                            }
+                        }
+                        *o = v.clamp(0.0, 1.0);
                     }
                 });
                 s

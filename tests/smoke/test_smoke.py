@@ -121,7 +121,7 @@ def test_preview_matches_final():
     lo = render(0.5)
     hi = render(1.0)
     down = hi.reshape(100, 2, 100, 2, 4).mean(axis=(1, 3))
-    assert np.abs(lo[..., 3] - down[..., 3]).mean() < 0.02
+    assert np.abs(lo[..., 3] - down[..., 3]).mean() < 0.008
 
 
 def test_shelf_blocks_tunneling_and_spreads_smoke():
