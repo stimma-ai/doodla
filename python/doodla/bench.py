@@ -59,6 +59,10 @@ def time_op(op: str, px: int, module=None, runs: int = 5, budget: float = 4.0) -
     spec = sheets.spec(op)
     base = sheets.input_for(op, px, module)
     args = sheets.op_args(op, base, module)
+    try:
+        sheets._run(spec, op, base, args, 1)
+    except TypeError:
+        args = sheets.op_args(op, base, module, fill_optional=True)
     if spec["kind"] in ("filter", "material"):
         return _time(lambda layer: sheets.call(op, layer, **args), base.copy, runs, budget)
     return _time(lambda _: sheets.call(op, None, like=base, **args), lambda: None, runs, budget)

@@ -8,6 +8,7 @@ Inputs are deterministic and cached per size.
   stripes and saturated color. Opaque.
 - ``shapes``: colored shapes and type on transparency, with soft and hard alpha.
 - ``gradients``: hue, gray and radial ramps, for banding and tone curves. Opaque.
+- ``paper``: a plain off-white sheet, the ground for strokes and washes.
 - ``photo(name)``: a public-domain photograph from ``assets/test/`` (see
   ``assets/test/SOURCES.md``), center-cropped to a square.
 
@@ -197,6 +198,11 @@ def shapes(px: int = 512, doc: float = DOC) -> Layer:
 def gradients(px: int = 512, doc: float = DOC) -> Layer:
     """Hue, gray and radial ramps, ``px`` pixels across a ``doc``-unit square."""
     return _layer(_gradients(px), px, doc)
+
+
+def paper(px: int = 512, doc: float = DOC) -> Layer:
+    """A plain warm off-white sheet: the ground for strokes, washes and type."""
+    return Layer(doc, doc, density=px / doc, background="#f6f1e7")
 
 
 def photos() -> list[str]:

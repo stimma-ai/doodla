@@ -15,8 +15,9 @@ Pillow image, a Layer, or a list of ``(label, cell)`` pairs (laid out with
 - ``TITLE``: the sheet title (default: the family name).
 - ``ARGS``: ``{op: {param: value}}`` used by sweeps and benchmarks for required
   parameters or better-looking defaults.
-- ``INPUTS``: ``{op: "scene" | "shapes" | "gradients" | <photo name>}``, the
-  standard input a sweep or benchmark uses for that op.
+- ``INPUTS``: ``{op: "scene" | "shapes" | "gradients" | "paper" | <photo name>}``,
+  the standard input a sweep or benchmark uses for that op (default: paper for
+  ops that draw along a path or into a shape, the scene otherwise).
 - ``PROGRAMS``: ``{name: program}`` showcase programs the benchmark times.
 - ``TARGETS``: ``{op: milliseconds}`` benchmark targets at 1024 x 1024 that
   differ from the defaults (simple filters 30, heavy filters 150, materials 500).
@@ -246,9 +247,46 @@ def families() -> list[str]:
     return sorted(fams)
 
 
-def _standard_value(p: dict, like: Layer) -> Any:
-    """A sensible value for a required parameter, by kind."""
+def _stroke(like: Layer, n: int = 64) -> np.ndarray:
+    """A gentle S-curve across the middle of the layer, ``(n, 2)`` in document units."""
+    x, y, w, h = like.extent
+    t = np.linspace(0, 1, n)
+    return np.stack([x + w * (0.12 + 0.76 * t), y + h * (0.5 + 0.22 * np.sin(t * 2 * np.pi))], -1).astype(np.float32)
+
+
+def _blob(like: Layer, n: int = 48) -> np.ndarray:
+    """A rounded, slightly irregular closed polygon in the middle of the layer."""
+    x, y, w, h = like.extent
+    a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    r = 0.3 * (1 + 0.12 * np.sin(3 * a) + 0.06 * np.cos(5 * a))
+    return np.stack([x + w * (0.5 + r * np.cos(a)), y + h * (0.5 + r * np.sin(a))], -1).astype(np.float32)
+
+
+def _scatter(like: Layer, n: int = 40) -> np.ndarray:
+    """Evenly spread pseudo-random points (a fixed golden-ratio sequence)."""
+    x, y, w, h = like.extent
+    i = np.arange(n) + 0.5
+    return np.stack([x + w * ((i * 0.618034) % 1.0), y + h * (i / n)], -1).astype(np.float32)
+
+
+def _standard_value(p: dict, like: Layer, op_kind: str = "") -> Any:
+    """A sensible value for a required parameter, by kind (and, for parameters
+    that accept anything, by name)."""
     kind = p["kind"]
+    name = p["name"]
+    if name == "corners":
+        x, y, w, h = like.extent
+        return [(x + w * 0.12, y + h * 0.18), (x + w * 0.9, y + h * 0.05), (x + w * 0.96, y + h * 0.95),
+                (x + w * 0.05, y + h * 0.82)]
+    if kind in ("any", "points", "array"):
+        if name in ("points", "seeds", "sites") and op_kind == "field":
+            return _scatter(like)
+        if name in ("points", "path", "stroke", "line", "polyline"):
+            return _stroke(like)
+        if name in ("shape", "polygon", "area", "region_shape", "outline"):
+            return _blob(like)
+        if name in ("source", "layer", "image", "input"):
+            return like
     lo_hi = p["sweep"] or p["range"]
     if p["choices"]:
         return p["choices"][0]
@@ -283,8 +321,13 @@ def _has(op: str) -> bool:
 def input_for(op: str, px: int, module: ModuleType | None = None, doc: float = inputs.DOC) -> Layer:
     """The standard input an op is shown and timed on (``INPUTS`` in its family's
     sheet module, else the scene)."""
-    name = getattr(module, "INPUTS", {}).get(op, "scene") if module else "scene"
-    if name in ("scene", "shapes", "gradients"):
+    name = getattr(module, "INPUTS", {}).get(op) if module else None
+    if name is None:
+        # Ops that draw along a path or into a shape read best on plain paper.
+        s = spec(op)
+        geometric = any(p["required"] and p["name"] in ("points", "path", "shape") for p in s["params"])
+        name = "paper" if geometric and s["kind"] in ("filter", "material") else "scene"
+    if name in ("scene", "shapes", "gradients", "paper"):
         return getattr(inputs, name)(px, doc)
     return inputs.photo(name, px, doc)
 
@@ -300,12 +343,22 @@ def call(op: str, target: Layer | None = None, /, *, seed: int = 1, inch: float 
     return _native.call_op(op, None, **kwargs, _like=like or target, **env)
 
 
-def op_args(op: str, base: Layer, module: ModuleType | None = None, args: dict | None = None) -> dict:
+def op_args(op: str, base: Layer, module: ModuleType | None = None, args: dict | None = None,
+            fill_optional: bool = False) -> dict:
     """Arguments to run ``op`` on ``base`` for sheets and benchmarks: required
     parameters filled by kind, the input layer for a constructor whose first
     parameter takes one, then the family's ``ARGS`` and ``args``."""
     s = spec(op)
-    kw = {p["name"]: _standard_value(p, base) for p in s["params"] if p["required"]}
+    kw = {p["name"]: _standard_value(p, base, s["kind"]) for p in s["params"] if p["required"]}
+    if fill_optional:
+        # For ops that need one of several optional inputs (a flow or a path, say),
+        # supply the first optional geometry input that has a standard value.
+        for p in s["params"]:
+            if not p["required"] and p["default"] is None and p["kind"] in ("points", "any"):
+                v = _standard_value(p, base, s["kind"])
+                if v is not None:
+                    kw[p["name"]] = v
+                    break
     if s["kind"] == "constructor" and s["params"]:
         first = s["params"][0]
         if first["kind"] in ("layer", "field", "any") and first["default"] is None and first["name"] not in kw:
@@ -322,6 +375,16 @@ def run_op(op: str, base: Layer, args: dict | None = None, seed: int = 1, module
     constructors."""
     s = spec(op)
     kw = op_args(op, base, module, args)
+    try:
+        return _run(s, op, base, kw, seed)
+    except TypeError:
+        fuller = op_args(op, base, module, args, fill_optional=True)
+        if fuller == kw:
+            raise
+        return _run(s, op, base, fuller, seed)
+
+
+def _run(s: dict, op: str, base: Layer, kw: dict, seed: int) -> Any:
     if s["kind"] in ("filter", "material"):
         out = base.copy()
         call(op, out, seed=seed, **kw)
@@ -428,17 +491,38 @@ def module(family: str) -> ModuleType | None:
     return mod
 
 
-def showcase(family: str, out: str | Path | None = None) -> Path | None:
-    """Renders ``sheets/<family>.py`` to ``out/sheets/<family>.png``. Returns the path,
-    or None when the family has no showcase module."""
+def _callable_without_args(fn) -> bool:
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return all(p.default is not p.empty or p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) for p in params)
+
+
+def showcase(family: str, out: str | Path | None = None) -> list[Path]:
+    """Renders the showcase for ``sheets/<family>.py`` and returns the sheets it
+    wrote. A module whose ``sheet()`` takes no arguments is saved to
+    ``out/sheets/<family>.png``; a module that writes its own sheets from
+    ``main()`` instead is run, and the ``out/sheets/<family>*.png`` it wrote are
+    returned. A family without a showcase module returns an empty list."""
     mod = module(family)
-    if mod is None or not hasattr(mod, "sheet"):
-        return None
-    result = mod.sheet()
-    if isinstance(result, list):
-        labels = [lab for lab, _ in result]
-        result = grid([c for _, c in result], labels, title=getattr(mod, "TITLE", family))
-    return save(result, out or OUT_DIR / f"{family}.png")
+    if mod is None:
+        return []
+    fn = getattr(mod, "sheet", None)
+    if fn is not None and _callable_without_args(fn):
+        result = fn()
+        if isinstance(result, list):
+            labels = [lab for lab, _ in result]
+            result = grid([c for _, c in result], labels, title=getattr(mod, "TITLE", family))
+        return [save(result, out or OUT_DIR / f"{family}.png")]
+    main = getattr(mod, "main", None)
+    if main is None:
+        return []
+    start = time.time() - 1
+    main([]) if not _callable_without_args(main) else main()
+    return sorted(p for p in OUT_DIR.glob(f"{family}*.png") if p.stat().st_mtime >= start)
 
 
 def run(family: str = "all", sweeps: bool = True, ops: list[str] | None = None, verbose: bool = True) -> list[Path]:
@@ -446,11 +530,17 @@ def run(family: str = "all", sweeps: bool = True, ops: list[str] | None = None, 
     family) under ``out/sheets/``. Returns the paths written."""
     fams = families() if family == "all" else [family]
     written: list[Path] = []
+    failures: list[str] = []
     for fam in fams:
         t0 = time.perf_counter()
-        mod = module(fam)
-        p = showcase(fam)
-        if p:
+        try:
+            mod = module(fam)
+            shown = showcase(fam)
+        except Exception as e:  # noqa: BLE001 - one family's failure does not stop the rest
+            print(f"showcase {fam}: {type(e).__name__}: {e}", file=sys.stderr)
+            failures.append(f"{fam} showcase")
+            mod, shown = None, []
+        for p in shown:
             written.append(p)
             if verbose:
                 print(f"{p.relative_to(ROOT)}  ({time.perf_counter() - t0:.1f} s)")
@@ -467,9 +557,15 @@ def run(family: str = "all", sweeps: bool = True, ops: list[str] | None = None, 
                 continue
             except Exception as e:  # noqa: BLE001
                 print(f"sweep {s['name']}: {type(e).__name__}: {e}", file=sys.stderr)
+                failures.append(f"{fam} sweep {s['name']}")
                 continue
             p = save(sheet, OUT_DIR / fam / f"sweep-{s['name'].replace('.', '-')}.png")
             written.append(p)
             if verbose:
                 print(f"{p.relative_to(ROOT)}  ({time.perf_counter() - t0:.1f} s)")
+    last_failures[:] = failures
     return written
+
+
+#: What failed in the most recent ``run`` (showcases and sweeps), for the CLI.
+last_failures: list[str] = []

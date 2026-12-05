@@ -68,3 +68,30 @@ def test_docs_and_gallery(tmp_path):
     assert "### `blur`" in (tmp_path / "api" / "filters.md").read_text()
     page = gallery.write(tmp_path / "g" / "index.html")
     assert page.read_text().startswith("<!doctype html>")
+
+
+def test_standard_arguments_by_name():
+    base = inputs.paper(64)
+    assert base.numpy()[0, 0, 3] == 1
+    pts = sheets._standard_value({"name": "points", "kind": "any"}, base, "material")
+    assert pts.shape == (64, 2) and pts[:, 0].min() > 0 and pts[:, 0].max() < 1000
+    sites = sheets._standard_value({"name": "points", "kind": "any"}, base, "field")
+    assert sites.shape == (40, 2)
+    blob = sheets._standard_value({"name": "shape", "kind": "any"}, base)
+    assert blob.shape == (48, 2)
+    corners = sheets._standard_value({"name": "corners", "kind": "points"}, base)
+    assert len(corners) == 4
+
+
+def test_showcase_runs_script_style_modules(tmp_path, monkeypatch):
+    mod = tmp_path / "demo.py"
+    mod.write_text(
+        "from pathlib import Path\nimport doodla.sheets as s\n"
+        "def sheet(cells, cols, title):\n    raise AssertionError('helper, not the showcase')\n"
+        "def main(argv):\n    s.OUT_DIR.mkdir(parents=True, exist_ok=True)\n"
+        "    s.save(s.inputs.scene(32), s.OUT_DIR / 'demo-part.png')\n"
+    )
+    monkeypatch.setattr(sheets, "SHEETS_DIR", tmp_path)
+    monkeypatch.setattr(sheets, "OUT_DIR", tmp_path / "out")
+    written = sheets.showcase("demo")
+    assert [p.name for p in written] == ["demo-part.png"]

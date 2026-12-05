@@ -88,7 +88,8 @@ def write(path: Path | None = None) -> Path:
     fams: dict[str, dict] = {}
     if SHEETS.is_dir():
         for p in sorted(SHEETS.glob("*.png")):
-            fams.setdefault(p.stem, {})["showcase"] = p
+            # "effects-light.png" belongs to the effects family.
+            fams.setdefault(p.stem.split("-")[0], {}).setdefault("showcase", []).append(p)
         for d in sorted(x for x in SHEETS.iterdir() if x.is_dir()):
             fams.setdefault(d.name, {})["sweeps"] = sorted(d.glob("*.png"))
     if BENCH.is_dir():
@@ -108,10 +109,10 @@ def write(path: Path | None = None) -> Path:
         parts.append("<section><p>No sheets yet. Run <code>./dev sheet</code> and <code>./dev bench</code>.</p></section>")
     for fam, d in fams.items():
         parts.append(f"<section id='{html.escape(fam)}'><h2>{html.escape(fam)}</h2>")
-        if "showcase" in d:
-            src = _rel(d["showcase"], base)
-            parts.append(f"<figure><a href='{src}'><img src='{src}' alt='{html.escape(fam)} showcase sheet' "
-                         f"loading='lazy'></a></figure>")
+        for sheet in d.get("showcase", []):
+            src = _rel(sheet, base)
+            parts.append(f"<figure><a href='{src}'><img src='{src}' alt='{html.escape(sheet.stem)} sheet' "
+                         f"loading='lazy'></a><figcaption>{html.escape(sheet.stem)}</figcaption></figure>")
         if "bench" in d:
             parts.append("<h3>Benchmarks</h3>" + _bench_table(d["bench"]))
         sweeps = d.get("sweeps") or []

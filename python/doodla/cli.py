@@ -103,6 +103,9 @@ def _cmd_sheet(a) -> int:
     from . import sheets
 
     written = sheets.run(a.family, sweeps=not a.no_sweeps, ops=a.op or None)
+    if sheets.last_failures:
+        print(f"\n{len(written)} sheets written; failed: {', '.join(sheets.last_failures)}", file=sys.stderr)
+        return 1
     if not written:
         print(f"nothing to draw for '{a.family}'", file=sys.stderr)
         return 1
