@@ -197,8 +197,8 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
         let r2 = r * r;
         let r_sub_sag = r - sag;
         let sign_scale = depth.signum() * height_scale;
-        const E: f32 = 0.045;
-        const INV_E: f32 = 1.0 / E;
+        let e = 0.045f32.max((1.15 * aa).min(0.22));
+        let inv_e = 1.0 / e;
         par::rows_mut(&mut out.data, w, |y, row| {
             let u0 = u_origin + y as f64 * du_y;
             if !warped {
@@ -206,9 +206,9 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
                     let u = u0 + x as f64 * du_x;
                     let mut af = ((u - u.floor()) as f32 - 0.5).abs();
                     let t = 0.5 - af;
-                    if t < E {
-                        let q = t.max(0.0) * INV_E;
-                        af = 0.5 - E * q * q * (2.0 - q);
+                    if t < e {
+                        let q = t.max(0.0) * inv_e;
+                        af = 0.5 - e * q * q * (2.0 - q);
                     }
                     *o = ((r2 - af * af).max(0.0).sqrt() - r_sub_sag) * sign_scale;
                 }
@@ -229,9 +229,9 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
                         let u = u0 + (x + xi) as f64 * du_x + wu as f64;
                         let mut af = ((u - u.floor()) as f32 - 0.5).abs();
                         let t = 0.5 - af;
-                        if t < E {
-                            let q = t.max(0.0) * INV_E;
-                            af = 0.5 - E * q * q * (2.0 - q);
+                        if t < e {
+                            let q = t.max(0.0) * inv_e;
+                            af = 0.5 - e * q * q * (2.0 - q);
                         }
                         *o = ((r2 - af * af).max(0.0).sqrt() - r_sub_sag) * sign_scale;
                         wu += dw;
@@ -320,7 +320,7 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
                     let n = noise.fbm2_px(NoiseKind::Simplex, u * 2.7, v * 2.7, 3.0, scale_px / 2.7, 0.5);
                     depth * (-0.80 * d2 + 0.03 * n)
                 }
-                Kind::Seeded => seeded(u, v, depth, seed, &noise),
+                Kind::Seeded => seeded(u, v, depth, seed, &noise, aa),
             };
             *o = hgt * height_scale;
         }
@@ -400,7 +400,7 @@ fn smooth_cells(u: f64, v: f64, seed: u64, jitter: f32, k: f32) -> f32 {
 
 /// Antique glass: a slow wave, with air bubbles of many sizes, stretched along the
 /// pattern direction the way bubbles are drawn out when the glass is rolled.
-fn seeded(u: f64, v: f64, depth: f32, seed: u64, noise: &Noise) -> f32 {
+fn seeded(u: f64, v: f64, depth: f32, seed: u64, noise: &Noise, aa: f32) -> f32 {
     let wave = noise.fbm2(NoiseKind::Simplex, u * 0.15, v * 0.15, 2.0, 0.5) * 0.09;
     let (i0, j0) = (u.floor() as i64, v.floor() as i64);
     let mut bub = 0.0f32;
@@ -419,8 +419,17 @@ fn seeded(u: f64, v: f64, depth: f32, seed: u64, noise: &Noise) -> f32 {
             let ay = ((v - py) as f32) / (r * stretch);
             let rho2 = ax * ax + ay * ay;
             if rho2 < 1.0 {
-                // A bubble is a sphere of air: a hollow, diverging lens.
-                bub = bub.min(-0.5 * r * (1.0 - rho2).sqrt());
+                // A bubble is a sphere of air: a hollow, diverging lens with a smooth
+                // pixel-scale rim foot so the vertical sphere edge never aliases.
+                let rho = rho2.sqrt();
+                let foot_w = (1.25 * aa / r).min(0.45);
+                let foot = if foot_w > 1e-4 {
+                    let t = ((1.0 - rho) / foot_w).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                } else {
+                    1.0
+                };
+                bub = bub.min(-0.5 * r * (1.0 - rho2).sqrt() * foot);
             }
         }
     }

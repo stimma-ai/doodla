@@ -40,8 +40,8 @@ pub(crate) fn register(reg: &mut Registry) {
 
 /// Pixels of slack for the height softening, gradients and curvature (3 x 3 each).
 const REACH_PAD: f64 = 6.0;
-/// The wide directional smear buffers read about this far along a row or column.
-const REACH_SMEAR: f64 = 12.0;
+/// Mip pyramid taps for high-minification antialiasing read up to this far from a landing point.
+const REACH_SMEAR: f64 = 16.0;
 
 /// How far a ray can land from where it entered glass `thick` pixels deep. The
 /// sideways shift per unit thickness grows with the slope but never past
@@ -210,7 +210,7 @@ fn water_reach(p: &Params) -> f64 {
     let ior = p.f("ior");
     let bend = bend_reach_slope(depth, ior, p.f("dispersion"), slope);
     let caustics = if p.f("caustics") > 0.0 { caustic_reach(p, depth, ior, Some(slope)) } else { 0.0 };
-    bend + caustics + REACH_PAD
+    bend + caustics + REACH_SMEAR + REACH_PAD
 }
 
 fn haze_reach(p: &Params) -> f64 {
@@ -1244,24 +1244,46 @@ fn magnifier(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         if linear {
             color::to_linear_premul(&mut layer.data);
         }
+        const RIM_SUB: [(f32, f32); 4] = [(-0.375, -0.125), (0.125, -0.375), (-0.125, 0.375), (0.375, 0.125)];
         par::rows_mut(&mut layer.data, wpx * 4, |y, row| {
-            let dy = y as f32 + 0.5 - cy;
-            let dy2 = dy * dy;
+            let dy_c = y as f32 + 0.5 - cy;
+            if dy_c.abs() > a + rim + 1.5 {
+                return;
+            }
+            let dy2 = dy_c * dy_c;
             for x in 0..wpx {
-                let dx = x as f32 + 0.5 - cx;
-                let r = (dx * dx + dy2).sqrt();
-                let cov = ((r - a + 0.5).clamp(0.0, 1.0)) * ((a + rim - r + 0.5).clamp(0.0, 1.0));
+                let dx_c = x as f32 + 0.5 - cx;
+                let r_c = (dx_c * dx_c + dy2).sqrt();
+                if r_c < a - 1.5 || r_c > a + rim + 1.5 {
+                    continue;
+                }
+                let mut acc = [0.0f32; 3];
+                let mut cov_sum = 0.0f32;
+                for &(ox, oy) in &RIM_SUB {
+                    let dx = dx_c + ox;
+                    let dy = dy_c + oy;
+                    let r = (dx * dx + dy * dy).sqrt();
+                    let sc = (((r - a) * 2.0 + 0.5).clamp(0.0, 1.0)) * (((a + rim - r) * 2.0 + 0.5).clamp(0.0, 1.0));
+                    if sc <= 0.0 {
+                        continue;
+                    }
+                    let u = ((r - a) / rim).clamp(0.0, 1.0) * 2.0 - 1.0;
+                    let face = -(dx + dy) * std::f32::consts::FRAC_1_SQRT_2 / r.max(1.0);
+                    let crest = (1.0 - u * u).max(0.0);
+                    let lit = 0.55 + 0.45 * face * u.signum() * (1.0 - crest) + 0.6 * crest.powi(6);
+                    let spec = 0.08 * crest.powi(12);
+                    for k in 0..3 {
+                        acc[k] += (base[k] * lit + spec) * sc;
+                    }
+                    cov_sum += sc;
+                }
+                let cov = cov_sum * 0.25;
                 if cov <= 0.0 {
                     continue;
                 }
-                let u = ((r - a) / rim).clamp(0.0, 1.0) * 2.0 - 1.0;
-                let face = -(dx + dy) * std::f32::consts::FRAC_1_SQRT_2 / r.max(1.0);
-                let crest = (1.0 - u * u).max(0.0);
-                let lit = 0.55 + 0.45 * face * u.signum() * (1.0 - crest) + 0.6 * crest.powi(6);
                 let px = &mut row[x * 4..x * 4 + 4];
                 for k in 0..3 {
-                    let c = base[k] * lit + 0.08 * crest.powi(12);
-                    px[k] += (c - px[k]) * cov;
+                    px[k] = px[k] * (1.0 - cov) + acc[k] * 0.25;
                 }
                 px[3] += (1.0 - px[3]) * cov;
             }
@@ -1554,7 +1576,6 @@ fn water(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         haze_color: tint.map(|c| c * 0.35),
         env_light_gain: 1.8,
         key_spec: 0.0,
-        smear: false,
         ..Default::default()
     };
     let pane = Pane { height: &hpx, ..Default::default() };

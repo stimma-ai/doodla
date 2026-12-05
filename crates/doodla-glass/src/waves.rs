@@ -272,23 +272,26 @@ pub fn haze_height(spec: &HazeSpec, w: usize, h: usize) -> Vec<f32> {
     let falloff = spec.falloff.clamp(0.0, 1.0);
     let k = scale / std::f32::consts::TAU;
     // The air is smooth at the pixel scale: evaluate on a coarse grid (step 4 when
-    // scale is large, step 2 otherwise) and bilinearly interpolate.
+    // scale is large, step 2 otherwise) and upsample with C1 Catmull-Rom bicubic
+    // interpolation so the height gradients are continuous across coarse cell boundaries.
     let step: usize = if scale >= 16.0 { 4 } else { 2 };
     // Cells are 1.8 scale along and one scale across (a quadratic mean of 1.24 scale),
     // seen through grid nodes `step` pixels apart.
     let cell = 1.236 * scale as f64 / step as f64;
     let step_f = step as f32;
     let inv_step = 1.0 / step_f;
-    // The coarse grid sits on document pixels, so a region samples the same nodes.
+    // The coarse grid sits on document pixels (padded by 1 node on every side for bicubic
+    // support), so any region samples the exact same nodes as the full render.
     let (ox, oy) = (spec.origin[0].round() as i64, spec.origin[1].round() as i64);
     let (i0, j0) = (ox.div_euclid(step as i64), oy.div_euclid(step as i64));
     let (sx, sy) = ((ox - i0 * step as i64) as usize, (oy - j0 * step as i64) as usize);
-    let (gw, gh) = ((sx + w) / step + 2, (sy + h) / step + 2);
+    let (i_base, j_base) = (i0 - 1, j0 - 1);
+    let (gw, gh) = ((sx + w) / step + 4, (sy + h) / step + 4);
     let mut coarse = vec![0.0f32; gw * gh];
     par::rows_mut(&mut coarse, gw, |y, row| {
-        let fy = ((j0 + y as i64) * step as i64) as f32 + 0.5;
+        let fy = ((j_base + y as i64) * step as i64) as f32 + 0.5;
         for (x, o) in row.iter_mut().enumerate() {
-            let fx = ((i0 + x as i64) * step as i64) as f32 + 0.5;
+            let fx = ((i_base + x as i64) * step as i64) as f32 + 0.5;
             let a = fx * c + fy * s;
             let b = -fx * s + fy * c;
             let n = noise.fbm3_px(
@@ -309,17 +312,30 @@ pub fn haze_height(spec: &HazeSpec, w: usize, h: usize) -> Vec<f32> {
     par::rows_mut(&mut out, w, |y, row| {
         let j = (y + sy) / step;
         let ty = ((y + sy) % step) as f32 * inv_step;
+        let wy = catmull_rom_weights(ty);
         let r0 = &coarse[j * gw..(j + 1) * gw];
         let r1 = &coarse[(j + 1) * gw..(j + 2) * gw];
+        let r2 = &coarse[(j + 2) * gw..(j + 3) * gw];
+        let r3 = &coarse[(j + 3) * gw..(j + 4) * gw];
         for (x, o) in row.iter_mut().enumerate() {
             let i = (x + sx) / step;
             let tx = ((x + sx) % step) as f32 * inv_step;
-            let top = r0[i] + (r0[i + 1] - r0[i]) * tx;
-            let bot = r1[i] + (r1[i + 1] - r1[i]) * tx;
-            *o = top + (bot - top) * ty;
+            let wx = catmull_rom_weights(tx);
+            let v0 = r0[i] * wx[0] + r0[i + 1] * wx[1] + r0[i + 2] * wx[2] + r0[i + 3] * wx[3];
+            let v1 = r1[i] * wx[0] + r1[i + 1] * wx[1] + r1[i + 2] * wx[2] + r1[i + 3] * wx[3];
+            let v2 = r2[i] * wx[0] + r2[i + 1] * wx[1] + r2[i + 2] * wx[2] + r2[i + 3] * wx[3];
+            let v3 = r3[i] * wx[0] + r3[i + 1] * wx[1] + r3[i + 2] * wx[2] + r3[i + 3] * wx[3];
+            *o = v0 * wy[0] + v1 * wy[1] + v2 * wy[2] + v3 * wy[3];
         }
     });
     out
+}
+
+#[inline(always)]
+fn catmull_rom_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [0.5 * (-t + 2.0 * t2 - t3), 0.5 * (2.0 - 5.0 * t2 + 3.0 * t3), 0.5 * (t + 4.0 * t2 - 3.0 * t3), 0.5 * (-t2 + t3)]
 }
 
 #[cfg(test)]

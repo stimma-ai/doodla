@@ -99,15 +99,21 @@ def type_card(px: int, words=("OPEN", "late"), ground="#f4efe4") -> dd.Layer:
 def busy(px: int) -> dd.Layer:
     """A busy picture: bright diagonal bands, scattered dots and big type."""
     n = px
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    y, x = (np.mgrid[0:n, 0:n].astype(np.float32) + 0.5) / n
     pal = np.stack([_rgb(c) for c in ("#f25f5c", "#ffe066", "#247ba0", "#70c1b3", "#50514f", "#f7a072")])
-    band = np.floor((x + y) * 7).astype(int) % len(pal)
-    img = pal[band]
+    u = (x + y) * 7.0
+    fw = np.hypot(7.0, 7.0) / n
+    b0 = np.floor(u).astype(int) % len(pal)
+    f = u - np.floor(u)
+    lo = np.clip(0.5 - f / fw, 0.0, 1.0)[..., None]
+    hi = np.clip(0.5 - (1.0 - f) / fw, 0.0, 1.0)[..., None]
+    img = pal[b0] * (1.0 - lo - hi) + pal[(b0 - 1) % len(pal)] * lo + pal[(b0 + 1) % len(pal)] * hi
     rng = np.random.default_rng(5)
     for _ in range(60):
         cx, cy, r = rng.random(), rng.random(), 0.015 + 0.05 * rng.random() ** 2
-        m = (x - cx) ** 2 + (y - cy) ** 2 < r * r
-        img[m] = pal[rng.integers(len(pal))] * 0.6 + 0.4
+        cov = np.clip((r - np.hypot(x - cx, y - cy)) * n + 0.5, 0.0, 1.0)[..., None]
+        col = pal[rng.integers(len(pal))] * 0.6 + 0.4
+        img = img * (1.0 - cov) + col * cov
     lay = _straight(img, px)
     lay.text("glass", 500, 520, size=330, font="Inter", weight=900, align="center", valign="center", fill="#ffffff")
     lay.text("over everything", 500, 760, size=80, font="Inter", weight=700, align="center", valign="center",
@@ -118,7 +124,7 @@ def busy(px: int) -> dd.Layer:
 def pool(px: int) -> dd.Layer:
     """The bottom of a swimming pool: pale tiles, grout lines and a lane stripe."""
     n = px
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    y, x = (np.mgrid[0:n, 0:n].astype(np.float32) + 0.5) / n
     tile = 1 / 14
     gx = np.abs(((x / tile) % 1) - 0.5)
     gy = np.abs(((y / tile) % 1) - 0.5)
@@ -128,18 +134,24 @@ def pool(px: int) -> dd.Layer:
     var = shade[(y / tile).astype(int) % 15, (x / tile).astype(int) % 15][..., None]
     base = _rgb("#7fd0dc") * (0.93 + 0.1 * var)
     img = base * (1 - grout[..., None]) + _rgb("#e9f4f2") * grout[..., None]
-    lane = (np.abs(x - 0.62) < 0.035) & (y > 0.08)
-    img[lane] = _rgb("#1c3f7a")
+    lane = np.clip((0.035 - np.abs(x - 0.62)) * n + 0.5, 0.0, 1.0) * np.clip((y - 0.08) * n + 0.5, 0.0, 1.0)
+    img = img * (1.0 - lane[..., None]) + _rgb("#1c3f7a") * lane[..., None]
     return _straight(img, px)
 
 
 def stripes(px: int) -> dd.Layer:
     """Fine black and white stripes with a colored band: shows bending plainly."""
     n = px
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    s = (np.sin(2 * np.pi * (x * 18 + 0.3 * y)) > 0).astype(np.float32)
+    y, x = (np.mgrid[0:n, 0:n].astype(np.float32) + 0.5) / n
+    phase = (x * 18.0 + 0.3 * y) % 1.0
+    fw = np.hypot(18.0, 0.3) / n
+    d_white = np.minimum(phase, 0.5 - phase)
+    d_dark = np.minimum(phase - 0.5, 1.0 - phase)
+    sd = np.where(phase < 0.5, d_white, -d_dark)
+    s = np.clip(sd / fw + 0.5, 0.0, 1.0)
     img = np.stack([s, s, s], -1) * 0.9 + 0.05
-    img[(y > 0.42) & (y < 0.58)] *= _rgb("#ff9f43")
+    band = np.clip((y - 0.42) * n + 0.5, 0.0, 1.0) * np.clip((0.58 - y) * n + 0.5, 0.0, 1.0)
+    img = img * (1.0 + (_rgb("#ff9f43") - 1.0) * band[..., None])
     return _straight(img, px)
 
 
