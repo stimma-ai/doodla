@@ -31,6 +31,12 @@ pub struct Hand {
     pub seed: u64,
 }
 
+#[inline]
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn track_for(layer: &Layer, m: &Medium, hand: &Hand, s: &StrokeIn, i: usize) -> Option<Track> {
     let o = TrackOpts {
         origin: layer.origin,
@@ -73,8 +79,17 @@ fn shade(m: &Medium, track: &Track, ras: &Raster, paper: &Paper, layer: &Layer, 
             }
             let x = (ras.x0 + k) as f32 + 0.5;
             let a = track.attrs(cell[1]);
-            let px =
-                Px { gx: x + ox, gy: y + oy, sd: cell[0], v: cell[2], a, len: track.len, h: paper.height(x, y), soft };
+            let px = Px {
+                gx: x + ox,
+                gy: y + oy,
+                sd: cell[0],
+                v: cell[2],
+                a,
+                len: track.len,
+                h: paper.tooth(x, y),
+                absorb: paper.absorbency(x, y),
+                soft,
+            };
             *out = m.shade(&px, seed);
         }
     });
@@ -92,15 +107,16 @@ pub fn draw(layer: &mut Layer, m: &Medium, strokes: &[StrokeIn], hand: &Hand, pa
     let tip = m.tip();
     let pad = m.pad();
     let shared: &Layer = layer;
+    let max_ab = paper.max_absorbency();
     let deps: Vec<Option<Deposit>> = doodla_core::par::map(strokes.len(), |i| {
         let t = track_for(shared, m, hand, &strokes[i], i)?;
         let ras = raster::rasterize(&t, tip, pad, lw, lh)?;
         let seed = hash(hand.seed, &[i as i64, 0x5ade]);
         let mut dep = shade(m, &t, &ras, paper, shared, seed);
         if let Kind::Brush { gouache: false, water, .. } = m.kind {
-            let bleed = water * water * m.size_px * 0.12 + m.absorb * water * 0.004 * m.ppi;
-            if bleed > 0.3 {
-                bleed_out(&mut dep, bleed, 0.45 * water);
+            let bleed = water * water * m.size_px * 0.10 + max_ab * (0.010 * m.ppi + 1.0) * (0.50 + 0.50 * water);
+            if bleed > 0.35 && (max_ab > 0.04 || water > 0.15) {
+                bleed_out(&mut dep, bleed, water, m.ppi, paper, shared, seed);
             }
         }
         Some(dep)
@@ -111,13 +127,47 @@ pub fn draw(layer: &mut Layer, m: &Medium, strokes: &[StrokeIn], hand: &Hand, pa
     }
 }
 
-/// Wet ink spreading into the paper: a soft halo under the mark.
-fn bleed_out(dep: &mut Deposit, sigma: f32, strength: f32) {
+/// Wet sumi ink bleeding softly into absorbent paper (`nijimi`), driven per pixel by
+/// the sheet's absorbency and modulated by fine paper fibers.
+fn bleed_out(dep: &mut Deposit, sigma: f32, water: f32, ppi: f32, paper: &Paper, layer: &Layer, seed: u64) {
     let mut halo: Vec<f32> = dep.data.iter().map(|d| d[0]).collect();
     gaussian_planes::<1>(&mut halo, dep.w, dep.h, sigma, sigma, Edge::Transparent);
-    for (d, h) in dep.data.iter_mut().zip(halo) {
-        d[0] = d[0].max(h * strength);
+    let n = Noise::new(seed ^ 0x411b);
+    let (ox, oy) = ((layer.origin.0 * layer.density) as f32, (layer.origin.1 * layer.density) as f32);
+    let (x0, y0, w) = (dep.x0, dep.y0, dep.w);
+    doodla_core::par::rows_mut(&mut dep.data, w, |ry, row| {
+        let y = (y0 + ry) as f32 + 0.5;
+        let hrow = &halo[ry * w..(ry + 1) * w];
+        for (k, (d, &h)) in row.iter_mut().zip(hrow).enumerate() {
+            if h <= 1e-4 {
+                continue;
+            }
+            let x = (x0 + k) as f32 + 0.5;
+            let ab = paper.absorbency(x, y);
+            let (ix, iy) = ((x + ox) / ppi, (y + oy) / ppi);
+            let fiber = 0.50 + 0.50 * (0.5 + 0.5 * n.gradient2((ix / 0.016) as f64, (iy / 0.016) as f64));
+            let strength = (0.28 * ab + 0.28 * water * (0.35 + 0.65 * ab)) * fiber;
+            d[0] = d[0].max(h * strength);
+        }
+    });
+}
+
+/// Bilinear lookup into a single-channel `bw x bh` buffer, returning 0 outside.
+#[inline]
+fn sample_buf(buf: &[f32], bw: usize, bh: usize, x: f32, y: f32) -> f32 {
+    if x < 0.0 || y < 0.0 || x >= (bw - 1) as f32 || y >= (bh - 1) as f32 {
+        let ix = (x.round() as isize).clamp(0, bw as isize - 1) as usize;
+        let iy = (y.round() as isize).clamp(0, bh as isize - 1) as usize;
+        return buf[iy * bw + ix];
     }
+    let x0 = x as usize;
+    let y0 = y as usize;
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let i00 = y0 * bw + x0;
+    let a = buf[i00] + (buf[i00 + 1] - buf[i00]) * fx;
+    let b = buf[i00 + bw] + (buf[i00 + bw + 1] - buf[i00 + bw]) * fx;
+    a + (b - a) * fy
 }
 
 /// Parameters of the wet pipeline.
@@ -136,8 +186,10 @@ pub struct Wet {
 }
 
 /// The watercolor pipeline over a box: `water` (where the paper is wet, 0..1) and
-/// `pigment` (how much pigment the water carries) become a dye density with a dark
-/// drying edge, granulation in the paper's valleys and soft bleeding when wet.
+/// `pigment` (how much pigment the water carries) become a smooth, luminous dye density
+/// with pigment gathering at the drying edge, subtle granulation following the paper's
+/// `height` Field, occasional organic backruns on wet washes, and capillary wet-in-wet
+/// blooms when painted into wet paper.
 #[allow(clippy::too_many_arguments)]
 pub fn wet_layer(
     layer: &mut Layer,
@@ -155,20 +207,22 @@ pub fn wet_layer(
 ) {
     let ppi = m.ppi;
     let mut inside = inside;
+    let mut wet_sigma = 0.0f32;
     if w.wet {
-        let s = (0.35 + 0.65 * w.water) * w.r_px * 0.9 + 0.01 * ppi;
+        let s = (0.35 + 0.65 * w.water) * w.r_px * 0.85 + 0.01 * ppi;
+        wet_sigma = s;
         gaussian_planes::<1>(&mut water, bw, bh, s, s, Edge::Transparent);
         gaussian_planes::<1>(&mut pig, bw, bh, s, s, Edge::Transparent);
         inside = None;
     } else {
-        let s = 0.5 + w.water * w.water * 0.006 * ppi;
+        let s = 0.5 + w.water * w.water * 0.005 * ppi;
         if s > 0.9 {
             gaussian_planes::<1>(&mut pig, bw, bh, s, s, Edge::Transparent);
         }
     }
     // The drying edge: pigment carried outward to where the water stops. With the
     // distance to the edge known it is exact; otherwise a blur finds the edge.
-    let se = (0.006 + 0.016 * w.water) * ppi + 0.7;
+    let se = (0.007 + 0.018 * w.water) * ppi + 0.8;
     let wide = match &inside {
         Some(_) => Vec::new(),
         None => {
@@ -177,35 +231,97 @@ pub fn wet_layer(
             wide
         }
     };
-    let edge = if w.wet { w.edge * 0.25 } else { w.edge };
+    let edge_base = if w.wet { w.edge * 0.20 } else { w.edge };
     let n = Noise::new(seed ^ 0x6e7a);
     let (ox, oy) = ((layer.origin.0 * layer.density) as f32, (layer.origin.1 * layer.density) as f32);
     let mut dep = Deposit::new(x0, y0, bw, bh);
     let soft = paper.soft();
-    let lighten = 1.3 - 0.8 * w.water;
+    // Luminous interior transparency so glazing layers read as glowing transparent overlays.
+    let lighten = (0.98 - 0.50 * w.water).max(0.32);
+    let backrun_on = !w.wet && w.water > 0.30 && w.edge > 0.10;
+    let backrun_str = if backrun_on { smoothstep(0.30, 0.78, w.water) * w.edge } else { 0.0 };
+
     doodla_core::par::rows_mut(&mut dep.data, bw, |ry, row| {
         let y = (y0 + ry) as f32 + 0.5;
         for (k, out) in row.iter_mut().enumerate() {
             let i = ry * bw + k;
-            let p = pig[i];
+            let x = (x0 + k) as f32 + 0.5;
+            let (ix, iy) = ((x + ox) / ppi, (y + oy) / ppi);
+            let ab = paper.absorbency(x, y);
+
+            // Wet-in-wet blooms feather organically along capillary channels instead of
+            // blurring into uniform circular puffs.
+            let (p, wat_v) = if w.wet {
+                if pig[i] <= 1e-6 && water[i] <= 1e-6 {
+                    continue;
+                }
+                let amp = wet_sigma * (0.48 + 0.30 * ab);
+                let dx = (0.65 * n.gradient2((ix / 0.13) as f64 + 3.1, (iy / 0.13) as f64 - 1.7)
+                    + 0.35 * n.gradient2((ix / 0.042) as f64 + 8.4, (iy / 0.042) as f64 + 2.3))
+                    * amp;
+                let dy = (0.65 * n.gradient2((ix / 0.13) as f64 - 5.2, (iy / 0.13) as f64 + 6.9)
+                    + 0.35 * n.gradient2((ix / 0.042) as f64 - 4.1, (iy / 0.042) as f64 - 7.5))
+                    * amp;
+                let sx = k as f32 + dx;
+                let sy = ry as f32 + dy;
+                (sample_buf(&pig, bw, bh, sx, sy), sample_buf(&water, bw, bh, sx, sy))
+            } else {
+                (pig[i], water[i])
+            };
             if p <= 1e-5 {
                 continue;
             }
-            let x = (x0 + k) as f32 + 0.5;
+            let h = paper.relief(x, y);
+
+            // Drying edge: pigment migrates from the wash interior toward the perimeter,
+            // modulated gently around the edge and softened slightly by local absorbency.
             let rim = match &inside {
-                Some(d) => 0.32 * (-d[i].max(0.0) / se).exp() * water[i],
-                None => (water[i] - wide[i]).max(0.0) * water[i],
+                Some(d) => 0.30 * (-d[i].max(0.0) / se).exp() * wat_v,
+                None => (wat_v - wide[i]).max(0.0) * wat_v,
             };
-            let h = paper.height(x, y);
-            let (ix, iy) = ((x + ox) / ppi, (y + oy) / ppi);
-            let floc = n.gradient2((ix / 0.025) as f64, (iy / 0.025) as f64);
-            let clump = 0.5 + 0.5 * n.gradient2((ix / 0.09) as f64 + 4.0, (iy / 0.09) as f64);
-            // Granulation: pigment settles into the paper's valleys in clumps; less
-            // visible where the grain is finer than a pixel.
-            let valley = (0.5 - h) * 2.0 * (1.0 - soft * 2.0).max(0.0);
-            let gran = (1.0 + w.granulation * ((0.35 + 0.9 * clump) * valley + 0.4 * floc)).max(0.0);
-            let d = p * (1.0 + edge * 7.0 * rim) * gran * lighten;
-            *out = [d, 0.0];
+            let edge_var = 0.72 + 0.56 * (0.5 + 0.5 * n.gradient2((ix / 0.22) as f64 + 1.3, (iy / 0.22) as f64 - 2.7));
+            let edge_ab = (1.16 - 0.48 * ab).clamp(0.6, 1.2);
+            let edge_eff = edge_base * edge_ab;
+            // Subtle coffee-ring depletion inside the wash keeps the belly luminous.
+            let rim_factor = (1.0 - 0.14 * edge_eff) + edge_eff * 5.6 * rim * edge_var;
+
+            // Subtle granulation: pigment settles gently into the paper's actual height
+            // valleys in soft clusters, never harsh cellular noise.
+            let valley = (0.5 - h) * 2.0 * (1.0 - soft * 1.4).max(0.0);
+            let clump = 0.65 + 0.35 * (0.5 + 0.5 * n.gradient2((ix / 0.18) as f64 + 4.0, (iy / 0.18) as f64));
+            let gran = (1.0 + w.granulation * (0.34 + 0.24 * w.water) * clump * valley).clamp(0.58, 1.50);
+
+            // Occasional organic backruns where wetter water pushes into damp pigment:
+            // a soft pale interior lobe bordered by a delicate valley-following tideline.
+            let mut backrun = 1.0f32;
+            if backrun_on {
+                let inner = (1.0 - rim * 2.4).clamp(0.0, 1.0);
+                if inner > 0.01 {
+                    let bwarp =
+                        n.gradient2((ix / 0.22) as f64 - 7.3, (iy / 0.22) as f64 + 3.1) * 0.32 + (0.5 - h) * 0.18;
+                    let bf =
+                        n.gradient2((ix / 0.56) as f64 + 13.7 + bwarp as f64, (iy / 0.56) as f64 - 9.2 - bwarp as f64);
+                    let pale = -0.26 * smoothstep(0.35, 0.52, bf);
+                    let tideline = 0.44 * (-((bf - 0.36) / 0.026).powi(2)).exp() * (0.65 + 0.75 * (0.5 - h).max(0.0));
+                    backrun = (1.0 + backrun_str * inner * (pale + tideline)).clamp(0.62, 1.55);
+                }
+            }
+
+            // Wet-in-wet blooms gather subtly into feathery dendritic fringes at the rim.
+            let bloom_mod = if w.wet {
+                let cap = 0.5
+                    + 0.5
+                        * (0.65 * n.gradient2((ix / 0.11) as f64 + 2.1, (iy / 0.11) as f64 - 5.4)
+                            + 0.35 * n.gradient2((ix / 0.035) as f64, (iy / 0.035) as f64));
+                let outer = (1.0 - wat_v).clamp(0.0, 1.0);
+                (1.0 + outer * (cap - 0.42) * (0.75 + 0.50 * ab) + outer * (0.5 - h) * 0.36).clamp(0.20, 1.65)
+            } else {
+                1.0
+            };
+
+            let soak = 0.92 + 0.20 * ab;
+            let d = p * rim_factor * gran * backrun * bloom_mod * soak * lighten;
+            *out = [d.max(0.0), 0.0];
         }
     });
     composite::apply(layer, &dep, Comp::Dye(m.color));
@@ -215,8 +331,8 @@ fn watercolor(layer: &mut Layer, m: &Medium, strokes: &[StrokeIn], hand: &Hand, 
     let Kind::Watercolor { water, granulation, edge, wet, .. } = m.kind else { return };
     let (lw, lh) = (layer.width, layer.height);
     let r_px = m.size_px * 0.5;
-    let extra = if wet { ((0.35 + 0.65 * water) * r_px * 0.9 + 0.01 * m.ppi) * 3.0 } else { 0.0 };
-    let pad = m.pad() + extra + (0.006 + 0.01 * water) * m.ppi * 2.0;
+    let extra = if wet { ((0.35 + 0.65 * water) * r_px * 0.85 + 0.01 * m.ppi) * 3.0 } else { 0.0 };
+    let pad = m.pad() + extra + (0.007 + 0.012 * water) * m.ppi * 2.0;
     let shared: &Layer = layer;
     let parts: Vec<Option<Deposit>> = doodla_core::par::map(strokes.len(), |i| {
         let t = track_for(shared, m, hand, &strokes[i], i)?;

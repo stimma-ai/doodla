@@ -283,61 +283,230 @@ def closeups():
 # A calligraphic border built from curves
 
 
+def _cubic_svg(segs, sx=1.0, sy=1.0, ox=0.0, oy=0.0, reverse=False):
+    """Build an SVG path string from cubic Bezier segments [(p0, c1, c2, p3), ...].
+
+    When reflecting vertically (`sy < 0`), pass `reverse=True` so downward sweeps remain
+    downward and direction-aware script swells stay mirror-symmetric top to bottom.
+    """
+    if reverse:
+        segs = [(p3, c2, c1, p0) for (p0, c1, c2, p3) in reversed(segs)]
+
+    def pt(p):
+        return (ox + sx * p[0], oy + sy * p[1])
+
+    x0, y0 = pt(segs[0][0])
+    parts = [f"M {x0:.2f} {y0:.2f}"]
+    for _, c1, c2, p3 in segs:
+        a, b, c = pt(c1), pt(c2), pt(p3)
+        parts.append(f"C {a[0]:.2f} {a[1]:.2f} {b[0]:.2f} {b[1]:.2f} {c[0]:.2f} {c[1]:.2f}")
+    return " ".join(parts)
+
+
+def _notched_frame_svg(w, h, inset, notch_r, anchor):
+    """A closed rectangular frame with exact concave circular corner notches centered
+    on `(anchor, anchor)` (and its three reflections), so nested rules stay truly parallel."""
+    d = inset - anchor
+    a0 = math.asin(min(max(d / notch_r, 0.0), 0.999))
+    a1 = math.pi / 2 - a0
+    n_arc = 18
+
+    def arc_pts(cx, cy, t_start, t_end):
+        ts = np.linspace(t_start, t_end, n_arc)
+        return [(cx + notch_r * math.cos(t), cy + notch_r * math.sin(t)) for t in ts]
+
+    pts = []
+    # Top-right concave corner: (w - anchor - off, inset) -> (w - inset, anchor + off)
+    pts.extend(arc_pts(w - anchor, anchor, math.pi - a0, math.pi / 2 + a0))
+    # Bottom-right concave corner: (w - inset, h - anchor - off) -> (w - anchor - off, h - inset)
+    pts.extend(arc_pts(w - anchor, h - anchor, 1.5 * math.pi - a0, math.pi + a0))
+    # Bottom-left concave corner: (anchor + off, h - inset) -> (inset, h - anchor - off)
+    pts.extend(arc_pts(anchor, h - anchor, -a0, -math.pi / 2 + a0))
+    # Top-left concave corner: (inset, anchor + off) -> (anchor + off, inset)
+    pts.extend(arc_pts(anchor, anchor, math.pi / 2 - a0, a0))
+
+    parts = [f"M {pts[0][0]:.2f} {pts[0][1]:.2f}"]
+    for x, y in pts[1:]:
+        parts.append(f"L {x:.2f} {y:.2f}")
+    parts.append("Z")
+    return " ".join(parts)
+
+
 def border(w=1500.0, h=640.0, px_w=3000):
     layer = dd.Layer(w, h, density=px_w / w, background="#fbf8f1")
-    ink, red, gold = "#1d1b2e", "#9b2f2f", "#c8952a"
-    m = 36.0
-    # Ruled frame with a technical pen, doubled inside.
-    for inset, size in ((m, 2.4), (m + 11, 1.0)):
-        r = rect(inset, inset, w - inset, h - inset)
-        draw(layer, "pen", np.vstack([r, r[:1]]), nib="fine", size=size, color=ink, profile="even", seed=1)
-    # Corner ornaments: a broad-nib spiral and a looping pointed-pen swash running
-    # along each edge from the corner.
-    for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
-        cx = w / 2 - sx * (w / 2 - m - 48)
-        cy = h / 2 - sy * (h / 2 - m - 48)
-        t = np.linspace(0, 1, 300)
-        r = 30 * (1 - t) ** 1.1 + 3
-        a = t * 2.7 * np.pi + (0 if sx * sy > 0 else np.pi / 2)
-        pts = np.stack([cx + sx * r * np.cos(a), cy + sy * r * np.sin(a)], 1)
-        draw(layer, "pen", pts, nib="broad", size=9, color=red, profile="taper_out", seed=7)
-        f = flourish(0, 300, 0, 22, loops=3, grow=0)
-        f[:, 0] = cx + sx * (40 + f[:, 0])
-        f[:, 1] = cy + sy * (f[:, 1] - 4)
-        draw(layer, "pen", f, size=4.5, color=ink, profile="script", seed=8)
-    # A vine along the long edges between the swashes: broad-nib waves with brush-pen
-    # leaves on alternate sides.
-    for y in (m + 48, h - m - 48):
-        x0, x1 = m + 400, w - m - 400
-        t = np.linspace(0, 1, 500)
-        k = 5
-        xs = x0 + (x1 - x0) * t
-        ys = y + 10 * np.sin(2 * np.pi * k * t)
-        draw(layer, "pen", np.stack([xs, ys], 1), nib="broad", size=6, color=ink, seed=11, profile="taper")
-        for j in range(2 * k):
-            u = (j + 0.25) / (2 * k)
-            lx = x0 + (x1 - x0) * u
-            side = 1 if j % 2 else -1
-            ly = y + 10 * np.sin(2 * np.pi * k * u)
-            leaf = np.array([[lx, ly], [lx + 9, ly + side * 12], [lx + 22, ly + side * 18]])
-            draw(layer, "pen", leaf, nib="brush", size=7, color=red if j % 2 else gold, smooth=1.0,
-                 profile="taper", seed=200 + j)
-    # The centerpiece: mirrored script flourishes around a watercolor rosette.
+    ink, red, gold = "#1a192a", "#8e282a", "#b8872b"
+    m = 32.0
     cx, cy = w / 2, h / 2
-    for side in (-1, 1):
-        f = flourish(0, 420, 0, 46, loops=4)
-        f[:, 0] = cx + side * (60 + f[:, 0])
-        f[:, 1] = cy - 6 + f[:, 1] * 1.0
-        draw(layer, "pen", f, size=5.5, color=ink, profile="script", seed=30 + side)
-        g = flourish(0, 260, 0, 26, loops=2)
-        g[:, 0] = cx + side * (50 + g[:, 0])
-        g[:, 1] = cy + 92 - g[:, 1]
-        draw(layer, "pen", g, nib="broad", size=7, color=red, seed=40 + side, profile="taper")
-    for k in range(8):
-        a = k * np.pi / 4 + np.pi / 8
-        p = np.array([[cx, cy], [cx + 44 * np.cos(a), cy + 44 * np.sin(a)]])
-        draw(layer, "watercolor", p, size=24, color=red if k % 2 else gold, seed=50 + k, profile="taper_out")
-    draw(layer, "brush", blob(cx, cy, 9, seed=3), size=7, color=ink, seed=60, smooth=0.5)
+
+    # 1. Parallel concave-notched double frame with a delicate inner gold hairline.
+    for inset, nr, size, col in (
+        (m, 34.0, 2.3, ink),
+        (m + 9.5, 43.5, 1.0, ink),
+        (m + 15.5, 49.5, 0.85, gold),
+    ):
+        svg = _notched_frame_svg(w, h, inset, nr, m)
+        draw(layer, "pen", svg, nib="fine", size=size, color=col, profile="even", seed=1)
+
+    # Corner medallions tucked cleanly inside each concave notch pocket.
+    for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+        px_c = cx - sx * (cx - m - 12.5)
+        py_c = cy - sy * (cy - m - 12.5)
+        dia = (f"M {px_c:.1f} {py_c - 6.0:.1f} L {px_c + 6.0:.1f} {py_c:.1f} "
+               f"L {px_c:.1f} {py_c + 6.0:.1f} L {px_c - 6.0:.1f} {py_c:.1f} Z")
+        draw(layer, "pen", dia, nib="broad", angle=0.78, size=3.2, color=red, profile="even", seed=3)
+        # Fine gold corner accent arc echoing the concave notch inside the frame.
+        nx = cx - sx * (cx - m)
+        ny = cy - sy * (cy - m)
+        ts = np.linspace(0.32, math.pi / 2 - 0.32, 24)
+        arc_in = np.stack([nx + sx * 60.0 * np.cos(ts), ny + sy * 60.0 * np.sin(ts)], 1)
+        draw(layer, "pen", arc_in, nib="fine", size=1.1, color=gold, profile="taper", seed=4)
+
+    # 2. Symmetrical corner scrolls (Spencerian pointed-pen thick-and-thin swells).
+    # Horizontal rail scroll: sweeps gracefully from near the corner notch into an airy
+    # oval loop and a poised S-wave along the top/bottom rail, clear of the inner rule.
+    h_scroll = [
+        ((0, 34), (24, 6), (78, -6), (128, 10)),
+        ((128, 10), (178, 26), (154, 60), (108, 54)),
+        ((108, 54), (66, 48), (76, 12), (144, 8)),
+        ((144, 8), (220, 4), (272, 36), (348, 22)),
+        ((348, 22), (386, 15), (404, 2), (388, -5)),
+    ]
+    # Delicate gold counter-scroll intertwining the primary corner scroll.
+    h_accent = [
+        ((16, 46), (48, 62), (96, 46), (78, 24)),
+        ((78, 24), (62, 6), (118, -2), (174, 18)),
+        ((174, 18), (224, 36), (262, 22), (288, 6)),
+    ]
+    # Vertical side scroll sweeping cleanly down/up toward the mid-side finial without colliding.
+    v_scroll = [
+        ((34, 0), (8, 22), (-2, 64), (14, 100)),
+        ((14, 100), (30, 136), (52, 118), (44, 86)),
+        ((44, 86), (36, 56), (12, 70), (10, 116)),
+        ((10, 116), (8, 152), (24, 178), (12, 198)),
+    ]
+
+    for idx, (sx, sy) in enumerate(((1, 1), (-1, 1), (1, -1), (-1, -1))):
+        ox = cx - sx * (cx - m - 72.0)
+        oy = cy - sy * (cy - m - 42.0)
+        rev = sy < 0
+        draw(layer, "pen", _cubic_svg(h_scroll, sx, sy, ox, oy, reverse=rev),
+             size=5.8, flex=0.92, color=ink, profile="script", seed=10 + idx)
+        draw(layer, "pen", _cubic_svg(h_accent, sx, sy, ox, oy, reverse=rev),
+             size=2.8, flex=0.88, color=gold, profile="script", seed=20 + idx)
+
+        vox = cx - sx * (cx - m - 42.0)
+        voy = cy - sy * (cy - m - 72.0)
+        draw(layer, "pen", _cubic_svg(v_scroll, sx, sy, vox, voy, reverse=rev),
+             size=4.6, flex=0.90, color=ink, profile="script", seed=30 + idx)
+
+    # 3. Top & bottom centered calligraphic crests bridging the left and right corner scrolls.
+    crest_wing = [
+        ((8, 16), (30, -6), (78, -12), (124, 6)),
+        ((124, 6), (166, 22), (196, 24), (222, 8)),
+        ((222, 8), (240, -3), (226, -16), (206, -8)),
+    ]
+    crest_under = [
+        ((14, 18), (50, 34), (106, 30), (146, 14)),
+    ]
+    for sy_idx, sy in enumerate((1, -1)):
+        oy = cy - sy * (cy - m - 48.0)
+        rev = sy < 0
+        for sx in (1, -1):
+            draw(layer, "pen", _cubic_svg(crest_wing, sx, sy, cx, oy, reverse=rev),
+                 size=5.2, flex=0.90, color=ink, profile="script", seed=50 + sy_idx)
+            draw(layer, "pen", _cubic_svg(crest_under, sx, sy, cx, oy, reverse=rev),
+                 size=3.0, flex=0.85, color=gold, profile="script", seed=60 + sy_idx)
+        # Centered broad-nib carmine lozenge finial with tiny gold heart.
+        ky = oy + sy * 14.0
+        fin = np.array([[cx, ky - 9], [cx + 11, ky], [cx, ky + 9], [cx - 11, ky], [cx, ky - 9]])
+        draw(layer, "pen", fin, nib="broad", angle=0.78, size=3.8, color=red, profile="even", seed=70 + sy_idx)
+
+    # 4. Left & right mid-side finials with poised breathing room between vertical scrolls.
+    side_brace = [
+        ((0, -28), (12, -14), (16, -6), (6, 0)),
+        ((6, 0), (16, 6), (12, 14), (0, 28)),
+    ]
+    for sx in (1, -1):
+        mx = cx - sx * (cx - m - 54.0)
+        dia = np.array([[mx, cy - 10], [mx + 7.5, cy], [mx, cy + 10], [mx - 7.5, cy], [mx, cy - 10]])
+        draw(layer, "pen", dia, nib="broad", angle=0.78, size=3.4, color=red, profile="even", seed=75)
+        draw(layer, "pen", _cubic_svg(side_brace, sx, 1.0, mx + sx * 12.0, cy),
+             size=3.2, flex=0.86, color=gold, profile="script", seed=76)
+
+    # 5. Poised centerpiece cartouche: luminous oval gold wash behind an engraved
+    # copperplate quatrefoil emblem and sweeping mirrored Spencerian wings.
+    t_oval = np.linspace(0, 2 * math.pi, 48, endpoint=False)
+    oval_wash = np.stack([cx + 46.0 * np.cos(t_oval), cy + 32.0 * np.sin(t_oval)], 1)
+    fill(layer, "wash", oval_wash, color=gold, water=0.72, pigment=0.30, edge=0.45, seed=80)
+
+    # Sweeping mirrored main Spencerian wings emerging cleanly from the oval clasp.
+    wing_main = [
+        ((36, -6), (78, -60), (172, -80), (246, -34)),
+        ((246, -34), (316, 10), (288, 78), (210, 68)),
+        ((210, 68), (142, 59), (148, -14), (240, -18)),
+        ((240, -18), (328, -22), (384, 32), (450, 12)),
+        ((450, 12), (482, 2), (488, -18), (468, -24)),
+    ]
+    wing_lower = [
+        ((36, 8), (94, 66), (186, 88), (270, 48)),
+        ((270, 48), (338, 16), (378, -12), (418, -2)),
+    ]
+    wing_gold = [
+        ((42, -16), (108, -90), (236, -98), (318, -42)),
+        ((318, -42), (358, -15), (346, 18), (318, 10)),
+    ]
+    # Graceful broad-nib carmine acanthus leaves bracketing the central oval.
+    leaf_up = [((34, -8), (52, -26), (76, -34), (94, -22))]
+    leaf_dn = [((34, 8), (52, 26), (76, 34), (94, 22))]
+    for sx in (1, -1):
+        draw(layer, "pen", _cubic_svg(wing_main, sx, 1.0, cx, cy, reverse=False),
+             size=6.8, flex=0.93, color=ink, profile="script", seed=90 + sx)
+        draw(layer, "pen", _cubic_svg(wing_lower, sx, 1.0, cx, cy, reverse=False),
+             size=4.6, flex=0.90, color=ink, profile="script", seed=95 + sx)
+        draw(layer, "pen", _cubic_svg(wing_gold, sx, 1.0, cx, cy, reverse=False),
+             size=3.2, flex=0.88, color=gold, profile="script", seed=100 + sx)
+        draw(layer, "pen", _cubic_svg(leaf_up, sx, 1.0, cx, cy),
+             nib="broad", angle=0.52 if sx > 0 else -0.52, size=6.0, color=red, profile="taper", seed=110 + sx)
+        draw(layer, "pen", _cubic_svg(leaf_dn, sx, 1.0, cx, cy),
+             nib="broad", angle=-0.52 if sx > 0 else 0.52, size=6.0, color=red, profile="taper", seed=112 + sx)
+
+    # Central engraved double-oval cartouche frame + delicate quatrefoil fleuron inside.
+    # Draw the outer oval as two mirrored top-to-bottom halves so its swells are perfectly symmetric.
+    ts_half = np.linspace(-math.pi / 2, math.pi / 2, 48)
+    for sx in (1, -1):
+        ov_h = np.stack([cx + sx * 38.0 * np.cos(ts_half), cy + 26.0 * np.sin(ts_half)], 1)
+        draw(layer, "pen", ov_h, size=3.8, flex=0.85, color=ink, profile="script", seed=120 + sx)
+    ts_in = np.linspace(0, 2 * math.pi, 96)
+    ov_in = np.stack([cx + 31.0 * np.cos(ts_in), cy + 20.0 * np.sin(ts_in)], 1)
+    draw(layer, "pen", ov_in, size=1.4, color=gold, profile="even", seed=122)
+
+    # Interlaced 4-petal carmine & ink fleuron inside the central oval.
+    petal = [((0, 0), (10, -14), (22, -6), (22, 0)), ((22, 0), (22, 6), (10, 14), (0, 0))]
+    for sx in (1, -1):
+        draw(layer, "pen", _cubic_svg(petal, sx, 1.0, cx, cy),
+             size=3.2, flex=0.88, color=red, profile="script", seed=124 + sx)
+    petal_v = [((0, 0), (-9, -7), (-5, -16), (0, -16)), ((0, -16), (5, -16), (9, -7), (0, 0))]
+    for sy in (1, -1):
+        draw(layer, "pen", _cubic_svg(petal_v, 1.0, sy, cx, cy, reverse=sy < 0),
+             size=3.0, flex=0.88, color=ink, profile="script", seed=128 + sy)
+    # Crisp tiny central gold diamond.
+    jd = np.array([[cx, cy - 4.5], [cx + 4.5, cy], [cx, cy + 4.5], [cx - 4.5, cy], [cx, cy - 4.5]])
+    draw(layer, "pen", jd, nib="broad", angle=0.78, size=2.4, color=gold, profile="even", seed=130)
+
+    # Delicate symmetrical hairline brackets crowning above and below the cartouche.
+    crown = [
+        ((0, -64), (34, -92), (96, -92), (144, -70)),
+        ((144, -70), (174, -56), (198, -64), (192, -76)),
+    ]
+    for sy in (1, -1):
+        rev = sy < 0
+        for sx in (1, -1):
+            draw(layer, "pen", _cubic_svg(crown, sx, sy, cx, cy, reverse=rev),
+                 size=4.0, flex=0.90, color=ink, profile="script", seed=140 + sy)
+        ay = cy - sy * 92.0
+        ad = np.array([[cx, ay - 6.5], [cx + 6.5, ay], [cx, ay + 6.5], [cx - 6.5, ay], [cx, ay - 6.5]])
+        draw(layer, "pen", ad, nib="broad", angle=0.78, size=3.2, color=red, profile="even", seed=145)
+
     return layer
 
 
@@ -370,7 +539,7 @@ def sheet():
     parts.append(grid([c for c, _ in cu], [lab for _, lab in cu], cols=6, cell=PX,
                       title="close-ups at about 850 pixels per inch"))
     b = border()
-    parts.append(grid([b], ["border: ruled frame, broad-nib vine, spirals, script flourishes, watercolor rosette"],
+    parts.append(grid([b], ["border: concave-notched frame, symmetrical pointed-pen scrolls, broad-nib crests, watercolor medallion"],
                       cols=1, cell=(b.size[0], b.size[1]), title="a calligraphic border built from curves"))
     width = max(p.width for p in parts)
     out = Image.new("RGB", (width, sum(p.height for p in parts)), (244, 242, 238))

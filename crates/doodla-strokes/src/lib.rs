@@ -58,17 +58,16 @@ pub fn register(reg: &mut Registry) {
 // ---- Shared parameters -------------------------------------------------------------
 
 const POINTS: ParamSpec = ParamSpec::new("points", ParamKind::Any, DefaultValue::Required).doc(
-    "The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, \
-     then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() \
-     draw each contour.",
+    "The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), \
+     a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths().",
 );
 const PRESSURE: ParamSpec = ParamSpec::new("pressure", ParamKind::Any, DefaultValue::Float(0.7)).doc(
-    "How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points \
-     takes precedence.",
+    "How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), \
+     or one value per point. A pressure column in points takes precedence.",
 );
 const PROFILE: ParamSpec = ParamSpec::choice("profile", &Profile::NAMES, "natural").doc(
     "How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, \
-     taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes).",
+     taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes).",
 );
 const SPEED: ParamSpec = ParamSpec::float("speed", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc(
     "How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and \
@@ -87,8 +86,8 @@ const TOOTH: ParamSpec = ParamSpec::scalar("tooth", 0.5).range(0.0, 1.0).sweep(0
      gives the paper's surface height (0 in the valleys, 1 on the peaks).",
 );
 const PAPER_SHEET: ParamSpec = ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
-    "The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and \
-     soak in, in place of tooth and absorbency.",
+    "The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel \
+     in place of tooth and absorbency.",
 );
 const ABSORBENCY: ParamSpec = ParamSpec::float("absorbency", 0.3)
     .range(0.0, 1.0)
@@ -121,14 +120,22 @@ fn ppi(ctx: &OpCtx) -> f32 {
     (ctx.inch * ctx.density) as f32
 }
 
+fn flatten_tol(ctx: &OpCtx) -> f64 {
+    (0.2 / ctx.density.max(1e-3)).clamp(0.01, 0.25)
+}
+
 fn size_px(p: &Params, ctx: &OpCtx, default_inches: f32) -> f32 {
     if p.is_set("size") { p.len("size") as f32 } else { default_inches * ppi(ctx) }
 }
 
 fn hand(p: &Params, tilt: f32) -> Result<Hand> {
+    let (pressure, profile) = match p.get("pressure") {
+        Value::Str(s) if s == "direction" || s == "script" => (PerPoint::Const(1.0), Profile::Script),
+        other => (input::per_point(other, "pressure", 0.7)?, Profile::from_name(p.s("profile"))),
+    };
     Ok(Hand {
-        pressure: input::per_point(p.get("pressure"), "pressure", 0.7)?,
-        profile: Profile::from_name(p.s("profile")),
+        pressure,
+        profile,
         speed: p.f("speed") as f32,
         smooth: p.f("smooth") as f32,
         wobble: p.f("wobble") as f32,
@@ -152,36 +159,35 @@ fn sheet_field(p: &Params, key: &str) -> Result<Option<Arc<doodla_core::Field>>>
     }
 }
 
-/// How absorbent the paper is: the mean of the sheet's absorbency field when one is
-/// given, else the `absorbency` parameter.
-fn absorbency(p: &Params) -> Result<f32> {
-    Ok(match sheet_field(p, "absorbency")? {
-        Some(f) if !f.data.is_empty() => f.data.iter().sum::<f32>() / f.data.len() as f32,
-        _ => p.f("absorbency") as f32,
-    })
-}
-
-fn paper(p: &Params, ctx: &mut OpCtx) -> Result<Paper> {
-    let sheet = match sheet_field(p, "tooth")? {
-        Some(f) => Some(f),
-        None => sheet_field(p, "height")?,
-    };
+/// Builds the per-pixel [`Paper`] surface from `paper`, `tooth` and `absorbency`.
+fn paper(p: &Params, ctx: &mut OpCtx, absorb_fallback: Option<f32>) -> Result<Paper> {
+    let sheet_tooth = sheet_field(p, "tooth")?;
+    let sheet_height = sheet_field(p, "height")?;
+    let sheet_absorb = sheet_field(p, "absorbency")?;
+    let absorb_const = absorb_fallback.unwrap_or_else(|| p.f("absorbency") as f32);
     let layer = ctx.layer()?;
     let (origin, density) = (layer.origin, layer.density);
     let ppi = ctx.inch * ctx.density;
-    if let Some(f) = sheet {
-        return Ok(Paper::new(Some(f), 0.35, ppi, origin, density));
+    if sheet_tooth.is_some() || sheet_height.is_some() || sheet_absorb.is_some() {
+        let tooth_f = sheet_tooth.clone().or_else(|| sheet_height.clone());
+        let height_f = sheet_height.or(sheet_tooth);
+        return Ok(Paper::from_fields(tooth_f, height_f, sheet_absorb, 0.35, absorb_const, ppi, origin, density));
     }
     Ok(match p.get("tooth") {
-        Value::Field(f) => Paper::new(Some(Arc::clone(f)), 0.5, ppi, origin, density),
-        v => Paper::new(None, v.as_f64().unwrap_or(0.5) as f32, ppi, origin, density),
+        Value::Field(f) => {
+            let f = Arc::clone(f);
+            Paper::from_fields(Some(Arc::clone(&f)), Some(f), None, 0.5, absorb_const, ppi, origin, density)
+        }
+        v => Paper::from_fields(None, None, None, v.as_f64().unwrap_or(0.5) as f32, absorb_const, ppi, origin, density),
     })
 }
 
-fn draw(ctx: &mut OpCtx, p: &Params, m: Medium, tilt: f32) -> Result<Value> {
-    let strokes = input::strokes(p.get("points"), "points")?;
+fn draw(ctx: &mut OpCtx, p: &Params, mut m: Medium, tilt: f32, absorb_fallback: Option<f32>) -> Result<Value> {
+    let tol = flatten_tol(ctx);
+    let strokes = input::strokes_with_tol(p.get("points"), tol, "points")?;
     let hand = hand(p, tilt)?;
-    let paper = paper(p, ctx)?;
+    let paper = paper(p, ctx, absorb_fallback)?;
+    m.absorb = paper.max_absorbency();
     let layer = ctx.layer()?;
     engine::draw(layer, &m, &strokes, &hand, &paper);
     Ok(Value::None)
@@ -252,8 +258,8 @@ fn pen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         pool: p.f("pool") as f32,
         angle: p.angle("angle") as f32,
     };
-    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, default), absorbency(p)?);
-    draw(ctx, p, m, 0.0)
+    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, default), 0.3);
+    draw(ctx, p, m, 0.0, None)
 }
 
 /// Bristle brush.
@@ -297,8 +303,8 @@ fn brush_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         load: p.f("load") as f32,
         water: p.f("water") as f32,
     };
-    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, 0.32), absorbency(p)?);
-    draw(ctx, p, m, 0.0)
+    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, 0.32), 0.3);
+    draw(ctx, p, m, 0.0, None)
 }
 
 fn dry_op(ctx: &mut OpCtx, p: &Params, kind: Dry, default_in: f32) -> Result<Value> {
@@ -306,7 +312,7 @@ fn dry_op(ctx: &mut OpCtx, p: &Params, kind: Dry, default_in: f32) -> Result<Val
     let k = Kind::Dry { kind, softness: p.f("softness") as f32, dust };
     let m = medium(ctx, k, p.color("color"), size_px(p, ctx, default_in), 0.0);
     let side = p.f("side") as f32;
-    draw(ctx, p, m, side)
+    draw(ctx, p, m, side, Some(0.0))
 }
 
 /// Graphite pencil.
@@ -441,8 +447,8 @@ pub const MARKER: OpSpec = OpSpec {
 fn marker_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let chisel = p.s("tip") == "chisel";
     let kind = Kind::Marker { chisel, angle: p.angle("angle") as f32, load: p.f("load") as f32, highlighter: false };
-    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, if chisel { 0.2 } else { 0.08 }), absorbency(p)?);
-    draw(ctx, p, m, 0.0)
+    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, if chisel { 0.2 } else { 0.08 }), 0.3);
+    draw(ctx, p, m, 0.0, None)
 }
 
 /// Highlighter.
@@ -474,7 +480,7 @@ fn highlighter_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let kind =
         Kind::Marker { chisel: true, angle: p.angle("angle") as f32, load: p.f("load") as f32, highlighter: true };
     let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, 0.2), 0.1);
-    draw(ctx, p, m, 0.0)
+    draw(ctx, p, m, 0.0, Some(0.1))
 }
 
 /// Airbrush and spray.
@@ -508,7 +514,7 @@ pub const AIRBRUSH: OpSpec = OpSpec {
 fn airbrush_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let kind = Kind::Airbrush { flow: p.f("flow") as f32, spray: p.f("spray") as f32 };
     let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, 0.48), 0.0);
-    draw(ctx, p, m, 0.0)
+    draw(ctx, p, m, 0.0, Some(0.0))
 }
 
 const PIGMENT: ParamSpec = ParamSpec::float("pigment", 0.6)
@@ -522,7 +528,7 @@ const WATER: ParamSpec = ParamSpec::float("water", 0.5)
 const GRANULATION: ParamSpec = ParamSpec::float("granulation", 0.4)
     .range(0.0, 1.0)
     .sweep(0.0, 1.0)
-    .doc("How much pigment settles into the paper's valleys as a mottled texture.");
+    .doc("How much pigment settles into the paper's valleys.");
 const EDGE: ParamSpec =
     ParamSpec::float("edge", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkening along the edge where the wash dried.");
 const WET: ParamSpec =
@@ -565,12 +571,12 @@ fn watercolor_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         wet: p.b("wet"),
     };
     let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, 0.36), 0.3);
-    draw(ctx, p, m, 0.0)
+    draw(ctx, p, m, 0.0, Some(0.3))
 }
 
 const SHAPE: ParamSpec = ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required).doc(
-    "The area to fill: an (N, 2) array of polygon points in document units, a list of polygons (holes by \
-     the even-odd rule), or letter outlines from text_paths().",
+    "The area to fill: an (N, 2) array of polygon points in document units, a Path object, an SVG path string, \
+     a list of polygons (holes by the even-odd rule), or letter outlines from text_paths().",
 );
 
 /// Flat or graded wash.
@@ -602,8 +608,9 @@ pub const WASH: OpSpec = OpSpec {
 };
 
 fn wash_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let shapes = input::shapes(p.get("shape"), "shape")?;
-    let paper = paper(p, ctx)?;
+    let tol = flatten_tol(ctx);
+    let shapes = input::shapes_with_tol(p.get("shape"), tol, "shape")?;
+    let paper = paper(p, ctx, Some(0.3))?;
     let ppi = ppi(ctx);
     let seed = p.seed("seed");
     let (water, granulation, edge, wet) =
@@ -613,7 +620,7 @@ fn wash_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         Kind::Watercolor { pigment: p.f("pigment") as f32, water, granulation, edge, wet },
         p.color("color"),
         0.3 * ppi,
-        0.3,
+        paper.max_absorbency(),
     );
     let (pigment, grade, angle) = (p.f("pigment") as f32, p.f("grade") as f32, p.angle("angle"));
     let layer = ctx.layer()?;
@@ -651,8 +658,8 @@ fn wash_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let x = (cov.x0 + k) as f32 + 0.5;
             let (ix, iy) = ((x + gx0) / ppi, (y + gy0) / ppi);
             let e = soft_edge[ry * w + k]
-                + 0.22 * n.gradient2((ix / 0.05) as f64, (iy / 0.05) as f64)
-                + 0.08 * n.gradient2((ix / 0.012) as f64, (iy / 0.012) as f64);
+                + 0.20 * n.gradient2((ix / 0.06) as f64, (iy / 0.06) as f64)
+                + 0.07 * n.gradient2((ix / 0.015) as f64, (iy / 0.015) as f64);
             *out = ((e - 0.5) * 3.0 + 0.5).clamp(0.0, 1.0);
         }
     });
@@ -667,8 +674,14 @@ fn wash_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let t = if hi > lo { ((proj(x as f64, y as f64) - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
             let g = 1.0 - grade * t.powf(0.8);
             let (ix, iy) = ((x + gx0) / ppi, (y + gy0) / ppi);
-            let blotch = 0.5 + 0.5 * n.gradient2((ix / 0.35) as f64 + 5.0, (iy / 0.35) as f64);
-            *out = wc * pigment * g * (0.82 + 0.36 * blotch);
+            // Smooth, gentle large-scale tonal drift across the wash.
+            let wx = ix + 0.20 * n.gradient2((ix / 0.70) as f64 + 3.1, (iy / 0.70) as f64 - 1.7);
+            let wy = iy + 0.20 * n.gradient2((ix / 0.70) as f64 - 4.4, (iy / 0.70) as f64 + 6.2);
+            let drift = 0.5
+                + 0.5
+                    * (0.70 * n.gradient2((wx / 0.85) as f64 + 5.0, (wy / 0.85) as f64)
+                        + 0.30 * n.gradient2((wx / 0.36) as f64 - 2.0, (wy / 0.36) as f64 + 4.0));
+            *out = wc * pigment * g * (0.88 + 0.24 * drift);
         }
     });
     let wet_p = Wet { water, granulation, edge, wet, r_px };
@@ -697,7 +710,7 @@ fn default_medium(ctx: &OpCtx, name: &str, color: Option<Color>, size: Option<f3
     };
     let color = color.unwrap_or_else(|| Color::parse(col).unwrap_or(Color::BLACK));
     let size_px = size.unwrap_or(size_in * ppi);
-    let absorb = if matches!(kind, Kind::Pen { .. } | Kind::Marker { .. }) { 0.2 } else { 0.0 };
+    let absorb = if matches!(kind, Kind::Pen { .. } | Kind::Marker { .. } | Kind::Brush { .. }) { 0.2 } else { 0.0 };
     (Medium { kind, color, size_px: size_px.max(0.05), absorb, ppi }, side)
 }
 
@@ -734,11 +747,12 @@ pub const HATCH: OpSpec = OpSpec {
 };
 
 fn hatch_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let shapes = input::shapes(p.get("shape"), "shape")?;
+    let tol = flatten_tol(ctx);
+    let shapes = input::shapes_with_tol(p.get("shape"), tol, "shape")?;
     let color = p.is_set("color").then(|| p.color("color"));
     let size = p.is_set("size").then(|| p.len("size") as f32);
     let medium_name = p.s("medium").to_string();
-    let (m, side) = default_medium(ctx, &medium_name, color, size);
+    let (mut m, side) = default_medium(ctx, &medium_name, color, size);
     let style = Style::from_name(p.s("style"));
     let density = ctx.density;
     let spacing = if p.is_set("spacing") {
@@ -767,7 +781,8 @@ fn hatch_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         tilt: side,
         seed,
     };
-    let paper = paper(p, ctx)?;
+    let paper = paper(p, ctx, Some(m.absorb))?;
+    m.absorb = paper.max_absorbency();
     let layer = ctx.layer()?;
     engine::draw(layer, &m, &strokes, &hand, &paper);
     Ok(Value::None)
@@ -794,7 +809,8 @@ pub const HATCH_LINES: OpSpec = OpSpec {
 };
 
 fn hatch_lines_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let shapes = input::shapes(p.get("shape"), "shape")?;
+    let tol = flatten_tol(ctx);
+    let shapes = input::shapes_with_tol(p.get("shape"), tol, "shape")?;
     let spacing = if p.is_set("spacing") { p.f("spacing") } else { 0.06 * ctx.inch };
     let lines =
         fill::lines(&shapes, Style::from_name(p.s("style")), spacing, p.angle("angle"), p.f("jitter"), p.seed("seed"));
@@ -825,13 +841,17 @@ pub const SMUDGE: OpSpec = OpSpec {
 };
 
 fn smudge_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let strokes = input::strokes(p.get("points"), "points")?;
+    let tol = flatten_tol(ctx);
+    let strokes = input::strokes_with_tol(p.get("points"), tol, "points")?;
     let size = size_px(p, ctx, 0.32);
-    let pressure = input::per_point(p.get("pressure"), "smudge: pressure", 0.7)?;
-    let paper = paper(p, ctx)?;
+    let (pressure, profile) = match p.get("pressure") {
+        Value::Str(s) if s == "direction" || s == "script" => (PerPoint::Const(1.0), Profile::Script),
+        other => (input::per_point(other, "smudge: pressure", 0.7)?, Profile::from_name(p.s("profile"))),
+    };
+    let paper = paper(p, ctx, Some(0.0))?;
     let strength = p.f("strength") as f32;
     let ppi = ppi(ctx);
-    let (profile, smooth, seed) = (Profile::from_name(p.s("profile")), p.f("smooth") as f32, p.seed("seed"));
+    let (smooth, seed) = (p.f("smooth") as f32, p.seed("seed"));
     let layer = ctx.layer()?;
     for (i, s) in strokes.iter().enumerate() {
         let o = path::TrackOpts {
@@ -881,17 +901,22 @@ fn erase_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ground = p.is_set("ground").then(|| p.color("ground"));
     let kind = Kind::Erase { strength: p.f("strength") as f32, ground };
     let m = medium(ctx, kind, Color::BLACK, size_px(p, ctx, 0.2), 0.0);
-    let strokes = input::strokes(p.get("points"), "points")?;
+    let tol = flatten_tol(ctx);
+    let strokes = input::strokes_with_tol(p.get("points"), tol, "points")?;
+    let (pressure, profile) = match p.get("pressure") {
+        Value::Str(s) if s == "direction" || s == "script" => (PerPoint::Const(1.0), Profile::Script),
+        other => (input::per_point(other, "erase: pressure", 0.7)?, Profile::from_name(p.s("profile"))),
+    };
     let hand = Hand {
-        pressure: input::per_point(p.get("pressure"), "erase: pressure", 0.7)?,
-        profile: Profile::from_name(p.s("profile")),
+        pressure,
+        profile,
         speed: 0.5,
         smooth: p.f("smooth") as f32,
         wobble: 0.0,
         tilt: 0.0,
         seed: p.seed("seed"),
     };
-    let paper = paper(p, ctx)?;
+    let paper = paper(p, ctx, Some(0.0))?;
     let layer = ctx.layer()?;
     engine::draw(layer, &m, &strokes, &hand, &paper);
     Ok(Value::None)

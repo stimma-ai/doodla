@@ -35,3 +35,6 @@ _filters._install(globals())
 from .families import glow as _glow  # noqa: E402
 
 _glow._install(globals())
+from .families import strokes as _strokes  # noqa: E402
+
+_strokes._install(globals())

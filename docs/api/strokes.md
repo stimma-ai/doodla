@@ -14,18 +14,18 @@ layer.airbrush(points, color='#1c1c22', size=None, flow=0.5, spray=0.0, pressure
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#1c1c22'` |  | Paint color. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the spray cone at full pressure, in document units. Default about 12 mm. |
 | `flow` | float | `0.5` | 0 to 1 | Paint per pass. |
 | `spray` | float | `0.0` | 0 to 1 | 0 a smooth airbrush; toward 1 coarser droplets, like a spray can. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -40,7 +40,7 @@ layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#121214'` |  | Paint color. |
 | `size` | length | `None` | 0 to 1e+07 | Width at full pressure, in document units. Default about 8 mm. |
 | `paint` | `'ink'` \| `'gouache'` | `'ink'` |  | ink (transparent sumi ink) or gouache (opaque). |
@@ -48,13 +48,13 @@ layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0
 | `load` | float | `0.75` | 0 to 1 | Paint in the brush: 1 fully loaded, lower runs dry sooner into broken dry-brush texture. |
 | `water` | float | `0.3` | 0 to 1 | Water in the paint: ink grows paler and bleeds softly into the paper; gouache flows smoother. |
 | `absorbency` | float | `0.3` | 0 to 1 | How readily the paper drinks liquid: higher feathers and spreads wet edges. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -69,19 +69,19 @@ layer.charcoal(points, color='#141414', size=None, softness=0.6, side=0.0, dust=
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#141414'` |  | Charcoal color. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the stick's end, in document units. Default about 3 mm. |
 | `softness` | float | `0.6` | 0 to 1 | 0 hard and light to 1 soft and dark. |
 | `side` | float | `0.0` | 0 to 1 | 0 draws with the point; 1 lays the stick on its side for broad, grainy shading. A tilt column in points overrides it. |
 | `dust` | float | `0.5` | 0 to 1 | Loose particles scattered around the stroke. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -96,18 +96,18 @@ layer.crayon(points, color='#2c5fb4', size=None, softness=0.4, side=0.0, pressur
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#2c5fb4'` |  | Crayon color. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the crayon tip, in document units. Default about 2.5 mm. |
 | `softness` | float | `0.4` | 0 to 1 | 0 hard and light to 1 soft and dark. |
 | `side` | float | `0.0` | 0 to 1 | 0 draws with the point; 1 lays the stick on its side for broad, grainy shading. A tilt column in points overrides it. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -122,15 +122,15 @@ layer.erase(points, size=None, strength=0.9, ground=None, pressure=0.7, profile=
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `size` | length | `None` | 0 to 1e+07 | Width of the eraser, in document units. Default about 5 mm. |
 | `strength` | float | `0.9` | 0 to 1 | How much one pass lifts. |
 | `ground` | color | `None` |  | Color erasing reveals (the paper); by default erased areas become transparent. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -145,7 +145,7 @@ layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.785398
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `shape` | any | required |  | The area to fill: an (N, 2) array of polygon points in document units, a list of polygons (holes by the even-odd rule), or letter outlines from text_paths(). |
+| `shape` | any | required |  | The area to fill: an (N, 2) array of polygon points in document units, a Path object, an SVG path string, a list of polygons (holes by the even-odd rule), or letter outlines from text_paths(). |
 | `medium` | `'pencil'` \| `'pen'` \| `'fineliner'` \| `'charcoal'` \| `'pastel'` \| `'crayon'` \| `'marker'` \| `'brush'` | `'pencil'` |  | The tool: pencil, pen, fineliner, charcoal, pastel, crayon, marker or brush. |
 | `style` | `'hatch'` \| `'crosshatch'` \| `'scribble'` \| `'stipple'` | `'hatch'` |  | hatch, crosshatch, scribble or stipple. |
 | `spacing` | length | `None` | 0 to 1e+07 | Distance between strokes (or dots), in document units. Default a little over twice the stroke width. |
@@ -155,7 +155,7 @@ layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.785398
 | `size` | length | `None` | 0 to 1e+07 | Stroke width, in document units. Defaults to the medium's usual fine width. |
 | `pressure` | float | `0.7` | 0 to 1 | How hard each stroke is pressed. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -170,7 +170,7 @@ dd.hatch_lines(shape, style='hatch', spacing=None, angle=-0.7853981633974483, ji
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `shape` | any | required |  | The area to fill: an (N, 2) array of polygon points in document units, a list of polygons (holes by the even-odd rule), or letter outlines from text_paths(). |
+| `shape` | any | required |  | The area to fill: an (N, 2) array of polygon points in document units, a Path object, an SVG path string, a list of polygons (holes by the even-odd rule), or letter outlines from text_paths(). |
 | `style` | `'hatch'` \| `'crosshatch'` \| `'scribble'` \| `'stipple'` | `'hatch'` |  | hatch, crosshatch, scribble or stipple. |
 | `spacing` | length | `None` | 0 to 1e+07 | Distance between strokes, in document units. Default about 1.5 mm. |
 | `angle` | angle | `-0.7853981633974483` |  | Stroke direction, radians clockwise from the x axis. |
@@ -189,18 +189,18 @@ layer.highlighter(points, color='#fff13a', size=None, angle=-1.35, load=1.0, pre
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#fff13a'` |  | Ink color. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the chisel edge, in document units. Default about 5 mm. |
 | `angle` | angle | `-1.35` |  | Angle of the chisel's edge, radians clockwise from the x axis. |
 | `load` | float | `1.0` | 0 to 1 | Ink in the highlighter: lower streaks like one running dry. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -215,20 +215,20 @@ layer.marker(points, color='#2a6fdb', size=None, tip='bullet', angle=-0.7, load=
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#2a6fdb'` |  | Ink color. |
 | `size` | length | `None` | 0 to 1e+07 | Tip width (a chisel's broad edge), in document units. Default 2 mm bullet, 5 mm chisel. |
 | `tip` | `'bullet'` \| `'chisel'` | `'bullet'` |  | bullet (round) or chisel (flat edge). |
 | `angle` | angle | `-0.7` |  | Angle of a chisel's edge, radians clockwise from the x axis. |
 | `load` | float | `0.9` | 0 to 1 | Ink in the marker: 1 fresh, lower streaks and fades like a marker running dry. |
 | `absorbency` | float | `0.3` | 0 to 1 | How readily the paper drinks liquid: higher feathers and spreads wet edges. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -243,19 +243,19 @@ layer.pastel(points, color='#f3efe4', size=None, softness=0.5, side=0.0, dust=0.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#f3efe4'` |  | Pastel color. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the stick's end, in document units. Default about 4 mm. |
 | `softness` | float | `0.5` | 0 to 1 | 0 hard and light to 1 soft and dark. |
 | `side` | float | `0.0` | 0 to 1 | 0 draws with the point; 1 lays the stick on its side for broad, grainy shading. A tilt column in points overrides it. |
 | `dust` | float | `0.5` | 0 to 1 | Loose particles scattered around the stroke. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -270,7 +270,7 @@ layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#16161d'` |  | Ink color. |
 | `size` | length | `None` | 0 to 1e+07 | Width at full pressure (for a broad nib, the edge width), in document units. Default about 1 mm; 4 mm for broad, 0.5 mm for fine, 2.5 mm for brush. |
 | `nib` | `'pointed'` \| `'broad'` \| `'brush'` \| `'fine'` | `'pointed'` |  | pointed (flexible dip pen), broad (calligraphy edge at a fixed angle), brush (brush pen), or fine (technical pen, one width). |
@@ -279,13 +279,13 @@ layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.
 | `load` | float | `0.85` | 0 to 1 | Ink on the nib: 1 full and wet, lower runs dry and skips over the paper's tooth. |
 | `pool` | float | `0.5` | 0 to 1 | How much ink pools where the pen slows, at the ends and along the edges of wide marks. |
 | `absorbency` | float | `0.3` | 0 to 1 | How readily the paper drinks liquid: higher feathers and spreads wet edges. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -300,18 +300,18 @@ layer.pencil(points, color='#2b2b30', size=None, softness=0.5, side=0.0, pressur
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#2b2b30'` |  | Graphite color. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the point, in document units. Default about 0.7 mm; laid on its side the mark widens. |
 | `softness` | float | `0.5` | 0 to 1 | 0 hard and light to 1 soft and dark. |
 | `side` | float | `0.0` | 0 to 1 | 0 draws with the point; 1 lays the stick on its side for broad, grainy shading. A tilt column in points overrides it. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -326,14 +326,14 @@ layer.smudge(points, size=None, strength=0.6, pressure=0.7, profile='natural', s
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `size` | length | `None` | 0 to 1e+07 | Width of the finger or stump, in document units. Default about 8 mm. |
 | `strength` | float | `0.6` | 0 to 1 | How much pigment is dragged along. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -348,17 +348,17 @@ layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `shape` | any | required |  | The area to fill: an (N, 2) array of polygon points in document units, a list of polygons (holes by the even-odd rule), or letter outlines from text_paths(). |
+| `shape` | any | required |  | The area to fill: an (N, 2) array of polygon points in document units, a Path object, an SVG path string, a list of polygons (holes by the even-odd rule), or letter outlines from text_paths(). |
 | `color` | color | `'#2f6aa3'` |  | Pigment color. |
 | `pigment` | float | `0.6` | 0 to 2 | Pigment strength: low for a pale tint, 1 for the full color, higher for a dense, dark wash. |
 | `grade` | float | `0.0` | 0 to 1 | 0 a flat wash; toward 1 the wash fades out across the shape. |
 | `angle` | angle | `1.5707963267948966` |  | Direction a graded wash fades toward, radians clockwise from the x axis (pi/2 fades downward). |
 | `water` | float | `0.5` | 0 to 1 | Water in the brush: wetter washes are paler, spread further and dry with wider edges. |
-| `granulation` | float | `0.4` | 0 to 1 | How much pigment settles into the paper's valleys as a mottled texture. |
+| `granulation` | float | `0.4` | 0 to 1 | How much pigment settles into the paper's valleys. |
 | `edge` | float | `0.5` | 0 to 1 | Darkening along the edge where the wash dried. |
 | `wet` | bool | `False` |  | Paint into wet paper: edges bloom outward and soften instead of drying crisp. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -373,21 +373,21 @@ layer.watercolor(points, color='#2f6aa3', size=None, pigment=0.6, water=0.5, gra
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() draw each contour. |
+| `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths(). |
 | `color` | color | `'#2f6aa3'` |  | Pigment color (its full strength on white). |
 | `size` | length | `None` | 0 to 1e+07 | Brush width at full pressure, in document units. Default about 9 mm. |
 | `pigment` | float | `0.6` | 0 to 2 | Pigment strength: low for a pale tint, 1 for the full color, higher for a dense, dark wash. |
 | `water` | float | `0.5` | 0 to 1 | Water in the brush: wetter washes are paler, spread further and dry with wider edges. |
-| `granulation` | float | `0.4` | 0 to 1 | How much pigment settles into the paper's valleys as a mottled texture. |
+| `granulation` | float | `0.4` | 0 to 1 | How much pigment settles into the paper's valleys. |
 | `edge` | float | `0.5` | 0 to 1 | Darkening along the edge where the wash dried. |
 | `wet` | bool | `False` |  | Paint into wet paper: edges bloom outward and soften instead of drying crisp. |
-| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points takes precedence. |
-| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
+| `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
+| `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |

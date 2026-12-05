@@ -17,13 +17,13 @@ pub enum Profile {
     TaperIn,
     /// Thin at the end.
     TaperOut,
-    /// Heavy on downstrokes, light on upstrokes (pointed-pen lettering).
+    /// Heavy on downstrokes, hairline on upstrokes (direction-aware calligraphy).
     Script,
 }
 
 impl Profile {
     /// Names used by ops.
-    pub const NAMES: [&'static str; 6] = ["natural", "even", "taper", "taper_in", "taper_out", "script"];
+    pub const NAMES: [&'static str; 7] = ["natural", "even", "taper", "taper_in", "taper_out", "script", "direction"];
 
     /// Looks up a profile by name.
     pub fn from_name(s: &str) -> Profile {
@@ -32,7 +32,7 @@ impl Profile {
             "taper" => Profile::Taper,
             "taper_in" => Profile::TaperIn,
             "taper_out" => Profile::TaperOut,
-            "script" => Profile::Script,
+            "script" | "direction" => Profile::Script,
             _ => Profile::Natural,
         }
     }
@@ -84,11 +84,15 @@ impl Track {
         let t = f - i as f32;
         let a = &self.pts[i];
         let b = &self.pts[(i + 1).min(n - 1)];
+        let tx = a.tx + (b.tx - a.tx) * t;
+        let ty = a.ty + (b.ty - a.ty) * t;
+        let tl = (tx * tx + ty * ty).sqrt();
+        let (tx, ty) = if tl > 1e-6 { (tx / tl, ty / tl) } else { (a.tx, a.ty) };
         Sample {
             x: a.x + (b.x - a.x) * t,
             y: a.y + (b.y - a.y) * t,
-            tx: a.tx,
-            ty: a.ty,
+            tx,
+            ty,
             s,
             p: a.p + (b.p - a.p) * t,
             tilt: a.tilt + (b.tilt - a.tilt) * t,
@@ -348,20 +352,35 @@ pub fn build(
     let inch = o.px_per_inch.max(1.0);
     let a_in = (0.03 * inch + o.size_px * 0.8).min(len * 0.2);
     let a_out = (0.07 * inch + o.size_px * 2.0).min(len * 0.35);
-    // Downstroke weight for script, smoothed along the stroke.
+    // Downstroke weight for direction-aware calligraphy (`script` / `direction`):
+    // Gaussian-smoothed vertical direction so upstrokes drop cleanly to pure hairlines
+    // and downstrokes swell with confident thick-and-thin contrast.
     let down: Vec<f32> = if o.profile == Profile::Script {
-        let k = ((o.size_px * 2.0 / ds as f32).ceil() as usize).max(1);
+        let k = ((o.size_px * 1.5 / ds as f32).ceil() as usize).max(1);
+        let sigma = (k as f32 * 0.55).max(1.0);
+        let inv2s2 = 0.5 / (sigma * sigma);
         (0..out.len())
             .map(|i| {
                 let lo = i.saturating_sub(k);
                 let hi = (i + k).min(out.len() - 1);
-                let avg = out[lo..=hi].iter().map(|q| q.ty).sum::<f32>() / (hi - lo + 1) as f32;
-                0.1 + 0.9 * smoothstep(-0.25, 0.75, avg)
+                let mut sum = 0.0f32;
+                let mut wtot = 0.0f32;
+                for j in lo..=hi {
+                    let d = j as f32 - i as f32;
+                    let w = (-d * d * inv2s2).exp();
+                    sum += out[j].ty * w;
+                    wtot += w;
+                }
+                let avg = sum / wtot.max(1e-6);
+                // Upstrokes (ty <= 0) stay hairline (~0); downstrokes ramp smoothly to full swell.
+                smoothstep(-0.04, 0.80, avg).powf(1.15)
             })
             .collect()
     } else {
         Vec::new()
     };
+    let s_in = (0.015 * inch + o.size_px * 0.5).min(len * 0.12);
+    let s_out = (0.03 * inch + o.size_px * 1.0).min(len * 0.18);
     let last_u = (input.pts.len() - 1) as f32;
     for (i, q) in out.iter_mut().enumerate() {
         let u = pos_u.get(i).copied().unwrap_or(0.0).min(last_u);
@@ -381,7 +400,12 @@ pub fn build(
                 Profile::Taper => ease(t / 0.3) * ease((1.0 - t) / 0.3),
                 Profile::TaperIn => ease(t / 0.5),
                 Profile::TaperOut => ease((1.0 - t) / 0.5),
-                Profile::Script => natural_env * down[i] * tremor,
+                Profile::Script => {
+                    let script_ends =
+                        (0.2 + 0.8 * ease(q.s / s_in.max(1e-3))) * (0.1 + 0.9 * ease((len - q.s) / s_out.max(1e-3)));
+                    let mild_tremor = 1.0 + 0.03 * noise.gradient2(sd / 0.14, 1.5);
+                    script_ends * down[i] * mild_tremor
+                }
             };
             (o.pressure * env).clamp(0.0, 1.0)
         };

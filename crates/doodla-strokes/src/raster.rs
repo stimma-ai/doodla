@@ -183,52 +183,67 @@ fn flat_segment(
     let (nx, ny) = (angle.cos(), angle.sin());
     let (vx, vy) = (nx * hl, ny * hl);
     let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let len = (dx * dx + dy * dy).sqrt();
+    let l2 = dx * dx + dy * dy;
+    let len = l2.sqrt();
+    let inv_l2 = if l2 > 1e-12 { 1.0 / l2 } else { 0.0 };
     let det = dx * vy - dy * vx;
     let usable = det.abs() > 1e-4 * (len * hl).max(1e-6);
     let inv = if usable { 1.0 / det } else { 0.0 };
     let w_scale = if len > 1e-6 { det.abs() / len } else { 0.0 };
-    let u_scale = det.abs() / hl.max(1e-6);
     let reach = a.r.max(b.r) + extra;
     // The footprint can stretch along the nib direction; bound it by the full nib.
     let (lo, hi) = span(a.x, a.y, b.x, b.y, reach, py, x0, row.len());
     let qy = py - a.y;
+    let inv_hl = 1.0 / hl.max(1e-6);
     for (k, cell) in row[lo..hi].iter_mut().enumerate() {
         let qx = (x0 + lo + k) as f32 + 0.5 - a.x;
         let mut best = cell[0];
         let mut out = *cell;
+        let mut inside = false;
         if usable {
             let u = (qx * vy - qy * vx) * inv;
             let w = (dx * qy - dy * qx) * inv;
-            if !((u < 0.0 && !first) || (u > 1.0 && !last)) {
-                let mut sd = (w.abs() - 1.0) * w_scale;
-                if first && u < 0.0 {
-                    sd = sd.max(-u * u_scale);
-                }
-                if last && u > 1.0 {
-                    sd = sd.max((u - 1.0) * u_scale);
-                }
-                sd -= thin;
+            if (0.0..=1.0).contains(&u) && w.abs() <= 1.0 {
+                inside = true;
+                let sd = (w.abs() - 1.0) * w_scale - thin;
                 if sd < best {
                     best = sd;
-                    out = [sd, a.s + u.clamp(0.0, 1.0) * len, w.clamp(-1.5, 1.5)];
+                    out = [sd, a.s + u * len, w];
                 }
             }
         }
-        // The edge itself at the segment's end (and start for the first): covers motion
-        // along the edge, where the swept band has no width.
-        for (c, cs, use_it) in [(b, b.s, true), (a, a.s, first)] {
-            if !use_it {
-                continue;
+        if !inside {
+            // Exact Euclidean distance to the two swept side edges (a +- v) -> (b +- v).
+            if l2 > 1e-12 {
+                for (sign, sx, sy) in [(1.0f32, vx, vy), (-1.0f32, -vx, -vy)] {
+                    let rx = qx - sx;
+                    let ry = qy - sy;
+                    let u = ((rx * dx + ry * dy) * inv_l2).clamp(0.0, 1.0);
+                    let ex = rx - u * dx;
+                    let ey = ry - u * dy;
+                    let sd = (ex * ex + ey * ey).sqrt() - thin;
+                    if sd < best {
+                        best = sd;
+                        out = [sd, a.s + u * len, sign];
+                    }
+                }
             }
-            let (px, pyy) = (qx + a.x - c.x, qy + a.y - c.y);
-            let along = (px * nx + pyy * ny).clamp(-hl, hl);
-            let ex = px - along * nx;
-            let ey = pyy - along * ny;
-            let sd = (ex * ex + ey * ey).sqrt() - thin;
-            if sd < best {
-                best = sd;
-                out = [sd, cs, (along / hl.max(1e-6)).clamp(-1.5, 1.5)];
+            // The nib edge itself at the segment's end (and start for the first): covers
+            // motion along the edge and gives exact chiseled terminals.
+            let _ = last;
+            for (c, cs, use_it) in [(b, b.s, true), (a, a.s, first)] {
+                if !use_it {
+                    continue;
+                }
+                let (px, pyy) = (qx + a.x - c.x, qy + a.y - c.y);
+                let along = (px * nx + pyy * ny).clamp(-hl, hl);
+                let ex = px - along * nx;
+                let ey = pyy - along * ny;
+                let sd = (ex * ex + ey * ey).sqrt() - thin;
+                if sd < best {
+                    best = sd;
+                    out = [sd, cs, (along * inv_hl).clamp(-1.5, 1.5)];
+                }
             }
         }
         if best < cell[0] {

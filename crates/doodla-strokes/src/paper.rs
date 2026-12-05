@@ -1,10 +1,15 @@
-//! The paper surface strokes interact with: a height in 0..1 at every point (0 in the
-//! valleys of the tooth, 1 on the peaks), either from a Field or a built-in grain.
+//! The paper surface strokes interact with:
 //!
-//! The built-in grain is defined in physical units (fractions of an inch), so the same
-//! paper sits under a preview and a final. Octaves finer than a pixel are dropped and
-//! their variance is reported as `soft`, which media add to their thresholds: a pixel
-//! that averages many grains gets the average tone instead of aliased speckle.
+//! - `tooth(x, y)` in 0..1: how readily dry media catch (0 in valleys, 1 on peaks).
+//! - `relief(x, y)` in 0..1: physical surface height (for watercolor granulation and wet
+//!   settling, following the paper sheet's `height` Field when given).
+//! - `absorbency(x, y)` in 0..1: how readily liquid wicks into the sheet per pixel.
+//!
+//! The built-in grain is an organic, multi-scale cold-press relief defined in physical
+//! units (fractions of an inch), so previews and finals sit on the same paper. Octaves
+//! finer than a pixel are smoothly band-limited out and their missing standard deviation
+//! is reported as `soft`, so media widen thresholds symmetrically around their midpoint
+//! and preserve average tone across densities.
 
 use doodla_core::Field;
 use doodla_core::noise::Noise;
@@ -17,82 +22,169 @@ const PAPER_SEED: u64 = 0x007a_9e2b;
 /// The paper under a stroke.
 #[derive(Clone, Debug)]
 pub struct Paper {
-    field: Option<Arc<Field>>,
+    tooth_field: Option<Arc<Field>>,
+    height_field: Option<Arc<Field>>,
+    absorb_field: Option<Arc<Field>>,
+    absorb_const: f32,
+    absorb_max: f32,
     noise: Noise,
-    /// Octave cell sizes in pixels and their weights.
+    /// Active octave `(cell_px, effective_weight)` pairs.
     octaves: [(f64, f32); 4],
-    /// Number of octaves in use.
+    /// Number of active octaves.
     n: usize,
-    /// Fade of the finest octave in use.
-    last_fade: f32,
-    /// Extra threshold width from detail below the pixel size.
+    /// Extra symmetric threshold half-width from detail below the pixel size.
     soft: f32,
-    /// Layer origin in pixels of document space and density, to map pixels to document.
+    /// Layer origin in document-pixel coordinates and density, to map pixels to document.
     origin: (f64, f64),
     density: f64,
-    /// Roughness (contrast of the grain).
-    rough: f32,
+    /// Roughness amplitude for the built-in grain.
+    amp: f32,
 }
 
 impl Paper {
-    /// Built-in grain of roughness `rough` (0 smooth, 1 coarse), or the surface `field`.
-    pub fn new(field: Option<Arc<Field>>, rough: f32, px_per_inch: f64, origin: (f64, f64), density: f64) -> Self {
+    /// Builds a paper surface from optional `tooth`, `height`, and `absorbency` Fields
+    /// plus fallback scalar roughness (`rough`) and absorbency (`absorb`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_fields(
+        tooth_field: Option<Arc<Field>>,
+        height_field: Option<Arc<Field>>,
+        absorb_field: Option<Arc<Field>>,
+        rough: f32,
+        absorb: f32,
+        px_per_inch: f64,
+        origin: (f64, f64),
+        density: f64,
+    ) -> Self {
         let rough = rough.clamp(0.0, 1.0);
-        // Physical grain: pressed bumps of the tooth, fine fiber, a coarser bed, and
-        // gentle cockle. Rougher paper has larger bumps.
-        let scale = 0.7 + 0.8 * rough as f64;
-        let base = [(1.0 / 105.0, 0.48f32), (1.0 / 190.0, 0.26), (1.0 / 32.0, 0.18), (1.0 / 9.0, 0.08)];
+        let absorb_const = absorb.clamp(0.0, 1.0);
+        let absorb_max = match &absorb_field {
+            Some(f) if !f.data.is_empty() => f.data.iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0),
+            _ => absorb_const,
+        };
+        // Organic cold-press paper scales in inches: gentle sheet undulation, primary
+        // felt-pressed hills, secondary tooth bumps, and fine fiber micro-grain.
+        let scale = 0.72 + 0.76 * rough as f64;
+        let base = [(1.0 / 16.0, 0.14f32), (1.0 / 52.0, 0.42f32), (1.0 / 120.0, 0.28f32), (1.0 / 250.0, 0.16f32)];
         let mut octaves = [(0.0, 0.0); 4];
         let mut n = 0;
-        let mut soft2 = 0.0f32;
-        let mut last_fade = 1.0;
+        let mut missing2 = 0.0f32;
         for (cell_in, w) in base {
             let cell_px = cell_in * scale * px_per_inch;
-            // Fully in above 1.6 px per cell, fading out down to 0.8.
-            let fade = ((cell_px - 0.8) / 0.8).clamp(0.0, 1.0) as f32;
+            // Smoothly fade octaves out between 2.2 px and 0.9 px per cell.
+            let fade = ((cell_px - 0.9) / 1.3).clamp(0.0, 1.0) as f32;
             if fade > 0.0 {
-                octaves[n] = (cell_px, w);
+                octaves[n] = (cell_px, w * fade);
                 n += 1;
-                last_fade = fade;
-                soft2 += (w * (1.0 - fade)).powi(2);
-            } else {
-                soft2 += w * w;
             }
+            let lost = w * (1.0 - fade);
+            missing2 += lost * lost;
         }
-        let amp = 0.25 + 0.75 * rough;
+        let amp = (0.32 + 0.68 * rough) * 1.45;
+        // gradient2 RMS is ~0.28; sqrt(3) * missing_rms gives a symmetric ramp half-width
+        // that preserves the mean of smoothstep across densities.
+        let soft = missing2.sqrt() * 0.28 * amp * 1.7;
         Self {
-            field,
+            tooth_field,
+            height_field,
+            absorb_field,
+            absorb_const,
+            absorb_max,
             noise: Noise::new(PAPER_SEED),
             octaves,
             n,
-            last_fade,
-            soft: soft2.sqrt() * amp * 0.45,
+            soft,
             origin: (origin.0 * density, origin.1 * density),
             density,
-            rough: amp,
+            amp,
         }
     }
 
-    /// Extra threshold softness from unresolved grain (0 when every grain is resolved).
-    pub fn soft(&self) -> f32 {
-        if self.field.is_some() { self.soft * 0.5 } else { self.soft }
+    /// Convenience constructor with a single optional surface field (used in tests).
+    pub fn new(field: Option<Arc<Field>>, rough: f32, px_per_inch: f64, origin: (f64, f64), density: f64) -> Self {
+        Self::from_fields(field.clone(), field, None, rough, 0.3, px_per_inch, origin, density)
     }
 
-    /// Height 0..1 at layer pixel `(x, y)` (pixel centers at half integers).
+    /// Extra symmetric threshold half-width from unresolved grain (0 when fully resolved).
     #[inline]
-    pub fn height(&self, x: f32, y: f32) -> f32 {
-        let grain = self.grain(x, y);
-        if let Some(f) = &self.field {
-            // The sheet gives the relief; the fine fiber grain rides on top of it.
+    pub fn soft(&self) -> f32 {
+        if self.tooth_field.is_some() { self.soft * 0.35 } else { self.soft }
+    }
+
+    /// Maximum absorbency across the sheet (for bounding-box padding).
+    #[inline]
+    pub fn max_absorbency(&self) -> f32 {
+        self.absorb_max
+    }
+
+    /// Whether a spatially varying absorbency field is present.
+    #[inline]
+    pub fn has_absorb_field(&self) -> bool {
+        self.absorb_field.is_some()
+    }
+
+    /// Paper tooth 0..1 at layer pixel `(x, y)` (0 deep valley, 1 peak). Used by dry media
+    /// and pen/brush skipping.
+    #[inline]
+    pub fn tooth(&self, x: f32, y: f32) -> f32 {
+        if let Some(f) = &self.tooth_field {
             let dx = (x as f64 + self.origin.0) / self.density;
             let dy = (y as f64 + self.origin.1) / self.density;
-            let relief = f.sample(dx, dy).clamp(0.0, 1.0);
-            return (0.45 * relief + 0.55 * grain).clamp(0.0, 1.0);
+            let base = f.sample(dx, dy).clamp(0.0, 1.0);
+            // Zero-mean fine fiber micro-tooth riding gently on the sheet's tooth field.
+            let micro = self.fine_grain(x, y);
+            return (base + micro * 0.22 * (1.0 - 0.55 * base)).clamp(0.0, 1.0);
         }
-        grain
+        self.grain(x, y)
     }
 
-    /// The built-in grain alone.
+    /// Surface height 0..1 at layer pixel `(x, y)` (0 valley, 1 peak). Follows the paper
+    /// sheet's `height` Field directly for watercolor granulation and wet settling.
+    #[inline]
+    pub fn relief(&self, x: f32, y: f32) -> f32 {
+        if let Some(f) = &self.height_field {
+            let dx = (x as f64 + self.origin.0) / self.density;
+            let dy = (y as f64 + self.origin.1) / self.density;
+            let h = f.sample(dx, dy).clamp(0.0, 1.0);
+            let micro = self.fine_grain(x, y);
+            return (h + micro * 0.10).clamp(0.0, 1.0);
+        }
+        self.grain(x, y)
+    }
+
+    /// Alias for `tooth(x, y)`.
+    #[inline]
+    pub fn height(&self, x: f32, y: f32) -> f32 {
+        self.tooth(x, y)
+    }
+
+    /// Per-pixel paper absorbency 0..1 at layer pixel `(x, y)`.
+    #[inline]
+    pub fn absorbency(&self, x: f32, y: f32) -> f32 {
+        if let Some(f) = &self.absorb_field {
+            let dx = (x as f64 + self.origin.0) / self.density;
+            let dy = (y as f64 + self.origin.1) / self.density;
+            return f.sample(dx, dy).clamp(0.0, 1.0);
+        }
+        self.absorb_const
+    }
+
+    /// Zero-mean fine micro-grain for riding atop a paper sheet's relief.
+    #[inline]
+    fn fine_grain(&self, x: f32, y: f32) -> f32 {
+        if self.n < 3 {
+            return 0.0;
+        }
+        let (gx, gy) = (x as f64 + self.origin.0, y as f64 + self.origin.1);
+        let mut acc = 0.0f32;
+        for k in 2..self.n {
+            let (cell, w) = self.octaves[k];
+            let (u, t) = (gx / cell + 17.3 * k as f64, gy / cell - 5.1 * k as f64);
+            acc += self.noise.gradient2(u, t) * w;
+        }
+        acc * 2.2
+    }
+
+    /// Built-in organic cold-press paper relief in 0..1, centered at 0.5.
     #[inline]
     fn grain(&self, x: f32, y: f32) -> f32 {
         let (gx, gy) = (x as f64 + self.origin.0, y as f64 + self.origin.1);
@@ -100,22 +192,18 @@ impl Paper {
         for k in 0..self.n {
             let (cell, w) = self.octaves[k];
             let (u, t) = (gx / cell + 17.3 * k as f64, gy / cell - 5.1 * k as f64);
-            let v = if k == 0 {
-                // A connected surface pocked with pits between the fibers: low near
-                // each pit center, rising to a plateau.
-                // Warped so pits vary in size and spacing instead of tiling evenly.
-                let wu = u + 0.45 * self.noise.gradient2(u * 0.6 + 3.3, t * 0.6) as f64;
-                let wt = t + 0.45 * self.noise.gradient2(u * 0.6, t * 0.6 - 8.1) as f64;
-                let f = self.noise.worley2(wu, wt)[0]
-                    * (0.85 + 0.3 * (0.5 + 0.5 * self.noise.gradient2(u * 0.3, t * 0.3 + 2.0)));
-                (f.min(0.75) * 2.6 - 1.15).min(0.55)
+            let v = if k == 1 {
+                // Gentle organic domain warp on the main cold-press hills so they read as
+                // natural felt-pressed pillows rather than a regular lattice.
+                let wu = u + 0.42 * self.noise.gradient2(u * 0.55 + 3.7, t * 0.55 - 1.9) as f64;
+                let wt = t + 0.42 * self.noise.gradient2(u * 0.55 - 6.2, t * 0.55 + 4.3) as f64;
+                self.noise.gradient2(wu, wt)
             } else {
                 self.noise.gradient2(u, t)
             };
-            let fade = if k + 1 == self.n { self.last_fade } else { 1.0 };
-            acc += v * w * fade;
+            acc += v * w;
         }
-        (0.5 + acc * self.rough * 0.9).clamp(0.0, 1.0)
+        (0.5 + acc * self.amp).clamp(0.0, 1.0)
     }
 }
 
@@ -136,7 +224,7 @@ mod tests {
         };
         let (m1, s1) = stats(&fine);
         let (m2, s2) = stats(&coarse);
-        assert!((m1 - 0.5).abs() < 0.05 && (m2 - 0.5).abs() < 0.05);
+        assert!((m1 - 0.5).abs() < 0.05 && (m2 - 0.5).abs() < 0.05, "{m1} {m2}");
         assert!(s1 > s2, "{s1} {s2}");
         assert!(coarse.soft() > fine.soft());
     }
