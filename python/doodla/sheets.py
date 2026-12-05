@@ -289,15 +289,15 @@ def input_for(op: str, px: int, module: ModuleType | None = None, doc: float = i
     return inputs.photo(name, px, doc)
 
 
-def call(op: str, layer: Layer | None = None, *, seed: int = 1, inch: float = INCH, like: Layer | None = None,
+def call(op: str, target: Layer | None = None, /, *, seed: int = 1, inch: float = INCH, like: Layer | None = None,
          **kwargs) -> Any:
     """Calls any op generically. Filters and materials run on ``layer`` in place;
     fields fill ``like``'s grid (default: ``layer``'s)."""
     s = spec(op)
     env = {"_seed": seed, "_inch": inch}
     if s["kind"] in ("filter", "material", "method"):
-        return _native.call_op(op, layer, **kwargs, **env)
-    return _native.call_op(op, None, **kwargs, _like=like or layer, **env)
+        return _native.call_op(op, target, **kwargs, **env)
+    return _native.call_op(op, None, **kwargs, _like=like or target, **env)
 
 
 def run_op(op: str, base: Layer, args: dict | None = None, seed: int = 1) -> Any:
@@ -306,12 +306,20 @@ def run_op(op: str, base: Layer, args: dict | None = None, seed: int = 1) -> Any
     constructors."""
     s = spec(op)
     kw = {p["name"]: _standard_value(p, base) for p in s["params"] if p["required"]}
+    if s["kind"] == "constructor":
+        # Constructors that take a layer get the standard input.
+        kw.update({p["name"]: base for p in s["params"] if p["kind"] == "layer" and p["default"] is None
+                   and p["name"] not in kw and p is s["params"][0]})
     kw.update(args or {})
     if s["kind"] in ("filter", "material"):
         out = base.copy()
         call(op, out, seed=seed, **kw)
         return out
     return call(op, None, like=base, seed=seed, **kw)
+
+
+class NotDrawable(Exception):
+    """An op whose result is data rather than a picture; it gets no sweep sheet."""
 
 
 def _fmt(v: Any) -> str:
@@ -328,6 +336,14 @@ def sweep(op: str, steps: int = 5, px: int = 320, module: ModuleType | None = No
     base = input_for(op, px, module)
     fixed = dict(getattr(module, "ARGS", {}).get(op, {}) if module else {})
     fixed.update(args or {})
+    try:
+        probe = run_op(op, base, fixed)
+    except (TypeError, ValueError) as e:
+        if s["kind"] == "constructor":
+            raise NotDrawable(f"{op} needs inputs a sweep cannot guess: {e}") from None
+        raise
+    if not isinstance(probe, (Layer, Field)):
+        raise NotDrawable(f"{op} returns {type(probe).__name__}, not a picture")
     rows: list[tuple[str, list[Any], list[str]]] = []
     for p in s["params"]:
         name = p["name"]
@@ -436,6 +452,8 @@ def run(family: str = "all", sweeps: bool = True, ops: list[str] | None = None, 
             t0 = time.perf_counter()
             try:
                 sheet = sweep(s["name"], module=mod)
+            except NotDrawable:
+                continue
             except Exception as e:  # noqa: BLE001
                 print(f"sweep {s['name']}: {type(e).__name__}: {e}", file=sys.stderr)
                 continue
