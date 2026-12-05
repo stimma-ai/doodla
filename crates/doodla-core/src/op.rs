@@ -441,17 +441,18 @@ impl Scalar {
 #[derive(Clone, Debug)]
 pub struct Params {
     op: &'static str,
-    names: Vec<&'static str>,
+    params: &'static [ParamSpec],
     values: Vec<Value>,
     density: f64,
     seed: u64,
 }
 
 impl Params {
+    #[inline]
     fn idx(&self, name: &str) -> usize {
-        self.names
+        self.params
             .iter()
-            .position(|n| *n == name)
+            .position(|p| p.name == name)
             .unwrap_or_else(|| panic!("op '{}' read undeclared parameter '{name}'", self.op))
     }
 
@@ -582,6 +583,53 @@ impl Scratch {
     }
 }
 
+/// Default pixel/cell cap for derived raster allocations (64 megapixels).
+pub const MAX_PIXELS: usize = 64 * 1024 * 1024;
+
+/// Default single-allocation byte cap (1 GiB).
+pub const MAX_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Checks that a derived count does not exceed `limit`, returning a clear error naming
+/// the op and what was counted.
+#[inline]
+pub fn check_count(op: &str, what: &str, count: usize, limit: usize) -> Result<usize> {
+    if count > limit {
+        return Err(Error::value(format!("{op}: {what} ({count}) exceeds the limit of {limit}")));
+    }
+    Ok(count)
+}
+
+/// Checks that a derived floating-point count (such as `(width / pitch).ceil()`) is
+/// finite, non-negative, and within `limit` before converting to `usize`.
+#[inline]
+pub fn check_count_f64(op: &str, what: &str, count: f64, limit: usize) -> Result<usize> {
+    if !count.is_finite() || count < 0.0 {
+        return Err(Error::value(format!("{op}: {what} must be a non-negative finite number, got {count}")));
+    }
+    if count > limit as f64 {
+        return Err(Error::value(format!("{op}: {what} ({count:.0}) exceeds the limit of {limit}")));
+    }
+    Ok(count as usize)
+}
+
+/// Checks that a derived `w x h` grid does not overflow or exceed `max_cells`.
+#[inline]
+pub fn check_grid(op: &str, what: &str, w: usize, h: usize, max_cells: usize) -> Result<usize> {
+    match w.checked_mul(h) {
+        Some(total) if total <= max_cells => Ok(total),
+        _ => Err(Error::value(format!("{op}: {what} ({w} x {h}) exceeds the limit of {max_cells}"))),
+    }
+}
+
+/// Checks that `count` items of `elem_bytes` bytes each do not overflow or exceed `max_bytes`.
+#[inline]
+pub fn check_alloc(op: &str, what: &str, count: usize, elem_bytes: usize, max_bytes: usize) -> Result<usize> {
+    match count.checked_mul(elem_bytes) {
+        Some(bytes) if bytes <= max_bytes => Ok(bytes),
+        _ => Err(Error::value(format!("{op}: {what} allocation exceeds the limit of {max_bytes} bytes"))),
+    }
+}
+
 /// The surroundings of a call: units, canvas and seed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Env {
@@ -589,15 +637,23 @@ pub struct Env {
     pub density: f64,
     /// Document units per inch.
     pub inch: f64,
-    /// The canvas rectangle in document units.
+    /// The active target or region rectangle in document units.
     pub extent: Rect,
+    /// The full document rectangle in document units. Defaults to [`Env::extent`] when empty.
+    pub canvas: Rect,
     /// The program seed.
     pub seed: u64,
 }
 
 impl Default for Env {
     fn default() -> Self {
-        Self { density: 1.0, inch: 96.0, extent: Rect::new(0.0, 0.0, 0.0, 0.0), seed: 0 }
+        Self {
+            density: 1.0,
+            inch: 96.0,
+            extent: Rect::new(0.0, 0.0, 0.0, 0.0),
+            canvas: Rect::new(0.0, 0.0, 0.0, 0.0),
+            seed: 0,
+        }
     }
 }
 
@@ -613,6 +669,8 @@ pub enum Target<'a> {
 
 /// What an op's function sees besides its parameters.
 pub struct OpCtx<'a> {
+    /// Name of the running op (for error messages and guard helpers).
+    pub op: &'static str,
     /// The target layer, for filters and materials.
     pub target: Option<&'a mut Layer>,
     /// The object, for methods.
@@ -621,8 +679,10 @@ pub struct OpCtx<'a> {
     pub density: f64,
     /// Document units per inch.
     pub inch: f64,
-    /// The canvas (or target layer) rectangle in document units.
+    /// The target layer (or region) rectangle in document units.
     pub extent: Rect,
+    /// The full document rectangle in document units (same as `extent` outside region renders).
+    pub canvas: Rect,
     /// The program seed.
     pub seed: u64,
     /// Reusable buffers.
@@ -640,7 +700,7 @@ impl OpCtx<'_> {
         self.object.ok_or_else(|| Error::type_("this op needs an object to work on"))
     }
 
-    /// The canvas pixel grid size.
+    /// The target pixel grid size.
     pub fn grid(&self) -> (usize, usize) {
         (
             (self.extent.w * self.density).round().max(1.0) as usize,
@@ -648,10 +708,34 @@ impl OpCtx<'_> {
         )
     }
 
-    /// A zero field on the canvas pixel grid.
+    /// A zero field on the target pixel grid.
     pub fn new_field(&self) -> Field {
         let (w, h) = self.grid();
         Field::new(w, h, self.extent)
+    }
+
+    /// Checks that a derived count is within `limit`, naming the running op on error.
+    #[inline]
+    pub fn check_count(&self, what: &str, count: usize, limit: usize) -> Result<usize> {
+        check_count(self.op, what, count, limit)
+    }
+
+    /// Checks that a derived floating-point count is finite, non-negative, and within `limit`.
+    #[inline]
+    pub fn check_count_f64(&self, what: &str, count: f64, limit: usize) -> Result<usize> {
+        check_count_f64(self.op, what, count, limit)
+    }
+
+    /// Checks that a derived `w x h` grid does not overflow or exceed `max_cells`.
+    #[inline]
+    pub fn check_grid(&self, what: &str, w: usize, h: usize, max_cells: usize) -> Result<usize> {
+        check_grid(self.op, what, w, h, max_cells)
+    }
+
+    /// Checks that `count` items of `elem_bytes` bytes each do not overflow or exceed `max_bytes`.
+    #[inline]
+    pub fn check_alloc(&self, what: &str, count: usize, elem_bytes: usize, max_bytes: usize) -> Result<usize> {
+        check_alloc(self.op, what, count, elem_bytes, max_bytes)
     }
 }
 
@@ -693,8 +777,8 @@ impl Registry {
 
     /// Looks up an op by `snake_case` or `camelCase` name.
     pub fn get(&self, name: &str) -> Result<&OpSpec> {
-        let key = snake_case(name);
-        self.index.get(key.as_str()).map(|&i| &self.ops[i]).ok_or_else(|| {
+        let key = snake_case_cow(name);
+        self.index.get(key.as_ref()).map(|&i| &self.ops[i]).ok_or_else(|| {
             let hint = did_you_mean(&key, self.ops.iter().map(|o| o.name));
             Error::lookup(format!("there is no op named '{name}'.{hint}"))
         })
@@ -704,21 +788,32 @@ impl Registry {
     /// `mask=` and `amount=` for filters and materials.
     pub fn call(&self, name: &str, target: Target<'_>, args: Vec<(String, Value)>, env: Env) -> Result<Value> {
         let spec = self.get(name)?;
+        self.call_spec(spec, target, args, env)
+    }
+
+    /// Like [`Registry::call`], skipping the name lookup when the caller already holds the [`OpSpec`].
+    pub fn call_spec(&self, spec: &OpSpec, target: Target<'_>, args: Vec<(String, Value)>, env: Env) -> Result<Value> {
         let mut env = env;
         if let Target::Layer(l) = &target {
             env.density = l.density;
             env.extent = l.extent();
         }
+        if env.canvas.w <= 0.0 || env.canvas.h <= 0.0 {
+            env.canvas = env.extent;
+        }
+        validate_env(spec, &env)?;
         let mut args = args;
-        let (mask, amount) = if spec.kind.edits_layer() { take_mix_args(spec, &mut args, &env)? } else { (None, None) };
+        let (mask, amount) = if spec.kind.edits_layer() { take_mix_args(spec, &mut args)? } else { (None, None) };
         let params = bind(spec, args, &env)?;
         let scratch = Scratch::default();
         let mut ctx = OpCtx {
+            op: spec.name,
             target: None,
             object: None,
             density: env.density,
             inch: env.inch,
             extent: env.extent,
+            canvas: env.canvas,
             seed: env.seed,
             scratch: &scratch,
         };
@@ -728,20 +823,11 @@ impl Registry {
                     ctx.target = Some(layer);
                     return (spec.run)(&mut ctx, &params);
                 }
-                let original = (mask.is_some() || amount.is_some()).then(|| layer.clone());
+                let original = (mask.is_some() || amount.is_some()).then(|| clone_layer_parallel(layer));
                 ctx.target = Some(&mut *layer);
                 let out = (spec.run)(&mut ctx, &params)?;
                 if let Some(orig) = original {
-                    let mut weight = match &amount {
-                        Some(a) => a.on_grid_of(layer),
-                        None => vec![1.0; layer.width * layer.height],
-                    };
-                    if let Some(m) = &mask {
-                        let m = m.on_grid_of(layer);
-                        weight.iter_mut().zip(&m.data).for_each(|(w, m)| *w *= m.clamp(0.0, 1.0));
-                    }
-                    let w = layer.width;
-                    crate::blend::mix_by(layer, &orig, &|x, y| weight[y * w + x]);
+                    apply_mix(layer, &orig, mask.as_ref(), amount.as_ref());
                 }
                 Ok(out)
             }
@@ -763,20 +849,151 @@ impl Registry {
     }
 }
 
+fn validate_env(spec: &OpSpec, env: &Env) -> Result<()> {
+    if !env.density.is_finite() || env.density <= 0.0 {
+        return Err(Error::value(format!(
+            "{}: _density must be a positive finite number, got {}",
+            spec.name, env.density
+        )));
+    }
+    if !env.inch.is_finite() || env.inch <= 0.0 {
+        return Err(Error::value(format!("{}: _inch must be a positive finite number, got {}", spec.name, env.inch)));
+    }
+    if !rect_finite(env.extent) {
+        return Err(Error::value(format!("{}: canvas extent must contain only finite numbers", spec.name)));
+    }
+    if !rect_finite(env.canvas) {
+        return Err(Error::value(format!("{}: _canvas must contain only finite numbers", spec.name)));
+    }
+    if matches!(spec.kind, OpKind::Field) && env.extent.w > 0.0 && env.extent.h > 0.0 {
+        let gw = (env.extent.w * env.density).round().max(1.0);
+        let gh = (env.extent.h * env.density).round().max(1.0);
+        let w = check_count_f64(spec.name, "grid width", gw, MAX_PIXELS)?;
+        let h = check_count_f64(spec.name, "grid height", gh, MAX_PIXELS)?;
+        check_grid(spec.name, "grid", w, h, MAX_PIXELS)?;
+    }
+    Ok(())
+}
+
+#[inline]
+fn rect_finite(r: Rect) -> bool {
+    r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite()
+}
+
+/// Parallel copy of a layer's pixels (avoids single-threaded page faults on large layers).
+fn clone_layer_parallel(layer: &Layer) -> Layer {
+    let mut data = vec![0.0f32; layer.data.len()];
+    let row_len = layer.width * 4;
+    if row_len > 0 && layer.height > 0 {
+        crate::par::rows_zip_mut(&mut data, row_len, &layer.data, row_len, |_, dst, src| {
+            dst.copy_from_slice(src);
+        });
+    }
+    let mut out = Layer::from_data(layer.width, layer.height, layer.density, data);
+    out.origin = layer.origin;
+    out
+}
+
+enum MixMask {
+    Field(Arc<Field>),
+    Layer(Arc<Layer>),
+}
+
+/// Applies `mask=` and/or `amount=` without allocating an intermediate weight buffer
+/// or cloning a mask that already matches the layer's grid.
+fn apply_mix(layer: &mut Layer, orig: &Layer, mask: Option<&MixMask>, amount: Option<&Scalar>) {
+    match (mask, amount) {
+        (None, None) => {}
+        (None, Some(Scalar::Const(a))) => {
+            crate::blend::mix_layer_const(layer, orig, *a as f32);
+        }
+        (None, Some(Scalar::Field { field, scale })) => {
+            crate::blend::mix_layer_mask(layer, orig, field, *scale as f32);
+        }
+        (Some(MixMask::Field(m)), None) => {
+            crate::blend::mix_layer_mask(layer, orig, m, 1.0);
+        }
+        (Some(MixMask::Field(m)), Some(Scalar::Const(a))) => {
+            crate::blend::mix_layer_mask(layer, orig, m, *a as f32);
+        }
+        (Some(MixMask::Field(m)), Some(Scalar::Field { field, scale })) => {
+            let m = m.on_grid_of_cow(layer);
+            let a = field.on_grid_of_cow(layer);
+            let s = *scale as f32;
+            let w = layer.width;
+            crate::par::rows_zip_mut(&mut layer.data, w * 4, &orig.data, w * 4, |y, out, orig_row| {
+                let mrow = &m.data[y * w..(y + 1) * w];
+                let arow = &a.data[y * w..(y + 1) * w];
+                for x in 0..w {
+                    let t = (arow[x] * s * mrow[x].clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    let o = x * 4;
+                    for c in 0..4 {
+                        out[o + c] = (out[o + c] - orig_row[o + c]).mul_add(t, orig_row[o + c]);
+                    }
+                }
+            });
+        }
+        (Some(MixMask::Layer(ml)), amt) => {
+            let same_grid = ml.width == layer.width && ml.height == layer.height && ml.extent() == layer.extent();
+            if same_grid {
+                match amt {
+                    None | Some(Scalar::Const(_)) => {
+                        let a = match amt {
+                            Some(Scalar::Const(v)) => (*v as f32).clamp(0.0, 1.0),
+                            _ => 1.0,
+                        };
+                        let w = layer.width;
+                        crate::par::rows_zip_mut(&mut layer.data, w * 4, &orig.data, w * 4, |y, out, orig_row| {
+                            let mrow = ml.row(y);
+                            for x in 0..w {
+                                let o = x * 4;
+                                let t = mrow[o + 3].clamp(0.0, 1.0) * a;
+                                for c in 0..4 {
+                                    out[o + c] = (out[o + c] - orig_row[o + c]).mul_add(t, orig_row[o + c]);
+                                }
+                            }
+                        });
+                    }
+                    Some(Scalar::Field { field, scale }) => {
+                        let a = field.on_grid_of_cow(layer);
+                        let s = *scale as f32;
+                        let w = layer.width;
+                        crate::par::rows_zip_mut(&mut layer.data, w * 4, &orig.data, w * 4, |y, out, orig_row| {
+                            let mrow = ml.row(y);
+                            let arow = &a.data[y * w..(y + 1) * w];
+                            for x in 0..w {
+                                let o = x * 4;
+                                let t = (arow[x] * s * mrow[o + 3].clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                                for c in 0..4 {
+                                    out[o + c] = (out[o + c] - orig_row[o + c]).mul_add(t, orig_row[o + c]);
+                                }
+                            }
+                        });
+                    }
+                }
+            } else {
+                let alpha = Arc::new(Field::from_alpha(ml));
+                apply_mix(layer, orig, Some(&MixMask::Field(alpha)), amt);
+            }
+        }
+    }
+}
+
 /// Removes `mask` and `amount` from the arguments and converts them.
-fn take_mix_args(spec: &OpSpec, args: &mut Vec<(String, Value)>, env: &Env) -> Result<(Option<Field>, Option<Scalar>)> {
+fn take_mix_args(spec: &OpSpec, args: &mut Vec<(String, Value)>) -> Result<(Option<MixMask>, Option<Scalar>)> {
     let mut mask = None;
     let mut amount = None;
     let mut i = 0;
     while i < args.len() {
-        let key = snake_case(&args[i].0);
+        let key = snake_case_cow(&args[i].0);
         if key == "mask" || key == "amount" {
+            let is_mask = key == "mask";
             let (_, v) = args.remove(i);
-            if key == "mask" {
+            if is_mask {
                 mask = match v {
                     Value::None => None,
-                    Value::Field(f) => Some((*f).clone()),
-                    Value::Layer(l) => Some(Field::from_alpha(&l)),
+                    Value::Field(f) => Some(MixMask::Field(f)),
+                    Value::Layer(l) => Some(MixMask::Layer(l)),
                     v => {
                         return Err(Error::type_(format!(
                             "{}: mask expects a Field or a Layer, got {}",
@@ -790,6 +1007,12 @@ fn take_mix_args(spec: &OpSpec, args: &mut Vec<(String, Value)>, env: &Env) -> R
                     Value::None => None,
                     Value::Field(f) => Some(Scalar::Field { field: f, scale: 1.0 }),
                     v => match v.as_f64() {
+                        Some(a) if !a.is_finite() => {
+                            return Err(Error::value(format!(
+                                "{}: amount must be a finite number, got {a}",
+                                spec.name
+                            )));
+                        }
                         Some(a) if (0.0..=1.0).contains(&a) => (a < 1.0).then_some(Scalar::Const(a)),
                         Some(a) => {
                             return Err(Error::value(format!(
@@ -811,17 +1034,20 @@ fn take_mix_args(spec: &OpSpec, args: &mut Vec<(String, Value)>, env: &Env) -> R
             i += 1;
         }
     }
-    let _ = env;
     Ok((mask, amount))
 }
 
 /// Validates and converts arguments against a spec. Exposed for frontends that want
 /// to check arguments without running the op.
 pub fn bind(spec: &OpSpec, args: Vec<(String, Value)>, env: &Env) -> Result<Params> {
-    let mut values: Vec<Option<Value>> = vec![None; spec.params.len()];
+    let n = spec.params.len();
+    let mut out: Vec<Value> = vec![Value::None; n];
+    let mut provided = 0u64;
+    let mut provided_wide: Vec<bool> = if n > 64 { vec![false; n] } else { Vec::new() };
+
     for (raw, v) in args {
-        let key = snake_case(&raw);
-        let Some(i) = spec.params.iter().position(|p| p.name == key) else {
+        let key = snake_case_cow(&raw);
+        let Some(i) = spec.params.iter().position(|p| p.name == key.as_ref()) else {
             let mut names: Vec<&str> = spec.params.iter().map(|p| p.name).collect();
             if spec.kind.edits_layer() {
                 names.extend(["mask", "amount"]);
@@ -833,34 +1059,80 @@ pub fn bind(spec: &OpSpec, args: Vec<(String, Value)>, env: &Env) -> Result<Para
                 names.join(", ")
             )));
         };
-        values[i] = Some(convert(spec, &spec.params[i], v, env)?);
+        out[i] = convert(spec, &spec.params[i], v, env)?;
+        if n <= 64 {
+            provided |= 1u64 << i;
+        } else {
+            provided_wide[i] = true;
+        }
     }
-    let mut out = Vec::with_capacity(spec.params.len());
-    for (p, v) in spec.params.iter().zip(values) {
-        out.push(match v {
-            Some(v) => v,
-            None => match p.default {
+
+    for (i, p) in spec.params.iter().enumerate() {
+        let is_set = if n <= 64 { (provided & (1u64 << i)) != 0 } else { provided_wide[i] };
+        if !is_set {
+            out[i] = match p.default {
                 DefaultValue::Required => {
                     return Err(Error::type_(format!("{}() is missing the required argument '{}'", spec.name, p.name)));
                 }
                 DefaultValue::None => Value::None,
                 DefaultValue::Bool(b) => Value::Bool(b),
-                DefaultValue::Int(i) => Value::Int(i),
+                DefaultValue::Int(v) => Value::Int(v),
                 DefaultValue::Float(f) => Value::Float(f),
                 DefaultValue::Str(s) => match p.kind {
                     ParamKind::Color => Value::Color(Color::parse(s)?),
                     _ => Value::Str(s.to_string()),
                 },
-            },
-        });
+            };
+        }
     }
-    Ok(Params {
-        op: spec.name,
-        names: spec.params.iter().map(|p| p.name).collect(),
-        values: out,
-        density: env.density,
-        seed: env.seed,
-    })
+
+    Ok(Params { op: spec.name, params: spec.params, values: out, density: env.density, seed: env.seed })
+}
+
+fn check_value_finite(v: &Value) -> std::result::Result<(), f64> {
+    match v {
+        Value::Float(x) => {
+            if !x.is_finite() {
+                return Err(*x);
+            }
+        }
+        Value::Color(c) => {
+            for ch in [c.r, c.g, c.b, c.a] {
+                if !ch.is_finite() {
+                    return Err(ch as f64);
+                }
+            }
+        }
+        Value::Points(pts) => {
+            for &[x, y] in pts {
+                if !x.is_finite() {
+                    return Err(x);
+                }
+                if !y.is_finite() {
+                    return Err(y);
+                }
+            }
+        }
+        Value::Array(a) => {
+            for &x in &a.data {
+                if !x.is_finite() {
+                    return Err(x as f64);
+                }
+            }
+        }
+        Value::List(items) => {
+            for it in items {
+                check_value_finite(it)?;
+            }
+        }
+        Value::Dict(pairs) => {
+            for (_, val) in pairs {
+                check_value_finite(val)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
@@ -893,8 +1165,19 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
             Value::Float(checked(v.as_f64().ok_or_else(|| wrong("a number", &v))?)?)
         }
         ParamKind::Int => match v {
-            Value::Int(i) => Value::Int(checked(i as f64)? as i64),
-            Value::Float(f) if f.fract() == 0.0 => Value::Int(checked(f)? as i64),
+            Value::Int(i) => {
+                checked(i as f64)?;
+                Value::Int(i)
+            }
+            Value::Float(f) if !f.is_finite() => {
+                return Err(Error::value(format!("{} must be a finite number, got {f}", who())));
+            }
+            Value::Float(f) if f.fract() == 0.0 => {
+                if f < i64::MIN as f64 || f >= 9_223_372_036_854_775_808.0 {
+                    return Err(Error::value(format!("{} is out of integer range, got {f}", who())));
+                }
+                Value::Int(checked(f)? as i64)
+            }
             v => return Err(wrong("a whole number", &v)),
         },
         ParamKind::Bool => match v {
@@ -903,20 +1186,25 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
         },
         ParamKind::Seed => match v {
             Value::Int(i) => Value::Int(i),
+            Value::Float(f) if !f.is_finite() => {
+                return Err(Error::value(format!("{} must be a finite number, got {f}", who())));
+            }
             v => return Err(wrong("a whole number", &v)),
         },
         ParamKind::Enum(choices) => match v {
             Value::Str(s) => {
-                let key = snake_case(&s).replace('-', "_");
-                if !choices.contains(&key.as_str()) {
-                    let hint = did_you_mean(&key, choices.iter().copied());
+                let key = snake_case_cow(&s);
+                let normalized: std::borrow::Cow<'_, str> =
+                    if key.contains('-') { std::borrow::Cow::Owned(key.replace('-', "_")) } else { key };
+                if !choices.contains(&normalized.as_ref()) {
+                    let hint = did_you_mean(&normalized, choices.iter().copied());
                     return Err(Error::value(format!(
                         "{} must be one of {}, got '{s}'.{hint}",
                         who(),
                         choices.join(", ")
                     )));
                 }
-                Value::Str(key)
+                Value::Str(normalized.into_owned())
             }
             v => return Err(wrong(&format!("one of {}", choices.join(", ")), &v)),
         },
@@ -932,7 +1220,11 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
                 Value::Str(s) => parse_length(s, env).map_err(|m| Error::value(format!("{}: {m}", who())))?,
                 v => v.as_f64().ok_or_else(|| wrong("a length (number or string like '2mm')", v))?,
             };
-            Value::Float(checked(x)?)
+            let x = checked(x)?;
+            if !(x * env.density).is_finite() {
+                return Err(Error::value(format!("{} overflows when converted to pixels, got {x}", who())));
+            }
+            Value::Float(x)
         }
         ParamKind::Angle => {
             let x = match &v {
@@ -950,8 +1242,18 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
             v => return Err(wrong("a Layer", &v)),
         },
         ParamKind::Points => match v {
-            Value::Points(p) => Value::Points(p),
+            Value::Points(p) => {
+                for &[x, y] in &p {
+                    if !x.is_finite() || !y.is_finite() {
+                        return Err(Error::value(format!("{} must contain only finite coordinates", who())));
+                    }
+                }
+                Value::Points(p)
+            }
             Value::Array(a) if a.shape.len() == 2 && a.shape[1] == 2 => {
+                if let Some(&bad) = a.data.iter().find(|v| !v.is_finite()) {
+                    return Err(Error::value(format!("{} must contain only finite numbers, got {bad}", who())));
+                }
                 Value::Points(a.data.chunks_exact(2).map(|c| [c[0] as f64, c[1] as f64]).collect())
             }
             Value::List(items) => Value::Points(
@@ -959,7 +1261,13 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
                     .iter()
                     .map(|it| match it {
                         Value::List(xy) if xy.len() == 2 => match (xy[0].as_f64(), xy[1].as_f64()) {
-                            (Some(x), Some(y)) => Ok([x, y]),
+                            (Some(x), Some(y)) => {
+                                if !x.is_finite() || !y.is_finite() {
+                                    Err(Error::value(format!("{} must contain only finite coordinates", who())))
+                                } else {
+                                    Ok([x, y])
+                                }
+                            }
                             _ => Err(wrong("a list of (x, y) points", it)),
                         },
                         _ => Err(wrong("a list of (x, y) points", it)),
@@ -969,14 +1277,24 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
             v => return Err(wrong("a list of (x, y) points", &v)),
         },
         ParamKind::Array => match v {
-            Value::Array(a) => Value::Array(a),
+            Value::Array(a) => {
+                if let Some(&bad) = a.data.iter().find(|v| !v.is_finite()) {
+                    return Err(Error::value(format!("{} must contain only finite numbers, got {bad}", who())));
+                }
+                Value::Array(a)
+            }
             v => return Err(wrong("an array", &v)),
         },
         ParamKind::Object => match v {
             Value::Object(o) => Value::Object(o),
             v => return Err(wrong("an object", &v)),
         },
-        ParamKind::Any => v,
+        ParamKind::Any => {
+            if let Err(bad) = check_value_finite(&v) {
+                return Err(Error::value(format!("{} must contain only finite numbers, got {bad}", who())));
+            }
+            v
+        }
     })
 }
 
@@ -984,14 +1302,46 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
 /// list of 1 to 4 numbers in p5's default 0..255 range.
 pub fn to_color(v: &Value) -> Result<Color> {
     match v {
-        Value::Color(c) => Ok(*c),
-        Value::Str(s) => Color::parse(s),
-        Value::Int(_) | Value::Float(_) => Color::from_p5(&[v.as_f64().unwrap_or(0.0)], &ColorMode::default()),
-        Value::List(items) => {
-            let nums: Option<Vec<f64>> = items.iter().map(Value::as_f64).collect();
-            Color::from_p5(&nums.ok_or_else(|| Error::type_("a color list must hold numbers"))?, &ColorMode::default())
+        Value::Color(c) => {
+            if !c.r.is_finite() || !c.g.is_finite() || !c.b.is_finite() || !c.a.is_finite() {
+                return Err(Error::value("must contain only finite numbers"));
+            }
+            Ok(*c)
         }
-        Value::Array(a) => Color::from_p5(&a.data.iter().map(|&x| x as f64).collect::<Vec<_>>(), &ColorMode::default()),
+        Value::Str(s) => Color::parse(s),
+        Value::Int(_) | Value::Float(_) => {
+            let x = v.as_f64().unwrap_or(0.0);
+            if !x.is_finite() {
+                return Err(Error::value(format!("must be a finite number, got {x}")));
+            }
+            Color::from_p5(&[x], &ColorMode::default())
+        }
+        Value::List(items) => {
+            let nums: Vec<f64> = items
+                .iter()
+                .map(|it| {
+                    let x = it.as_f64().ok_or_else(|| Error::type_("a color list must hold numbers"))?;
+                    if !x.is_finite() {
+                        return Err(Error::value(format!("must contain only finite numbers, got {x}")));
+                    }
+                    Ok(x)
+                })
+                .collect::<Result<_>>()?;
+            Color::from_p5(&nums, &ColorMode::default())
+        }
+        Value::Array(a) => {
+            let nums: Vec<f64> = a
+                .data
+                .iter()
+                .map(|&x| {
+                    if !x.is_finite() {
+                        return Err(Error::value(format!("must contain only finite numbers, got {x}")));
+                    }
+                    Ok(x as f64)
+                })
+                .collect::<Result<_>>()?;
+            Color::from_p5(&nums, &ColorMode::default())
+        }
         v => {
             Err(Error::type_(format!("expects a color (name, '#hex', gray, or (r, g, b[, a])), got {}", v.type_name())))
         }
@@ -1033,6 +1383,16 @@ pub fn parse_angle(s: &str) -> std::result::Result<f64, String> {
         "turn" => x * std::f64::consts::TAU,
         u => return Err(format!("unknown angle unit '{u}' in '{s}'; use deg, rad or turn")),
     })
+}
+
+/// Zero-allocation `snake_case` conversion when the input already has no ASCII uppercase.
+#[inline]
+fn snake_case_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Borrowed(s)
+    } else {
+        std::borrow::Cow::Owned(snake_case(s))
+    }
 }
 
 /// `camelCase` or `PascalCase` to `snake_case`; `snake_case` passes through.
@@ -1196,5 +1556,222 @@ mod tests {
         assert_eq!(snake_case("already_snake"), "already_snake");
         assert_eq!(camel_case("color_dodge"), "colorDodge");
         assert_eq!(parse_angle("90deg").unwrap(), std::f64::consts::FRAC_PI_2);
+    }
+
+    const ALL_KINDS: OpSpec = OpSpec {
+        name: "all_kinds",
+        family: "test",
+        kind: OpKind::Filter,
+        doc: "Tests every numeric parameter kind.",
+        params: &[
+            ParamSpec::float("f", 0.0),
+            ParamSpec::scalar("sc", 0.0),
+            ParamSpec::int("n", 0),
+            ParamSpec::seed("s"),
+            ParamSpec::length("len", 1.0),
+            ParamSpec::angle("ang", 0.0),
+            ParamSpec::color("col", "black"),
+            ParamSpec::new("pts", ParamKind::Points, DefaultValue::None),
+            ParamSpec::new("arr", ParamKind::Array, DefaultValue::None),
+            ParamSpec::new("any", ParamKind::Any, DefaultValue::None),
+        ],
+        run: |ctx, _| {
+            let r = ctx.canvas;
+            Ok(Value::List(vec![Value::Float(r.x), Value::Float(r.y), Value::Float(r.w), Value::Float(r.h)]))
+        },
+    };
+
+    #[test]
+    fn rejects_nan_and_inf_on_every_numeric_param() {
+        let mut r = Registry::new();
+        r.add(ALL_KINDS);
+        let mut l = Layer::new(4, 4, 1.0);
+
+        let bad_floats = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+        for &bad in &bad_floats {
+            for param in ["f", "sc", "n", "s", "len", "ang", "amount"] {
+                let err = r
+                    .call("all_kinds", Target::Layer(&mut l), args(&[(param, Value::Float(bad))]), Env::default())
+                    .unwrap_err();
+                assert!(
+                    err.message.contains("all_kinds") && err.message.contains(param),
+                    "missing op/param in error for {param}={bad}: {}",
+                    err.message
+                );
+            }
+            // Color as gray float, list, or Color
+            let err = r
+                .call("all_kinds", Target::Layer(&mut l), args(&[("col", Value::Float(bad))]), Env::default())
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("col"), "{}", err.message);
+            let err = r
+                .call(
+                    "all_kinds",
+                    Target::Layer(&mut l),
+                    args(&[("col", Value::List(vec![Value::Float(100.0), Value::Float(bad), Value::Float(0.0)]))]),
+                    Env::default(),
+                )
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("col"), "{}", err.message);
+            let err = r
+                .call(
+                    "all_kinds",
+                    Target::Layer(&mut l),
+                    args(&[("col", Value::Color(Color::rgba(bad as f32, 0.0, 0.0, 1.0)))]),
+                    Env::default(),
+                )
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("col"), "{}", err.message);
+            // Points (Points, Array, List)
+            let err = r
+                .call(
+                    "all_kinds",
+                    Target::Layer(&mut l),
+                    args(&[("pts", Value::Points(vec![[0.0, bad]]))]),
+                    Env::default(),
+                )
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("pts"), "{}", err.message);
+            let err = r
+                .call(
+                    "all_kinds",
+                    Target::Layer(&mut l),
+                    args(&[("pts", Value::Array(Array { shape: vec![1, 2], data: vec![bad as f32, 0.0] }))]),
+                    Env::default(),
+                )
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("pts"), "{}", err.message);
+            let err = r
+                .call(
+                    "all_kinds",
+                    Target::Layer(&mut l),
+                    args(&[("pts", Value::List(vec![Value::List(vec![Value::Float(bad), Value::Float(1.0)])]))]),
+                    Env::default(),
+                )
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("pts"), "{}", err.message);
+            // Array
+            let err = r
+                .call(
+                    "all_kinds",
+                    Target::Layer(&mut l),
+                    args(&[("arr", Value::Array(Array { shape: vec![2], data: vec![1.0, bad as f32] }))]),
+                    Env::default(),
+                )
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("arr"), "{}", err.message);
+            // Any (nested dict/list)
+            let err = r
+                .call(
+                    "all_kinds",
+                    Target::Layer(&mut l),
+                    args(&[("any", Value::Dict(vec![("nested".into(), Value::List(vec![Value::Float(bad)]))]))]),
+                    Env::default(),
+                )
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("any"), "{}", err.message);
+        }
+
+        // String-parsed non-finite length & angle
+        for s in ["nanmm", "infpx", "-infin"] {
+            let err = r
+                .call("all_kinds", Target::Layer(&mut l), args(&[("len", Value::Str(s.into()))]), Env::default())
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("len"), "{}", err.message);
+        }
+        for s in ["nandeg", "infrad"] {
+            let err = r
+                .call("all_kinds", Target::Layer(&mut l), args(&[("ang", Value::Str(s.into()))]), Env::default())
+                .unwrap_err();
+            assert!(err.message.contains("all_kinds") && err.message.contains("ang"), "{}", err.message);
+        }
+
+        // Non-finite Env values
+        for env in [
+            Env { inch: f64::NAN, ..Default::default() },
+            Env { inch: -1.0, ..Default::default() },
+            Env { canvas: Rect::new(0.0, 0.0, f64::INFINITY, 10.0), ..Default::default() },
+        ] {
+            let err = r.call("all_kinds", Target::Layer(&mut l), vec![], env).unwrap_err();
+            assert!(err.message.contains("all_kinds"), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn guard_helpers_enforce_bounds_and_name_op() {
+        assert_eq!(check_count("hatch", "lines", 100, 1000).unwrap(), 100);
+        let e = check_count("hatch", "lines", 1001, 1000).unwrap_err();
+        assert!(e.message.contains("hatch") && e.message.contains("lines"), "{}", e.message);
+
+        assert_eq!(check_count_f64("scatter", "points", 500.0, 1000).unwrap(), 500);
+        assert!(check_count_f64("scatter", "points", f64::INFINITY, 1000).is_err());
+        assert!(check_count_f64("scatter", "points", f64::NAN, 1000).is_err());
+        assert!(check_count_f64("scatter", "points", -1.0, 1000).is_err());
+        assert!(check_count_f64("scatter", "points", 1e12, 1000).is_err());
+
+        assert_eq!(check_grid("voronoi", "cells", 64, 64, 10_000).unwrap(), 4096);
+        assert!(check_grid("voronoi", "cells", usize::MAX, 2, MAX_PIXELS).is_err());
+        assert!(check_grid("voronoi", "cells", 10_000, 10_000, MAX_PIXELS).is_err());
+
+        assert_eq!(check_alloc("blur", "scratch", 1024, 4, MAX_BYTES).unwrap(), 4096);
+        assert!(check_alloc("blur", "scratch", usize::MAX, 16, MAX_BYTES).is_err());
+    }
+
+    #[test]
+    fn canvas_defaults_to_extent_and_propagates_explicit_doc_rect() {
+        let mut r = Registry::new();
+        r.add(ALL_KINDS);
+        let mut region = Layer::new(60, 40, 2.0);
+        region.origin = (100.0, 50.0);
+
+        // Default: canvas == layer extent (100, 50, 30, 20)
+        let out = r.call("all_kinds", Target::Layer(&mut region), vec![], Env::default()).unwrap();
+        let Value::List(v) = out else { panic!("expected list") };
+        let vals: Vec<f64> = v.iter().map(|x| x.as_f64().unwrap()).collect();
+        assert_eq!(vals, vec![100.0, 50.0, 30.0, 20.0]);
+
+        // Explicit full-document canvas preserved across region extent
+        let env = Env { canvas: Rect::new(0.0, 0.0, 400.0, 300.0), ..Default::default() };
+        let out = r.call("all_kinds", Target::Layer(&mut region), vec![], env).unwrap();
+        let Value::List(v) = out else { panic!("expected list") };
+        let vals: Vec<f64> = v.iter().map(|x| x.as_f64().unwrap()).collect();
+        assert_eq!(vals, vec![0.0, 0.0, 400.0, 300.0]);
+    }
+
+    #[test]
+    fn mix_handles_layer_mask_and_field_amount() {
+        let r = reg();
+        // Same-grid Layer mask + scalar amount
+        let mut l = Layer::new(2, 1, 1.0);
+        let mut mask_layer = Layer::new(2, 1, 1.0);
+        mask_layer.data[3] = 1.0;
+        mask_layer.data[7] = 0.25;
+        r.call(
+            "add_light",
+            Target::Layer(&mut l),
+            args(&[
+                ("by", Value::Float(1.0)),
+                ("mask", Value::Layer(Arc::new(mask_layer))),
+                ("amount", Value::Float(0.5)),
+            ]),
+            Env::default(),
+        )
+        .unwrap();
+        assert!((l.data[0] - 0.5).abs() < 1e-6);
+        assert!((l.data[4] - 0.125).abs() < 1e-6);
+
+        // Field mask + Field amount
+        let mut l2 = Layer::new(2, 1, 1.0);
+        let m = Arc::new(Field::from_data(2, 1, l2.extent(), vec![0.5, 1.0]));
+        let a = Arc::new(Field::from_data(2, 1, l2.extent(), vec![0.5, 0.25]));
+        r.call(
+            "add_light",
+            Target::Layer(&mut l2),
+            args(&[("by", Value::Float(1.0)), ("mask", Value::Field(m)), ("amount", Value::Field(a))]),
+            Env::default(),
+        )
+        .unwrap();
+        assert!((l2.data[0] - 0.25).abs() < 1e-6);
+        assert!((l2.data[4] - 0.25).abs() < 1e-6);
     }
 }

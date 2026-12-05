@@ -6,7 +6,11 @@
 //! cells. Tiled 2D simplex noise is rotated and stretched by a few percent so its
 //! triangular lattice repeats; 3D simplex noise ignores `period`.
 
-use crate::rng::{hash2, hash3, unit_f32};
+use crate::rng::{mix64, unit_f32};
+
+const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
+const K_Y: u64 = 0xd6e8_feb8_6659_fd93;
+const K_Z: u64 = 0xa076_1d64_78bd_642f;
 
 /// The kind of coherent noise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,20 +50,77 @@ pub struct Noise {
     pub period: [i64; 3],
 }
 
-#[inline]
+#[inline(always)]
 fn fade(t: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-#[inline]
+#[inline(always)]
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
+    (b - a).mul_add(t, a)
 }
 
-#[inline]
+#[inline(always)]
 fn split(x: f64) -> (i64, f32) {
     let f = x.floor();
     (f as i64, (x - f) as f32)
+}
+
+#[inline(always)]
+fn wrap_pair(i: i64, p: i64) -> (i64, i64) {
+    if p <= 0 {
+        (i, i.wrapping_add(1))
+    } else {
+        let i0 = i.rem_euclid(p);
+        let i1 = if i0 + 1 == p { 0 } else { i0 + 1 };
+        (i0, i1)
+    }
+}
+
+#[inline(always)]
+fn wrap_triple(i: i64, p: i64) -> [i64; 3] {
+    if p <= 0 {
+        [i.wrapping_sub(1), i, i.wrapping_add(1)]
+    } else if p == 1 {
+        [0, 0, 0]
+    } else {
+        let i0 = i.rem_euclid(p);
+        let im1 = if i0 == 0 { p - 1 } else { i0 - 1 };
+        let ip1 = if i0 + 1 == p { 0 } else { i0 + 1 };
+        [im1, i0, ip1]
+    }
+}
+
+#[inline(always)]
+fn seed_key(seed: u64) -> u64 {
+    mix64(seed.wrapping_add(GOLDEN))
+}
+
+#[inline(always)]
+fn hash_x(skey: u64, x: i64) -> u64 {
+    mix64(skey ^ (x as u64).wrapping_mul(GOLDEN))
+}
+
+#[inline(always)]
+fn hash_xy(hx: u64, ym: u64) -> u64 {
+    mix64(hx ^ ym)
+}
+
+#[inline(always)]
+fn hash_xyz(hxy: u64, zm: u64) -> u64 {
+    mix64(hxy ^ zm)
+}
+
+#[inline(always)]
+fn grad2_dot(h: u64, dx: f32, dy: f32) -> f32 {
+    let gr = GRAD2[(h >> 61) as usize];
+    gr[0].mul_add(dx, gr[1] * dy)
+}
+
+#[inline(always)]
+fn grad3_dot(h: u64, dx: f32, dy: f32, dz: f32) -> f32 {
+    let gr = GRAD3[(h >> 60) as usize];
+    gr[0].mul_add(dx, gr[1].mul_add(dy, gr[2] * dz))
 }
 
 const GRAD2: [[f32; 2]; 8] = [
@@ -103,159 +164,220 @@ impl Noise {
         Self { seed, period: [px, py, pz] }
     }
 
-    #[inline]
-    fn wrap(&self, i: i64, axis: usize) -> i64 {
-        let p = self.period[axis];
-        if p > 0 { i.rem_euclid(p) } else { i }
-    }
-
-    #[inline]
-    fn h2(&self, i: i64, j: i64) -> u64 {
-        hash2(self.seed, self.wrap(i, 0), self.wrap(j, 1))
-    }
-
-    #[inline]
-    fn h3(&self, i: i64, j: i64, k: i64) -> u64 {
-        hash3(self.seed, self.wrap(i, 0), self.wrap(j, 1), self.wrap(k, 2))
-    }
-
     /// 2D value noise.
+    #[inline]
     pub fn value2(&self, x: f64, y: f64) -> f32 {
         let (i, fx) = split(x);
         let (j, fy) = split(y);
-        let v = |a, b| unit_f32(self.h2(a, b)) * 2.0 - 1.0;
+        let (i0, i1) = wrap_pair(i, self.period[0]);
+        let (j0, j1) = wrap_pair(j, self.period[1]);
+        let sk = seed_key(self.seed);
+        let hx0 = hash_x(sk, i0);
+        let hx1 = hash_x(sk, i1);
+        let ym0 = (j0 as u64).wrapping_mul(K_Y);
+        let ym1 = (j1 as u64).wrapping_mul(K_Y);
+        let v00 = unit_f32(hash_xy(hx0, ym0));
+        let v10 = unit_f32(hash_xy(hx1, ym0));
+        let v01 = unit_f32(hash_xy(hx0, ym1));
+        let v11 = unit_f32(hash_xy(hx1, ym1));
         let (u, w) = (fade(fx), fade(fy));
-        lerp(lerp(v(i, j), v(i + 1, j), u), lerp(v(i, j + 1), v(i + 1, j + 1), u), w)
+        lerp(lerp(v00, v10, u), lerp(v01, v11, u), w) * 2.0 - 1.0
     }
 
     /// 3D value noise.
+    #[inline]
     pub fn value3(&self, x: f64, y: f64, z: f64) -> f32 {
         let (i, fx) = split(x);
         let (j, fy) = split(y);
         let (k, fz) = split(z);
-        let v = |a, b, c| unit_f32(self.h3(a, b, c)) * 2.0 - 1.0;
+        let (i0, i1) = wrap_pair(i, self.period[0]);
+        let (j0, j1) = wrap_pair(j, self.period[1]);
+        let (k0, k1) = wrap_pair(k, self.period[2]);
+        let sk = seed_key(self.seed);
+        let hx0 = hash_x(sk, i0);
+        let hx1 = hash_x(sk, i1);
+        let ym0 = (j0 as u64).wrapping_mul(K_Y);
+        let ym1 = (j1 as u64).wrapping_mul(K_Y);
+        let zm0 = (k0 as u64).wrapping_mul(K_Z);
+        let zm1 = (k1 as u64).wrapping_mul(K_Z);
+        let h00 = hash_xy(hx0, ym0);
+        let h10 = hash_xy(hx1, ym0);
+        let h01 = hash_xy(hx0, ym1);
+        let h11 = hash_xy(hx1, ym1);
         let (u, w, t) = (fade(fx), fade(fy), fade(fz));
-        let p0 = lerp(lerp(v(i, j, k), v(i + 1, j, k), u), lerp(v(i, j + 1, k), v(i + 1, j + 1, k), u), w);
-        let p1 =
-            lerp(lerp(v(i, j, k + 1), v(i + 1, j, k + 1), u), lerp(v(i, j + 1, k + 1), v(i + 1, j + 1, k + 1), u), w);
-        lerp(p0, p1, t)
+        let p0 = lerp(
+            lerp(unit_f32(hash_xyz(h00, zm0)), unit_f32(hash_xyz(h10, zm0)), u),
+            lerp(unit_f32(hash_xyz(h01, zm0)), unit_f32(hash_xyz(h11, zm0)), u),
+            w,
+        );
+        let p1 = lerp(
+            lerp(unit_f32(hash_xyz(h00, zm1)), unit_f32(hash_xyz(h10, zm1)), u),
+            lerp(unit_f32(hash_xyz(h01, zm1)), unit_f32(hash_xyz(h11, zm1)), u),
+            w,
+        );
+        lerp(p0, p1, t) * 2.0 - 1.0
     }
 
     /// 2D gradient (Perlin-style) noise.
+    #[inline]
     pub fn gradient2(&self, x: f64, y: f64) -> f32 {
         let (i, fx) = split(x);
         let (j, fy) = split(y);
-        let g = |a: i64, b: i64, dx: f32, dy: f32| {
-            let gr = GRAD2[(self.h2(a, b) >> 61) as usize];
-            gr[0] * dx + gr[1] * dy
-        };
+        let (i0, i1) = wrap_pair(i, self.period[0]);
+        let (j0, j1) = wrap_pair(j, self.period[1]);
+        let sk = seed_key(self.seed);
+        let hx0 = hash_x(sk, i0);
+        let hx1 = hash_x(sk, i1);
+        let ym0 = (j0 as u64).wrapping_mul(K_Y);
+        let ym1 = (j1 as u64).wrapping_mul(K_Y);
+        let fx1 = fx - 1.0;
+        let fy1 = fy - 1.0;
         let (u, w) = (fade(fx), fade(fy));
         let n = lerp(
-            lerp(g(i, j, fx, fy), g(i + 1, j, fx - 1.0, fy), u),
-            lerp(g(i, j + 1, fx, fy - 1.0), g(i + 1, j + 1, fx - 1.0, fy - 1.0), u),
+            lerp(grad2_dot(hash_xy(hx0, ym0), fx, fy), grad2_dot(hash_xy(hx1, ym0), fx1, fy), u),
+            lerp(grad2_dot(hash_xy(hx0, ym1), fx, fy1), grad2_dot(hash_xy(hx1, ym1), fx1, fy1), u),
             w,
         );
         n * std::f32::consts::SQRT_2
     }
 
     /// 3D gradient (Perlin-style) noise.
+    #[inline]
     pub fn gradient3(&self, x: f64, y: f64, z: f64) -> f32 {
         let (i, fx) = split(x);
         let (j, fy) = split(y);
         let (k, fz) = split(z);
-        let g = |a: i64, b: i64, c: i64, dx: f32, dy: f32, dz: f32| {
-            let gr = GRAD3[(self.h3(a, b, c) >> 60) as usize];
-            gr[0] * dx + gr[1] * dy + gr[2] * dz
-        };
+        let (i0, i1) = wrap_pair(i, self.period[0]);
+        let (j0, j1) = wrap_pair(j, self.period[1]);
+        let (k0, k1) = wrap_pair(k, self.period[2]);
+        let sk = seed_key(self.seed);
+        let hx0 = hash_x(sk, i0);
+        let hx1 = hash_x(sk, i1);
+        let ym0 = (j0 as u64).wrapping_mul(K_Y);
+        let ym1 = (j1 as u64).wrapping_mul(K_Y);
+        let zm0 = (k0 as u64).wrapping_mul(K_Z);
+        let zm1 = (k1 as u64).wrapping_mul(K_Z);
+        let h00 = hash_xy(hx0, ym0);
+        let h10 = hash_xy(hx1, ym0);
+        let h01 = hash_xy(hx0, ym1);
+        let h11 = hash_xy(hx1, ym1);
+        let (fx1, fy1, fz1) = (fx - 1.0, fy - 1.0, fz - 1.0);
         let (u, w, t) = (fade(fx), fade(fy), fade(fz));
         let z0 = lerp(
-            lerp(g(i, j, k, fx, fy, fz), g(i + 1, j, k, fx - 1.0, fy, fz), u),
-            lerp(g(i, j + 1, k, fx, fy - 1.0, fz), g(i + 1, j + 1, k, fx - 1.0, fy - 1.0, fz), u),
+            lerp(grad3_dot(hash_xyz(h00, zm0), fx, fy, fz), grad3_dot(hash_xyz(h10, zm0), fx1, fy, fz), u),
+            lerp(grad3_dot(hash_xyz(h01, zm0), fx, fy1, fz), grad3_dot(hash_xyz(h11, zm0), fx1, fy1, fz), u),
             w,
         );
-        let gz = fz - 1.0;
         let z1 = lerp(
-            lerp(g(i, j, k + 1, fx, fy, gz), g(i + 1, j, k + 1, fx - 1.0, fy, gz), u),
-            lerp(g(i, j + 1, k + 1, fx, fy - 1.0, gz), g(i + 1, j + 1, k + 1, fx - 1.0, fy - 1.0, gz), u),
+            lerp(grad3_dot(hash_xyz(h00, zm1), fx, fy, fz1), grad3_dot(hash_xyz(h10, zm1), fx1, fy, fz1), u),
+            lerp(grad3_dot(hash_xyz(h01, zm1), fx, fy1, fz1), grad3_dot(hash_xyz(h11, zm1), fx1, fy1, fz1), u),
             w,
         );
         lerp(z0, z1, t)
     }
 
     /// 2D simplex noise.
+    #[inline]
     pub fn simplex2(&self, x: f64, y: f64) -> f32 {
         const F2: f64 = 0.366_025_403_784_438_6; // (sqrt(3) - 1) / 2
         const G2: f64 = 0.211_324_865_405_187_1; // (3 - sqrt(3)) / 6
+        const G2_F32: f32 = G2 as f32;
+        const INV_SQRT_2_3: f64 = 1.224_744_871_391_589; // 1 / sqrt(2/3)
+        const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+        let (px, py) = (self.period[0], self.period[1]);
+        let sk = seed_key(self.seed);
+        if px <= 0 || py <= 0 {
+            let s = (x + y) * F2;
+            let fi = (x + s).floor();
+            let fj = (y + s).floor();
+            let t = (fi + fj) * G2;
+            let x0 = (x - (fi - t)) as f32;
+            let y0 = (y - (fj - t)) as f32;
+            let upper = x0 > y0;
+            let (x1, y1) = if upper { (x0 - 1.0 + G2_F32, y0 + G2_F32) } else { (x0 + G2_F32, y0 - 1.0 + G2_F32) };
+            let x2 = x0 - 1.0 + 2.0 * G2_F32;
+            let y2 = y0 - 1.0 + 2.0 * G2_F32;
+
+            let i = fi as i64;
+            let j = fj as i64;
+            let t0 = 0.5 - x0 * x0 - y0 * y0;
+            let t1 = 0.5 - x1 * x1 - y1 * y1;
+            let t2 = 0.5 - x2 * x2 - y2 * y2;
+
+            // Only two unique x coordinates (`i` and `i + 1`) across all three corners.
+            let hx0 = hash_x(sk, i);
+            let hx1 = hash_x(sk, i.wrapping_add(1));
+            let ym0 = (j as u64).wrapping_mul(K_Y);
+            let ym1 = (j.wrapping_add(1) as u64).wrapping_mul(K_Y);
+
+            let mut n = 0.0f32;
+            if t0 > 0.0 {
+                let tt = t0 * t0;
+                n += tt * tt * grad2_dot(hash_xy(hx0, ym0), x0, y0);
+            }
+            if t1 > 0.0 {
+                let tt = t1 * t1;
+                let h = if upper { hash_xy(hx1, ym0) } else { hash_xy(hx0, ym1) };
+                n += tt * tt * grad2_dot(h, x1, y1);
+            }
+            if t2 > 0.0 {
+                let tt = t2 * t2;
+                n += tt * tt * grad2_dot(hash_xy(hx1, ym1), x2, y2);
+            }
+            return n * 99.2;
+        }
+
         // Tiling: the triangular lattice has rows along its edge vector e1 (length
         // sqrt(2/3)) and repeats across them every e1 + 2 e2 (length sqrt(2)), which is
         // perpendicular. Map x onto whole rows of e1 and y onto whole steps of e1 + 2 e2,
         // then reduce lattice indices by those two periods before hashing.
-        let (px, py) = (self.period[0], self.period[1]);
-        let tiled = px > 0 && py > 0;
-        let (m, n) = if tiled {
-            (
-                ((px as f64) / (2.0f64 / 3.0).sqrt()).round().max(1.0),
-                ((py as f64) / std::f64::consts::SQRT_2).round().max(1.0),
-            )
-        } else {
-            (0.0, 0.0)
-        };
-        let (x, y) = if tiled {
-            let u = x * m * (2.0f64 / 3.0).sqrt() / px as f64; // along e1
-            let v = y * n * std::f64::consts::SQRT_2 / py as f64; // along e1 + 2 e2
-            // Unit vectors of e1 and of e1 + 2 e2 in the unskewed plane.
-            let a = (1.0 - G2) / (2.0f64 / 3.0).sqrt();
-            let b = -G2 / (2.0f64 / 3.0).sqrt();
-            let c = (1.0 - 3.0 * G2) / std::f64::consts::SQRT_2;
-            let d = (2.0 - 3.0 * G2) / std::f64::consts::SQRT_2;
-            (u * a + v * c, u * b + v * d)
-        } else {
-            (x, y)
-        };
-        let (mi, ni) = (m as i64, n as i64);
-        let key = |a: i64, b: i64| {
-            if tiled {
-                let k = b.div_euclid(2 * ni);
-                hash2(self.seed, (a - ni * k).rem_euclid(mi), b - 2 * ni * k)
-            } else {
-                hash2(self.seed, a, b)
-            }
-        };
-        let s = (x + y) * F2;
-        let i = (x + s).floor();
-        let j = (y + s).floor();
-        let t = (i + j) * G2;
-        let x0 = (x - (i - t)) as f32;
-        let y0 = (y - (j - t)) as f32;
+        let m = (px as f64 * INV_SQRT_2_3).round().max(1.0);
+        let n_p = (py as f64 * INV_SQRT_2).round().max(1.0);
+        let sx = x * (m / px as f64);
+        let sy = y * (n_p / py as f64);
+        let tx = sx * (1.0 - G2) + sy * (1.0 - 3.0 * G2);
+        let ty = sx * (-G2) + sy * (2.0 - 3.0 * G2);
+
+        let (mi, ni) = (m as i64, n_p as i64);
+        let two_ni = 2 * ni;
+        let s = (tx + ty) * F2;
+        let fi = (tx + s).floor();
+        let fj = (ty + s).floor();
+        let t = (fi + fj) * G2;
+        let x0 = (tx - (fi - t)) as f32;
+        let y0 = (ty - (fj - t)) as f32;
         let (i1, j1) = if x0 > y0 { (1, 0) } else { (0, 1) };
-        let x1 = x0 - i1 as f32 + G2 as f32;
-        let y1 = y0 - j1 as f32 + G2 as f32;
-        let x2 = x0 - 1.0 + 2.0 * G2 as f32;
-        let y2 = y0 - 1.0 + 2.0 * G2 as f32;
-        let (i, j) = (i as i64, j as i64);
+        let x1 = x0 - i1 as f32 + G2_F32;
+        let y1 = y0 - j1 as f32 + G2_F32;
+        let x2 = x0 - 1.0 + 2.0 * G2_F32;
+        let y2 = y0 - 1.0 + 2.0 * G2_F32;
+        let (i, j) = (fi as i64, fj as i64);
         let corner = |a: i64, b: i64, dx: f32, dy: f32| {
             let t = 0.5 - dx * dx - dy * dy;
             if t <= 0.0 {
                 return 0.0;
             }
-            let gr = GRAD2[(key(a, b) >> 61) as usize];
+            let k = b.div_euclid(two_ni);
+            let h = hash_xy(hash_x(sk, (a - ni * k).rem_euclid(mi)), ((b - two_ni * k) as u64).wrapping_mul(K_Y));
             let t2 = t * t;
-            t2 * t2 * (gr[0] * dx + gr[1] * dy)
+            t2 * t2 * grad2_dot(h, dx, dy)
         };
         let n = corner(i, j, x0, y0) + corner(i + i1, j + j1, x1, y1) + corner(i + 1, j + 1, x2, y2);
         n * 99.2
     }
 
     /// 3D simplex noise.
+    #[inline]
     pub fn simplex3(&self, x: f64, y: f64, z: f64) -> f32 {
         const F3: f64 = 1.0 / 3.0;
         const G3: f32 = 1.0 / 6.0;
         let s = (x + y + z) * F3;
-        let (i, j, k) = ((x + s).floor(), (y + s).floor(), (z + s).floor());
-        let t = (i + j + k) * G3 as f64;
-        let x0 = (x - (i - t)) as f32;
-        let y0 = (y - (j - t)) as f32;
-        let z0 = (z - (k - t)) as f32;
+        let (fi, fj, fk) = ((x + s).floor(), (y + s).floor(), (z + s).floor());
+        let t = (fi + fj + fk) * G3 as f64;
+        let x0 = (x - (fi - t)) as f32;
+        let y0 = (y - (fj - t)) as f32;
+        let z0 = (z - (fk - t)) as f32;
         let (o1, o2) = if x0 >= y0 {
             if y0 >= z0 {
                 ([1, 0, 0], [1, 1, 0])
@@ -271,8 +393,12 @@ impl Noise {
         } else {
             ([0, 1, 0], [1, 1, 0])
         };
-        let (i, j, k) = (i as i64, j as i64, k as i64);
-        let corner = |o: [i64; 3], g: f32| {
+        let (i, j, k) = (fi as i64, fj as i64, fk as i64);
+        let sk = seed_key(self.seed);
+        let hx = [hash_x(sk, i), hash_x(sk, i.wrapping_add(1))];
+        let ym = [(j as u64).wrapping_mul(K_Y), (j.wrapping_add(1) as u64).wrapping_mul(K_Y)];
+        let zm = [(k as u64).wrapping_mul(K_Z), (k.wrapping_add(1) as u64).wrapping_mul(K_Z)];
+        let corner = |o: [usize; 3], g: f32| {
             let dx = x0 - o[0] as f32 + g;
             let dy = y0 - o[1] as f32 + g;
             let dz = z0 - o[2] as f32 + g;
@@ -280,9 +406,9 @@ impl Noise {
             if t <= 0.0 {
                 return 0.0;
             }
-            let gr = GRAD3[(hash3(self.seed, i + o[0], j + o[1], k + o[2]) >> 60) as usize];
+            let h = hash_xyz(hash_xy(hx[o[0]], ym[o[1]]), zm[o[2]]);
             let t2 = t * t;
-            t2 * t2 * (gr[0] * dx + gr[1] * dy + gr[2] * dz)
+            t2 * t2 * grad3_dot(h, dx, dy, dz)
         };
         let n = corner([0, 0, 0], 0.0) + corner(o1, G3) + corner(o2, 2.0 * G3) + corner([1, 1, 1], 3.0 * G3);
         n * 32.0
@@ -290,49 +416,100 @@ impl Noise {
 
     /// 2D cellular noise: distances to the nearest and second-nearest feature points,
     /// in cells (one jittered feature per cell).
+    #[inline]
     pub fn worley2(&self, x: f64, y: f64) -> [f32; 2] {
         let (i, fx) = split(x);
         let (j, fy) = split(y);
-        let mut best = [f32::MAX; 2];
-        for dj in -1..=1 {
-            for di in -1..=1 {
-                let h = self.h2(i + di, j + dj);
-                let px = di as f32 + unit_f32(h) - fx;
-                let py = dj as f32 + unit_f32(h.rotate_left(24)) - fy;
-                let d = px * px + py * py;
-                if d < best[0] {
-                    best = [d, best[0]];
-                } else if d < best[1] {
-                    best[1] = d;
+        let wi = wrap_triple(i, self.period[0]);
+        let wj = wrap_triple(j, self.period[1]);
+        let sk = seed_key(self.seed);
+        let hx = [hash_x(sk, wi[0]), hash_x(sk, wi[1]), hash_x(sk, wi[2])];
+        let ym = [(wj[0] as u64).wrapping_mul(K_Y), (wj[1] as u64).wrapping_mul(K_Y), (wj[2] as u64).wrapping_mul(K_Y)];
+        let mut best0 = f32::MAX;
+        let mut best1 = f32::MAX;
+        for dj in 0..3usize {
+            let dy_base = (dj as i32 - 1) as f32 - fy;
+            let ymj = ym[dj];
+            for di in 0..3usize {
+                let h = hash_xy(hx[di], ymj);
+                let px = (di as i32 - 1) as f32 - fx + unit_f32(h);
+                let py = dy_base + unit_f32(h.rotate_left(24));
+                let d = px.mul_add(px, py * py);
+                if d < best0 {
+                    best1 = best0;
+                    best0 = d;
+                } else if d < best1 {
+                    best1 = d;
                 }
             }
         }
-        [best[0].sqrt(), best[1].sqrt()]
+        [best0.sqrt(), best1.sqrt()]
+    }
+
+    /// Faster nearest-only 2D cellular distance used by `sample2`.
+    #[inline]
+    fn worley2_f1(&self, x: f64, y: f64) -> f32 {
+        let (i, fx) = split(x);
+        let (j, fy) = split(y);
+        let wi = wrap_triple(i, self.period[0]);
+        let wj = wrap_triple(j, self.period[1]);
+        let sk = seed_key(self.seed);
+        let hx = [hash_x(sk, wi[0]), hash_x(sk, wi[1]), hash_x(sk, wi[2])];
+        let ym = [(wj[0] as u64).wrapping_mul(K_Y), (wj[1] as u64).wrapping_mul(K_Y), (wj[2] as u64).wrapping_mul(K_Y)];
+        let mut best0 = f32::MAX;
+        for dj in 0..3usize {
+            let dy_base = (dj as i32 - 1) as f32 - fy;
+            let ymj = ym[dj];
+            for di in 0..3usize {
+                let h = hash_xy(hx[di], ymj);
+                let px = (di as i32 - 1) as f32 - fx + unit_f32(h);
+                let py = dy_base + unit_f32(h.rotate_left(24));
+                let d = px.mul_add(px, py * py);
+                if d < best0 {
+                    best0 = d;
+                }
+            }
+        }
+        best0.sqrt()
     }
 
     /// 3D cellular noise: nearest and second-nearest feature distances in cells.
+    #[inline]
     pub fn worley3(&self, x: f64, y: f64, z: f64) -> [f32; 2] {
         let (i, fx) = split(x);
         let (j, fy) = split(y);
         let (k, fz) = split(z);
-        let mut best = [f32::MAX; 2];
-        for dk in -1..=1 {
-            for dj in -1..=1 {
-                for di in -1..=1 {
-                    let h = self.h3(i + di, j + dj, k + dk);
-                    let px = di as f32 + unit_f32(h) - fx;
-                    let py = dj as f32 + unit_f32(h.rotate_left(21)) - fy;
-                    let pz = dk as f32 + unit_f32(h.rotate_left(42)) - fz;
-                    let d = px * px + py * py + pz * pz;
-                    if d < best[0] {
-                        best = [d, best[0]];
-                    } else if d < best[1] {
-                        best[1] = d;
+        let wi = wrap_triple(i, self.period[0]);
+        let wj = wrap_triple(j, self.period[1]);
+        let wk = wrap_triple(k, self.period[2]);
+        let sk = seed_key(self.seed);
+        let hx = [hash_x(sk, wi[0]), hash_x(sk, wi[1]), hash_x(sk, wi[2])];
+        let ym = [(wj[0] as u64).wrapping_mul(K_Y), (wj[1] as u64).wrapping_mul(K_Y), (wj[2] as u64).wrapping_mul(K_Y)];
+        let zm = [(wk[0] as u64).wrapping_mul(K_Z), (wk[1] as u64).wrapping_mul(K_Z), (wk[2] as u64).wrapping_mul(K_Z)];
+        let mut best0 = f32::MAX;
+        let mut best1 = f32::MAX;
+        for dj in 0..3usize {
+            let dy_base = (dj as i32 - 1) as f32 - fy;
+            let ymj = ym[dj];
+            for di in 0..3usize {
+                let dx_base = (di as i32 - 1) as f32 - fx;
+                let hxy = hash_xy(hx[di], ymj);
+                for dk in 0..3usize {
+                    let h = hash_xyz(hxy, zm[dk]);
+                    let px = dx_base + unit_f32(h);
+                    let py = dy_base + unit_f32(h.rotate_left(21));
+                    let pz = (dk as i32 - 1) as f32 - fz + unit_f32(h.rotate_left(42));
+                    let d = px.mul_add(px, py.mul_add(py, pz * pz));
+                    if d < best0 {
+                        best1 = best0;
+                        best0 = d;
+                    } else if d < best1 {
+                        best1 = d;
                     }
                 }
             }
         }
-        [best[0].sqrt(), best[1].sqrt()]
+        [best0.sqrt(), best1.sqrt()]
     }
 
     /// One octave of the given kind in 2D, roughly `-1..1`.
@@ -342,7 +519,7 @@ impl Noise {
             NoiseKind::Value => self.value2(x, y),
             NoiseKind::Gradient => self.gradient2(x, y),
             NoiseKind::Simplex => self.simplex2(x, y),
-            NoiseKind::Cellular => self.worley2(x, y)[0] * 2.0 - 1.0,
+            NoiseKind::Cellular => self.worley2_f1(x, y) * 2.0 - 1.0,
         }
     }
 
@@ -363,54 +540,104 @@ impl Noise {
     /// seed and, when tiled, a period scaled with its frequency so the sum still tiles.
     /// `octaves` may be fractional: the last octave fades in, which is how callers
     /// band-limit detail smoothly (see [`octaves_for`]).
+    #[inline]
     pub fn fbm2(&self, kind: NoiseKind, x: f64, y: f64, octaves: f32, gain: f32) -> f32 {
-        let mut sum = 0.0;
-        let mut norm = 0.0;
-        let mut amp = 1.0;
-        let mut freq = 1.0;
+        let octaves = octaves.clamp(0.0, 32.0);
         let full = octaves.floor() as u32;
         let frac = octaves - full as f32;
-        for o in 0..=full {
-            let w = if o < full { 1.0 } else { frac };
-            if w <= 0.0 {
-                break;
-            }
-            let n = self.octave(o);
-            sum += w * amp * n.sample2(kind, x * freq, y * freq);
-            norm += w * amp;
-            amp *= gain;
-            freq *= 2.0;
+        macro_rules! run_fbm2 {
+            ($call:ident) => {{
+                let mut sum = 0.0f32;
+                let mut norm = 0.0f32;
+                let mut amp = 1.0f32;
+                let mut fx = x;
+                let mut fy = y;
+                for o in 0..full {
+                    let n = self.octave(o);
+                    sum = n.$call(fx, fy).mul_add(amp, sum);
+                    norm += amp;
+                    amp *= gain;
+                    fx *= 2.0;
+                    fy *= 2.0;
+                }
+                if frac > 0.0 {
+                    let w = frac * amp;
+                    let n = self.octave(full);
+                    sum = n.$call(fx, fy).mul_add(w, sum);
+                    norm += w;
+                }
+                if norm > 0.0 { sum / norm } else { 0.0 }
+            }};
         }
-        if norm > 0.0 { sum / norm } else { 0.0 }
+        match kind {
+            NoiseKind::Value => run_fbm2!(value2),
+            NoiseKind::Gradient => run_fbm2!(gradient2),
+            NoiseKind::Simplex => run_fbm2!(simplex2),
+            NoiseKind::Cellular => {
+                let mut sum = 0.0f32;
+                let mut norm = 0.0f32;
+                let mut amp = 1.0f32;
+                let mut fx = x;
+                let mut fy = y;
+                for o in 0..full {
+                    let n = self.octave(o);
+                    sum = (n.worley2_f1(fx, fy) * 2.0 - 1.0).mul_add(amp, sum);
+                    norm += amp;
+                    amp *= gain;
+                    fx *= 2.0;
+                    fy *= 2.0;
+                }
+                if frac > 0.0 {
+                    let w = frac * amp;
+                    let n = self.octave(full);
+                    sum = (n.worley2_f1(fx, fy) * 2.0 - 1.0).mul_add(w, sum);
+                    norm += w;
+                }
+                if norm > 0.0 { sum / norm } else { 0.0 }
+            }
+        }
     }
 
     /// Fractal sum of octaves in 3D; see [`Noise::fbm2`].
+    #[inline]
     pub fn fbm3(&self, kind: NoiseKind, x: f64, y: f64, z: f64, octaves: f32, gain: f32) -> f32 {
-        let mut sum = 0.0;
-        let mut norm = 0.0;
-        let mut amp = 1.0;
-        let mut freq = 1.0;
+        let octaves = octaves.clamp(0.0, 32.0);
         let full = octaves.floor() as u32;
         let frac = octaves - full as f32;
-        for o in 0..=full {
-            let w = if o < full { 1.0 } else { frac };
-            if w <= 0.0 {
-                break;
-            }
+        let mut sum = 0.0f32;
+        let mut norm = 0.0f32;
+        let mut amp = 1.0f32;
+        let mut fx = x;
+        let mut fy = y;
+        let mut fz = z;
+        for o in 0..full {
             let n = self.octave(o);
-            sum += w * amp * n.sample3(kind, x * freq, y * freq, z * freq);
-            norm += w * amp;
+            sum = n.sample3(kind, fx, fy, fz).mul_add(amp, sum);
+            norm += amp;
             amp *= gain;
-            freq *= 2.0;
+            fx *= 2.0;
+            fy *= 2.0;
+            fz *= 2.0;
+        }
+        if frac > 0.0 {
+            let w = frac * amp;
+            let n = self.octave(full);
+            sum = n.sample3(kind, fx, fy, fz).mul_add(w, sum);
+            norm += w;
         }
         if norm > 0.0 { sum / norm } else { 0.0 }
     }
 
+    #[inline(always)]
     fn octave(&self, o: u32) -> Noise {
-        let s = 1i64 << o;
+        let s = 1i64.checked_shl(o).unwrap_or(0);
         Noise {
-            seed: crate::rng::mix64(self.seed ^ (o as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)),
-            period: [self.period[0] * s, self.period[1] * s, self.period[2] * s],
+            seed: mix64(self.seed ^ (o as u64).wrapping_mul(GOLDEN)),
+            period: [
+                self.period[0].saturating_mul(s),
+                self.period[1].saturating_mul(s),
+                self.period[2].saturating_mul(s),
+            ],
         }
     }
 }

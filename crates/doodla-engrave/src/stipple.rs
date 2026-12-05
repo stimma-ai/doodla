@@ -97,7 +97,7 @@ pub fn stipple_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let t = *v as f64;
         *v = if t < 0.012 { 0.0 } else { dot_at(t, size, var).1 as f32 };
     }
-    let env = Env { density: layer.density, inch, extent: ext, seed };
+    let env = Env { density: layer.density, inch, extent: ext, seed, ..Default::default() };
     let args = vec![
         ("kind".to_string(), Value::Str("poisson".into())),
         ("spacing".to_string(), Value::Float(d)),

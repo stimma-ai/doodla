@@ -86,3 +86,82 @@ pub fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> 
 pub fn with_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
     rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).build().expect("thread pool").install(f)
 }
+
+/// Exclusive mutable view of a vertical strip of columns `[x0 .. x0 + width)` across all
+/// `height` rows of a row-major buffer.
+pub struct StripMut<'a, T> {
+    ptr: *mut T,
+    row_stride: usize,
+    width: usize,
+    height: usize,
+    _marker: std::marker::PhantomData<&'a mut [T]>,
+}
+
+// SAFETY: `strips_mut` creates strictly disjoint column ranges for each strip, so
+// concurrent access to distinct `StripMut`s never aliases.
+unsafe impl<T: Send> Send for StripMut<'_, T> {}
+
+impl<T> StripMut<'_, T> {
+    /// Number of elements per row in this strip.
+    #[inline]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Number of rows.
+    #[inline]
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Immutable slice for row `y` of this strip.
+    #[inline]
+    pub fn row(&self, y: usize) -> &[T] {
+        debug_assert!(y < self.height);
+        // SAFETY: `y < self.height` and `[0..self.width)` lies within this strip's
+        // exclusive column range inside the backing buffer.
+        unsafe { std::slice::from_raw_parts(self.ptr.add(y * self.row_stride), self.width) }
+    }
+
+    /// Mutable slice for row `y` of this strip.
+    #[inline]
+    pub fn row_mut(&mut self, y: usize) -> &mut [T] {
+        debug_assert!(y < self.height);
+        // SAFETY: `y < self.height` and `[0..self.width)` lies within this strip's
+        // exclusive column range inside the backing buffer.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.add(y * self.row_stride), self.width) }
+    }
+}
+
+/// Splits a row-major buffer of `height` rows (each `row_stride` elements wide) into
+/// disjoint vertical strips of `strip_width` elements and processes them in parallel
+/// with per-worker scratch state.
+pub fn strips_mut_init<T: Send, S>(
+    data: &mut [T],
+    row_stride: usize,
+    height: usize,
+    strip_width: usize,
+    init: impl Fn() -> S + Sync + Send,
+    f: impl Fn(&mut S, usize, &mut StripMut<'_, T>) + Sync + Send,
+) {
+    if row_stride == 0 || height == 0 {
+        return;
+    }
+    assert_eq!(data.len(), row_stride * height, "strips_mut_init buffer length");
+    let sw = strip_width.max(1);
+    let n_strips = row_stride.div_ceil(sw);
+    let base = data.as_mut_ptr() as usize;
+    (0..n_strips).into_par_iter().for_each_init(&init, |s, idx| {
+        let x0 = idx * sw;
+        let width = (row_stride - x0).min(sw);
+        let mut strip = StripMut {
+            // SAFETY: `x0 < row_stride`, disjoint across `idx`, lifetime bounded by this closure.
+            ptr: unsafe { (base as *mut T).add(x0) },
+            row_stride,
+            width,
+            height,
+            _marker: std::marker::PhantomData,
+        };
+        f(s, x0, &mut strip);
+    });
+}

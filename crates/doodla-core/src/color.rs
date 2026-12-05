@@ -2,10 +2,9 @@
 //!
 //! Layers store sRGB-encoded premultiplied values. Light-transport ops convert a whole
 //! buffer to linear light with [`to_linear_premul`], work, and convert back with
-//! [`to_srgb_premul`]. Both are table driven and exact to well under 16-bit precision.
+//! [`to_srgb_premul`]. Both use SIMD polynomials exact to well under 16-bit precision.
 
 use crate::error::{Error, Result};
-use std::sync::OnceLock;
 
 /// A straight-alpha sRGB-encoded color with components nominally in 0..1.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -178,77 +177,26 @@ pub fn linear_to_srgb(c: f32) -> f32 {
     v.copysign(c)
 }
 
-const LUT_N: usize = 4096;
-
-struct Luts {
-    decode: Vec<f32>,
-    encode_sqrt: Vec<f32>,
-}
-
-fn luts() -> &'static Luts {
-    static L: OnceLock<Luts> = OnceLock::new();
-    L.get_or_init(|| Luts {
-        decode: (0..=LUT_N + 1).map(|i| srgb_to_linear((i as f32 / LUT_N as f32).min(1.0))).collect(),
-        encode_sqrt: (0..=LUT_N + 1)
-            .map(|i| {
-                let u = (i as f32 / LUT_N as f32).min(1.0);
-                linear_to_srgb(u * u)
-            })
-            .collect(),
-    })
-}
-
-#[inline]
-fn lut_lerp(t: &[f32], x: f32) -> f32 {
-    let f = x * LUT_N as f32;
-    let i = f as usize;
-    let fr = f - i as f32;
-    t[i] + (t[i + 1] - t[i]) * fr
-}
-
-/// Fast sRGB decode (table + linear interpolation inside 0..1, exact outside).
+/// Fast sRGB decode (Chebyshev polynomial inside 0..1, exact outside; error < 5e-7).
 #[inline]
 pub fn srgb_to_linear_fast(c: f32) -> f32 {
-    if (0.0..=1.0).contains(&c) { lut_lerp(&luts().decode, c) } else { srgb_to_linear(c) }
+    if (0.0..=1.0).contains(&c) { crate::simd::srgb_to_linear_unit(c) } else { srgb_to_linear(c) }
 }
 
-/// Fast sRGB encode (table indexed by the square root, exact outside 0..1).
+/// Fast sRGB encode (Chebyshev polynomial in `c^(1/4)` inside 0..1, exact outside; error < 5e-7).
 #[inline]
 pub fn linear_to_srgb_fast(c: f32) -> f32 {
-    if (0.0..=1.0).contains(&c) { lut_lerp(&luts().encode_sqrt, c.sqrt()) } else { linear_to_srgb(c) }
-}
-
-fn convert_premul(px: &mut [f32], f: impl Fn(&[f32], f32) -> f32, t: &[f32]) {
-    for p in px.chunks_exact_mut(4) {
-        let a = p[3];
-        if a > 0.0 && a != 1.0 {
-            let inv = 1.0 / a;
-            for c in &mut p[..3] {
-                *c = f(t, *c * inv) * a;
-            }
-        } else {
-            // Opaque pixels, and zero-alpha pixels carrying additive light, convert directly.
-            for c in &mut p[..3] {
-                *c = f(t, *c);
-            }
-        }
-    }
+    if (0.0..=1.0).contains(&c) { crate::simd::linear_to_srgb_unit(c) } else { linear_to_srgb(c) }
 }
 
 /// Converts premultiplied sRGB-encoded RGBA in place to premultiplied linear light.
 pub fn to_linear_premul(data: &mut [f32]) {
-    let t = &luts().decode;
-    crate::par::chunks_mut(data, 4 * 4096, |_, c| {
-        convert_premul(c, |t, v| if (0.0..=1.0).contains(&v) { lut_lerp(t, v) } else { srgb_to_linear(v) }, t)
-    });
+    crate::par::chunks_mut(data, 4 * 8192, |_, c| crate::simd::to_linear_premul_slice(c));
 }
 
 /// Converts premultiplied linear-light RGBA in place back to premultiplied sRGB-encoded.
 pub fn to_srgb_premul(data: &mut [f32]) {
-    let t = &luts().encode_sqrt;
-    crate::par::chunks_mut(data, 4 * 4096, |_, c| {
-        convert_premul(c, |t, v| if (0.0..=1.0).contains(&v) { lut_lerp(t, v.sqrt()) } else { linear_to_srgb(v) }, t)
-    });
+    crate::par::chunks_mut(data, 4 * 8192, |_, c| crate::simd::to_srgb_premul_slice(c));
 }
 
 // ---------------------------------------------------------------------------

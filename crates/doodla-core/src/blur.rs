@@ -1,15 +1,17 @@
 //! Separable Gaussian and box blur for layers and fields.
 //!
-//! The Gaussian uses a direct kernel whose taps integrate the Gaussian over each pixel.
-//! Above a deviation of 8 px the image is first reduced by box averaging (a power of
-//! two per axis), blurred with the exact kernel at the reduced scale, and expanded
-//! with bilinear interpolation; the variance those two steps add is subtracted from
-//! the kernel, so the result stays a true Gaussian while the cost per pixel stays
-//! bounded at any radius. Rows are filtered in place; columns are filtered by
-//! transposing in cache-friendly blocks. Box blur uses running sums.
+//! The Gaussian uses a direct symmetric kernel whose taps integrate the Gaussian over
+//! each pixel. Above a deviation of 8 px the image is first reduced by box averaging
+//! (a power of two per axis), blurred with the exact kernel at the reduced scale, and
+//! expanded with bilinear interpolation; the variance those two steps add is subtracted
+//! from the kernel, so the result stays a true Gaussian while the cost per pixel stays
+//! bounded at any radius. Rows are filtered in place; columns are filtered in
+//! cache-resident vertical strips with no full-image transpose. Box blur uses `f64`
+//! running sums.
 
 use crate::field::Field;
 use crate::layer::Layer;
+use crate::simd;
 
 /// What lies beyond the edge of the image while blurring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -44,13 +46,30 @@ pub fn gaussian_layer(layer: &mut Layer, sigma_x: f32, sigma_y: f32, edge: Edge,
     if sigma_x <= 0.0 && sigma_y <= 0.0 {
         return;
     }
-    if linear {
-        crate::color::to_linear_premul(&mut layer.data);
+    let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 {
+        return;
     }
-    gaussian_planes::<4>(&mut layer.data, layer.width, layer.height, sigma_x, sigma_y, edge);
-    if linear {
-        crate::color::to_srgb_premul(&mut layer.data);
+    let fx = reduce_factor(sigma_x);
+    let fy = reduce_factor(sigma_y);
+    if linear && (fx > 1 || fy > 1) {
+        // Fuse linear decode into reduction and sRGB encode into expansion so we touch
+        // the full-resolution buffer once on read and once on write.
+        let rest = |s: f32, f: usize| {
+            let f2 = (f * f) as f32;
+            if f == 1 { s } else { ((s * s - (f2 - 1.0) / 12.0 - f2 / 6.0).max(0.0)).sqrt() / f as f32 }
+        };
+        let (rw, rh) = (w.div_ceil(fx), h.div_ceil(fy));
+        let mut small = reduce_rgba_linear(&layer.data, w, h, fx, fy, edge);
+        separable::<4>(&mut small, rw, rh, &plan_gauss(rest(sigma_x, fx)), &plan_gauss(rest(sigma_y, fy)), edge);
+        expand::<4>(&small, rw, rh, fx, fy, &mut layer.data, w, h, edge, true);
+        return;
     }
+    if fx == 1 && fy == 1 {
+        separable_linear::<4>(&mut layer.data, w, h, &plan_gauss(sigma_x), &plan_gauss(sigma_y), edge, linear);
+        return;
+    }
+    gaussian_planes::<4>(&mut layer.data, w, h, sigma_x, sigma_y, edge);
 }
 
 /// Gaussian blur of a field with standard deviation `sigma` in samples.
@@ -77,7 +96,7 @@ pub fn gaussian_planes<const C: usize>(data: &mut [f32], w: usize, h: usize, sig
     let (rw, rh) = (w.div_ceil(fx), h.div_ceil(fy));
     let mut small = reduce::<C>(data, w, h, fx, fy, edge);
     separable::<C>(&mut small, rw, rh, &plan_gauss(rest(sigma_x, fx)), &plan_gauss(rest(sigma_y, fy)), edge);
-    expand::<C>(&small, rw, rh, fx, fy, data, w, h, edge);
+    expand::<C>(&small, rw, rh, fx, fy, data, w, h, edge, false);
 }
 
 const REDUCE_ABOVE: f32 = 8.0;
@@ -99,6 +118,48 @@ fn edge_index(i: isize, n: usize, edge: Edge) -> Option<usize> {
     }
 }
 
+#[inline]
+fn accumulate_reduced_row<const C: usize>(
+    srow: &[f32],
+    w: usize,
+    fx: usize,
+    rw: usize,
+    norm: f32,
+    edge: Edge,
+    out: &mut [f32],
+) {
+    let full = w / fx;
+    for i in 0..full {
+        let base = i * fx * C;
+        let mut acc = [0.0f32; C];
+        for a in 0..fx {
+            let p = base + a * C;
+            for c in 0..C {
+                acc[c] += srow[p + c];
+            }
+        }
+        let o = i * C;
+        for c in 0..C {
+            out[o + c] += acc[c] * norm;
+        }
+    }
+    for i in full..rw {
+        let mut acc = [0.0f32; C];
+        for a in 0..fx {
+            if let Some(x) = edge_index((i * fx + a) as isize, w, edge) {
+                let p = x * C;
+                for c in 0..C {
+                    acc[c] += srow[p + c];
+                }
+            }
+        }
+        let o = i * C;
+        for c in 0..C {
+            out[o + c] += acc[c] * norm;
+        }
+    }
+}
+
 /// Averages `fx x fy` blocks; blocks hanging past the edge follow the edge rule.
 fn reduce<const C: usize>(src: &[f32], w: usize, h: usize, fx: usize, fy: usize, edge: Edge) -> Vec<f32> {
     let (rw, rh) = (w.div_ceil(fx), h.div_ceil(fy));
@@ -108,25 +169,36 @@ fn reduce<const C: usize>(src: &[f32], w: usize, h: usize, fx: usize, fy: usize,
         for b in 0..fy {
             let Some(y) = edge_index((j * fy + b) as isize, h, edge) else { continue };
             let srow = &src[y * w * C..(y + 1) * w * C];
-            for i in 0..rw {
-                let mut acc = [0.0f32; C];
-                for a in 0..fx {
-                    if let Some(x) = edge_index((i * fx + a) as isize, w, edge) {
-                        for c in 0..C {
-                            acc[c] += srow[x * C + c];
-                        }
-                    }
-                }
-                for c in 0..C {
-                    row[i * C + c] += acc[c] * norm;
-                }
-            }
+            accumulate_reduced_row::<C>(srow, w, fx, rw, norm, edge, row);
         }
     });
     out
 }
 
+/// Fused linear-light decode + `fx x fy` box reduction for RGBA layers.
+fn reduce_rgba_linear(src: &[f32], w: usize, h: usize, fx: usize, fy: usize, edge: Edge) -> Vec<f32> {
+    let (rw, rh) = (w.div_ceil(fx), h.div_ceil(fy));
+    let mut out = vec![0.0f32; rw * rh * 4];
+    let norm = 1.0 / (fx * fy) as f32;
+    crate::par::rows_mut_init(
+        &mut out,
+        rw * 4,
+        || vec![0.0f32; w * 4],
+        |lin, j, row| {
+            for b in 0..fy {
+                let Some(y) = edge_index((j * fy + b) as isize, h, edge) else { continue };
+                let srow = &src[y * w * 4..(y + 1) * w * 4];
+                simd::copy_to_linear_premul_slice(srow, lin);
+                accumulate_reduced_row::<4>(lin, w, fx, rw, norm, edge, row);
+            }
+        },
+    );
+    out
+}
+
 /// Bilinear expansion of a reduced image back onto the full grid.
+/// When `to_srgb` is true (only valid for `C == 4`), encodes each expanded row back to sRGB
+/// while it is hot in L1 cache.
 #[allow(clippy::too_many_arguments)]
 fn expand<const C: usize>(
     small: &[f32],
@@ -138,6 +210,7 @@ fn expand<const C: usize>(
     w: usize,
     h: usize,
     edge: Edge,
+    to_srgb: bool,
 ) {
     let taps = |n: usize, f: usize, rn: usize| -> Vec<(Option<usize>, Option<usize>, f32)> {
         (0..n)
@@ -150,24 +223,72 @@ fn expand<const C: usize>(
     };
     let tx = taps(w, fx, rw);
     let ty = taps(h, fy, rh);
+
+    // Find the contiguous interior x range where both c0 and c1 are `Some`.
+    let x_lo = tx.iter().position(|t| t.0.is_some() && t.1.is_some()).unwrap_or(w);
+    let x_hi = tx.iter().rposition(|t| t.0.is_some() && t.1.is_some()).map_or(x_lo, |p| p + 1);
+    let tx_in: Vec<(usize, usize, f32)> =
+        tx[x_lo..x_hi].iter().map(|&(c0, c1, s)| (c0.unwrap() * C, c1.unwrap() * C, s)).collect();
+
     let zero = [0.0f32; C];
     crate::par::rows_mut(dst, w * C, |y, row| {
         let (r0, r1, t) = ty[y];
         let srow = |r: Option<usize>| r.map(|r| &small[r * rw * C..(r + 1) * rw * C]);
         let (a, b) = (srow(r0), srow(r1));
-        for (x, &(c0, c1, s)) in tx.iter().enumerate() {
-            let px = |rowo: Option<&[f32]>, c: Option<usize>| -> [f32; C] {
-                match (rowo, c) {
-                    (Some(r), Some(c)) => r[c * C..c * C + C].try_into().unwrap(),
-                    _ => zero,
+        if let (Some(ra), Some(rb)) = (a, b) {
+            let slow = |row: &mut [f32], range: std::ops::Range<usize>| {
+                for x in range {
+                    let (c0, c1, s) = tx[x];
+                    let p00 = c0.map_or(&zero[..], |c| &ra[c * C..c * C + C]);
+                    let p01 = c1.map_or(&zero[..], |c| &ra[c * C..c * C + C]);
+                    let p10 = c0.map_or(&zero[..], |c| &rb[c * C..c * C + C]);
+                    let p11 = c1.map_or(&zero[..], |c| &rb[c * C..c * C + C]);
+                    let o = x * C;
+                    for c in 0..C {
+                        let top = (p01[c] - p00[c]).mul_add(s, p00[c]);
+                        let bot = (p11[c] - p10[c]).mul_add(s, p10[c]);
+                        row[o + c] = (bot - top).mul_add(t, top);
+                    }
                 }
             };
-            let (p00, p01, p10, p11) = (px(a, c0), px(a, c1), px(b, c0), px(b, c1));
-            for c in 0..C {
-                let top = p00[c] + (p01[c] - p00[c]) * s;
-                let bot = p10[c] + (p11[c] - p10[c]) * s;
-                row[x * C + c] = top + (bot - top) * t;
+            slow(row, 0..x_lo);
+            for (idx, &(c0, c1, s)) in tx_in.iter().enumerate() {
+                let o = (x_lo + idx) * C;
+                for c in 0..C {
+                    let top = (ra[c1 + c] - ra[c0 + c]).mul_add(s, ra[c0 + c]);
+                    let bot = (rb[c1 + c] - rb[c0 + c]).mul_add(s, rb[c0 + c]);
+                    row[o + c] = (bot - top).mul_add(t, top);
+                }
             }
+            slow(row, x_hi..w);
+        } else {
+            for (x, &(c0, c1, s)) in tx.iter().enumerate() {
+                let p00 = match (a, c0) {
+                    (Some(r), Some(c)) => &r[c * C..c * C + C],
+                    _ => &zero[..],
+                };
+                let p01 = match (a, c1) {
+                    (Some(r), Some(c)) => &r[c * C..c * C + C],
+                    _ => &zero[..],
+                };
+                let p10 = match (b, c0) {
+                    (Some(r), Some(c)) => &r[c * C..c * C + C],
+                    _ => &zero[..],
+                };
+                let p11 = match (b, c1) {
+                    (Some(r), Some(c)) => &r[c * C..c * C + C],
+                    _ => &zero[..],
+                };
+                let o = x * C;
+                for c in 0..C {
+                    let top = (p01[c] - p00[c]).mul_add(s, p00[c]);
+                    let bot = (p11[c] - p10[c]).mul_add(s, p10[c]);
+                    row[o + c] = (bot - top).mul_add(t, top);
+                }
+            }
+        }
+        if to_srgb && C == 4 {
+            simd::to_srgb_premul_slice(row);
         }
     });
 }
@@ -175,13 +296,15 @@ fn expand<const C: usize>(
 /// Box blur of a layer: `passes` box filters of radius `rx`, `ry` pixels (fractional
 /// radii weight the outermost taps).
 pub fn box_layer(layer: &mut Layer, rx: f32, ry: f32, passes: usize, edge: Edge, linear: bool) {
-    if linear {
-        crate::color::to_linear_premul(&mut layer.data);
-    }
-    separable::<4>(&mut layer.data, layer.width, layer.height, &plan_box(rx, passes), &plan_box(ry, passes), edge);
-    if linear {
-        crate::color::to_srgb_premul(&mut layer.data);
-    }
+    separable_linear::<4>(
+        &mut layer.data,
+        layer.width,
+        layer.height,
+        &plan_box(rx, passes),
+        &plan_box(ry, passes),
+        edge,
+        linear,
+    );
 }
 
 /// Box blur of a field; see [`box_layer`].
@@ -193,15 +316,20 @@ pub fn box_field(field: &mut Field, rx: f32, ry: f32, passes: usize, edge: Edge)
 #[derive(Clone, Debug)]
 enum Plan {
     Identity,
-    Direct(Vec<f32>),
-    Boxes { r: usize, alpha: f64, passes: usize },
+    /// Half of a symmetric Gaussian kernel: `half[0]` is center, `half[d]` is `±d`.
+    SymGauss(Vec<f32>),
+    Boxes {
+        r: usize,
+        alpha: f64,
+        passes: usize,
+    },
 }
 
 impl Plan {
     fn pad(&self) -> usize {
         match self {
             Plan::Identity => 0,
-            Plan::Direct(k) => k.len() / 2,
+            Plan::SymGauss(half) => half.len() - 1,
             Plan::Boxes { r, passes, .. } => passes * (r + 1),
         }
     }
@@ -211,7 +339,7 @@ fn plan_gauss(sigma: f32) -> Plan {
     if !(sigma > 0.0) {
         return Plan::Identity;
     }
-    Plan::Direct(gauss_kernel(sigma as f64))
+    Plan::SymGauss(gauss_half_kernel(sigma as f64))
 }
 
 fn plan_box(radius: f32, passes: usize) -> Plan {
@@ -222,14 +350,15 @@ fn plan_box(radius: f32, passes: usize) -> Plan {
     Plan::Boxes { r, alpha: (radius - r as f32) as f64, passes }
 }
 
-/// Taps that integrate a unit Gaussian over each pixel, normalized to sum to one.
-fn gauss_kernel(sigma: f64) -> Vec<f32> {
+/// Center and positive-side taps that integrate a unit Gaussian over each pixel,
+/// normalized so `half[0] + 2 * sum(half[1..]) == 1`.
+fn gauss_half_kernel(sigma: f64) -> Vec<f32> {
     let rad = (sigma * 3.5).ceil().max(1.0) as i64;
     let cdf = |x: f64| 0.5 * (1.0 + erf(x / (sigma * std::f64::consts::SQRT_2)));
-    let mut k: Vec<f64> = (-rad..=rad).map(|i| cdf(i as f64 + 0.5) - cdf(i as f64 - 0.5)).collect();
-    let sum: f64 = k.iter().sum();
-    k.iter_mut().for_each(|v| *v /= sum);
-    k.into_iter().map(|v| v as f32).collect()
+    let mut half: Vec<f64> = (0..=rad).map(|i| cdf(i as f64 + 0.5) - cdf(i as f64 - 0.5)).collect();
+    let sum = half[0] + 2.0 * half[1..].iter().sum::<f64>();
+    half.iter_mut().for_each(|v| *v /= sum);
+    half.into_iter().map(|v| v as f32).collect()
 }
 
 /// Error function (Abramowitz and Stegun 7.1.26, absolute error below 1.5e-7).
@@ -243,67 +372,103 @@ pub fn erf(x: f64) -> f64 {
 }
 
 #[derive(Default)]
-struct Scratch {
+struct RowScratch {
     a: Vec<f32>,
     b: Vec<f32>,
-    prefix: Vec<f64>,
+}
+
+#[derive(Default)]
+struct StripScratch {
+    a: Vec<f32>,
+    b: Vec<f32>,
+    sum: Vec<f64>,
 }
 
 fn separable<const C: usize>(data: &mut [f32], w: usize, h: usize, px: &Plan, py: &Plan, edge: Edge) {
+    separable_linear::<C>(data, w, h, px, py, edge, false);
+}
+
+fn separable_linear<const C: usize>(
+    data: &mut [f32],
+    w: usize,
+    h: usize,
+    px: &Plan,
+    py: &Plan,
+    edge: Edge,
+    linear: bool,
+) {
     if w == 0 || h == 0 {
         return;
     }
-    if !matches!(px, Plan::Identity) {
-        filter_rows::<C>(data, w, px, edge);
-    }
-    if !matches!(py, Plan::Identity) {
-        let mut t = vec![0.0f32; data.len()];
-        transpose::<C>(data, w, h, &mut t);
-        filter_rows::<C>(&mut t, h, py, edge);
-        transpose::<C>(&t, h, w, data);
+    let do_x = !matches!(px, Plan::Identity);
+    let do_y = !matches!(py, Plan::Identity);
+    match (do_x, do_y) {
+        (true, true) => {
+            filter_rows::<C>(data, w, px, edge, linear, false);
+            filter_cols::<C>(data, w, h, py, edge, false, linear);
+        }
+        (true, false) => {
+            filter_rows::<C>(data, w, px, edge, linear, linear);
+        }
+        (false, true) => {
+            filter_cols::<C>(data, w, h, py, edge, linear, linear);
+        }
+        (false, false) => {}
     }
 }
 
-fn filter_rows<const C: usize>(data: &mut [f32], n: usize, plan: &Plan, edge: Edge) {
-    crate::par::rows_mut_init(data, n * C, Scratch::default, |s, _, row| filter_row::<C>(row, n, plan, edge, s));
+fn filter_rows<const C: usize>(data: &mut [f32], n: usize, plan: &Plan, edge: Edge, to_linear: bool, to_srgb: bool) {
+    crate::par::rows_mut_init(data, n * C, RowScratch::default, |s, _, row| {
+        if to_linear && C == 4 {
+            simd::to_linear_premul_slice(row);
+        }
+        filter_row::<C>(row, n, plan, edge, s);
+        if to_srgb && C == 4 {
+            simd::to_srgb_premul_slice(row);
+        }
+    });
 }
 
-fn filter_row<const C: usize>(row: &mut [f32], n: usize, plan: &Plan, edge: Edge, s: &mut Scratch) {
+fn fill_pad_h<const C: usize>(row: &[f32], n: usize, p: usize, edge: Edge, dst: &mut [f32]) {
+    dst[p * C..(p + n) * C].copy_from_slice(row);
+    match edge {
+        Edge::Transparent => {
+            dst[..p * C].fill(0.0);
+            dst[(p + n) * C..(n + 2 * p) * C].fill(0.0);
+        }
+        Edge::Extend => {
+            let first = &row[..C];
+            let last = &row[(n - 1) * C..n * C];
+            for i in 0..p {
+                dst[i * C..(i + 1) * C].copy_from_slice(first);
+                dst[(p + n + i) * C..(p + n + i + 1) * C].copy_from_slice(last);
+            }
+        }
+        Edge::Wrap => {
+            for i in 0..p {
+                let li = (i as isize - p as isize).rem_euclid(n as isize) as usize;
+                let ri = i % n;
+                dst[i * C..(i + 1) * C].copy_from_slice(&row[li * C..(li + 1) * C]);
+                dst[(p + n + i) * C..(p + n + i + 1) * C].copy_from_slice(&row[ri * C..(ri + 1) * C]);
+            }
+        }
+    }
+}
+
+fn filter_row<const C: usize>(row: &mut [f32], n: usize, plan: &Plan, edge: Edge, s: &mut RowScratch) {
     let p = plan.pad();
     let len = n + 2 * p;
     s.a.resize(len * C, 0.0);
-    for i in 0..len {
-        let src = i as isize - p as isize;
-        let idx = match edge {
-            Edge::Transparent => (src >= 0 && (src as usize) < n).then_some(src as usize),
-            Edge::Extend => Some(src.clamp(0, n as isize - 1) as usize),
-            Edge::Wrap => Some(src.rem_euclid(n as isize) as usize),
-        };
-        let dst = &mut s.a[i * C..i * C + C];
-        match idx {
-            Some(j) => dst.copy_from_slice(&row[j * C..j * C + C]),
-            None => dst.fill(0.0),
-        }
-    }
+    fill_pad_h::<C>(row, n, p, edge, &mut s.a);
     match plan {
         Plan::Identity => {}
-        Plan::Direct(k) => {
-            for i in 0..n {
-                let mut acc = [0.0f32; C];
-                let base = &s.a[i * C..(i + k.len()) * C];
-                for (j, &kw) in k.iter().enumerate() {
-                    for c in 0..C {
-                        acc[c] += kw * base[j * C + c];
-                    }
-                }
-                row[i * C..i * C + C].copy_from_slice(&acc);
-            }
+        Plan::SymGauss(half) => {
+            simd::convolve_sym_h::<C>(&s.a, row, n, half);
         }
         Plan::Boxes { r, alpha, passes } => {
             s.b.resize(len * C, 0.0);
-            s.prefix.resize((len + 1) * C, 0.0);
             for _ in 0..*passes {
-                box_pass::<C>(&s.a, &mut s.b, len, *r, *alpha, &mut s.prefix);
+                box_pass_h::<C>(&s.a, &mut s.b, len, *r, *alpha);
                 std::mem::swap(&mut s.a, &mut s.b);
             }
             row.copy_from_slice(&s.a[p * C..(p + n) * C]);
@@ -311,48 +476,172 @@ fn filter_row<const C: usize>(row: &mut [f32], n: usize, plan: &Plan, edge: Edge
     }
 }
 
-/// One extended-box pass over a padded row. Only the interior is computed; values
-/// within `r + 1` of the buffer ends are copied, which the padding makes harmless.
-fn box_pass<const C: usize>(src: &[f32], dst: &mut [f32], len: usize, r: usize, alpha: f64, prefix: &mut [f64]) {
-    for c in 0..C {
-        prefix[c] = 0.0;
-    }
-    for i in 0..len {
-        for c in 0..C {
-            prefix[(i + 1) * C + c] = prefix[i * C + c] + src[i * C + c] as f64;
-        }
-    }
+/// One extended-box pass over a padded horizontal row using an `f64` running sum.
+fn box_pass_h<const C: usize>(src: &[f32], dst: &mut [f32], len: usize, r: usize, alpha: f64) {
     let norm = 1.0 / (2.0 * r as f64 + 1.0 + 2.0 * alpha);
     let lo = r + 1;
     let hi = len.saturating_sub(r + 1);
-    dst[..lo.min(len) * C].copy_from_slice(&src[..lo.min(len) * C]);
-    if hi > lo {
-        dst[hi * C..].copy_from_slice(&src[hi * C..]);
+    if hi <= lo {
+        dst.copy_from_slice(src);
+        return;
+    }
+    dst[..lo * C].copy_from_slice(&src[..lo * C]);
+    dst[hi * C..len * C].copy_from_slice(&src[hi * C..len * C]);
+
+    // Initial window for i = lo is indices [lo - r ..= lo + r] = [1 ..= 2*r + 1].
+    let mut sum = [0.0f64; C];
+    for j in 1..=(2 * r + 1) {
+        let base = j * C;
+        for c in 0..C {
+            sum[c] += src[base + c] as f64;
+        }
+    }
+    if alpha == 0.0 {
         for i in lo..hi {
+            let out = i * C;
+            let add_i = (i + r + 1) * C;
+            let sub_i = (i - r) * C;
             for c in 0..C {
-                let sum = prefix[(i + r + 1) * C + c] - prefix[(i - r) * C + c]
-                    + alpha * (src[(i + r + 1) * C + c] as f64 + src[(i - r - 1) * C + c] as f64);
-                dst[i * C + c] = (sum * norm) as f32;
+                dst[out + c] = (sum[c] * norm) as f32;
+                sum[c] += src[add_i + c] as f64 - src[sub_i + c] as f64;
             }
         }
     } else {
-        dst.copy_from_slice(src);
+        for i in lo..hi {
+            let out = i * C;
+            let add_i = (i + r + 1) * C;
+            let sub_i = (i - r) * C;
+            let far_l = (i - r - 1) * C;
+            for c in 0..C {
+                let s = sum[c] + alpha * (src[add_i + c] as f64 + src[far_l + c] as f64);
+                dst[out + c] = (s * norm) as f32;
+                sum[c] += src[add_i + c] as f64 - src[sub_i + c] as f64;
+            }
+        }
     }
 }
 
-/// Transposes a `w x h` image of `C`-value pixels into `dst` (`h x w`).
-pub(crate) fn transpose<const C: usize>(src: &[f32], w: usize, h: usize, dst: &mut [f32]) {
-    const B: usize = 32;
-    crate::par::bands_mut(dst, h * C, B, |x0, band| {
-        let rows = band.len() / (h * C);
-        for y in 0..h {
-            let srow = &src[y * w * C..];
-            for dx in 0..rows {
-                let x = x0 + dx;
-                band[(dx * h + y) * C..(dx * h + y) * C + C].copy_from_slice(&srow[x * C..x * C + C]);
+/// Filters columns in place using L2-resident vertical strips (64 floats = 256 bytes wide,
+/// 4 cache lines) — zero full-image allocation and zero transposes.
+fn filter_cols<const C: usize>(
+    data: &mut [f32],
+    w: usize,
+    h: usize,
+    plan: &Plan,
+    edge: Edge,
+    to_linear: bool,
+    to_srgb: bool,
+) {
+    // 64 floats per strip = 16 RGBA pixels or 64 Field samples (multiple of 64-byte cache line).
+    let strip_floats = 64;
+    let p = plan.pad();
+    let len = h + 2 * p;
+    crate::par::strips_mut_init(data, w * C, h, strip_floats, StripScratch::default, |s, _, strip| {
+        let sf = strip.width();
+        s.a.resize(len * sf, 0.0);
+        // Copy interior rows of this strip into padded scratch (with optional fused linear decode).
+        if to_linear && C == 4 {
+            for y in 0..h {
+                simd::copy_to_linear_premul_slice(strip.row(y), &mut s.a[(p + y) * sf..(p + y + 1) * sf]);
+            }
+        } else {
+            for y in 0..h {
+                s.a[(p + y) * sf..(p + y + 1) * sf].copy_from_slice(strip.row(y));
+            }
+        }
+        // Fill top and bottom padding rows from the already-copied interior of `s.a`.
+        match edge {
+            Edge::Transparent => {
+                s.a[..p * sf].fill(0.0);
+                s.a[(p + h) * sf..len * sf].fill(0.0);
+            }
+            Edge::Extend => {
+                for y in 0..p {
+                    s.a.copy_within(p * sf..(p + 1) * sf, y * sf);
+                    s.a.copy_within((p + h - 1) * sf..(p + h) * sf, (p + h + y) * sf);
+                }
+            }
+            Edge::Wrap => {
+                for y in 0..p {
+                    let ty = (y as isize - p as isize).rem_euclid(h as isize) as usize;
+                    let by = y % h;
+                    s.a.copy_within((p + ty) * sf..(p + ty + 1) * sf, y * sf);
+                    s.a.copy_within((p + by) * sf..(p + by + 1) * sf, (p + h + y) * sf);
+                }
+            }
+        }
+        match plan {
+            Plan::Identity => {}
+            Plan::SymGauss(half) => {
+                for y in 0..h {
+                    let out = strip.row_mut(y);
+                    simd::convolve_sym_v_row(&s.a, sf, y + p, out, half);
+                    if to_srgb && C == 4 {
+                        simd::to_srgb_premul_slice(out);
+                    }
+                }
+            }
+            Plan::Boxes { r, alpha, passes } => {
+                s.b.resize(len * sf, 0.0);
+                s.sum.resize(sf, 0.0);
+                for _ in 0..*passes {
+                    box_pass_v(&s.a, &mut s.b, len, sf, *r, *alpha, &mut s.sum);
+                    std::mem::swap(&mut s.a, &mut s.b);
+                }
+                for y in 0..h {
+                    let out = strip.row_mut(y);
+                    out.copy_from_slice(&s.a[(p + y) * sf..(p + y + 1) * sf]);
+                    if to_srgb && C == 4 {
+                        simd::to_srgb_premul_slice(out);
+                    }
+                }
             }
         }
     });
+}
+
+/// One vertical extended-box pass over a padded strip of `len` rows, `sf` floats per row.
+fn box_pass_v(src: &[f32], dst: &mut [f32], len: usize, sf: usize, r: usize, alpha: f64, sum: &mut [f64]) {
+    let norm = 1.0 / (2.0 * r as f64 + 1.0 + 2.0 * alpha);
+    let lo = r + 1;
+    let hi = len.saturating_sub(r + 1);
+    if hi <= lo {
+        dst[..len * sf].copy_from_slice(&src[..len * sf]);
+        return;
+    }
+    dst[..lo * sf].copy_from_slice(&src[..lo * sf]);
+    dst[hi * sf..len * sf].copy_from_slice(&src[hi * sf..len * sf]);
+
+    sum[..sf].fill(0.0);
+    for j in 1..=(2 * r + 1) {
+        let srow = &src[j * sf..(j + 1) * sf];
+        for k in 0..sf {
+            sum[k] += srow[k] as f64;
+        }
+    }
+    if alpha == 0.0 {
+        for i in lo..hi {
+            let out = &mut dst[i * sf..(i + 1) * sf];
+            let add_r = &src[(i + r + 1) * sf..(i + r + 2) * sf];
+            let sub_r = &src[(i - r) * sf..(i - r + 1) * sf];
+            for k in 0..sf {
+                out[k] = (sum[k] * norm) as f32;
+                sum[k] += add_r[k] as f64 - sub_r[k] as f64;
+            }
+        }
+    } else {
+        for i in lo..hi {
+            let out = &mut dst[i * sf..(i + 1) * sf];
+            let add_r = &src[(i + r + 1) * sf..(i + r + 2) * sf];
+            let sub_r = &src[(i - r) * sf..(i - r + 1) * sf];
+            let far_l = &src[(i - r - 1) * sf..(i - r) * sf];
+            for k in 0..sf {
+                let s = sum[k] + alpha * (add_r[k] as f64 + far_l[k] as f64);
+                out[k] = (s * norm) as f32;
+                sum[k] += add_r[k] as f64 - sub_r[k] as f64;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -388,7 +677,6 @@ mod tests {
             let c = 256usize;
             let peak = f.data[c * 513 + c] as f64;
             let ideal = 1.0 / (std::f64::consts::TAU * want);
-            eprintln!("sigma {sigma}: peak err {:.4}", (peak - ideal) / ideal);
             assert!((peak - ideal).abs() / ideal < 0.03, "peak {sigma}: {peak} vs {ideal}");
         }
     }

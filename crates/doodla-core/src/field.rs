@@ -37,8 +37,17 @@ impl Field {
 
     /// The alpha channel of a layer as a field on its pixel grid.
     pub fn from_alpha(layer: &Layer) -> Self {
-        let data = layer.data.chunks_exact(4).map(|p| p[3]).collect();
-        Self::from_data(layer.width, layer.height, layer.extent(), data)
+        let mut out = Field::new(layer.width, layer.height, layer.extent());
+        let w = layer.width;
+        if w > 0 && layer.height > 0 {
+            crate::par::rows_mut(&mut out.data, w, |y, row| {
+                let srow = layer.row(y);
+                for x in 0..w {
+                    row[x] = srow[x * 4 + 3];
+                }
+            });
+        }
+        out
     }
 
     /// Samples per document unit along x.
@@ -111,6 +120,21 @@ impl Field {
     /// Smallest and largest sample.
     pub fn min_max(&self) -> (f32, f32) {
         self.data.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)))
+    }
+
+    /// Whether this field has the exact same pixel grid and extent as `layer`.
+    #[inline]
+    pub fn matches_layer(&self, layer: &Layer) -> bool {
+        self.width == layer.width && self.height == layer.height && self.extent == layer.extent()
+    }
+
+    /// Borrows this field when it already matches `layer`'s pixel grid, or resamples it
+    /// (bilinear) onto `layer`'s grid otherwise.
+    pub fn on_grid_of_cow<'a>(&'a self, layer: &Layer) -> std::borrow::Cow<'a, Field> {
+        if self.matches_layer(layer) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        std::borrow::Cow::Owned(self.on_grid_of(layer))
     }
 
     /// Resamples this field onto the pixel grid of `layer` (bilinear). Returns a clone

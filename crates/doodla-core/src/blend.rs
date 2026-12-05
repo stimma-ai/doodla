@@ -262,28 +262,31 @@ impl Default for Composite<'_> {
 /// Composites `src` onto `dst`. Pixels of `src` outside `dst` are ignored. Both layers
 /// should share a density; the source is not resampled.
 pub fn composite(dst: &mut Layer, src: &Layer, opts: &Composite) {
-    let (dx, dy) = opts.offset;
-    let w = dst.width;
-    let x0 = dx.max(0) as usize;
-    let x1 = (dx + src.width as i64).clamp(0, w as i64) as usize;
-    if x0 >= x1 {
+    if opts.opacity == 0.0 {
         return;
     }
-    let mask = opts.mask.map(|m| m.on_grid_of(dst));
-    crate::par::rows_mut(&mut dst.data, w * 4, |y, row| {
-        let sy = y as i64 - dy;
-        if sy < 0 || sy >= src.height as i64 {
-            return;
-        }
-        let srow = src.row(sy as usize);
-        for x in x0..x1 {
-            let sx = (x as i64 - dx) as usize;
-            let mut cover = opts.opacity;
-            if let Some(m) = &mask {
-                cover *= m.data[y * w + x].clamp(0.0, 1.0);
-            }
-            composite_pixel(opts.mode, &mut row[x * 4..x * 4 + 4], &srow[sx * 4..sx * 4 + 4], cover);
-        }
+    let (dx, dy) = opts.offset;
+    let (w, h) = (dst.width, dst.height);
+    let x0 = dx.max(0) as usize;
+    let x1 = (dx + src.width as i64).clamp(0, w as i64) as usize;
+    let y0 = dy.max(0) as usize;
+    let y1 = (dy + src.height as i64).clamp(0, h as i64) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let sx0 = (x0 as i64 - dx) as usize;
+    let span = x1 - x0;
+    let mask = opts.mask.map(|m| m.on_grid_of_cow(dst));
+    let mask_ref = mask.as_deref();
+    let mode = opts.mode;
+    let opacity = opts.opacity;
+    crate::par::rows_mut(&mut dst.data[y0 * w * 4..y1 * w * 4], w * 4, |ry, row| {
+        let y = y0 + ry;
+        let sy = (y as i64 - dy) as usize;
+        let srow = &src.row(sy)[sx0 * 4..(sx0 + span) * 4];
+        let drow = &mut row[x0 * 4..x1 * 4];
+        let mrow = mask_ref.map(|m| &m.data[y * w + x0..y * w + x1]);
+        crate::simd::composite_row(mode, drow, srow, opacity, mrow);
     });
 }
 
@@ -302,6 +305,29 @@ pub fn mix_by(processed: &mut Layer, original: &Layer, weight: &(dyn Fn(usize, u
                 out[i] = orig[i] + (out[i] - orig[i]) * t;
             }
         }
+    });
+}
+
+/// Mixes `processed` back toward `original` by a constant weight in `0..1`.
+pub(crate) fn mix_layer_const(processed: &mut Layer, original: &Layer, amount: f32) {
+    let t = amount.clamp(0.0, 1.0);
+    if t >= 1.0 {
+        return;
+    }
+    let w = processed.width;
+    crate::par::rows_zip_mut(&mut processed.data, w * 4, &original.data, w * 4, |_, out, orig| {
+        crate::simd::mix_const_slice(out, orig, t);
+    });
+}
+
+/// Mixes `processed` back toward `original` using a mask field and constant `amount` in `0..1`.
+pub(crate) fn mix_layer_mask(processed: &mut Layer, original: &Layer, mask: &Field, amount: f32) {
+    let amount = amount.clamp(0.0, 1.0);
+    let w = processed.width;
+    let m = mask.on_grid_of_cow(processed);
+    let mdata = &m.data;
+    crate::par::rows_zip_mut(&mut processed.data, w * 4, &original.data, w * 4, |y, out, orig| {
+        crate::simd::mix_rgba_mask_row(out, orig, &mdata[y * w..(y + 1) * w], amount);
     });
 }
 
@@ -370,5 +396,63 @@ mod tests {
         assert_eq!(BlendMode::parse("colorDodge").unwrap(), BlendMode::ColorDodge);
         assert_eq!(BlendMode::parse("BLEND").unwrap(), BlendMode::Normal);
         assert!(BlendMode::parse("multipy").unwrap_err().message.contains("multiply"));
+    }
+
+    #[test]
+    fn all_modes_match_scalar_reference() {
+        let (w, h) = (37, 13);
+        let mut base = Layer::new(w, h, 1.0);
+        let mut src = Layer::new(w, h, 1.0);
+        let mut mask = Field::like_layer(&base);
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let ba = match i % 7 {
+                    0 => 0.0,
+                    1 => 1.0,
+                    k => k as f32 / 7.0,
+                };
+                let sa = match (i * 3 + 2) % 7 {
+                    0 => 0.0,
+                    1 => 1.0,
+                    k => k as f32 / 7.0,
+                };
+                let br = ((i * 17) % 11) as f32 / 10.0;
+                let bg = ((i * 23) % 11) as f32 / 10.0;
+                let bb = ((i * 31) % 11) as f32 / 10.0;
+                let sr = ((i * 13 + 5) % 11) as f32 / 10.0;
+                let sg = ((i * 29 + 3) % 11) as f32 / 10.0;
+                let sb = ((i * 37 + 7) % 11) as f32 / 10.0;
+                base.set_pixel(x, y, Color::rgba(br, bg, bb, ba).premultiplied());
+                src.set_pixel(x, y, Color::rgba(sr, sg, sb, sa).premultiplied());
+                mask.data[i] = ((i * 19) % 13) as f32 / 10.0 - 0.1; // includes <0 and >1 to test clamping
+            }
+        }
+        for &(name, mode) in &BlendMode::ALL {
+            for &(opacity, use_mask) in &[(1.0, false), (0.65, false), (0.8, true)] {
+                let mut got = base.clone();
+                composite(
+                    &mut got,
+                    &src,
+                    &Composite { mode, opacity, offset: (0, 0), mask: use_mask.then_some(&mask) },
+                );
+                let mut want = base.clone();
+                for y in 0..h {
+                    for x in 0..w {
+                        let cov = if use_mask { opacity * mask.data[y * w + x].clamp(0.0, 1.0) } else { opacity };
+                        let s = src.pixel(x, y);
+                        let mut d = want.pixel(x, y);
+                        composite_pixel(mode, &mut d, &s, cov);
+                        want.set_pixel(x, y, d);
+                    }
+                }
+                for (idx, (&g, &w)) in got.data.iter().zip(&want.data).enumerate() {
+                    assert!(
+                        (g - w).abs() < 1e-5,
+                        "mode={name} opacity={opacity} mask={use_mask} idx={idx}: got={g} want={w}"
+                    );
+                }
+            }
+        }
     }
 }

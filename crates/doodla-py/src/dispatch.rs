@@ -5,15 +5,16 @@ use crate::layer::PyLayer;
 use crate::registry;
 use doodla_core::Rect;
 use doodla_core::op::{DefaultValue, Env, OpKind, ParamKind, Target, Value};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PyString};
 
 /// Calls op `name` on `target` (a Layer for filters and materials, an Object for
 /// methods, None otherwise) with keyword arguments.
 ///
 /// Reserved keywords set the surroundings: `_like` (a Layer whose grid and density a
 /// field or constructor uses), `_size` (`(width, height)` in document units),
+/// `_canvas` (full document rectangle `(x, y, w, h)` or `(w, h)` in document units),
 /// `_density`, `_inch`, `_seed`. Validation, unit conversion, `mask=` and `amount=`
 /// happen in the core dispatcher, with the GIL released while the op runs.
 #[pyfunction]
@@ -28,11 +29,15 @@ pub fn call_op(
     let spec = reg.get(name).map_err(to_pyerr)?;
     let mut env = Env::default();
     let mut size: Option<(f64, f64)> = None;
-    let mut args = Vec::new();
+    let mut args = match kwargs {
+        Some(kw) => Vec::with_capacity(kw.len()),
+        None => Vec::new(),
+    };
     if let Some(kw) = kwargs {
         for (k, v) in kw.iter() {
-            let key: String = k.extract()?;
-            match key.as_str() {
+            let ks = k.cast::<PyString>()?;
+            let key = ks.to_str()?;
+            match key {
                 "_like" => {
                     if !v.is_none() {
                         let l = v.cast::<PyLayer>().map_err(|_| PyTypeError::new_err("like= expects a Layer"))?;
@@ -41,7 +46,24 @@ pub fn call_op(
                         env.extent = l.extent();
                     }
                 }
-                "_size" => size = if v.is_none() { None } else { Some(v.extract()?) },
+                "_size" => {
+                    if !v.is_none() {
+                        let (w, h): (f64, f64) = v.extract()?;
+                        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+                            return Err(PyValueError::new_err(format!(
+                                "{}: size must be positive finite numbers (width, height), got ({w}, {h})",
+                                spec.name
+                            )));
+                        }
+                        size = Some((w, h));
+                    }
+                }
+                "_canvas" => {
+                    if !v.is_none() {
+                        let r = parse_canvas(spec.name, &v)?;
+                        env.canvas = r;
+                    }
+                }
                 "_density" => {
                     if !v.is_none() {
                         env.density = v.extract()?;
@@ -57,7 +79,7 @@ pub fn call_op(
                         env.seed = v.extract()?;
                     }
                 }
-                _ => args.push((key, to_value(&v)?)),
+                _ => args.push((key.to_owned(), to_value(&v)?)),
             }
         }
     }
@@ -65,7 +87,7 @@ pub fn call_op(
         env.extent = Rect::new(0.0, 0.0, w, h);
     }
     let needs_grid = matches!(spec.kind, OpKind::Field);
-    if needs_grid && env.extent.w <= 0.0 {
+    if needs_grid && (env.extent.w <= 0.0 || env.extent.h <= 0.0) {
         return Err(PyTypeError::new_err(format!(
             "{}() makes a field and needs a canvas: pass like=<layer> or size=(width, height)",
             spec.name
@@ -76,10 +98,10 @@ pub fn call_op(
             if let Ok(layer) = t.cast::<PyLayer>() {
                 let mut guard = layer.borrow_mut();
                 let l = std::sync::Arc::make_mut(&mut guard.inner);
-                py.detach(|| reg.call(name, Target::Layer(l), args, env)).map_err(to_pyerr)?
+                py.detach(|| reg.call_spec(spec, Target::Layer(l), args, env)).map_err(to_pyerr)?
             } else if let Ok(obj) = t.cast::<PyObject_>() {
                 let o = obj.get().inner.clone();
-                py.detach(|| reg.call(name, Target::Object(&o), args, env)).map_err(to_pyerr)?
+                py.detach(|| reg.call_spec(spec, Target::Object(&o), args, env)).map_err(to_pyerr)?
             } else {
                 return Err(PyTypeError::new_err(format!(
                     "{}() works on a Layer or an object, not {}",
@@ -88,9 +110,29 @@ pub fn call_op(
                 )));
             }
         }
-        _ => py.detach(|| reg.call(name, Target::None, args, env)).map_err(to_pyerr)?,
+        _ => py.detach(|| reg.call_spec(spec, Target::None, args, env)).map_err(to_pyerr)?,
     };
     from_value(py, out)
+}
+
+fn parse_canvas(op: &str, v: &Bound<'_, PyAny>) -> PyResult<Rect> {
+    let rect = if let Ok((x, y, w, h)) = v.extract::<(f64, f64, f64, f64)>() {
+        Rect::new(x, y, w, h)
+    } else if let Ok((w, h)) = v.extract::<(f64, f64)>() {
+        Rect::new(0.0, 0.0, w, h)
+    } else {
+        return Err(PyTypeError::new_err(format!("{op}: _canvas expects (x, y, w, h) or (w, h)")));
+    };
+    if !rect.x.is_finite() || !rect.y.is_finite() || !rect.w.is_finite() || !rect.h.is_finite() {
+        return Err(PyValueError::new_err(format!("{op}: _canvas must contain only finite numbers")));
+    }
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return Err(PyValueError::new_err(format!(
+            "{op}: _canvas width and height must be positive, got ({}, {})",
+            rect.w, rect.h
+        )));
+    }
+    Ok(rect)
 }
 
 fn default_py(py: Python<'_>, d: DefaultValue) -> PyResult<Py<PyAny>> {

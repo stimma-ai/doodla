@@ -318,7 +318,8 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     sig = inspect.signature(prog.fn)
     accepts_any = any(p.kind is p.VAR_KEYWORD for p in sig.parameters.values())
     call_args = {k: v for k, v in values.items() if accepts_any or k in sig.parameters}
-    token = _ops.ENV.set({"_seed": int(values["seed"]), "_inch": float(prog.inch), "_like": canvas})
+    token = _ops.ENV.set({"_seed": int(values["seed"]), "_inch": float(prog.inch), "_like": canvas,
+                          "_canvas": (0.0, 0.0, float(prog.width), float(prog.height))})
     t0 = time.perf_counter()
     try:
         prog.fn(canvas, **call_args)

@@ -15,7 +15,7 @@ fn args(a: &[(&str, Value)]) -> Vec<(String, Value)> {
 }
 
 fn env(w: f64, h: f64) -> Env {
-    Env { density: 1.0, inch: 100.0, extent: Rect::new(0.0, 0.0, w, h), seed: 3 }
+    Env { density: 1.0, inch: 100.0, extent: Rect::new(0.0, 0.0, w, h), seed: 3, ..Default::default() }
 }
 
 fn render_pattern(r: &Registry, name: &str, px: usize, size: f64) -> Layer {

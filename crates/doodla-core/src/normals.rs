@@ -6,20 +6,38 @@ use crate::field::Field;
 /// are heights in document units, multiplied by `scale`. Row-major, one per sample.
 pub fn normals_from_height(height: &Field, scale: f32) -> Vec<[f32; 3]> {
     let (w, h) = (height.width, height.height);
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
     let sx = scale * height.density_x() as f32 / 8.0;
     let sy = scale * height.density_y() as f32 / 8.0;
-    let mut out = vec![[0.0, 0.0, 1.0]; w * h];
+    // Zero-initialized so allocation uses calloc and page faults happen in parallel.
+    let mut out = vec![[0.0f32; 3]; w * h];
+    let src = &height.data;
     crate::par::rows_mut(&mut out, w, |y, row| {
-        let y = y as isize;
-        for (x, n) in row.iter_mut().enumerate() {
-            let x = x as isize;
-            let a = |dx, dy| height.at(x + dx, y + dy);
-            // Sobel gradient, in height units per document unit.
-            let gx = (a(1, -1) + 2.0 * a(1, 0) + a(1, 1)) - (a(-1, -1) + 2.0 * a(-1, 0) + a(-1, 1));
-            let gy = (a(-1, 1) + 2.0 * a(0, 1) + a(1, 1)) - (a(-1, -1) + 2.0 * a(0, -1) + a(1, -1));
-            let v = [-gx * sx, -gy * sy, 1.0];
-            let len = (v[0] * v[0] + v[1] * v[1] + 1.0).sqrt();
-            *n = [v[0] / len, v[1] / len, 1.0 / len];
+        let ym1 = y.saturating_sub(1);
+        let yp1 = (y + 1).min(h - 1);
+        let top = &src[ym1 * w..(ym1 + 1) * w];
+        let mid = &src[y * w..(y + 1) * w];
+        let bot = &src[yp1 * w..(yp1 + 1) * w];
+
+        let edge_px = |x: usize| -> [f32; 3] {
+            let xm1 = x.saturating_sub(1);
+            let xp1 = (x + 1).min(w - 1);
+            let gx = (top[xp1] + 2.0 * mid[xp1] + bot[xp1]) - (top[xm1] + 2.0 * mid[xm1] + bot[xm1]);
+            let gy = (bot[xm1] + 2.0 * bot[x] + bot[xp1]) - (top[xm1] + 2.0 * top[x] + top[xp1]);
+            let nx = -gx * sx;
+            let ny = -gy * sy;
+            let inv = 1.0 / (nx * nx + ny * ny + 1.0).sqrt();
+            [nx * inv, ny * inv, inv]
+        };
+
+        row[0] = edge_px(0);
+        if w > 1 {
+            row[w - 1] = edge_px(w - 1);
+        }
+        if w > 2 {
+            crate::simd::sobel_normals_interior(top, mid, bot, row, sx, sy);
         }
     });
     out

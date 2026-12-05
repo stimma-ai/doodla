@@ -108,15 +108,6 @@ fn blue_noise() -> &'static [f32] {
     })
 }
 
-/// The blue-noise dither threshold in `[0, 1)` for channel `c` at pixel `(x, y)`.
-/// Channels read the map at different offsets so their noise is uncorrelated.
-#[inline]
-fn blue_threshold(map: &[f32], x: usize, y: usize, c: usize) -> f32 {
-    const OFFSETS: [(usize, usize); 4] = [(0, 0), (19, 37), (41, 11), (29, 53)];
-    let (ox, oy) = OFFSETS[c & 3];
-    map[((y + oy) % BLUE) * BLUE + (x + ox) % BLUE]
-}
-
 /// JPEG export options.
 #[derive(Clone, Copy, Debug)]
 pub struct JpegOptions {
@@ -148,30 +139,65 @@ pub fn encode_jpeg(layer: &Layer, opts: JpegOptions) -> Result<Vec<u8>> {
         return Err(Error::value(format!("JPEG quality must be 1..100, got {}", opts.quality)));
     }
     let bg = opts.background.premultiplied();
-    let map = blue_noise();
     let mut raw = vec![0u8; w * h * 3];
-    crate::par::rows_mut(&mut raw, w * 3, |y, row| {
-        for x in 0..w {
-            let p = layer.pixel(x, y);
-            let k = 1.0 - p[3].clamp(0.0, 1.0);
-            for c in 0..3 {
-                let v = (p[c] + bg[c] * k).clamp(0.0, 1.0);
-                let t = if opts.dither { blue_threshold(map, x, y, c) } else { 0.5 };
-                row[x * 3 + c] = (v * 255.0 + t).floor().min(255.0) as u8;
+    if opts.dither {
+        let map = blue_noise();
+        crate::par::rows_mut(&mut raw, w * 3, |y, row| {
+            let srow = layer.row(y);
+            let m0 = &map[((y) & 63) * BLUE..((y) & 63) * BLUE + BLUE];
+            let m1 = &map[((y + 37) & 63) * BLUE..((y + 37) & 63) * BLUE + BLUE];
+            let m2 = &map[((y + 11) & 63) * BLUE..((y + 11) & 63) * BLUE + BLUE];
+            for x in 0..w {
+                let p = &srow[x * 4..x * 4 + 4];
+                let k = 1.0 - p[3].clamp(0.0, 1.0);
+                let r = p[0].mul_add(1.0, bg[0] * k).clamp(0.0, 1.0);
+                let g = p[1].mul_add(1.0, bg[1] * k).clamp(0.0, 1.0);
+                let b = p[2].mul_add(1.0, bg[2] * k).clamp(0.0, 1.0);
+                let o = x * 3;
+                row[o] = r.mul_add(255.0, m0[x & 63]).min(255.0) as u8;
+                row[o + 1] = g.mul_add(255.0, m1[(x + 19) & 63]).min(255.0) as u8;
+                row[o + 2] = b.mul_add(255.0, m2[(x + 41) & 63]).min(255.0) as u8;
             }
-        }
-    });
-    let mut out = Vec::new();
+        });
+    } else {
+        crate::par::rows_mut(&mut raw, w * 3, |y, row| {
+            let srow = layer.row(y);
+            for x in 0..w {
+                let p = &srow[x * 4..x * 4 + 4];
+                let k = 1.0 - p[3].clamp(0.0, 1.0);
+                let r = (p[0] + bg[0] * k).clamp(0.0, 1.0);
+                let g = (p[1] + bg[1] * k).clamp(0.0, 1.0);
+                let b = (p[2] + bg[2] * k).clamp(0.0, 1.0);
+                let o = x * 3;
+                row[o] = r.mul_add(255.0, 0.5).min(255.0) as u8;
+                row[o + 1] = g.mul_add(255.0, 0.5).min(255.0) as u8;
+                row[o + 2] = b.mul_add(255.0, 0.5).min(255.0) as u8;
+            }
+        });
+    }
+    let mut out = Vec::with_capacity((w * h) / 2);
     let mut enc = jpeg_encoder::Encoder::new(&mut out, opts.quality);
     enc.set_sampling_factor(if opts.quality >= 90 {
         jpeg_encoder::SamplingFactor::R_4_4_4
     } else {
         jpeg_encoder::SamplingFactor::R_4_2_0
     });
-    enc.set_optimized_huffman_tables(true);
     enc.encode(&raw, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
         .map_err(|e| Error::io(format!("JPEG encode failed: {e}")))?;
     Ok(out)
+}
+
+#[inline(always)]
+fn unpremul_rgba(p: &[f32]) -> [f32; 4] {
+    let a = p[3];
+    if a >= 1.0 {
+        [p[0].clamp(0.0, 1.0), p[1].clamp(0.0, 1.0), p[2].clamp(0.0, 1.0), 1.0]
+    } else if a > 0.0 {
+        let inv = 1.0 / a;
+        [(p[0] * inv).clamp(0.0, 1.0), (p[1] * inv).clamp(0.0, 1.0), (p[2] * inv).clamp(0.0, 1.0), a]
+    } else {
+        [0.0; 4]
+    }
 }
 
 /// Encodes a layer as RGBA PNG (straight alpha, sRGB).
@@ -186,28 +212,61 @@ pub fn encode_png(layer: &Layer, opts: PngOptions) -> Result<Vec<u8>> {
     }
     let bpc = (bits / 8) as usize;
     let mut raw = vec![0u8; w * h * 4 * bpc];
-    let map = blue_noise();
-    crate::par::rows_mut(&mut raw, w * 4 * bpc, |y, row| {
-        for x in 0..w {
-            let c = Color::from_premultiplied(layer.pixel(x, y));
-            let vals = [c.r, c.g, c.b, c.a];
-            for (k, v) in vals.iter().enumerate() {
-                let v = v.clamp(0.0, 1.0);
-                if bpc == 1 {
-                    let t = if opts.dither { blue_threshold(map, x, y, k) } else { 0.5 };
-                    row[x * 4 + k] = (v * 255.0 + t).floor().min(255.0) as u8;
-                } else {
-                    let q = (v * 65535.0 + 0.5) as u16;
-                    row[(x * 4 + k) * 2..(x * 4 + k) * 2 + 2].copy_from_slice(&q.to_be_bytes());
+    if bpc == 1 {
+        if opts.dither {
+            let map = blue_noise();
+            crate::par::rows_mut(&mut raw, w * 4, |y, row| {
+                let srow = layer.row(y);
+                let m0 = &map[((y) & 63) * BLUE..((y) & 63) * BLUE + BLUE];
+                let m1 = &map[((y + 37) & 63) * BLUE..((y + 37) & 63) * BLUE + BLUE];
+                let m2 = &map[((y + 11) & 63) * BLUE..((y + 11) & 63) * BLUE + BLUE];
+                let m3 = &map[((y + 53) & 63) * BLUE..((y + 53) & 63) * BLUE + BLUE];
+                for x in 0..w {
+                    let o = x * 4;
+                    let v = unpremul_rgba(&srow[o..o + 4]);
+                    row[o] = v[0].mul_add(255.0, m0[x & 63]).min(255.0) as u8;
+                    row[o + 1] = v[1].mul_add(255.0, m1[(x + 19) & 63]).min(255.0) as u8;
+                    row[o + 2] = v[2].mul_add(255.0, m2[(x + 41) & 63]).min(255.0) as u8;
+                    row[o + 3] = v[3].mul_add(255.0, m3[(x + 29) & 63]).min(255.0) as u8;
                 }
-            }
+            });
+        } else {
+            crate::par::rows_mut(&mut raw, w * 4, |y, row| {
+                let srow = layer.row(y);
+                for x in 0..w {
+                    let o = x * 4;
+                    let v = unpremul_rgba(&srow[o..o + 4]);
+                    row[o] = v[0].mul_add(255.0, 0.5).min(255.0) as u8;
+                    row[o + 1] = v[1].mul_add(255.0, 0.5).min(255.0) as u8;
+                    row[o + 2] = v[2].mul_add(255.0, 0.5).min(255.0) as u8;
+                    row[o + 3] = v[3].mul_add(255.0, 0.5).min(255.0) as u8;
+                }
+            });
         }
-    });
-    let mut out = Vec::new();
+    } else {
+        crate::par::rows_mut(&mut raw, w * 8, |y, row| {
+            let srow = layer.row(y);
+            for x in 0..w {
+                let o = x * 4;
+                let v = unpremul_rgba(&srow[o..o + 4]);
+                let bo = x * 8;
+                let q0 = v[0].mul_add(65535.0, 0.5) as u16;
+                let q1 = v[1].mul_add(65535.0, 0.5) as u16;
+                let q2 = v[2].mul_add(65535.0, 0.5) as u16;
+                let q3 = v[3].mul_add(65535.0, 0.5) as u16;
+                row[bo..bo + 2].copy_from_slice(&q0.to_be_bytes());
+                row[bo + 2..bo + 4].copy_from_slice(&q1.to_be_bytes());
+                row[bo + 4..bo + 6].copy_from_slice(&q2.to_be_bytes());
+                row[bo + 6..bo + 8].copy_from_slice(&q3.to_be_bytes());
+            }
+        });
+    }
+    let mut out = Vec::with_capacity(raw.len() / 2);
     {
         let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(if bpc == 1 { png::BitDepth::Eight } else { png::BitDepth::Sixteen });
+        enc.set_compression(png::Compression::Fast);
         enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
         let mut wr = enc.write_header().map_err(|e| Error::io(format!("PNG encode failed: {e}")))?;
         wr.write_image_data(&raw).map_err(|e| Error::io(format!("PNG encode failed: {e}")))?;
@@ -239,23 +298,113 @@ pub fn decode_png(bytes: &[u8], density: f64) -> Result<Layer> {
     let (w, h) = (info.width as usize, info.height as usize);
     let ch = info.color_type.samples();
     let sixteen = info.bit_depth == png::BitDepth::Sixteen;
-    let get = |i: usize| -> f32 {
-        if sixteen { u16::from_be_bytes([buf[i * 2], buf[i * 2 + 1]]) as f32 / 65535.0 } else { buf[i] as f32 / 255.0 }
-    };
-    let line = info.line_size / if sixteen { 2 } else { 1 };
+    let line_bytes = info.line_size;
     let mut layer = Layer::new(w, h, density);
-    crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let b = y * line + x * ch;
-            let (r, g, bl, a) = match ch {
-                1 => (get(b), get(b), get(b), 1.0),
-                2 => (get(b), get(b), get(b), get(b + 1)),
-                3 => (get(b), get(b + 1), get(b + 2), 1.0),
-                _ => (get(b), get(b + 1), get(b + 2), get(b + 3)),
-            };
-            row[x * 4..x * 4 + 4].copy_from_slice(&[r * a, g * a, bl * a, a]);
+    if !sixteen {
+        const INV255: f32 = 1.0 / 255.0;
+        match ch {
+            4 => crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                let s = &buf[y * line_bytes..y * line_bytes + w * 4];
+                for x in 0..w {
+                    let o = x * 4;
+                    let a = s[o + 3] as f32 * INV255;
+                    let k = a * INV255;
+                    row[o] = s[o] as f32 * k;
+                    row[o + 1] = s[o + 1] as f32 * k;
+                    row[o + 2] = s[o + 2] as f32 * k;
+                    row[o + 3] = a;
+                }
+            }),
+            3 => crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                let s = &buf[y * line_bytes..y * line_bytes + w * 3];
+                for x in 0..w {
+                    let so = x * 3;
+                    let o = x * 4;
+                    row[o] = s[so] as f32 * INV255;
+                    row[o + 1] = s[so + 1] as f32 * INV255;
+                    row[o + 2] = s[so + 2] as f32 * INV255;
+                    row[o + 3] = 1.0;
+                }
+            }),
+            2 => crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                let s = &buf[y * line_bytes..y * line_bytes + w * 2];
+                for x in 0..w {
+                    let so = x * 2;
+                    let o = x * 4;
+                    let a = s[so + 1] as f32 * INV255;
+                    let g = s[so] as f32 * (a * INV255);
+                    row[o] = g;
+                    row[o + 1] = g;
+                    row[o + 2] = g;
+                    row[o + 3] = a;
+                }
+            }),
+            _ => crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                let s = &buf[y * line_bytes..y * line_bytes + w];
+                for x in 0..w {
+                    let o = x * 4;
+                    let g = s[x] as f32 * INV255;
+                    row[o] = g;
+                    row[o + 1] = g;
+                    row[o + 2] = g;
+                    row[o + 3] = 1.0;
+                }
+            }),
         }
-    });
+    } else {
+        const INV65535: f32 = 1.0 / 65535.0;
+        let get16 = |s: &[u8], i: usize| u16::from_be_bytes([s[i], s[i + 1]]) as f32;
+        match ch {
+            4 => crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                let s = &buf[y * line_bytes..y * line_bytes + w * 8];
+                for x in 0..w {
+                    let so = x * 8;
+                    let o = x * 4;
+                    let a = get16(s, so + 6) * INV65535;
+                    let k = a * INV65535;
+                    row[o] = get16(s, so) * k;
+                    row[o + 1] = get16(s, so + 2) * k;
+                    row[o + 2] = get16(s, so + 4) * k;
+                    row[o + 3] = a;
+                }
+            }),
+            3 => crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                let s = &buf[y * line_bytes..y * line_bytes + w * 6];
+                for x in 0..w {
+                    let so = x * 6;
+                    let o = x * 4;
+                    row[o] = get16(s, so) * INV65535;
+                    row[o + 1] = get16(s, so + 2) * INV65535;
+                    row[o + 2] = get16(s, so + 4) * INV65535;
+                    row[o + 3] = 1.0;
+                }
+            }),
+            2 => crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                let s = &buf[y * line_bytes..y * line_bytes + w * 4];
+                for x in 0..w {
+                    let so = x * 4;
+                    let o = x * 4;
+                    let a = get16(s, so + 2) * INV65535;
+                    let g = get16(s, so) * (a * INV65535);
+                    row[o] = g;
+                    row[o + 1] = g;
+                    row[o + 2] = g;
+                    row[o + 3] = a;
+                }
+            }),
+            _ => crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
+                let s = &buf[y * line_bytes..y * line_bytes + w * 2];
+                for x in 0..w {
+                    let o = x * 4;
+                    let g = get16(s, x * 2) * INV65535;
+                    row[o] = g;
+                    row[o + 1] = g;
+                    row[o + 2] = g;
+                    row[o + 3] = 1.0;
+                }
+            }),
+        }
+    }
     Ok(layer)
 }
 
@@ -264,24 +413,24 @@ pub fn decode_jpeg(bytes: &[u8], density: f64) -> Result<Layer> {
     use zune_core::bytestream::ZCursor;
     use zune_core::colorspace::ColorSpace;
     use zune_core::options::DecoderOptions;
-    let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
     let px = dec.decode().map_err(|e| Error::io(format!("JPEG decode failed: {e:?}")))?;
     let info = dec.info().ok_or_else(|| Error::io("JPEG has no header"))?;
     let (w, h) = (info.width as usize, info.height as usize);
-    if px.len() < w * h * 3 {
+    if px.len() < w * h * 4 {
         return Err(Error::io("JPEG decode returned too few pixels"));
     }
+    const INV255: f32 = 1.0 / 255.0;
     let mut layer = Layer::new(w, h, density);
     crate::par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let i = (y * w + x) * 3;
-            row[x * 4..x * 4 + 4].copy_from_slice(&[
-                px[i] as f32 / 255.0,
-                px[i + 1] as f32 / 255.0,
-                px[i + 2] as f32 / 255.0,
-                1.0,
-            ]);
+        let s = &px[y * w * 4..(y + 1) * w * 4];
+        for (dst, &src) in row.iter_mut().zip(s) {
+            *dst = src as f32 * INV255;
+        }
+        // Guarantee opaque alpha = 1.0 regardless of decoder alpha fill.
+        for p in row.chunks_exact_mut(4) {
+            p[3] = 1.0;
         }
     });
     Ok(layer)

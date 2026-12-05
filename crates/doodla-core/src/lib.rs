@@ -19,6 +19,7 @@ pub mod resample;
 pub mod rng;
 
 mod color_names;
+pub(crate) mod simd;
 
 pub use blend::BlendMode;
 pub use color::Color;

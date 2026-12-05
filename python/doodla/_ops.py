@@ -20,15 +20,10 @@ _SPECS: dict[str, dict] = {}
 _ALIASES: dict[str, str] = {}
 _CLASSES: dict[str, type] = {}
 
-#: Surroundings a program render sets for every op call (``_seed``, ``_inch``, and
-#: ``_like``, the canvas fields fill by default). Empty outside a render.
+#: Surroundings a program render sets for every op call (``_seed``, ``_inch``,
+#: ``_canvas``, and ``_like``, the canvas fields fill by default). Empty outside a render.
 ENV: contextvars.ContextVar[dict] = contextvars.ContextVar("doodla_env", default={})
 
-
-def _env() -> dict:
-    """The render surroundings for ops that run on a target (no ``_like``)."""
-    e = ENV.get()
-    return {k: v for k, v in e.items() if k != "_like"} if "_like" in e else e
 
 #: Keywords every filter and material accepts, handled once by the dispatcher.
 _MIX_PARAMS = [
@@ -96,16 +91,22 @@ def _sig_params(spec: dict) -> list[inspect.Parameter]:
     return out
 
 
-def _bind(spec: dict, args: tuple, kwargs: dict) -> dict:
-    names = [p["name"] for p in spec["params"]]
-    if len(args) > len(names):
-        raise TypeError(f"{spec['name']}() takes at most {len(names)} positional arguments ({len(args)} given)")
-    merged = dict(zip(names, args))
-    for k in kwargs:
-        if k in merged or snake(k) in merged:
-            raise TypeError(f"{spec['name']}() got multiple values for argument '{k}'")
-    merged.update(kwargs)
-    return {k: v._handle if isinstance(v, Object) else v for k, v in merged.items()}
+def _bind_into(name: str, names: tuple[str, ...], args: tuple, kwargs: dict) -> None:
+    if kwargs:
+        for k, v in kwargs.items():
+            if isinstance(v, Object):
+                kwargs[k] = v._handle
+    if args:
+        n = len(args)
+        if n > len(names):
+            raise TypeError(f"{name}() takes at most {len(names)} positional arguments ({n} given)")
+        if kwargs:
+            pos = names[:n]
+            for k in kwargs:
+                if k in pos or (not k.islower() and snake(k) in pos):
+                    raise TypeError(f"{name}() got multiple values for argument '{k}'")
+        for k, v in zip(names, args):
+            kwargs[k] = v._handle if isinstance(v, Object) else v
 
 
 def _wrap(value: Any) -> Any:
@@ -117,9 +118,18 @@ def _wrap(value: Any) -> Any:
 
 def _layer_method(spec: dict):
     name = spec["name"]
+    names = tuple(p["name"] for p in spec["params"])
+    call_op = _native.call_op
+    env_get = ENV.get
 
     def method(self, *args, **kwargs):
-        result = _native.call_op(name, self, **_bind(spec, args, kwargs), **_env())
+        _bind_into(name, names, args, kwargs)
+        e = env_get()
+        if e:
+            for k, v in e.items():
+                if k != "_like" and k not in kwargs:
+                    kwargs[k] = v
+        result = call_op(name, self, **kwargs)
         return self if result is None else _wrap(result)
 
     params = [_P("self", _P.POSITIONAL_OR_KEYWORD)] + _sig_params(spec)
@@ -131,17 +141,31 @@ def _layer_method(spec: dict):
 
 def _function(spec: dict):
     name = spec["name"]
+    names = tuple(p["name"] for p in spec["params"])
     grid = spec["kind"] == "field"
-    own = {p["name"] for p in spec["params"]}
+    own = set(names)
     grid_params = [g for g in _GRID_PARAMS if g[0] not in own] if grid else []
+    grid_keys = tuple((g, f"_{g}") for g, _ in grid_params)
+    call_op = _native.call_op
+    env_get = ENV.get
 
     def function(*args, **kwargs):
-        env = dict(ENV.get())
-        for g, _ in grid_params:
-            v = kwargs.pop(g, None)
-            if v is not None:
-                env[f"_{g}"] = v
-        return _wrap(_native.call_op(name, None, **_bind(spec, args, kwargs), **env))
+        explicit_size = False
+        if grid_keys:
+            for g, ug in grid_keys:
+                if g in kwargs:
+                    v = kwargs.pop(g)
+                    if v is not None:
+                        kwargs[ug] = v
+                        if g == "size":
+                            explicit_size = True
+        _bind_into(name, names, args, kwargs)
+        e = env_get()
+        if e:
+            for k, v in e.items():
+                if k not in kwargs and not (explicit_size and k == "_canvas"):
+                    kwargs[k] = v
+        return _wrap(call_op(name, None, **kwargs))
 
     params = _sig_params(spec) + [_P(g, _P.KEYWORD_ONLY, default=None) for g, _ in grid_params]
     function.__signature__ = inspect.Signature(params)
@@ -165,9 +189,18 @@ class Object:
 
 def _object_method(spec: dict):
     name = spec["name"]
+    names = tuple(p["name"] for p in spec["params"])
+    call_op = _native.call_op
+    env_get = ENV.get
 
     def method(self, *args, **kwargs):
-        return _wrap(_native.call_op(name, self._handle, **_bind(spec, args, kwargs), **_env()))
+        _bind_into(name, names, args, kwargs)
+        e = env_get()
+        if e:
+            for k, v in e.items():
+                if k != "_like" and k not in kwargs:
+                    kwargs[k] = v
+        return _wrap(call_op(name, self._handle, **kwargs))
 
     method.__signature__ = inspect.Signature([_P("self", _P.POSITIONAL_OR_KEYWORD)] + _sig_params(spec))
     method.__doc__ = _docstring(spec)

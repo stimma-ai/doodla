@@ -72,17 +72,34 @@ Reading parameters in the function:
 | `p.field`, `p.layer` | optional `Arc<Field>`, `Arc<Layer>` |
 
 What the function sees in `ctx`: `ctx.layer()?` (filters and materials),
-`ctx.object()?` (methods), `ctx.new_field()` (a zero field on the canvas grid, for
-field ops), `density`, `inch`, `extent`, `seed`, and `scratch` (reusable buffers).
+`ctx.object()?` (methods), `ctx.new_field()` (a zero field on the target grid, for
+field ops), `density`, `inch`, `extent` (the target layer or region rectangle),
+`canvas` (the full document rectangle), `seed`, and `scratch` (reusable buffers).
 
 Rules that keep ops fast, deterministic and resolution independent:
 
-- Loop with `doodla_core::par` (`rows_mut`, `rows_mut_init`, `bands_mut`); never use
-  rayon or threads directly. Each piece writes its own rows.
+- Loop with `doodla_core::par` (`rows_mut`, `rows_mut_init`, `bands_mut`,
+  `strips_mut_init`); never use rayon or threads directly. Each piece writes its own
+  rows or strips.
 - Randomness only from `doodla_core::rng` (`rng(seed, stream)`, `hash2(seed, x, y)`),
   hashed from coordinates for per-pixel noise.
 - Read lengths through `p.len`; band-limit detail below the pixel size instead of
   switching algorithms (see `doodla_core::noise::octaves_for`).
+- Use `ctx.extent` for the pixels you iterate over, and `ctx.canvas` for defaults that
+  belong to the whole document (a ramp's center and default radius, the tile period for
+  `tile=True`, the area that scatter/pack/Voronoi cover). Outside a region render,
+  `ctx.canvas` equals `ctx.extent`; during `render(..., region=...)`, `render.py` passes
+  the full document rectangle via `_canvas` so region renders match the full render.
+- Guard derived counts and allocations before allocating or iterating. The dispatcher
+  already rejects `NaN` and `±Inf` on every numeric parameter (and `amount=`, `_size`,
+  `_canvas`, `_density`, `_inch`) with an error naming the op and parameter, so ops do
+  not need to repeat those checks. When a valid parameter can still derive an absurd
+  count (for example `(width / pitch).ceil()` or a cell grid), call the helpers on
+  `ctx` (or `doodla_core::op::check_*` with `MAX_PIXELS` / `MAX_BYTES`):
+  - `ctx.check_count("lines", n, 1_000_000)?`
+  - `ctx.check_count_f64("points", (w / pitch).ceil(), 1_000_000)?`
+  - `ctx.check_grid("cells", gx, gy, doodla_core::op::MAX_PIXELS)?`
+  - `ctx.check_alloc("scratch", n, size_of::<f32>(), doodla_core::op::MAX_BYTES)?`
 - Light-like ops take `linear: bool` (default true) and wrap their work in
   `color::to_linear_premul` / `color::to_srgb_premul`.
 - Reuse core kernels (`blur`, `resample`, `normals`, `blend`) before writing your own.
