@@ -43,3 +43,28 @@ def test_nice_step():
     assert nice_step(1000) == 100
     assert nice_step(504) == 100
     assert nice_step(7.2) == 1
+
+
+def test_cli_render_props_and_look(tmp_path, capsys):
+    from doodla.cli import main
+
+    src = tmp_path / "prog.py"
+    src.write_text("import doodla as dd\n\n@dd.program(size=(200, 100))\ndef main(p, k: float = 1.0):\n    p.blur(k)\n")
+    out = tmp_path / "o.png"
+    assert main(["render", str(src), "-p", "k=2", "--width", "64", "-o", str(out), "--facts",
+                 str(tmp_path / "f.json")]) == 0
+    assert out.is_file() and (tmp_path / "f.json").is_file()
+    assert main(["props", str(src)]) == 0
+    assert '"k"' in capsys.readouterr().out
+    assert main(["look", str(out), "-o", str(tmp_path / "l.png")]) == 0
+    assert main(["render", str(src), "-p", "q=1"]) == 1
+
+
+def test_docs_and_gallery(tmp_path):
+    from doodla import docs, gallery
+
+    pages = docs.write(tmp_path / "api")
+    assert any(p.name == "filters.md" for p in pages)
+    assert "### `blur`" in (tmp_path / "api" / "filters.md").read_text()
+    page = gallery.write(tmp_path / "g" / "index.html")
+    assert page.read_text().startswith("<!doctype html>")

@@ -14,6 +14,88 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
+
+
+def _parse_props(items: list[str] | None) -> dict:
+    out = {}
+    for it in items or []:
+        if "=" not in it:
+            raise ValueError(f"-p expects name=value, got '{it}'")
+        k, v = it.split("=", 1)
+        out[k.strip()] = v
+    return out
+
+
+def _floats(text: str | None, n: int, what: str):
+    if text is None:
+        return None
+    parts = [float(x) for x in text.replace(" ", "").split(",")]
+    if len(parts) != n:
+        raise ValueError(f"{what} expects {n} comma-separated numbers")
+    return tuple(parts)
+
+
+def _cmd_render(a) -> int:
+    import json
+
+    from .render import render
+
+    img = render(a.program, _parse_props(a.prop), width=a.width, height=a.height, dpi=a.dpi, density=a.density,
+                 seed=a.seed, t=a.t, region=_floats(a.region, 4, "--region"), only=a.only)
+    out = a.output or str(Path(a.program.split(":")[0]).with_suffix(".png").name)
+    img.save(out, bits=a.bits, quality=a.quality)
+    print(f"{out}  {img.width}x{img.height} px  {img.timings['total_ms']:.0f} ms")
+    for w in img.warnings:
+        print(f"warning: {w}")
+    if a.facts:
+        Path(a.facts).write_text(json.dumps(img.facts, indent=2) + "\n")
+        print(f"facts: {a.facts}")
+    return 0
+
+
+def _cmd_props(a) -> int:
+    import json
+
+    from .program import load_program
+
+    prog = load_program(a.program)
+    print(json.dumps({"program": prog.name, "size": list(prog.size), "inch": prog.inch, "props": prog.props()},
+                     indent=2))
+    return 0
+
+
+def _cmd_look(a) -> int:
+    from .look import look
+
+    target = a.image
+    if target.split(":")[0].endswith(".py"):
+        from .render import render
+
+        target = render(target, _parse_props(a.prop), width=a.width)
+    elif a.density:
+        from ._native import load_image
+
+        target = load_image(target, a.density)
+    out = a.output or "look.png"
+    look(target, grid=not a.no_grid, region=_floats(a.region, 4, "--region"), only=a.only, step=a.step, path=out)
+    print(out)
+    return 0
+
+
+def _cmd_gallery(a) -> int:
+    from .gallery import write
+
+    print(write())
+    return 0
+
+
+def _cmd_docs(a) -> int:
+    from .docs import write
+
+    for p in write():
+        print(p)
+    return 0
 
 
 def _cmd_sheet(a) -> int:
@@ -56,6 +138,46 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="doodla", description="A drawing library for agents.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    s = sub.add_parser("render", help="render a program to PNG or JPEG")
+    s.add_argument("program", help="program.py, or program.py:name when the file has several")
+    s.add_argument("-p", "--prop", action="append", metavar="NAME=VALUE", help="set a prop (repeatable)")
+    s.add_argument("-o", "--output", help="output .png or .jpg (default: <program>.png)")
+    s.add_argument("--width", type=int)
+    s.add_argument("--height", type=int)
+    s.add_argument("--dpi", type=float)
+    s.add_argument("--density", type=float, help="pixels per document unit")
+    s.add_argument("--seed", type=int)
+    s.add_argument("--t", type=float, default=0.0, help="time in seconds")
+    s.add_argument("--region", metavar="X,Y,W,H", help="render only this rectangle (document units)")
+    s.add_argument("--only", metavar="LAYER", help="render one named layer on transparency")
+    s.add_argument("--bits", type=int, default=8, choices=(8, 16), help="PNG bits per channel")
+    s.add_argument("--quality", type=int, default=92, help="JPEG quality")
+    s.add_argument("--facts", metavar="FILE", help="write facts as JSON")
+    s.set_defaults(fn=_cmd_render)
+
+    s = sub.add_parser("props", help="a program's props as JSON")
+    s.add_argument("program")
+    s.set_defaults(fn=_cmd_props)
+
+    s = sub.add_parser("look", help="inspection view: grid, region crop, one layer")
+    s.add_argument("image", help="an image file, or a program.py to render first")
+    s.add_argument("-o", "--output", help="where to write the view (default look.png)")
+    s.add_argument("--grid", action="store_true", default=True, help="coordinate grid (the default)")
+    s.add_argument("--no-grid", action="store_true")
+    s.add_argument("--step", type=float, help="grid step in document units")
+    s.add_argument("--region", metavar="X,Y,W,H", help="crop to this rectangle (document units)")
+    s.add_argument("--only", metavar="LAYER", help="one named layer on a checkerboard (programs only)")
+    s.add_argument("--density", type=float, help="pixels per document unit of an image file (default 1)")
+    s.add_argument("-p", "--prop", action="append", metavar="NAME=VALUE")
+    s.add_argument("--width", type=int, help="render width for a program")
+    s.set_defaults(fn=_cmd_look)
+
+    s = sub.add_parser("gallery", help="out/gallery/index.html with every sheet and benchmark")
+    s.set_defaults(fn=_cmd_gallery)
+
+    s = sub.add_parser("docs", help="generate docs/api/")
+    s.set_defaults(fn=_cmd_docs)
+
     s = sub.add_parser("sheet", help="write contact sheets under out/sheets/")
     s.add_argument("family", nargs="?", default="all")
     s.add_argument("--no-sweeps", action="store_true", help="only the showcase sheet")
@@ -81,10 +203,12 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .render import ProgramError
+
     a = parser().parse_args(argv)
     try:
         return a.fn(a) or 0
-    except (ValueError, TypeError, FileNotFoundError) as e:
+    except (ProgramError, ValueError, TypeError, FileNotFoundError, OSError) as e:
         print(f"doodla: {e}", file=sys.stderr)
         return 1
 
