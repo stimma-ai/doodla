@@ -211,7 +211,10 @@ fn extract_tile(
                 6 | 9 => segs.push((top, bottom)),
                 7 | 8 => segs.push((left, bottom)),
                 5 | 10 => {
-                    let center = (a + b + c + d) * 0.25 >= level;
+                    // The bilinear surface's saddle value decides which corners connect.
+                    let den = a + c - b - d;
+                    let saddle = if den.abs() > 1e-20 { (a * c - b * d) / den } else { (a + b + c + d) * 0.25 };
+                    let center = saddle >= level;
                     if (case == 5) == center {
                         segs.push((left, bottom));
                         segs.push((top, right));
@@ -346,7 +349,30 @@ fn contour_with_tiles(f: &Field, tiles: &TileGrid, level: f32, parallel_tiles: b
             lines.push(walk(s, segs[s].0, &mut used));
         }
     }
-    lines
+    clean(lines, 1e-7 * (dx_px + dy_px))
+}
+
+/// Samples exactly at the level put several crossings on one point: drops repeated
+/// points, lines that shrink to a point, and lines that repeat another (either way).
+fn clean(lines: Vec<Line>, eps: f64) -> Vec<Line> {
+    let same = |a: &[f64; 2], b: &[f64; 2]| (a[0] - b[0]).abs() <= eps && (a[1] - b[1]).abs() <= eps;
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
+    let mut seen = std::collections::HashSet::new();
+    for mut l in lines {
+        l.dedup_by(|a, b| same(a, b));
+        if l.len() < 2 {
+            continue;
+        }
+        // A key that is the same forward and backward.
+        let q = |p: &[f64; 2]| ((p[0] / eps).round() as i64, (p[1] / eps).round() as i64);
+        let fwd: Vec<(i64, i64)> = l.iter().map(q).collect();
+        let mut rev = fwd.clone();
+        rev.reverse();
+        if seen.insert(fwd.clone().min(rev)) {
+            out.push(l);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -373,7 +399,39 @@ mod tests {
             assert!((r - 20.0).abs() < 0.1, "{r}");
         }
         // A level crossing the border gives open lines.
+        assert!(contour(&f, 40.0).iter().all(|l| l.len() >= 2));
         let open = contour(&f, 40.0);
         assert!(!open.is_empty() && open.iter().all(|l| l.first() != l.last()));
+    }
+}
+
+#[cfg(test)]
+mod exact_level_tests {
+    use super::*;
+    use doodla_core::Rect;
+
+    fn field(w: usize, h: usize, v: &[f32]) -> Field {
+        Field::from_data(w, h, Rect::new(0.0, 0.0, w as f64, h as f64), v.to_vec())
+    }
+
+    #[test]
+    fn samples_on_the_level_give_one_clean_line() {
+        let ls = contour(&field(3, 3, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]), 1.0);
+        assert_eq!(ls, vec![vec![[0.5, 1.5], [1.5, 1.5], [2.5, 1.5]]]);
+        let ls = contour(&field(3, 3, &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]), 1.0);
+        assert!(ls.is_empty(), "{ls:?}");
+    }
+
+    #[test]
+    fn saddles_follow_the_bilinear_surface() {
+        // Saddle value (10 * 1 - 16) / 19 < 0: the two high corners stay apart.
+        let ls = contour(&field(2, 2, &[10.0, -4.0, -4.0, 1.0]), 0.0);
+        assert_eq!(ls.len(), 2);
+        for l in &ls {
+            // Each line cuts off one high corner: it ends on the two edges at that corner.
+            let near_tl = l.iter().all(|p| p[0] <= 1.5 && p[1] <= 1.5 && (p[0] == 0.5 || p[1] == 0.5));
+            let near_br = l.iter().all(|p| p[0] >= 0.5 && p[1] >= 0.5 && (p[0] == 1.5 || p[1] == 1.5));
+            assert!(near_tl || near_br, "{l:?}");
+        }
     }
 }

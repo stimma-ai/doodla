@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import doodla as dd
 
@@ -77,3 +78,55 @@ def test_seam_error():
     ramp = dd.Field(np.tile(np.linspace(0, 1, 64), (64, 1)))
     assert dd.seam_error(smooth) < 1.5
     assert dd.seam_error(ramp) > 10
+
+
+def test_contrast_judges_the_worst_part_of_the_ink():
+    # 100 black pixels; the first four sit on black, the rest on white.
+    ink = np.zeros((10, 10, 4), np.float32)
+    ink[..., 3] = 1
+    back = np.ones((10, 10, 4), np.float32)
+    back[0, :4, :3] = 0
+    r = dd.Layer.from_numpy(ink).contrast(behind=dd.Layer.from_numpy(back))
+    assert r["worst"] == 1.0 and r["passes"] == "fails"
+    assert r["worst_at"] == [0.5, 0.5]
+
+
+def test_contrast_of_translucent_and_antialiased_ink():
+    # 49% opaque black over white is ink, at its own opacity.
+    ink = np.zeros((10, 10, 4), np.float32)
+    ink[..., 3] = 0.49
+    back = np.ones((10, 10, 4), np.float32)
+    r = dd.Layer.from_numpy(ink).contrast(behind=dd.Layer.from_numpy(back))
+    assert 3.5 < r["worst"] < 4.2 and r["passes"] == "AA large text"
+    # Antialiased edges of solid black text count as the black they belong to.
+    text = np.zeros((20, 20, 4), np.float32)
+    text[5:15, 5:15, 3] = 1
+    text[4, 5:15, 3] = 0.6
+    text[15, 5:15, 3] = 0.3
+    r = dd.Layer.from_numpy(text).contrast(behind=dd.Layer.from_numpy(np.ones((20, 20, 4), np.float32)))
+    assert r["worst"] == 21.0 and r["passes"] == "AAA"
+
+
+def test_clear_rect_finds_thin_clear_space():
+    a = np.zeros((1, 1024, 4), np.float32)
+    a[0, ::2, 3] = 1
+    r = dd.Layer.from_numpy(a).facts()["clear_rect"]
+    assert r is not None and r[2] * r[3] == 1
+    b = np.zeros((1, 4096, 4), np.float32)
+    b[0, ::2, 3] = 1
+    r = dd.Layer.from_numpy(b).facts()["clear_rect"]
+    assert r is not None and r[2] * r[3] == 1
+
+
+def test_dominant_colors_see_a_thin_line():
+    a = np.zeros((1024, 1024, 4), np.float32)
+    a[:, 101] = (1, 0, 0, 1)
+    dom = dd.Layer.from_numpy(a).facts()["dominant_colors"]
+    assert dom and dom[0]["color"] == "#ff0000"
+
+
+def test_thin_tiles_measure_their_seams():
+    f = dd.Field(np.tile(np.array([[0, 1]], np.float32), (4, 1)), extent=(0, 0, 2, 4))
+    assert f.seam_error() == pytest.approx(1.0)
+    g = dd.Field(np.array([[0, 0.1, 0.2, 1.0]], np.float32), extent=(0, 0, 4, 1))
+    assert g.seam_error() > 2

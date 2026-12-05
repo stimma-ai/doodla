@@ -42,3 +42,45 @@ def test_curl_flow_region_matches_whole():
     px = part.fields()[0]
     # Gradients at the region's own border are one-sided; compare the interior.
     assert np.allclose(px.numpy()[2:-2, 2:-2], _crop(fx, 70, 40, 50, 30)[2:-2, 2:-2], atol=1e-3)
+
+
+def _in_canvas(op, region, canvas=(0, 0, 200, 150), **kw):
+    """A field op filling `region` of a larger document canvas, as a region render calls it."""
+    from doodla import _native
+
+    x, y, w, h = region
+    layer = dd.Layer.from_numpy(np.zeros((h, w, 4), np.float32))
+    _native.set_origin(layer, x, y)
+    return getattr(dd, op)(like=layer, _canvas=canvas, **kw)
+
+
+@pytest.mark.parametrize("op,kw", [
+    ("ramp", {}),
+    ("ramp", {"kind": "linear", "angle": 0.5}),
+    ("pattern", {"kind": "dots", "spacing": 13}),
+    ("pattern", {"kind": "stripes", "spacing": 9, "angle": 0.3}),
+    ("noise", {"scale": 40, "seed": 3, "tile": True}),
+    ("noise", {"scale": 40, "seed": 3, "tile": True, "kind": "simplex", "z": 0.3}),
+    ("cells", {"scale": 30, "seed": 3, "tile": True}),
+])
+def test_defaults_and_tiling_follow_the_document_canvas(op, kw):
+    full = _in_canvas(op, (0, 0, 200, 150), **kw)
+    part = _in_canvas(op, (70, 40, 50, 30), **kw)
+    assert np.allclose(part.numpy(), full.numpy()[40:70, 70:120], atol=1e-4)
+
+
+@pytest.mark.parametrize("tile", [False, True])
+def test_curl_flow_region_matches_whole_to_its_edges(tile):
+    full = _in_canvas("curl_flow", (0, 0, 200, 150), scale=60, seed=2, tile=tile)
+    part = _in_canvas("curl_flow", (70, 40, 50, 30), scale=60, seed=2, tile=tile)
+    for p, f in zip(part.fields(), full.fields()):
+        assert np.allclose(p.numpy(), f.numpy()[40:70, 70:120], atol=1e-3)
+
+
+def test_tiled_flows_and_simplex_noise_are_seamless():
+    flow = dd.curl_flow(size=(100, 80), density=2, scale=20, seed=3, tile=True)
+    assert all(c.seam_error() < 1.5 for c in flow.fields())
+    for z in (None, 0.0, 0.37):
+        kw = {} if z is None else {"z": z}
+        f = dd.noise(kind="simplex", tile=True, scale=20, seed=3, size=(100, 80), density=2, **kw)
+        assert f.seam_error() < 1.5

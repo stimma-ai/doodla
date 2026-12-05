@@ -998,6 +998,16 @@ fn pattern_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (w, h) = (field.width, field.height);
     // Distance from v to the nearest multiple of sp.
     let lattice = move |v: f64| ((v / sp + 0.5).rem_euclid(1.0) - 0.5).abs() * sp;
+    // Band limit: as the edge width (a pixel, or the softness) approaches half the
+    // spacing, marks fade to the pattern's average cover instead of aliasing.
+    let t = thick.clamp(0.0, 1.0);
+    let mean = match kind.as_str() {
+        "grid" => 1.0 - (1.0 - t) * (1.0 - t),
+        "dots" => (std::f64::consts::PI * t * t / 4.0).min(1.0),
+        "checkers" => 0.5,
+        _ => t,
+    } as f32;
+    let fade = crate::util::smoothstep(0.25, 0.5, (aa / sp) as f32);
     doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
         let dy = ext.y + (y as f64 + 0.5) * ext.h / h as f64 - oy;
         for (x, out) in row.iter_mut().enumerate() {
@@ -1033,7 +1043,8 @@ fn pattern_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 }
                 _ => lattice(q) - half,
             };
-            *out = (0.5 - sd / aa).clamp(0.0, 1.0) as f32;
+            let v = (0.5 - sd / aa).clamp(0.0, 1.0) as f32;
+            *out = v + (mean - v) * fade;
         }
     });
     Ok(field_value(field))

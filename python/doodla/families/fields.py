@@ -37,8 +37,14 @@ def _grid_from(values) -> dict:
             return {"like": v}
         if isinstance(v, Field):
             x, y, w, h = v.extent
-            if x == 0 and y == 0:
-                return {"size": (w, h), "density": v.width / w}
+            # Square pixels at the finer of the field's two sample densities.
+            d = max(v.width / w, v.height / h)
+            if x == 0 and y == 0 and abs(v.width / w - v.height / h) <= 1e-9 * d:
+                return {"size": (w, h), "density": d}
+            # Only a Layer carries an origin: lend one with the field's grid.
+            like = Layer(w, h, density=d)
+            _native.set_origin(like, x, y)
+            return {"like": like}
     return {}
 
 

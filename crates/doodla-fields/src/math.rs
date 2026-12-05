@@ -9,7 +9,7 @@ use crate::flow::Flow;
 use crate::util::{fast_floor_i32, field_value, on_grid, parse_line, smoothstep};
 use doodla_core::blur::{Edge, gaussian_field};
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Scalar, Value, to_color};
-use doodla_core::{Color, Error, Field, Layer, Result};
+use doodla_core::{Color, Error, Field, Layer, Rect, Result};
 use std::sync::Arc;
 
 fn field_in(p: &Params) -> Result<Arc<Field>> {
@@ -80,7 +80,7 @@ pub const COMBINE: OpSpec = OpSpec {
     name: "field_combine",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "Combines a field with a number or another field, sample by sample: add, subtract, multiply, divide, min, max, pow, screen, overlay, difference or average. Python operators (+ - * / **) use this.",
+    doc: "Combines a field with a number or another field, sample by sample: add, subtract, multiply, divide, min, max, pow, screen, overlay, difference or average. Python operators (+ - * / **) use this. pow raises negative values to whole powers as usual and keeps their sign for fractional ones; like divide by zero, a result that would be infinite is 0.",
     params: &[
         FIELD,
         ParamSpec::scalar("other", 0.0).doc("A number or a Field."),
@@ -116,7 +116,7 @@ fn combine_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         "divide" => zip(&a, &b, |x, y| if y.abs() > 1e-12 { x / y } else { 0.0 }),
         "min" => zip(&a, &b, f32::min),
         "max" => zip(&a, &b, f32::max),
-        "pow" => zip(&a, &b, |x, y| x.max(0.0).powf(y)),
+        "pow" => zip(&a, &b, power),
         "screen" => zip(&a, &b, |x, y| 1.0 - (1.0 - x) * (1.0 - y)),
         "overlay" => zip(&a, &b, |x, y| if x < 0.5 { 2.0 * x * y } else { 1.0 - 2.0 * (1.0 - x) * (1.0 - y) }),
         "difference" => zip(&a, &b, |x, y| (x - y).abs()),
@@ -124,6 +124,20 @@ fn combine_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         _ => zip(&a, &b, |x, y| x + y),
     };
     Ok(field_value(out))
+}
+
+/// `x` to the power `y`: whole powers of negative numbers as usual, fractional powers of
+/// them with the sign kept (an odd extension); 0 where the result would not be finite.
+#[inline]
+fn power(x: f32, y: f32) -> f32 {
+    let r = if y.fract() == 0.0 && y.abs() < 1.0e6 {
+        x.powi(y as i32)
+    } else if x < 0.0 {
+        -(-x).powf(y)
+    } else {
+        x.powf(y)
+    };
+    if r.is_finite() { r } else { 0.0 }
 }
 
 /// Mix.
@@ -724,10 +738,24 @@ pub fn parse_stops(v: &Value) -> Result<Vec<(f32, Color)>> {
     Ok(stops)
 }
 
-fn colorize_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+fn colorize_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let a = field_in(p)?;
     let stops = parse_stops(p.get("colors"))?;
     let ramp = Ramp::new(&stops, p.s("space"));
+    // A layer has square pixels: a field sampled more finely along one axis is
+    // resampled at that finer density along both, so the layer covers the field's extent.
+    let (dx, dy) = (a.density_x(), a.density_y());
+    let a = if (dx - dy).abs() > 1e-9 * dx.max(dy) {
+        let d = dx.max(dy);
+        let e = a.extent;
+        let w = ctx.check_count_f64("width", (e.w * d).round().max(1.0), doodla_core::op::MAX_PIXELS)?;
+        let h = ctx.check_count_f64("height", (e.h * d).round().max(1.0), doodla_core::op::MAX_PIXELS)?;
+        ctx.check_grid("grid", w, h, doodla_core::op::MAX_PIXELS)?;
+        let target = Field::new(w, h, Rect::new(e.x, e.y, w as f64 / d, h as f64 / d));
+        Arc::new(on_grid(&a, &target).into_owned())
+    } else {
+        a
+    };
     let density = a.density_x();
     let mut layer = Layer::new(a.width, a.height, density);
     layer.origin = (a.extent.x, a.extent.y);

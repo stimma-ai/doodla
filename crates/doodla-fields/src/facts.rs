@@ -58,7 +58,7 @@ pub const CONTRAST: OpSpec = OpSpec {
     name: "contrast",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "WCAG contrast ratio (1 to 21; 4.5 is readable body text, 3 large text). Either a layer's ink against the layer behind it, or one region of a layer against another.",
+    doc: "WCAG contrast ratio (1 to 21; 4.5 is readable body text, 3 large text). Either a layer's ink against the layer behind it, or one region of a layer against another. Against a layer behind, every part of the ink is judged: worst is the lowest ratio anywhere (at worst_at), and passes follows it; ratio compares the average colors.",
     params: &[
         ParamSpec::layer("layer")
             .doc("The layer whose ink is measured, e.g. a text layer (or the canvas for regions)."),
@@ -294,10 +294,12 @@ pub fn measure(layer: &Layer, background: Color, threshold: f32, ncolors: usize,
     let opaque = is_opaque(layer);
     let bg = if opaque { Some(if background.a > 0.0 { background } else { border_color(layer) }) } else { None };
     let denom = (3.0 * threshold).max(0.02);
-    let f = w.max(h).div_ceil(512).max(1);
+    let f = w.max(h).div_ceil(1024).max(1);
     let (gw, gh) = (w.div_ceil(f), h.div_ceil(f));
-    let step = (((w * h) as f64 / 16384.0).sqrt().floor() as usize).max(1);
-    let half_step = step / 2;
+    // Color samples: about 16k pixels picked by a hash of their position, so thin
+    // lines of ink are sampled as fairly as wide areas (a regular lattice can miss them).
+    let keep = ((w * h) as u64 / 16384).max(1);
+    let sampled = |x: usize, y: usize| doodla_core::rng::hash2(0x5a3e, x as i64, y as i64) % keep == 0;
 
     // Single fused parallel pass over the layer: coverage, ink_box, mean_color,
     // reduced occupancy grid for clear_rect, and OKLab lattice samples.
@@ -311,7 +313,6 @@ pub fn measure(layer: &Layer, background: Color, threshold: f32, ncolors: usize,
         let mut samples = Vec::new();
         for y in y0..y1 {
             let row = &layer.data[y * w * 4..(y + 1) * w * 4];
-            let sample_row = y >= half_step && (y - half_step).is_multiple_of(step);
             let mut row_first = usize::MAX;
             let mut row_last = 0usize;
             if let Some(bg) = bg {
@@ -331,7 +332,7 @@ pub fn measure(layer: &Layer, background: Color, threshold: f32, ncolors: usize,
                         mean[1] += s[1] as f64 * wt64;
                         mean[2] += s[2] as f64 * wt64;
                         mean[3] += wt64;
-                        if sample_row && x >= half_step && (x - half_step).is_multiple_of(step) {
+                        if sampled(x, y) {
                             samples.push((to_oklab(s), wt));
                         }
                     }
@@ -353,7 +354,7 @@ pub fn measure(layer: &Layer, background: Color, threshold: f32, ncolors: usize,
                         mean[1] += s[1] as f64 * wt64;
                         mean[2] += s[2] as f64 * wt64;
                         mean[3] += wt64;
-                        if sample_row && x >= half_step && (x - half_step).is_multiple_of(step) {
+                        if sampled(x, y) {
                             samples.push((to_oklab(s), wt));
                         }
                     }
@@ -448,7 +449,17 @@ pub fn measure(layer: &Layer, background: Color, threshold: f32, ncolors: usize,
     };
     items.push(("mean_color", mean));
     items.push(("dominant_colors", Value::List(dominant)));
-    let (cx, cy, cw, ch) = largest_clear_from_blocked(&blocked_rows, w, h, f);
+    let (mut cx, mut cy, mut cw, mut ch) = largest_clear_from_blocked(&blocked_rows, w, h, f);
+    if cw * ch == 0 && f > 1 && sum_wt < n as f64 {
+        // Every coarse cell has some ink: look again pixel by pixel.
+        let ink = |px: &[f32]| match bg {
+            Some(bg) => (px[0] - bg.r).abs().max((px[1] - bg.g).abs()).max((px[2] - bg.b).abs()) > threshold,
+            None => px[3] > threshold,
+        };
+        let rows: Vec<Vec<bool>> =
+            doodla_core::par::map(h, |y| layer.data[y * w * 4..(y + 1) * w * 4].chunks_exact(4).map(ink).collect());
+        (cx, cy, cw, ch) = largest_clear_from_blocked(&rows, w, h, 1);
+    }
     let clear = Rect::new(ext.x + cx as f64 / d, ext.y + cy as f64 / d, cw as f64 / d, ch as f64 / d);
     items.push(("clear_rect", if cw * ch > 0 { rect_value(round_rect(clear)) } else { Value::None }));
     items.push(("background", bg.map_or(Value::None, |c| Value::Str(hex(c)))));
@@ -573,197 +584,110 @@ fn contrast_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         Error::type_("contrast needs behind=<Layer> (what lies behind this layer), or region= and against= to compare two regions")
     })?;
     let (x0, y0, x1, y1) = pixel_rect(layer, region);
-    let rw = x1.saturating_sub(x0);
-    let rh = y1.saturating_sub(y0);
     let same_grid = behind.width == layer.width
         && behind.height == layer.height
         && behind.origin == layer.origin
         && behind.density == layer.density;
-    let lw = layer.width;
+    let (lw, lh) = (layer.width, layer.height);
+    let alpha = |x: usize, y: usize| layer.data[(y * lw + x) * 4 + 3].clamp(0.0, 1.0);
 
-    // Small regions use an exact sort; large regions use a 4096-bin histogram over [1, 21]
-    // (bin width 0.0049, finer than the 0.01 reporting precision) in parallel bands.
-    const BINS: usize = 4096;
-    const SCALE: f64 = (BINS - 1) as f64 / 20.0;
-    let use_hist = rw * rh > 32_768;
-
-    let (ink_col, bg_col, worst) = if !use_hist {
-        let mut ratios: Vec<(f64, f64)> = Vec::new();
-        let mut ink_col = [0.0f64; 4];
-        let mut bg_col = [0.0f64; 4];
-        for y in y0..y1 {
-            let lrow = &layer.data[(y * lw + x0) * 4..(y * lw + x1) * 4];
-            if same_grid {
-                let brow = &behind.data[(y * lw + x0) * 4..(y * lw + x1) * 4];
-                for (px, bpx) in lrow.chunks_exact(4).zip(brow.chunks_exact(4)) {
-                    let a = px[3];
-                    if a < 0.5 {
-                        continue;
-                    }
-                    let inv_ba = 1.0 - bpx[3];
-                    let bs = [bpx[0] + inv_ba, bpx[1] + inv_ba, bpx[2] + inv_ba];
-                    let inv_a = 1.0 - a;
-                    let over = [px[0] + bs[0] * inv_a, px[1] + bs[1] * inv_a, px[2] + bs[2] * inv_a];
-                    let r = contrast_ratio(relative_luminance_fast(over), relative_luminance_fast(bs));
-                    let wt = a as f64;
-                    ratios.push((r, wt));
-                    for c in 0..3 {
-                        ink_col[c] += over[c] as f64 * wt;
-                        bg_col[c] += bs[c] as f64 * wt;
-                    }
-                    ink_col[3] += wt;
-                    bg_col[3] += wt;
+    // Every ink pixel is judged on its own, as WCAG judges each part of the text: its
+    // ink at the stroke's opacity (the most opaque pixel around it, so antialiased
+    // edges count as the ink they belong to, while translucent ink stays translucent)
+    // over what lies behind it. The worst pixel decides whether the ink passes.
+    struct Part {
+        ink: [f64; 4],
+        bg: [f64; 3],
+        worst: (f64, usize, usize),
+    }
+    let rows = y1.saturating_sub(y0);
+    let band = 16;
+    let parts: Vec<Part> = doodla_core::par::map(rows.div_ceil(band), |b| {
+        let mut part = Part { ink: [0.0; 4], bg: [0.0; 3], worst: (f64::INFINITY, 0, 0) };
+        for y in y0 + b * band..(y0 + (b + 1) * band).min(y1) {
+            let by = layer.origin.1 + (y as f64 + 0.5) / layer.density;
+            for x in x0..x1 {
+                let a = alpha(x, y);
+                if a < INK_ALPHA {
+                    continue;
                 }
-            } else {
-                let by = layer.origin.1 + (y as f64 + 0.5) / layer.density;
-                for (dx, px) in lrow.chunks_exact(4).enumerate() {
-                    let a = px[3];
-                    if a < 0.5 {
-                        continue;
+                let mut opacity = a;
+                for yy in y.saturating_sub(1)..(y + 2).min(lh) {
+                    for xx in x.saturating_sub(1)..(x + 2).min(lw) {
+                        opacity = opacity.max(alpha(xx, yy));
                     }
-                    let bx = layer.origin.0 + ((x0 + dx) as f64 + 0.5) / layer.density;
-                    let bpx = sample_layer(&behind, bx, by);
-                    let inv_ba = 1.0 - bpx[3];
-                    let bs = [bpx[0] + inv_ba, bpx[1] + inv_ba, bpx[2] + inv_ba];
-                    let inv_a = 1.0 - a;
-                    let over = [px[0] + bs[0] * inv_a, px[1] + bs[1] * inv_a, px[2] + bs[2] * inv_a];
-                    let r = contrast_ratio(relative_luminance_fast(over), relative_luminance_fast(bs));
-                    let wt = a as f64;
-                    ratios.push((r, wt));
-                    for c in 0..3 {
-                        ink_col[c] += over[c] as f64 * wt;
-                        bg_col[c] += bs[c] as f64 * wt;
-                    }
-                    ink_col[3] += wt;
-                    bg_col[3] += wt;
                 }
-            }
-        }
-        if ratios.is_empty() {
-            return Err(Error::value("contrast: the layer has no ink here"));
-        }
-        ratios.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let total = ink_col[3];
-        let mut accw = 0.0;
-        let mut worst = ratios[0].0;
-        for (r, wt) in &ratios {
-            accw += wt;
-            worst = *r;
-            if accw >= total * 0.05 {
-                break;
-            }
-        }
-        (ink_col, bg_col, worst)
-    } else {
-        let band_rows = (rh / 32).max(16);
-        let n_bands = rh.div_ceil(band_rows);
-        type ContrastBand = ([f64; 4], [f64; 4], Vec<(f64, f64)>);
-        let parts: Vec<ContrastBand> = doodla_core::par::map(n_bands, |b| {
-            let by0 = y0 + b * band_rows;
-            let by1 = (by0 + band_rows).min(y1);
-            let mut ink_col = [0.0f64; 4];
-            let mut bg_col = [0.0f64; 4];
-            let mut hist = vec![(0.0f64, 0.0f64); BINS];
-            for y in by0..by1 {
-                let lrow = &layer.data[(y * lw + x0) * 4..(y * lw + x1) * 4];
-                if same_grid {
-                    let brow = &behind.data[(y * lw + x0) * 4..(y * lw + x1) * 4];
-                    for (px, bpx) in lrow.chunks_exact(4).zip(brow.chunks_exact(4)) {
-                        let a = px[3];
-                        if a < 0.5 {
-                            continue;
-                        }
-                        let inv_ba = 1.0 - bpx[3];
-                        let bs = [bpx[0] + inv_ba, bpx[1] + inv_ba, bpx[2] + inv_ba];
-                        let inv_a = 1.0 - a;
-                        let over = [px[0] + bs[0] * inv_a, px[1] + bs[1] * inv_a, px[2] + bs[2] * inv_a];
-                        let r = contrast_ratio(relative_luminance_fast(over), relative_luminance_fast(bs));
-                        let wt = a as f64;
-                        let bin = ((r - 1.0) * SCALE).clamp(0.0, (BINS - 1) as f64) as usize;
-                        hist[bin].0 += wt;
-                        hist[bin].1 += r * wt;
-                        ink_col[0] += over[0] as f64 * wt;
-                        ink_col[1] += over[1] as f64 * wt;
-                        ink_col[2] += over[2] as f64 * wt;
-                        ink_col[3] += wt;
-                        bg_col[0] += bs[0] as f64 * wt;
-                        bg_col[1] += bs[1] as f64 * wt;
-                        bg_col[2] += bs[2] as f64 * wt;
-                        bg_col[3] += wt;
-                    }
+                if a < 0.5 * opacity {
+                    // The faint rim of a stroke: its own ink is judged where it is solid.
+                    continue;
+                }
+                let i = (y * lw + x) * 4;
+                let ink = [layer.data[i] / a, layer.data[i + 1] / a, layer.data[i + 2] / a];
+                let bpx = if same_grid {
+                    [behind.data[i], behind.data[i + 1], behind.data[i + 2], behind.data[i + 3]]
                 } else {
-                    let by = layer.origin.1 + (y as f64 + 0.5) / layer.density;
-                    for (dx, px) in lrow.chunks_exact(4).enumerate() {
-                        let a = px[3];
-                        if a < 0.5 {
-                            continue;
-                        }
-                        let bx = layer.origin.0 + ((x0 + dx) as f64 + 0.5) / layer.density;
-                        let bpx = sample_layer(&behind, bx, by);
-                        let inv_ba = 1.0 - bpx[3];
-                        let bs = [bpx[0] + inv_ba, bpx[1] + inv_ba, bpx[2] + inv_ba];
-                        let inv_a = 1.0 - a;
-                        let over = [px[0] + bs[0] * inv_a, px[1] + bs[1] * inv_a, px[2] + bs[2] * inv_a];
-                        let r = contrast_ratio(relative_luminance_fast(over), relative_luminance_fast(bs));
-                        let wt = a as f64;
-                        let bin = ((r - 1.0) * SCALE).clamp(0.0, (BINS - 1) as f64) as usize;
-                        hist[bin].0 += wt;
-                        hist[bin].1 += r * wt;
-                        ink_col[0] += over[0] as f64 * wt;
-                        ink_col[1] += over[1] as f64 * wt;
-                        ink_col[2] += over[2] as f64 * wt;
-                        ink_col[3] += wt;
-                        bg_col[0] += bs[0] as f64 * wt;
-                        bg_col[1] += bs[1] as f64 * wt;
-                        bg_col[2] += bs[2] as f64 * wt;
-                        bg_col[3] += wt;
-                    }
+                    sample_layer(&behind, layer.origin.0 + (x as f64 + 0.5) / layer.density, by)
+                };
+                // Behind, over white where it is itself transparent.
+                let inv_ba = 1.0 - bpx[3].clamp(0.0, 1.0);
+                let bs = [bpx[0] + inv_ba, bpx[1] + inv_ba, bpx[2] + inv_ba];
+                let over = [
+                    ink[0] * opacity + bs[0] * (1.0 - opacity),
+                    ink[1] * opacity + bs[1] * (1.0 - opacity),
+                    ink[2] * opacity + bs[2] * (1.0 - opacity),
+                ];
+                let r = contrast_ratio(relative_luminance_fast(over), relative_luminance_fast(bs));
+                if r < part.worst.0 {
+                    part.worst = (r, x, y);
                 }
-            }
-            (ink_col, bg_col, hist)
-        });
-        let mut ink_col = [0.0f64; 4];
-        let mut bg_col = [0.0f64; 4];
-        let mut hist = vec![(0.0f64, 0.0f64); BINS];
-        for (ic, bc, h) in parts {
-            for c in 0..4 {
-                ink_col[c] += ic[c];
-                bg_col[c] += bc[c];
-            }
-            for (dst, (w, rw)) in hist.iter_mut().zip(h) {
-                dst.0 += w;
-                dst.1 += rw;
-            }
-        }
-        if ink_col[3] <= 0.0 {
-            return Err(Error::value("contrast: the layer has no ink here"));
-        }
-        let target = ink_col[3] * 0.05;
-        let mut accw = 0.0;
-        let mut worst = 1.0;
-        for &(w, rw) in &hist {
-            if w > 0.0 {
-                accw += w;
-                worst = rw / w;
-                if accw >= target {
-                    break;
+                let wt = a as f64;
+                for c in 0..3 {
+                    part.ink[c] += over[c] as f64 * wt;
+                    part.bg[c] += bs[c] as f64 * wt;
                 }
+                part.ink[3] += wt;
             }
         }
-        (ink_col, bg_col, worst)
-    };
-
-    let ink = [(ink_col[0] / ink_col[3]) as f32, (ink_col[1] / ink_col[3]) as f32, (ink_col[2] / ink_col[3]) as f32];
-    let bg = [(bg_col[0] / bg_col[3]) as f32, (bg_col[1] / bg_col[3]) as f32, (bg_col[2] / bg_col[3]) as f32];
+        part
+    });
+    let mut ink_col = [0.0f64; 4];
+    let mut bg_col = [0.0f64; 3];
+    let mut worst = (f64::INFINITY, 0usize, 0usize);
+    for part in parts {
+        for c in 0..4 {
+            ink_col[c] += part.ink[c];
+        }
+        for c in 0..3 {
+            bg_col[c] += part.bg[c];
+        }
+        // Bands run in order, so ties keep the first pixel.
+        if part.worst.0 < worst.0 {
+            worst = part.worst;
+        }
+    }
+    if ink_col[3] <= 0.0 {
+        return Err(Error::value("contrast: the layer has no ink here"));
+    }
+    let n = ink_col[3];
+    let ink = [(ink_col[0] / n) as f32, (ink_col[1] / n) as f32, (ink_col[2] / n) as f32];
+    let bg = [(bg_col[0] / n) as f32, (bg_col[1] / n) as f32, (bg_col[2] / n) as f32];
     let ratio = contrast_ratio(relative_luminance(ink), relative_luminance(bg));
+    let at = [
+        Value::Float(round3(layer.origin.0 + (worst.1 as f64 + 0.5) / layer.density)),
+        Value::Float(round3(layer.origin.1 + (worst.2 as f64 + 0.5) / layer.density)),
+    ];
     Ok(dict(vec![
         ("ratio", Value::Float(round2(ratio))),
-        ("worst", Value::Float(round2(worst))),
+        ("worst", Value::Float(round2(worst.0))),
+        ("worst_at", Value::List(at.to_vec())),
         ("color", Value::Str(hex(Color::rgb(ink[0], ink[1], ink[2])))),
         ("behind", Value::Str(hex(Color::rgb(bg[0], bg[1], bg[2])))),
-        ("passes", passes(worst.min(ratio))),
+        ("passes", passes(worst.0)),
     ]))
 }
+
+/// Alpha below which a pixel carries no ink for contrast.
+const INK_ALPHA: f32 = 0.02;
 
 fn passes(r: f64) -> Value {
     Value::Str(
@@ -808,21 +732,23 @@ pub fn seam_error_field(f: &Field) -> f64 {
 /// divided by the mean absolute step between neighbors one and two samples in from the
 /// edge. Using the steps next to the seam keeps the measure local to the edges.
 fn seam_error_planes(data: &[f32], w: usize, h: usize, c: usize) -> f64 {
-    if w < 4 || h < 4 {
-        return 0.0;
-    }
     let at = |x: usize, y: usize, k: usize| data[(y * w + x) * c + k] as f64;
     let (mut seam, mut step) = (0.0, 0.0);
-    for y in 0..h {
-        for k in 0..c {
-            seam += (at(w - 1, y, k) - at(0, y, k)).abs();
-            step += (at(0, y, k) - at(1, y, k)).abs() + (at(w - 2, y, k) - at(w - 1, y, k)).abs();
+    // Each axis with at least two samples has a wrap to measure.
+    if w >= 2 {
+        for y in 0..h {
+            for k in 0..c {
+                seam += (at(w - 1, y, k) - at(0, y, k)).abs();
+                step += (at(0, y, k) - at(1, y, k)).abs() + (at(w - 2, y, k) - at(w - 1, y, k)).abs();
+            }
         }
     }
-    for x in 0..w {
-        for k in 0..c {
-            seam += (at(x, h - 1, k) - at(x, 0, k)).abs();
-            step += (at(x, 0, k) - at(x, 1, k)).abs() + (at(x, h - 2, k) - at(x, h - 1, k)).abs();
+    if h >= 2 {
+        for x in 0..w {
+            for k in 0..c {
+                seam += (at(x, h - 1, k) - at(x, 0, k)).abs();
+                step += (at(x, 0, k) - at(x, 1, k)).abs() + (at(x, h - 2, k) - at(x, h - 1, k)).abs();
+            }
         }
     }
     let step = step / 2.0;

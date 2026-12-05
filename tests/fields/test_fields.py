@@ -309,3 +309,41 @@ def test_region_render_matches_full_structures():
         _assert_region_matches(fn)
 
 
+
+
+def test_power_of_negative_and_zero_values():
+    f = dd.Field(np.array([[-2.0, 0.0, 4.0]], np.float32), extent=(0, 0, 3, 1))
+    assert np.allclose((f ** 2).numpy(), [[4, 0, 16]])
+    assert np.allclose((f ** -1).numpy(), [[-0.5, 0, 0.25]])
+    assert np.allclose((f ** 0.5).numpy(), [[-np.sqrt(2), 0, 2]])
+
+
+def test_colorize_keeps_the_extent_of_an_anisotropic_field():
+    f = dd.field_from_function(lambda x, y: y / 20, size=(10, 20), resolution=(5, 5))
+    layer = f.colorize(["black", "white"], space="srgb")
+    assert tuple(layer.extent) == (0, 0, 10, 20)
+    px = layer.numpy()
+    # Brightness follows y down the whole height.
+    assert px[0, 0, 0] < 0.2 and px[-1, 0, 0] > 0.8
+
+
+def test_patterns_finer_than_a_pixel_average_out():
+    for y in (0, 0.25, 0.4):
+        f = dd.pattern("stripes", spacing=0.5, x=0, y=y, size=(4, 4))
+        assert np.allclose(f.numpy(), 0.5, atol=1e-6)
+    # Coarse patterns are untouched: crisp 0 and 1 between the edges.
+    f = dd.pattern("stripes", spacing=8, x=0, y=0, size=(16, 16)).numpy()
+    assert f.min() == 0 and f.max() == 1
+
+
+def test_field_sources_lend_their_grid_wherever_they_are():
+    from doodla import _native
+
+    layer = dd.Layer(4, 4)
+    _native.set_origin(layer, 7, 8)
+    src = dd.field_from_function(lambda x, y: (x - 7) / 4, like=layer)
+    d = dd.distance(src)
+    assert tuple(d.extent) == (7, 8, 4, 4)
+    tall = dd.field_from_function(lambda x, y: y / 20, size=(10, 20), resolution=(5, 20))
+    d = dd.distance(tall)
+    assert tuple(d.extent) == (0, 0, 10, 20) and d.height == 20

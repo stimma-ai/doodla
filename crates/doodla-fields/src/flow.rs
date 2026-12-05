@@ -224,13 +224,15 @@ pub const CURL_FLOW: OpSpec = OpSpec {
 };
 
 fn curl_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let mut psi = ctx.new_field();
-    let ext = psi.extent;
+    let grid = ctx.new_field();
+    let ext = grid.extent;
     let canvas = ctx.canvas;
     let scale = p.f("scale");
     let tile = p.b("tile");
     let seed = p.seed("seed");
-    let (w, h) = (psi.width, psi.height);
+    let (w, h) = (grid.width, grid.height);
+    let (kx, ky) = (grid.density_x(), grid.density_y());
+    drop(grid);
     // Document positions in cells, so regions match the whole; tiled flows repeat over
     // the full document canvas.
     let (base, u0, v0, du, dv) = if tile {
@@ -250,48 +252,43 @@ fn curl_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let fr = Fractal::fbm(base, NoiseKind::Gradient, octaves_for(p.len("scale"), p.i("octaves") as f32), 0.5);
     let z = p.is_set("z").then(|| p.f("z"));
+    // The potential on the grid plus one sample all round, so every derivative is a
+    // central difference: edges match the same place in a larger render, and a tiled
+    // flow's derivative wraps with the noise.
+    let (pw, ph) = (w + 2, h + 2);
+    let mut psi = vec![0.0f32; pw * ph];
     if z.is_none() {
-        let u_start = u0 + 0.5 * du;
-        doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
-            let v = v0 + (y as f64 + 0.5) * dv;
+        let u_start = u0 - 0.5 * du;
+        doodla_core::par::rows_mut(&mut psi, pw, |y, row| {
+            let v = v0 + (y as f64 - 0.5) * dv;
             fr.fill_row_lattice(row, u_start, du, v, 0.0);
         });
     } else {
-        doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
-            let v = v0 + (y as f64 + 0.5) * dv;
+        doodla_core::par::rows_mut(&mut psi, pw, |y, row| {
+            let v = v0 + (y as f64 - 0.5) * dv;
             let mut cache = crate::generate::NoiseCache::default();
             for (x, o) in row.iter_mut().enumerate() {
-                *o = fr.at_cached(u0 + (x as f64 + 0.5) * du, v, z, &mut cache);
+                *o = fr.at_cached(u0 + (x as f64 - 0.5) * du, v, z, &mut cache);
             }
         });
     }
     // Curl of the potential: (d/dy, -d/dx), scaled so typical length is 1.
     // The potential's slope averages about 0.6 per cell (measured over octave counts).
-    let k = (scale / 0.6) as f32;
-    let (kx, ky) = (psi.density_x() as f32 * (-k), psi.density_y() as f32 * k);
+    let k = scale / 0.6;
+    let (sx, sy) = ((-k * kx * 0.5) as f32, (k * ky * 0.5) as f32);
     let mut fx = Field::new(w, h, ext);
     let mut fy = Field::new(w, h, ext);
     doodla_core::par::rows_mut(&mut fx.data, w, |y, row| {
-        let (a, b) = (y.saturating_sub(1), (y + 1).min(h - 1));
-        let sc = ky / (b - a).max(1) as f32;
-        let ra = &psi.data[a * w..a * w + w];
-        let rb = &psi.data[b * w..b * w + w];
-        for x in 0..w {
-            row[x] = (rb[x] - ra[x]) * sc;
+        let (ra, rb) = (&psi[y * pw + 1..][..w], &psi[(y + 2) * pw + 1..][..w]);
+        for ((o, &a), &b) in row.iter_mut().zip(ra).zip(rb) {
+            *o = (b - a) * sy;
         }
     });
     doodla_core::par::rows_mut(&mut fy.data, w, |y, row| {
-        let base = y * w;
-        if w == 1 {
-            row[0] = 0.0;
-            return;
+        let r = &psi[(y + 1) * pw..][..pw];
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = (r[x + 2] - r[x]) * sx;
         }
-        row[0] = (psi.data[base + 1] - psi.data[base]) * kx;
-        let half_kx = 0.5 * kx;
-        for x in 1..w - 1 {
-            row[x] = (psi.data[base + x + 1] - psi.data[base + x - 1]) * half_kx;
-        }
-        row[w - 1] = (psi.data[base + w - 1] - psi.data[base + w - 2]) * kx;
     });
     Ok(Flow { x: Arc::new(fx), y: Arc::new(fy) }.into_value())
 }
