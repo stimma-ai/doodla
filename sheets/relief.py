@@ -59,17 +59,22 @@ def sheet_of(stock: str, w_in: float, h_in: float, px: int, tone=None, seed: int
     lay = dd.Layer(w_in * INCH, h_in * INCH, density=px / (max(w_in, h_in) * INCH))
     kw = {"tone": tone} if tone is not None else {}
     fields = call("paper", lay, stock=stock, seed=seed, **kw)
-    HEIGHTS[id(lay)] = fields["height"]
+    _LAST[:] = [lay, fields["height"]]
     return lay
 
 
-#: The surface height of each sheet made by sheet_of, for foil to follow.
-HEIGHTS: dict[int, dd.Field] = {}
+#: The most recent sheet made by sheet_of and its surface height.
+_LAST: list = [None, None]
+
+
+def height_of(lay: dd.Layer) -> dd.Field | None:
+    """The surface height of the sheet most recently made by sheet_of, if `lay` is it."""
+    return _LAST[1] if _LAST[0] is lay else None
 
 
 def tooth(lay: dd.Layer) -> dict:
-    """The paper= argument for foil on a sheet made by sheet_of."""
-    h = HEIGHTS.get(id(lay))
+    """The paper= argument for foil on the sheet just made by sheet_of."""
+    h = height_of(lay)
     return {"paper": h} if h is not None else {}
 
 
@@ -227,12 +232,31 @@ def lighting(px):
     call("relief", grn, height=h, specular=0.5, gloss=0.5, keep_flat=False, light_elevation="50deg", inch=INCH)
     cells.append(grn)
     labels.append("keep_flat off")
+    extra = [
+        ("soft: ambient 0.75", base, dict(height=h, ambient=0.75)),
+        ("red light from below", base, dict(height=h, light_angle="90deg", light_color="#ff6050", light_elevation="20deg")),
+    ]
+    for lab, ground, kw in extra:
+        lay = ground.copy()
+        call("relief", lay, inch=INCH, **kw)
+        cells.append(lay)
+        labels.append(lab)
+    art = plain(2.4, 2.4, px, (0.97, 0.95, 0.90))
+    art = ink(art, _supersample(lambda u, v: ((u - v) * 5) % 2 < 1, art), (0.15, 0.55, 0.60))
+    call("relief", art, height=h, inch=INCH)
+    cells.append(art)
+    labels.append("relief over printed stripes")
+    sheet = sheet_of("handmade", 2.4, 2.4, px, seed=5)
+    flat = plain(2.4, 2.4, px, (0.85, 0.83, 0.79))
+    call("relief", flat, height=height_of(sheet), strength=3.0, light_elevation="20deg", inch=INCH)
+    cells.append(flat)
+    labels.append("a paper's height field, raking light")
     return grid(cells, labels, cols=6, cell=px, title="Relief lighting: one rosette, light angle, elevation, color")
 
 
 def profiles(px):
     cells, labels = [], []
-    base = plain(2.4, 2.4, px, (0.78, 0.76, 0.72))
+    base = plain(2.4, 2.4, int(px * 1.5), (0.78, 0.76, 0.72))
     shape = words(base, "Rg", 1.4, font="display", dy=-0.05, weight=800)
     widths = {"chisel": "2mm", "pillow": "2mm", "ridge": "0.7mm"}
     for prof in ("flat", "round", "chisel", "pillow", "ridge", "cove"):
@@ -250,7 +274,8 @@ def profiles(px):
     h = call("relief_height", None, like=base, shape=shape, profile="pillow", width="2mm", depth="0.6mm", inch=INCH)
     cells.append(h)
     labels.append("the pillow height field")
-    return grid(cells, labels, cols=4, cell=px, title="Profiles: relief_height(shape, profile=...) lit by relief()")
+    return grid(cells, labels, cols=4, cell=int(px * 1.5),
+                title="Profiles: relief_height(shape, profile=...) lit by relief()")
 
 
 PAPERS = [
@@ -293,6 +318,26 @@ def blind(px):
     call("deboss", big, shape=words(big, "Ivy", 0.34, font="serif", weight=600), inch=INCH)
     cells.append(big)
     labels.append("deboss close-up")
+    lay = sheet_of("cotton_rag", 2.4, 2.4, px, seed=35)
+    call("emboss", lay, shape=laurel(lay), profile="pillow", width="0.8mm", inch=INCH)
+    cells.append(lay)
+    labels.append("laurel, pillow profile")
+    lay = sheet_of("cardstock", 2.4, 2.4, px, "#ece6da", seed=36)
+    border = _supersample(lambda u, v: (np.maximum(np.abs(u), np.abs(v)) > 0.86) & (np.maximum(np.abs(u), np.abs(v)) < 0.88), lay)
+    call("emboss", lay, shape=border, profile="ridge", width="0.5mm", inch=INCH)
+    call("deboss", lay, shape=words(lay, "No. 7", 0.5, font="serif", weight=600), inch=INCH)
+    cells.append(lay)
+    labels.append("ridge border, debossed type")
+    lay = sheet_of("cotton_rag", 2.4, 2.4, px, seed=37)
+    call("emboss", lay, shape=rosette(lay), light_elevation="12deg", inch=INCH)
+    cells.append(lay)
+    labels.append("raking light, 12°")
+    lay = sheet_of("cardstock", 2.4, 2.4, px, "#1f3554", seed=38)
+    s_ = seal(lay, "D")
+    call("deboss", lay, shape=s_, depth="0.4mm", inch=INCH)
+    call("foil", lay, shape=s_, metal="gold", deboss="0.3mm", inch=INCH, **tooth(lay))
+    cells.append(lay)
+    labels.append("deboss and gold foil together")
     return grid(cells, labels, cols=6, cell=px, title="Blind emboss and deboss on real papers")
 
 
@@ -348,15 +393,15 @@ def foils(px):
     sections.append(grid(cells, labels, cols=6, cell=px, title="Colored foils, finishes, environments, wear"))
 
     cells, labels = [], []
-    lay = sheet_of("cotton_rag", 1.2, 0.6, 2 * px, "#f3efe6", seed=70)
+    lay = sheet_of("cotton_rag", 1.2, 0.6, 3 * px, "#f3efe6", seed=70)
     call("foil", lay, shape=words(lay, "Gold", 0.42, font="display"), wear=0.25, inch=INCH, **tooth(lay))
     cells.append(lay)
-    labels.append("gold on cotton rag, 1.2 inch wide")
-    lay = sheet_of("cardstock", 1.2, 0.6, 2 * px, "#18191d", seed=71)
+    labels.append("gold on cotton rag, a little wear")
+    lay = sheet_of("cardstock", 1.2, 0.6, 3 * px, "#18191d", seed=71)
     call("foil", lay, shape=words(lay, "Silver", 0.34, font="display"), metal="silver", finish="satin", inch=INCH, **tooth(lay))
     cells.append(lay)
     labels.append("satin silver on black card")
-    sections.append(grid(cells, labels, cols=2, cell=(2 * px, px), title="Close-ups"))
+    sections.append(grid(cells, labels, cols=2, cell=(3 * px, int(1.5 * px)), title="Close-ups, 1.2 inches wide"))
     return sections
 
 

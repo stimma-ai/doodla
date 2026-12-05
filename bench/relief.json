@@ -1,0 +1,68 @@
+{
+  "family": "relief",
+  "ops": {
+    "deboss": {
+      "kind": "material",
+      "ms": {
+        "1024": 41.88,
+        "2048": 156.7
+      },
+      "target_ms": 80.0
+    },
+    "emboss": {
+      "kind": "material",
+      "ms": {
+        "1024": 32.08,
+        "2048": 166.09
+      },
+      "target_ms": 80.0
+    },
+    "foil": {
+      "kind": "material",
+      "ms": {
+        "1024": 30.64,
+        "2048": 132.96
+      },
+      "target_ms": 100.0
+    },
+    "relief": {
+      "kind": "filter",
+      "ms": {
+        "1024": 13.35,
+        "2048": 46.41
+      },
+      "target_ms": 40.0
+    },
+    "relief_height": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 8.65,
+        "2048": 9.23
+      },
+      "target_ms": 40.0
+    },
+    "spot_gloss": {
+      "kind": "material",
+      "ms": {
+        "1024": 23.38,
+        "2048": 93.21
+      },
+      "target_ms": 100.0
+    }
+  },
+  "programs": {
+    "card": {
+      "kind": "program",
+      "ms": {
+        "1024": 53.84,
+        "2048": 222.93
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 32
+}
