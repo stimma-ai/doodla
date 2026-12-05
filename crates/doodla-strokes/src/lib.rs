@@ -183,7 +183,7 @@ fn smudge_reach(p: &Params) -> f64 {
 const POINTS: ParamSpec = ParamSpec::new("points", ParamKind::Any, DefaultValue::Required).placed().doc(
     "The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), \
      a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass \
-     single-stroke letters from vector_text(text, style='script'), or call p.handwrite(); text_paths() gives \
+     single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives \
      hollow letter outlines (they suit wash and hatch fills).",
 );
 const PRESSURE: ParamSpec = ParamSpec::new("pressure", ParamKind::Any, DefaultValue::Float(0.7)).doc(
@@ -668,7 +668,12 @@ const GRANULATION: ParamSpec = ParamSpec::float("granulation", 0.4)
 const EDGE: ParamSpec =
     ParamSpec::float("edge", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkening along the edge where the wash dried.");
 const WET: ParamSpec =
-    ParamSpec::bool("wet", false).doc("Paint into wet paper: edges bloom outward and soften instead of drying crisp.");
+    ParamSpec::bool("wet", false).doc(
+        "Paint into wet paper: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to \
+         4 mm (0.15 inch) past the shape whatever its size, so a petal under 1 cm is mostly bloom and shapes \
+         closer than about 8 mm run together. For crisp small shapes over a soft ground, lay a wet underpainting \
+         first and the shapes dry on top: p.wash(ground, wet=True); p.wash(petal).",
+    );
 
 /// Watercolor strokes.
 pub const WATERCOLOR: OpSpec = OpSpec {

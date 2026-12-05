@@ -141,7 +141,10 @@ pub const GRAIN: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Film grain: clumpy, sized grain strongest in the midtones, like a photographic emulsion. size is in document units, so previews and finals match.",
     params: &[
-        ParamSpec::float("strength", 0.35).range(0.0, 2.0).sweep(0.0, 1.0).doc("How visible the grain is."),
+        ParamSpec::float("strength", 0.35).range(0.0, 2.0).sweep(0.0, 1.0).doc(
+            "How visible the grain is. On a near-black surface (a night wall, a dark sign) small steps show \
+             strongly: 0.03 to 0.06 with shadows=0.3 is a fine texture; 0.12 and up reads rough.",
+        ),
         ParamSpec::length("size", 1.2).range(0.0, 1.0e3).sweep(0.5, 4.0).doc("Grain size in document units."),
         ParamSpec::float("chroma", 0.0)
             .range(0.0, 1.0)

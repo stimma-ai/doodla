@@ -233,7 +233,7 @@ pub const MARBLE_BATH: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "A marbling bath: a palette of floating inks you drop, comb, stir and blow, then lift onto a layer with \
           layer.marble(bath). Its methods return the bath, so calls chain: \
-          bath.sprinkle().comb(angle='90deg').comb(). Lengths are document units; inside a program the bath \
+          `bath = dd.marble_bath(); p.marble(bath.sprinkle().comb(angle='90deg').comb())`. Lengths are document units; inside a program the bath \
           covers the canvas.",
     params: &[
         ParamSpec::new("colors", ParamKind::Any, DefaultValue::None).doc(
@@ -754,7 +754,7 @@ pub const INFO: OpSpec = OpSpec {
     name: "bath.info",
     family: FAMILY,
     kind: OpKind::Method,
-    doc: "Facts about the bath: number of steps and drops, its inks, its size.",
+    doc: "Facts about the bath, as a dict: 'steps' and 'drops' (how many), 'inks' (its colors) and 'size' [w, h].",
     params: &[],
     run: info_op,
 };

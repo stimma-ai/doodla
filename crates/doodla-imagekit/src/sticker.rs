@@ -39,7 +39,7 @@ pub const STICKER: OpSpec = OpSpec {
         ParamSpec::float("peel", 0.0)
             .range(0.0, 0.6)
             .sweep(0.0, 0.4)
-            .doc("How much of a corner peels up, as a fraction of the sticker's diagonal."),
+            .doc("How much of a corner peels up, as a fraction of the sticker's diagonal: 0.08 to 0.12 on a small sticker with text, 0.2 on a large plain one."),
         ParamSpec::choice("corner", &CORNERS, "bottom_right").doc("Which corner peels."),
         ParamSpec::seed("seed"),
     ],

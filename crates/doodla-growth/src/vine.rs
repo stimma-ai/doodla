@@ -332,7 +332,8 @@ pub const WREATH: OpSpec = OpSpec {
           growth with alternating leaf stalks, shoots and tendrils. Draw with draw_branches(leaves=..., \
           leaf_shape='olive'|'eucalyptus'|'ivy'|'fern', blossoms=..., blossom_shape='rose'|'daisy'|'berry'). \
           Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: \
-          `p.draw_branches(dd.wreath(around=title), leaves=0.9, leaf_shape='olive')` frames a text_field() title.",
+          `title = p.text_field('Ada & Lin', 500, 520, size=90, align='center'); \
+          p.draw_branches(dd.wreath(around=title), leaves=0.9, leaf_shape='olive')` frames the title.",
     params: &[
         ParamSpec::new("center", ParamKind::Any, DefaultValue::None)
             .doc("(x, y) of the wreath's center. Default: the middle of the canvas."),

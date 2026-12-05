@@ -808,7 +808,7 @@ pub const COLLAGE: OpSpec = OpSpec {
           (jittered contact sheet), fan (spread like a hand of cards) or scrapbook (prints, instant photos and \
           torn scraps, taped, cornered and pinned). Seeded rotation, offsets and sizes. The page is centered on \
           like= when given, on the document inside a program, and otherwise sized to fit the pictures and their \
-          shadows. Example: `p.paper('kraft'); p.paste(dd.collage(photos, layout='scrapbook'))`.",
+          shadows. Example: `p.paper('kraft'); p.paste(dd.collage([photo, photo, photo], layout='scrapbook'))`.",
     params: &[
         ParamSpec::new("images", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::Required)
             .doc("A list of Layers, drawn in order (the last on top)."),

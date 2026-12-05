@@ -445,9 +445,14 @@ def _install(ns: dict) -> None:
     def text(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None, height: float | None = None,
              **options):
         """Draws text at ``(x, y)`` with the current text settings and the canvas's
-        paint. With ``width`` (and ``height``) the text wraps in that box; with
-        ``inside=`` it flows inside a shape. Any keyword of ``doodla.help('text')``
-        overrides the settings for this call."""
+        fill. With ``width`` (and ``height``) the text wraps in that box, starting at
+        ``x`` whatever the alignment; with ``inside=`` it flows inside a shape. Any
+        keyword of ``doodla.help('text')`` overrides the settings for this call.
+
+        Text is outlined only after the program calls ``stroke()`` (then as in p5,
+        until ``no_stroke()``); the default stroke does not outline text, so
+        ``fill(color); text(...)`` comes out exactly that color. For handwriting
+        with a pen or brush use ``handwrite()``."""
         kw = _kw(self, options)
         for k, v in _paint(self).items():
             kw.setdefault(k, v)

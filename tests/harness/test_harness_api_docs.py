@@ -1,0 +1,134 @@
+"""The API reference tells the truth: its examples run, the generated pages match the
+registry, signatures are unambiguous, and errors list the valid choices."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import doodla as dd
+from doodla import _ops, docs
+
+REPO = Path(__file__).resolve().parents[2]
+PHOTO = REPO / "assets" / "test" / "pearl-earring.jpg"
+
+EXAMPLES = [(s["name"], code) for s in sorted(_ops.ops(), key=lambda s: s["name"]) for code in docs.examples(s)]
+
+
+def test_ops_have_examples_to_check():
+    assert len(EXAMPLES) > 40
+
+
+@pytest.mark.parametrize("op,code", EXAMPLES, ids=[f"{n}:{i}" for i, (n, _) in enumerate(EXAMPLES)])
+def test_op_doc_example_runs(op, code):
+    photo = dd.load_image(PHOTO, density=0.25)
+
+    @dd.program(size=(1000, 1000))
+    def run(p):
+        names = {"dd": dd, "np": np, "p": p, "layer": p, "photo": photo, "t": 0.5, "frame": 3}
+        exec(compile(code, f"<{op} example>", "exec"), names)  # noqa: S102 - the doc's own example
+
+    dd.render(run, width=160, facts=False)
+
+
+def test_generated_docs_match_the_registry():
+    stale = [name for name, text in docs.pages().items()
+             if not (docs.DOCS / name).is_file() or (docs.DOCS / name).read_text() != text]
+    assert not stale, f"docs/api is out of date for {stale}; run ./dev docs"
+
+
+def test_field_signature_has_one_size():
+    import inspect
+
+    params = list(inspect.signature(dd.text_field).parameters)
+    assert params.count("size") == 1
+    assert "grid_size" in params and "like" in params
+    md = docs.op_markdown(next(s for s in _ops.ops() if s["name"] == "text_field"))
+    assert md.count("size=") == 2  # the font size, and grid_size
+
+
+def test_grid_keywords_work_and_old_spelling_still_does():
+    f = dd.text_field("A", 10, 40, size=30, grid_size=(64, 48), grid_density=2)
+    assert (f.width, f.height) == (128, 96)
+    n = dd.noise(size=(32, 16))  # a field with no size of its own keeps the short spelling
+    assert (n.width, n.height) == (32, 16)
+
+
+def test_text_paths_returns_what_its_doc_says():
+    r = dd.text_paths("Hi", 10, 40, size=30)
+    assert set(r) >= {"glyphs", "bounds", "size"}
+    assert {"text", "x", "y", "contours"} <= set(r["glyphs"][0])
+    spec = next(s for s in _ops.ops() if s["name"] == "text_paths")
+    assert "'glyphs'" in spec["doc"]
+
+
+def test_text_layout_doc_names_its_keys():
+    r = dd.text_layout("Hello", size=20)
+    spec = next(s for s in _ops.ops() if s["name"] == "text_layout")
+    for key in r:
+        assert f"'{key}'" in spec["doc"], key
+
+
+@pytest.mark.parametrize("leading", ["0.85em", "85%"])
+def test_relative_leading_works_with_fit(leading):
+    r = dd.text_layout("ONE\nTWO", 0, 0, width=300, fit="width", leading=leading)
+    assert r["leading"] == pytest.approx(0.85 * r["size"], rel=1e-3)
+    assert r["lines"][1]["baseline"] - r["lines"][0]["baseline"] == pytest.approx(0.85 * r["size"], rel=1e-3)
+
+
+def test_absolute_leading_still_works():
+    r = dd.text_layout("a\nb", size=20, leading=30)
+    assert r["leading"] == pytest.approx(30)
+    r = dd.text_layout("a\nb", size=20, leading="5mm", _inch=72)
+    assert r["leading"] == pytest.approx(72 * 5 / 25.4)
+
+
+def test_enum_errors_list_the_choices():
+    with pytest.raises(ValueError, match="cotton_rag"):
+        dd.Layer(32, 32).paper(stock="cottonrag")
+
+
+def test_ink_name_errors_list_the_inks():
+    art = dd.Layer(32, 32, background="black")
+    with pytest.raises(ValueError, match=r"Inks: black, blue.*pink"):
+        dd.Layer(32, 32, background="white").riso(art, ink="neon_pink")
+    dd.Layer(32, 32, background="white").riso(art, ink="fluorescent_pink")
+
+
+def test_readme_example_runs(tmp_path):
+    text = (REPO / "README.md").read_text()
+    code = re.search(r"```python\n(.*?)```", text, re.S).group(1)
+    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True,
+                       env={**os.environ, "PYTHONPATH": str(REPO / "python")})
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "invite.png").is_file()
+    assert "ink_box" in r.stdout
+
+
+def _dict_results():
+    photo = dd.load_image(PHOTO, density=0.25)
+    layer = dd.Layer(64, 64, background="white")
+    return {
+        "palette": dd.palette(photo),
+        "facts": dd.facts(layer),
+        "contrast": dd.contrast(layer, layer),
+        "fonts": dd.fonts()[0],
+        "font.info": dd.font("Inter").info(),
+        "bath.info": dd.marble_bath(width=100, height=100).info(),
+        "text_layout": dd.text_layout("Hi", size=20),
+        "text_paths": dd.text_paths("Hi", size=20),
+        "guilloche": dd.Layer(300, 200).guilloche(shape="certificate", size=20, _inch=100),
+    }
+
+
+def test_ops_that_return_dicts_name_their_keys():
+    specs = {s["name"]: s for s in _ops.ops()}
+    for name, result in _dict_results().items():
+        missing = [k for k in result if f"'{k}'" not in specs[name]["doc"]]
+        assert not missing, f"{name}() doc does not name {missing}"

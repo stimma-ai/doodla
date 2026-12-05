@@ -85,8 +85,9 @@ pub const REACTION_DIFFUSION: OpSpec = OpSpec {
           divide), fingerprint, worms or holes. Returns a Field, 1 on the pattern and 0 between, with a crisp \
           antialiased edge at any resolution. The pattern can change across the canvas (mix toward pattern2 by a \
           Field, or vary scale, feed and kill by Fields), follow a flow, grow out from a shape or text, stay inside \
-          a mask, and be shown part-grown with t. Example: `p.image(dd.colorize(dd.reaction_diffusion( \
-          pattern='coral', inside=letters), ['#0d3540', '#ff8a6e']), 0, 0)` grows coral inside text_field() letters.",
+          a mask, and be shown part-grown with t. Example: `letters = p.text_field('RD', 500, 650, size=500, \
+          align='center'); p.image(dd.colorize(dd.reaction_diffusion(pattern='coral', inside=letters), \
+          ['#0d3540', '#ff8a6e']), 0, 0)` grows coral inside the letters.",
     params: &[
         ParamSpec::choice("pattern", &NAMES, "spots").doc("Which pattern to grow."),
         ParamSpec::length("scale", 20.0)

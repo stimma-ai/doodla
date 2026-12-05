@@ -165,7 +165,9 @@ macro_rules! process_op {
                 art(),
                 ParamSpec::new("ink", ParamKind::Any, DefaultValue::Str("auto")).doc(ink_doc!($ink)),
                 ParamSpec::choice("screen", PROCESS_SCREENS, "auto").doc(concat!(
-                    "How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. 'auto': ",
+                    "How tones print: solid (line art: every pixel either takes full ink or none, so a tint or \
+                     translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or \
+                     continuous. For a tint on a spot plate use halftone. 'auto': ",
                     $screen
                 )),
                 ParamSpec::float("lpi", $lpi).range(1.0, 1000.0).sweep(20.0, 200.0)
@@ -216,7 +218,7 @@ const fn light() -> ParamSpec {
 
 process_op!(
     LETTERPRESS, "letterpress",
-    "Letterpress: relief type and cuts pressed into soft paper. Ink squashes into a darker rim at the edges, solids are slightly salty, and the impression is shaded by raking light. Type on cotton paper in one call: layer.letterpress(dd.text_field('Hello', 40, 120, size=72), paper='cotton_rag').",
+    "Letterpress: relief type and cuts pressed into soft paper. Ink squashes into a darker rim at the edges, solids are slightly salty, and the impression is shaded by raking light. Type on cotton paper in one call: `p.letterpress(p.text_field('Hello', 40, 120, size=72), paper='cotton_rag')` (p.text_field fills the canvas's grid; dd.text_field needs like=layer outside a program). Small type stays crisp: the squashed rim only builds up on strokes wider than about 0.5 mm. Draw p5 shapes for a cut on an offscreen canvas (create_graphics) and pass it as art.",
     Process::Letterpress,
     ink: "black.", screen: "solid for line art, halftone for a photograph or tints.", lpi: 100.0, angle: "45deg", grain: "0.08 mm", misregister: "0",
     gain: 0.14, mottle: 0.25, streaks: 0.0, banding: 0.0, pressure: 0.62, tooth: 0.6, absorbency: 0.25,
@@ -241,7 +243,7 @@ process_op!(
 
 process_op!(
     SCREENPRINT, "screenprint",
-    "Screen print: a thick, opaque ink film with a faint mesh texture, slightly raised edges and the odd pinhole. Light inks cover dark stock. A poster in three inks: layer.screenprint(poster, ink=['#f2c14e', '#e4572e', '#1d3557'], paper='cardstock'), where poster is a Layer with the design in color.",
+    "Screen print: a thick, opaque ink film with a faint mesh texture, slightly raised edges and the odd pinhole. Light inks cover dark stock. A poster in three inks: `layer.screenprint(photo, ink=['#f2c14e', '#e4572e', '#1d3557'], paper='cardstock')`, where photo is any Layer with the design in color.",
     Process::Screenprint,
     ink: "black; a color image is split into three spot inks.", screen: "solid for line art, halftone for a photograph or tints.", lpi: 45.0, angle: "22.5deg",
     grain: "0.1 mm", misregister: "0.12 mm",

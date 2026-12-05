@@ -14,7 +14,9 @@ pub const PAPER_EDGE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Cuts the layer to a sheet with real edges: 'deckle' (the soft, wavy, feathered edge of handmade \
           paper), 'torn' (ragged, with loose fibers and a pale torn core) or 'cut' (clean, with a hint of \
-          the sheet's thickness). Corners can be rounded. Everything outside the sheet becomes transparent.",
+          the sheet's thickness). Corners can be rounded. Everything outside the sheet becomes transparent, so \
+          draw the sheet on its own layer (p.layer('card')) over a background or table color: a viewer \
+          shows bare transparency as black or a checkerboard.",
     params: &[
         ParamSpec::choice("style", &["deckle", "torn", "cut"], "deckle").doc("Kind of edge."),
         ParamSpec::str("sides", "all").doc(

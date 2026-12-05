@@ -82,7 +82,10 @@ const STYLE: [ParamSpec; 9] = [
 
 /// Parameters placing a block of text.
 const LAYOUT: [ParamSpec; 11] = [
-    ParamSpec::length("x", 0.0).doc("Anchor x, or the box's left edge when width is given."),
+    ParamSpec::length("x", 0.0).doc(
+        "Anchor x, or the box's left edge when width is given (whatever align says: right-aligned text in a box \
+         ends at x + width).",
+    ),
     ParamSpec::length("y", 0.0)
         .doc("Anchor y, placed as valign says; with a box (width and height) the box's top edge."),
     ParamSpec::length("width", 0.0).optional().range(0.0, 1e9).doc("Box width: lines wrap to it."),
@@ -110,8 +113,14 @@ const LAYOUT: [ParamSpec; 11] = [
 
 /// Parameters painting glyphs.
 const PAINT: [ParamSpec; 7] = [
-    ParamSpec::color("fill", "black").doc("Letter color; None for outlines only."),
-    ParamSpec::color("stroke", "black").optional().doc("Outline color; None for no outline."),
+    ParamSpec::color("fill", "black").doc(
+        "Letter color; None for outlines only. On a canvas (p.text) the default is the canvas fill().",
+    ),
+    ParamSpec::color("stroke", "black").optional().doc(
+        "Outline color; None for no outline. On a plain layer the default is no outline. On a canvas (p.text) \
+         the default is the canvas stroke, but only once the program has called stroke(): unlike p5, the \
+         untouched default stroke does not outline text.",
+    ),
     ParamSpec::length("stroke_weight", 1.0).range(0.0, 1e6).sweep(0.0, 8.0).doc("Outline width in document units."),
     ParamSpec::choice("stroke_join", &["round", "miter", "bevel"], "round").doc("How outline corners are drawn."),
     ParamSpec::bool("stroke_behind", false)
@@ -1195,7 +1204,7 @@ pub const FONT_INFO: OpSpec = OpSpec {
     name: "font.info",
     family: "text",
     kind: OpKind::Method,
-    doc: "The font's family, style, weight, variable axes, OpenType features and metrics (per em).",
+    doc: "The font as a dict: 'family', 'style', 'italic', 'weight', 'weight_range', 'axes', 'features' (OpenType), 'bundled' and 'metrics' (per em).",
     params: &[],
     run: run_font_info,
 };
@@ -1283,7 +1292,7 @@ pub const FONTS: OpSpec = OpSpec {
     name: "fonts",
     family: "text",
     kind: OpKind::Constructor,
-    doc: "Every font face available, bundled first: family, style, italic, weight range and axes.",
+    doc: "Every font face available, bundled first, as a list of dicts: 'family', 'style', 'italic', 'weight_range', 'axes', 'bundled' and 'metrics'.",
     params: &[],
     run: run_fonts,
 };

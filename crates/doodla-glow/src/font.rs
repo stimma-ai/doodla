@@ -179,7 +179,7 @@ pub const VECTOR_TEXT: OpSpec = OpSpec {
           style='block' draws angular capitals (classic vector displays); style='script' draws flowing \
           connected neon script with upper, lower, digits and punctuation. Returns a list of (N, 2) point \
           arrays to pass to beam(), neon_tube() or light_trail(), and to the stroke ops for handwriting and \
-          brush lettering: pen(), brush(), marker(), watercolor() (or call p.handwrite(), which does this in \
+          brush lettering: pen(), brush(), marker(), watercolor() (or call p.handwrite('Dear Ada,', 40, 120), which does this in \
           one step). size is the height of the capitals, about 0.7 of a text() size for the same letters. \
           Characters it has no stroke for (accents, dashes other than '-', symbols) draw as '?'; a render \
           lists them in its warnings.",

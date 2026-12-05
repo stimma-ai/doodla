@@ -63,7 +63,8 @@ pub const PAPER: OpSpec = OpSpec {
         ParamSpec::float("light", 0.6)
             .range(0.0, 3.0)
             .sweep(0.0, 1.5)
-            .doc("Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light."),
+            .doc("Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light. Textured \
+                  stocks (cold_press, watercolor) read strongly across a whole card: 0.3 to 0.4 there."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE)
             .doc("Direction the light comes from (0 = from the right, '-90deg' = from the top); default upper left."),
         ParamSpec::bool("tile", false).doc("Make the sheet repeat seamlessly across the layer."),

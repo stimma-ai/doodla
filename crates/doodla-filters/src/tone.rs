@@ -1368,7 +1368,7 @@ pub const MATCH_COLOR: OpSpec = OpSpec {
     params: &[
         ParamSpec::layer("reference").doc("An image whose color to take."),
         ParamSpec::new("palette", ParamKind::Any, ANY_NONE).doc(
-            "A list of colors whose mix to take when there is no reference image, or the dict dd.palette() returns.",
+            "A list of colors whose mix to take when there is no reference image, or the dict palette(image) returns.",
         ),
         ParamSpec::bool("lightness", true).doc("Also match lightness and contrast; False matches color only."),
     ],

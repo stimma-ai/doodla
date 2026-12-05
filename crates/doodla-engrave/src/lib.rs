@@ -149,7 +149,7 @@ pub const ENGRAVE: OpSpec = OpSpec {
     name: "engrave",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Line engraving: lines that swell with darkness, parallel, in rings or following the form of the picture (banknote and certificate portraiture), with crossing layers in the shadows, dot-and-lozenge, and wavy lines. Flat backgrounds get one calm, even system of lines. Examples: `layer.engrave(photo, style=\"banknote\")` engraves a portrait like a banknote; `layer.engrave(photo, lines=\"parallel\", dots=1)` is dot-and-lozenge.",
+    doc: "Line engraving: lines that swell with darkness, parallel, in rings or following the form of the picture (banknote and certificate portraiture), with crossing layers in the shadows, dot-and-lozenge, and wavy lines. Flat backgrounds get one calm, even system of lines. Examples: `layer.engrave(photo, style=\"banknote\")` engraves a portrait like a banknote; `layer.engrave(photo, lines=\"parallel\", dots=1)` is dot-and-lozenge. A small portrait (a 1 to 2 inch vignette) needs fine lines, spacing about 1/64 inch, and a dark photo lifted first (photo.levels(gamma=1.5)); at a 1024 px preview such lines are finer than a pixel and read as a soft gray, so judge them with a full-density crop (dd.render(..., dpi=300, region=...)).",
     params: &[
         source(),
         color(),

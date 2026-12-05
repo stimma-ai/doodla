@@ -20,7 +20,7 @@ pub const FACTS: OpSpec = OpSpec {
     name: "facts",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "Measures a layer: ink box, coverage, mean and dominant colors, which canvas edges the ink touches, margins, and the largest clear rectangle. Lengths are in document units, colors are hex strings.",
+    doc: "Measures a layer and returns a dict: 'size' [w, h], 'coverage' (0..1), 'ink_box' [x, y, w, h] (None when empty), 'leaves_canvas' and 'touches' (the edges ink reaches), 'margins' (left, top, right, bottom from the ink to each edge), 'mean_color', 'dominant_colors' (each {'color', 'share'}), 'clear_rect' (the largest empty rectangle) and 'background' (the paper color subtracted, or None), plus 'seam_error' with tile=True. Lengths are in document units, colors are hex strings. A render's img.facts has these for every named layer.",
     params: &[
         ParamSpec::layer("layer").doc("The layer to measure (or call it as layer.facts())."),
         ParamSpec::color("background", "transparent").doc(
@@ -40,7 +40,7 @@ pub const CONTRAST: OpSpec = OpSpec {
     name: "contrast",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "WCAG contrast ratio (1 to 21; 4.5 is readable body text, 3 large text). Either a layer's ink against the layer behind it, or one region of a layer against another. Against a layer behind, every part of the ink is judged: worst is the lowest ratio anywhere (at worst_at), and passes follows it; ratio compares the average colors.",
+    doc: "WCAG contrast ratio (1 to 21; 4.5 is readable body text, 3 large text). Either a layer's ink against the layer behind it, or one region of a layer against another. Against a layer behind, every part of the ink is judged: worst is the lowest ratio anywhere (at worst_at), and passes follows it; ratio compares the average colors. Returns a dict: 'ratio', 'worst', 'worst_at' [x, y], 'color' and 'behind' (the average colors) and 'passes' (worst at least 4.5). A render's img.facts['text'] gives the contrast of every text run without this call.",
     params: &[
         ParamSpec::layer("layer")
             .doc("The layer whose ink is measured, e.g. a text layer (or the canvas for regions)."),

@@ -655,7 +655,7 @@ pub const FLIP_DOT: OpSpec = OpSpec {
           its colors on the flipped faces. Use levels=0 for smooth mid-flip motion.\n\n\
           Examples:\n\
           p.background(0); p.flip_dot(dd.text_field(\"DEPARTURES\", 500, 560, size=160, align=\"center\"), pitch=16)\n\
-          p.flip_dot(source_layer, pitch=20, levels=0)  # colors on the faces, discs part-way through flips",
+          p.flip_dot(photo, pitch=20, levels=0)  # a picture's colors on the faces, discs part-way through flips",
     params: &[
         ParamSpec::new("source", ParamKind::Any, doodla_core::op::DefaultValue::Required)
             .doc("What to show: a Field of 0..1 flip state, or a Layer of colors."),

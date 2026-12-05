@@ -62,32 +62,65 @@ def _call(spec: dict) -> str:
 #: Names the op-doc examples may use without defining them: the canvas ``p`` (also
 #: called ``layer``), a photo ``photo``, the time ``t`` and the frame number ``frame``.
 EXAMPLE_NAMES = ("dd", "p", "layer", "photo", "t", "frame", "np")
-_CALL_START = re.compile(r"^(?:[a-z_][a-z0-9_]* = )?(?:dd|p|layer|photo|np)\.[a-z_]+\(")
+_CALL_START = re.compile(r"(?<![\w.])(?:[a-z_][a-z0-9_]* = )?(?:dd|p|layer|photo)\.[a-z_]+\(")
+
+
+def _call_at(text: str, i: int) -> str | None:
+    """The call starting at ``text[i]`` up to its balanced closing parenthesis."""
+    depth, quote = 0, None
+    for j in range(i, len(text)):
+        ch = text[j]
+        if quote:
+            if ch == quote and text[j - 1] != "\\":
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[i:j + 1]
+    return None
 
 
 def examples(spec: dict) -> list[str]:
-    """The runnable code examples in an op's documentation: backtick spans and lines
-    after ``Example:``/``Examples:`` that start with a call on ``dd``, ``p``,
-    ``layer`` or ``photo``. Each must run with only :data:`EXAMPLE_NAMES` defined."""
-    found: list[str] = []
+    """The code examples in an op's documentation, one script per doc string (the
+    op's and each parameter's): every call on ``dd``, ``p``, ``layer`` or ``photo``
+    written there (in backticks, after ``Example:``, or in running text), in order, so
+    a later call can use what an earlier one assigned. Each script must run with only
+    :data:`EXAMPLE_NAMES` defined, inside a program on a 1000 x 1000 canvas."""
+    out: list[str] = []
     for doc in [spec["doc"]] + [p["doc"] for p in spec["params"]]:
-        for span in re.findall(r"`([^`]+)`", doc):
-            if _CALL_START.match(span.strip()):
-                found.append(span.strip())
-        m = re.search(r"Examples?:\s*\n(.*)", doc, re.S)
-        if m:
-            for line in m.group(1).splitlines():
-                line = line.strip()
-                if _CALL_START.match(line):
-                    found.append(line)
-    out = []
-    for code in found:
-        try:
-            ast.parse(code)
-        except SyntaxError:
-            continue
-        if code not in out:
-            out.append(code)
+        # Code in backticks is taken whole (it may be several statements).
+        spans = [c.strip() for c in re.findall(r"`([^`]+)`", doc) if _CALL_START.match(c.strip())]
+        if spans:
+            script = "\n".join(spans)
+            try:
+                ast.parse(script)
+            except SyntaxError:
+                spans = []
+            else:
+                if script not in out:
+                    out.append(script)
+                continue
+        calls: list[str] = []
+        end = 0
+        for m in _CALL_START.finditer(doc):
+            if m.start() < end:
+                continue  # a call inside the previous one
+            code = _call_at(doc, m.start())
+            if code is None:
+                continue
+            try:
+                ast.parse(code)
+            except SyntaxError:
+                continue
+            end = m.start() + len(code)
+            calls.append(code)
+        script = "\n".join(calls)
+        if script and script not in out:
+            out.append(script)
     return out
 
 

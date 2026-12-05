@@ -36,16 +36,19 @@ def invite(p, names: str = "Anna & Jon", ink: dd.Color = "#1b1b3a",
     p.text_align("center")
     p.text(names, p.width / 2, 210)
 
-img = dd.render(invite, props={"names": "Ada & Lin"}, width=1024)
-img.save("invite.png")                # or .jpg; bits=16 for 16-bit PNG
-print(img.facts["layers"]["halo"])    # ink box, coverage, colors, clear space
+img = dd.render(invite, props={"names": "Ada & Lin"}, long_edge=1024)   # preview; dpi=300 to print
+img.save("invite.png")                # or .jpg; bits=16 for 16-bit PNG; records the dpi
+print(img.facts["layers"]["halo"])    # ink box, margins, coverage, colors, clear space
+print(img.facts["text"])              # each text run: where it landed, its color, contrast
+print(img.facts["warnings"])          # off-canvas ink, missing letters, unused props
 dd.look(img, grid=True).save("look.png")   # the picture with a coordinate grid
 ```
 
 From the command line:
 
 ```bash
-doodla render invite.py -p names="Ada & Lin" --width 1024 -o invite.png --facts facts.json
+doodla render invite.py -p names="Ada & Lin" --long-edge 1024 -o invite.png --facts facts.json
+doodla render invite.py --dpi 300 -o print.png   # print resolution, recorded in the file
 doodla props invite.py                   # the props schema as JSON
 doodla look invite.png --region 0,0,200,200
 doodla help blur                         # any op's documentation
@@ -61,10 +64,24 @@ those; `dd.prop(default, min=, max=, choices=, doc=)` adds limits). `seed` and `
 are always available. Sizes are numbers in document units or physical strings
 (`"5in"`, `"210mm"`, `"a5"`), which set the unit to points.
 
-`dd.render(program, props, width=|height=|dpi=|density=, seed=, t=, region=,
-only=)` returns an `Image` with `.save()`, `.numpy()`, `.facts`, `.layers` and
-`.timings`. Named layers (`p.layer("name", blend=, opacity=)`) composite in
+`dd.render(program, props, long_edge=|width=|height=|dpi=|density=, seed=, t=,
+region=, only=)` returns an `Image` with `.save()`, `.numpy()`, `.facts`, `.layers`,
+`.timings` and `.dpi`. Named layers (`p.layer("name", blend=, opacity=)`) composite in
 creation order. Errors inside a program point at the program's own line.
+
+`img.facts` measures what was drawn so a layout can be checked without looking:
+for every named layer its ink box, margins to each edge, coverage, mean and
+dominant colors, which edges it touches and whether it is a full-bleed background;
+for every text run its ink box, the color it came out, the color behind it and their
+contrast ratio; and `warnings` for ink or text off the canvas, low-contrast text,
+characters no font (or no single-stroke letter) has, unused props and layers that
+drew nothing. Draw foreground on named layers to get per-layer edge checks.
+
+Everything drawn through the canvas follows its transform (`translate`, `rotate`,
+`scale`, `push`/`pop`): shapes, text, and ops that place things such as `pen`,
+`brush`, `wash`, `place_photo` or `emboss`. Text is outlined only after
+`stroke()` is called, so `fill(color); text(...)` comes out exactly that color. For
+handwriting use `p.handwrite(text, x, y, medium="pen")`.
 
 The full reference is generated into [docs/api/](docs/api/README.md); the design
 contract is [docs/DESIGN.md](docs/DESIGN.md).

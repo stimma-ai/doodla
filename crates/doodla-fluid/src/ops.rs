@@ -144,7 +144,8 @@ pub const FLUID: OpSpec = OpSpec {
     family: "fluid",
     kind: OpKind::Constructor,
     doc: "A sheet to put liquid on: drop, splatter, pour, brush and fill liquids onto it, run() it for a time \
-          under a tilt, then draw it with layer.draw_fluid(f). Liquid flows by gravity, levels by surface tension, \
+          under a tilt, then draw it with layer.draw_fluid(sheet). Example: `sheet = dd.fluid(); \
+          sheet.drop(500, 400, 120, color='#c0392b'); sheet.run(2.0, tilt='20deg'); p.draw_fluid(sheet)`. Liquid flows by gravity, levels by surface tension, \
           pins at its edges, soaks into absorbent paper and dries with stain and edge rings. The simulation grid \
           is in document units, so previews match finals.",
     params: &[

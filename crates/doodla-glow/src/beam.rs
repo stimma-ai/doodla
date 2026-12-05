@@ -496,7 +496,8 @@ pub const BEAM: OpSpec = OpSpec {
           Examples:\n\
           p.background(0); p.beam(text=\"READY\")  # green vector-display text\n\
           p.beam(dd.vector_text(\"HI\", 100, 300, size=120), color=\"#ffb000\")  # amber, placed\n\
-          p.beam(wireframe_lines, color=\"white\", width=2)  # a wireframe: a list of (N, 2) arrays",
+          p.beam([[(300, 300), (700, 300), (700, 700), (300, 700), (300, 300)], [(300, 300), (700, 700)]], \
+          color=\"white\", width=2)  # a wireframe: a list of (N, 2) point lists",
     params: &[
         ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::None).placed().doc(
             "The paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, \
