@@ -32,7 +32,7 @@ ARGS = {
     "delaunay": {"points": [(100 + 97 * (k % 9) + (k * 37) % 23, 100 + 89 * (k // 9)) for k in range(81)]},
     "colorize": {"colors": ["#10243e", "#3d6e8f", "#f2c14e", "#fff6e0"]},
     "field_curve": {"points": [(0, 0), (0.4, 0.15), (0.6, 0.85), (1, 1)]},
-    "field_warp": {"flow": dd.curl_flow(scale=250, size=(1000, 1000), density=0.25), "distance": 40},
+    "field_warp": {"flow": dd.curl_flow(scale=250, size=(1000, 1000), density=0.25)._handle, "distance": 40},
 }
 
 PAPER = np.array([0.957, 0.937, 0.902], np.float32)

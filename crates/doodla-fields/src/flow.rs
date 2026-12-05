@@ -129,8 +129,9 @@ fn curl_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (u0, v0) = if tile { (0.0, 0.0) } else { (ext.x / scale, ext.y / scale) };
     doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
         let v = v0 + (y as f64 + 0.5) / h as f64 * cy;
+        let mut cache = crate::generate::NoiseCache::default();
         for (x, o) in row.iter_mut().enumerate() {
-            *o = fr.at(u0 + (x as f64 + 0.5) / w as f64 * cx, v, z);
+            *o = fr.at_cached(u0 + (x as f64 + 0.5) / w as f64 * cx, v, z, &mut cache);
         }
     });
     let (gx, gy) = gradient(&psi);

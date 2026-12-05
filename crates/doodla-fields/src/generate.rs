@@ -73,6 +73,74 @@ pub struct Fractal {
     /// octave keeps the lattices of different octaves from lining up, which otherwise
     /// shows as straight creases in ridged, billow and turbulence noise.
     xf: [[f64; 4]; 17],
+    /// Each octave's own noise (seed and period), computed once.
+    octs: [Noise; 17],
+}
+
+/// The four corner gradients (or values) of the lattice cell an octave last sampled.
+/// Neighboring pixels usually share cells, so a row reuses them instead of hashing.
+#[derive(Clone, Copy)]
+struct Corners {
+    i: i64,
+    j: i64,
+    g: [[f32; 2]; 4],
+}
+
+/// Per-octave corner caches for evaluating a fractal along a row.
+#[derive(Clone, Copy)]
+pub struct NoiseCache {
+    c: [Corners; 17],
+}
+
+impl Default for NoiseCache {
+    fn default() -> Self {
+        Self { c: [Corners { i: i64::MIN, j: i64::MIN, g: [[0.0; 2]; 4] }; 17] }
+    }
+}
+
+const GRAD2: [[f32; 2]; 8] = [
+    [1.0, 0.0],
+    [-1.0, 0.0],
+    [0.0, 1.0],
+    [0.0, -1.0],
+    [std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2],
+    [-std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2],
+    [std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2],
+    [-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2],
+];
+
+#[inline]
+fn fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// 2D gradient or value noise of `n` at `(x, y)`, matching `Noise::gradient2` and
+/// `Noise::value2` exactly, with the cell's corners cached.
+#[inline]
+fn lattice2(n: &Noise, value: bool, x: f64, y: f64, cache: &mut Corners) -> f32 {
+    let (fi, fj) = (x.floor(), y.floor());
+    let (i, j) = (fi as i64, fj as i64);
+    let (fx, fy) = ((x - fi) as f32, (y - fj) as f32);
+    if cache.i != i || cache.j != j {
+        let wrap = |v: i64, p: i64| if p > 0 { v.rem_euclid(p) } else { v };
+        for (k, (di, dj)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+            let h = hash2(n.seed, wrap(i + di, n.period[0]), wrap(j + dj, n.period[1]));
+            cache.g[k] = if value { [unit_f32(h) * 2.0 - 1.0, 0.0] } else { GRAD2[(h >> 61) as usize] };
+        }
+        cache.i = i;
+        cache.j = j;
+    }
+    let (u, w) = (fade(fx), fade(fy));
+    let g = &cache.g;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    if value {
+        lerp(lerp(g[0][0], g[1][0], u), lerp(g[2][0], g[3][0], u), w)
+    } else {
+        let d = |k: usize, dx: f32, dy: f32| g[k][0] * dx + g[k][1] * dy;
+        let v =
+            lerp(lerp(d(0, fx, fy), d(1, fx - 1.0, fy), u), lerp(d(2, fx, fy - 1.0), d(3, fx - 1.0, fy - 1.0), u), w);
+        v * std::f32::consts::SQRT_2
+    }
 }
 
 /// Per-octave turns (golden-angle steps; none when tiling, which needs the lattice
@@ -95,7 +163,11 @@ impl Fractal {
 
     fn new(base: Noise, kind: NoiseKind, style: Style, octaves: f32, gain: f32) -> Self {
         let tiled = base.period[0] > 0 || base.period[1] > 0;
-        Self { base, kind, style, octaves, gain, xf: octave_frames(base.seed, tiled) }
+        let mut f = Self { base, kind, style, octaves, gain, xf: octave_frames(base.seed, tiled), octs: [base; 17] };
+        for o in 0..17 {
+            f.octs[o] = f.octave(o as u32);
+        }
+        f
     }
 
     fn octave(&self, o: u32) -> Noise {
@@ -110,6 +182,13 @@ impl Fractal {
     /// The fractal value in 0..1 at cell coordinates (and an optional third coordinate).
     #[inline]
     pub fn at(&self, x: f64, y: f64, z: Option<f64>) -> f32 {
+        self.at_cached(x, y, z, &mut NoiseCache::default())
+    }
+
+    /// Like [`Fractal::at`], reusing lattice corners from the previous call; pass the
+    /// same cache for neighboring points (e.g. along a row).
+    #[inline]
+    pub fn at_cached(&self, x: f64, y: f64, z: Option<f64>, cache: &mut NoiseCache) -> f32 {
         let full = self.octaves.floor() as u32;
         let frac = self.octaves - full as f32;
         let (mut sum, mut norm, mut amp, mut freq) = (0.0f32, 0.0f32, 1.0f32, 1.0f64);
@@ -118,13 +197,16 @@ impl Fractal {
             if w <= 0.0 {
                 break;
             }
-            let n = self.octave(o);
-            let [c, sn, ox, oy] = self.xf[(o as usize).min(16)];
+            let k = (o as usize).min(16);
+            let n = &self.octs[k];
+            let [c, sn, ox, oy] = self.xf[k];
             let (px, py) = (x * freq, y * freq);
             let (px, py) = (c * px - sn * py + ox, sn * px + c * py + oy);
-            let v = match z {
-                None => n.sample2(self.kind, px, py),
-                Some(z) => n.sample3(self.kind, px, py, z * freq),
+            let v = match (z, self.kind) {
+                (None, NoiseKind::Gradient) => lattice2(n, false, px, py, &mut cache.c[k]),
+                (None, NoiseKind::Value) => lattice2(n, true, px, py, &mut cache.c[k]),
+                (None, kind) => n.sample2(kind, px, py),
+                (Some(z), kind) => n.sample3(kind, px, py, z * freq),
             };
             let v = match self.style {
                 Style::Fbm => v,
@@ -201,18 +283,19 @@ fn noise_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // the whole. Tiled noise repeats over this field's own extent.
     let (x0, y0) = if tile { (0.0, 0.0) } else { (ext.x, ext.y) };
     doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
+        let (mut cm, mut cx_, mut cy_) = (NoiseCache::default(), NoiseCache::default(), NoiseCache::default());
         let py = y0 + (y as f64 + 0.5) * dh;
         for (x, out) in row.iter_mut().enumerate() {
             let px = x0 + (x as f64 + 0.5) * dw;
             let mut u = m[0] * px + m[1] * py;
             let mut v = m[2] * px + m[3] * py;
             if warp > 0.0 {
-                let qx = wx.at(u + 0.31, v + 0.77, z) * 2.0 - 1.0;
-                let qy = wy.at(u + 0.53, v + 0.19, z) * 2.0 - 1.0;
+                let qx = wx.at_cached(u + 0.31, v + 0.77, z, &mut cx_) * 2.0 - 1.0;
+                let qy = wy.at_cached(u + 0.53, v + 0.19, z, &mut cy_) * 2.0 - 1.0;
                 u += warp * qx as f64;
                 v += warp * qy as f64;
             }
-            *out = main.at(u, v, z);
+            *out = main.at_cached(u, v, z, &mut cm);
         }
     });
     Ok(field_value(field))
@@ -576,4 +659,21 @@ fn field_from_layer_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
     });
     Ok(field_value(f))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_lattice_matches_core_noise() {
+        for n in [Noise::new(7), Noise::tiled(7, 5, 3, 0)] {
+            let mut c = NoiseCache::default();
+            for k in 0..500 {
+                let (x, y) = (k as f64 * 0.173 - 20.0, (k / 37) as f64 * 0.61 - 3.0);
+                assert!((lattice2(&n, false, x, y, &mut c.c[0]) - n.gradient2(x, y)).abs() < 1e-6);
+                assert!((lattice2(&n, true, x, y, &mut c.c[1]) - n.value2(x, y)).abs() < 1e-6);
+            }
+        }
+    }
 }
