@@ -113,7 +113,7 @@ def test_region_render_matches_the_full_render():
     part = dd.render(two_color, density=2.0, region=(x, y, w, h), facts=False).numpy()
     ref = full[int(y * 2):int((y + h) * 2), int(x * 2):int((x + w) * 2)]
     assert part.shape == ref.shape
-    assert np.abs(part - ref).mean() < 0.01
+    assert np.abs(part - ref).max() < 1e-4
 
 
 def test_deterministic_across_threads():
@@ -364,7 +364,8 @@ def test_preview_predicts_the_final_for_line_art_on_a_solid_screen():
 
 
 _PAPER_FIELDS_DRIFT = pytest.mark.xfail(
-    strict=True, reason="paper() fields gain variance as the density drops, so low-pressure contact darkens")
+    strict=True, reason="the stamp's contact ramp is not yet widened by the relief paper() fields average away "
+    "(about 2.5% at 50 pixels per inch)")
 
 
 @pytest.mark.parametrize("process", [pytest.param(p, marks=_PAPER_FIELDS_DRIFT) if p == "stamp" else p
@@ -527,9 +528,5 @@ def test_region_render_matches_for_every_process(process):
         t = p.text_field("Ag", p.width * 0.1, p.height * 0.9, size=p.height * 0.4, font="serif", weight=700)
         getattr(p, process)(t, ink="navy", paper=fields, **kw)
 
-    # The stamp's wide blurs run on raw buffers (plate.rs `blurred` and the bounded
-    # spread) and through the relief family's own pyramid, both still anchored to the
-    # buffer's corner rather than the document: within 4e-4 rather than exact.
-    tol = 4e-4 if process == "stamp" else 1e-4
-    _region_matches(card, (60.0, 40.0, 50.0, 40.0), tol=tol)
-    _region_matches(card, (5.0, 70.0, 40.0, 30.0), tol=tol)
+    _region_matches(card, (60.0, 40.0, 50.0, 40.0))
+    _region_matches(card, (5.0, 70.0, 40.0, 30.0))

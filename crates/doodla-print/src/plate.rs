@@ -215,9 +215,11 @@ fn sample_art(art: &Field, x: f64, y: f64) -> f32 {
     if v > 0.0 { v.min(1.0) } else { 0.0 }
 }
 
-fn blurred(src: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
+/// `src` blurred, for a buffer whose first pixel is document pixel `at`, so a region
+/// render blurs exactly like the full render.
+fn blurred(src: &[f32], w: usize, h: usize, at: (f64, f64), sigma: f64) -> Vec<f32> {
     let mut out = src.to_vec();
-    blur::gaussian_planes::<1>(&mut out, w, h, sigma as f32, sigma as f32, Edge::Extend);
+    blur::gaussian_planes_at::<1>(&mut out, w, h, at, sigma as f32, sigma as f32, Edge::Extend);
     out
 }
 
@@ -301,7 +303,7 @@ fn show_through(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Fie
             break;
         }
     }
-    let ghost = blurred(&ghost, w, h, 0.3 * p0.mm);
+    let ghost = blurred(&ghost, w, h, (origin.0 * density, origin.1 * density), 0.3 * p0.mm);
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         for x in 0..w {
             let g = ghost[y * w + x] * amount * 0.6;
@@ -316,6 +318,8 @@ fn show_through(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Fie
 struct Noises {
     tooth: Fbm,
     tooth_macro: Coarse,
+    /// Standard deviation of the detail of `tooth_macro` that the pixels average away.
+    tooth_macro_missing: f32,
     mottle: Coarse,
     streaks: Fbm,
     banding: Coarse,
@@ -341,16 +345,11 @@ impl Noises {
         let gouge_angle = p.x.wood_angle + FRAC_PI_2 + (unit_f64(hash1(s, 0x90)) - 0.5) * 0.6;
         let synth_tooth =
             p.paper_tooth.is_none() && p.paper_height.is_none() && matches!(p.tooth, Scalar::Const(v) if v > 0.0);
+        let tooth_macro = Fbm::new(p.paper_seed ^ 0x7008, 2.0 * mm, 3.0);
         Self {
             tooth: Fbm::new(p.paper_seed ^ 0x7007, 0.26 * mm, 4.0).gain(0.55),
-            tooth_macro: Coarse::new_if(
-                synth_tooth,
-                &Fbm::new(p.paper_seed ^ 0x7008, 2.0 * mm, 3.0),
-                2.0 * mm,
-                w,
-                h,
-                o,
-            ),
+            tooth_macro: Coarse::new_if(synth_tooth, &tooth_macro, 2.0 * mm, w, h, o),
+            tooth_macro_missing: tooth_macro.missing_std(),
             mottle: Coarse::new_if(p.mottle > 0.0, &Fbm::new(s ^ 0x3011, 2.4 * mm, 5.0).gain(0.6), 2.4 * mm, w, h, o),
             streaks: Fbm::stretched(s ^ 0x5123, 0.4 * mm, 50.0, FRAC_PI_2, 3.0),
             banding: Coarse::new_if(
@@ -397,7 +396,7 @@ impl Noises {
 /// line work, 0..1: the share of the inked art within about 1.5 mm that is smooth
 /// and neither paper nor solid. Antialiased edges of type are steep, so they do not
 /// count. `None` when the art is line work throughout.
-fn tone_map(raw: &[f32], w: usize, h: usize, mm: f64) -> Option<Vec<f32>> {
+fn tone_map(raw: &[f32], w: usize, h: usize, at: (f64, f64), mm: f64) -> Option<Vec<f32>> {
     if w < 2 || h < 2 {
         return None;
     }
@@ -428,8 +427,8 @@ fn tone_map(raw: &[f32], w: usize, h: usize, mm: f64) -> Option<Vec<f32>> {
         return None;
     }
     let sigma = (1.5 * mm).max(1.0);
-    let ind = blurred(&ind, w, h, sigma);
-    let inked = blurred(&inked, w, h, sigma);
+    let ind = blurred(&ind, w, h, at, sigma);
+    let inked = blurred(&inked, w, h, at, sigma);
     let wt: Vec<f32> =
         ind.iter().zip(&inked).map(|(&a, &b)| if b > 0.02 { smoothstep(0.1, 0.3, a / b) } else { 0.0 }).collect();
     wt.iter().any(|&v| v > 0.0).then_some(wt)
@@ -533,7 +532,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     });
     // Where the art is tones rather than line work, for `screen='auto'`.
     let tone_weight = match p.tones_screen {
-        Some(k) if k != p.screen => tone_map(&raw, w, h, mm),
+        Some(k) if k != p.screen => tone_map(&raw, w, h, (ox, oy), mm),
         _ => None,
     };
     let is_screen = |k: ScreenKind| matches!(k, ScreenKind::Halftone | ScreenKind::Lines | ScreenKind::Stochastic);
@@ -662,13 +661,13 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     // Ink squashes out at the edges of the image area: type and shapes, not every
     // halftone dot, whose rims only a loupe resolves (and a preview cannot).
     let rim_src: &[f32] = if screened { edge_src } else { &cov };
-    let near = (ring_sigma > 0.3).then(|| blurred(rim_src, w, h, ring_sigma));
+    let near = (ring_sigma > 0.3).then(|| blurred(rim_src, w, h, (ox, oy), ring_sigma));
     let prox = (p.x.chatter > 0.0 && matches!(p.process, Process::Woodblock | Process::Linocut))
-        .then(|| blurred(&cov, w, h, 1.6 * mm));
-    let hollow = (p.process == Process::Photocopy && p.x.hollow > 0.0).then(|| blurred(&cov, w, h, 1.4 * mm));
+        .then(|| blurred(&cov, w, h, (ox, oy), 1.6 * mm));
+    let hollow = (p.process == Process::Photocopy && p.x.hollow > 0.0).then(|| blurred(&cov, w, h, (ox, oy), 1.4 * mm));
     let (_, max_abs) = p.absorbency.bounds();
     let feather_sigma = 0.045 * mm * max_abs.clamp(0.0, 1.0);
-    let feather = (feather_sigma > 0.25).then(|| blurred(&cov, w, h, feather_sigma));
+    let feather = (feather_sigma > 0.25).then(|| blurred(&cov, w, h, (ox, oy), feather_sigma));
 
     // The relief the plate leaves, as heights in document units: the impression a
     // letterpress plate presses into soft paper, or the film a screen print leaves
@@ -732,9 +731,10 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
             0.0
         }
     };
-    // TODO(consolidate): paper() fields gain variance as the density drops (its noise
-    // renormalizes the octaves it drops), so contact on real stock darkens slightly in
-    // a preview. Once the fields band-limit, widen this ramp by what they leave out.
+    // TODO(consolidate): paper() fields now band-limit like a downsampled final, but the
+    // relief their pixels average away is not reported, so this contact ramp is not
+    // widened by it and a stamp on real stock still drifts about 2.5% at 50 pixels per
+    // inch. Widen it once paper() reports that spread.
     let paper_valley = (paper_tooth.is_some() || paper_height.is_some()).then_some(&paper_valley_at);
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         let fy = y as f64 + 0.5 + oy;
@@ -812,8 +812,10 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 _ => {}
             }
             let mut grain_lines = 0.0;
+            let mut fiber = 0.0f32;
             let mut reach_sigma = 0.0f32;
             if p.process == Process::Woodblock && p.x.wood > 0.0 {
+                fiber = nz.grain_fiber.at(px, py);
                 let (cw, sw) = (p.x.wood_angle.cos(), p.x.wood_angle.sin());
                 let v = (py * cw - px * sw) / (0.9 * mm);
                 // Uneven ring spacing: the phase drifts with a slow 1D noise across the
@@ -828,7 +830,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 grain_lines = (rings * ring_w.powi(4) + (1.0 - rings) * RING4_MEAN) * late;
                 let (step_mean, step_std) = ring_step(late);
                 let pressed = rings * smoothstep(0.5, 0.95, grain_lines) + (1.0 - rings) * step_mean;
-                reach -= p.x.wood * (0.16 * pressed + 0.08 * nz.grain_fiber.at(px, py).max(0.0));
+                reach -= p.x.wood * (0.16 * pressed + 0.08 * fiber.max(0.0));
                 let ring_sigma = 0.16 * step_std * (1.0 - rings);
                 reach_sigma = p.x.wood * (ring_sigma * ring_sigma + wood.fiber * wood.fiber).sqrt();
             }
@@ -847,7 +849,8 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                     Scalar::Const(r) if *r > 0.0 => {
                         let scale = (*r as f32) * 1.55;
                         // Tooth finer than the pixels widens the contact ramp instead.
-                        valley_sigma = 0.45 * nz.tooth.missing_std() * scale;
+                        let (fine, coarse) = (0.45 * nz.tooth.missing_std(), 0.55 * nz.tooth_macro_missing);
+                        valley_sigma = (fine * fine + coarse * coarse).sqrt() * scale;
                         let threshold = reach - contact_half(valley_sigma + reach_sigma);
                         if scale * 1.2 <= threshold {
                             0.0
@@ -905,7 +908,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
             match p.process {
                 Process::Stamp => film *= (1.0 + 0.55 * stamp_bias).clamp(0.25, 1.45),
                 Process::Screenprint => film *= 1.0 - 0.1 * mesh_wave(px, py, p.x.mesh_px),
-                Process::Woodblock => film *= 1.0 - p.x.wood * (0.42 * grain_lines + 0.2 * nz.grain_fiber.at(px, py)),
+                Process::Woodblock => film *= 1.0 - p.x.wood * (0.42 * grain_lines + 0.2 * fiber),
                 Process::Photocopy => {
                     if let Some(hb) = &hollow {
                         film *= 1.0 - p.x.hollow * 0.55 * smoothstep(0.7, 1.0, hb[i]);
@@ -1193,7 +1196,8 @@ fn crush_paper(layer: &mut Layer, hf: &Field, depth: f64, sigma: f32) {
         let src_off = ((by0 + y) * w + bx0) * 4;
         smooth[y * bw * 4..(y + 1) * bw * 4].copy_from_slice(&layer.data[src_off..src_off + bw * 4]);
     }
-    blur::gaussian_planes::<4>(&mut smooth, bw, bh, sigma, sigma, Edge::Extend);
+    let at = (layer.origin.0 * layer.density + bx0 as f64, layer.origin.1 * layer.density + by0 as f64);
+    blur::gaussian_planes_at::<4>(&mut smooth, bw, bh, at, sigma, sigma, Edge::Extend);
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         if y < by0 || y >= by1 {
             return;
@@ -1392,7 +1396,7 @@ fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xfor
     let sigma = e.soften_mm * p.mm;
     let soft;
     let t: &[f32] = if sigma > 0.35 {
-        soft = blurred(tone, w, h, sigma);
+        soft = blurred(tone, w, h, o, sigma);
         &soft
     } else {
         tone

@@ -9,10 +9,9 @@ use std::sync::OnceLock;
 /// Fractal gradient noise with features `scale_px` across, stretched by `stretch`
 /// along the direction `angle`. Returns roughly `-1..1`.
 ///
-/// Band limited the way a downsampled render is: octaves finer than about two pixels
-/// are dropped (the first one fades out too when the whole noise is that fine), and
-/// the octaves that remain keep the amplitude they have at full detail, so a coarse
-/// preview shows the same large features at the same strength. What was dropped is
+/// Band limited the way a downsampled render is ([`Noise::fbm2_px`]): each octave keeps
+/// the share of its swing a pixel's average keeps, so a coarse preview shows the same
+/// large features at the same strength and the same mean. What averaging takes away is
 /// reported by [`Fbm::missing_std`], so ops that threshold the noise can widen their
 /// ramps by it and keep the same mean coverage at every density.
 #[derive(Clone, Copy, Debug)]
@@ -22,37 +21,28 @@ pub struct Fbm {
     sin: f64,
     inv_u: f64,
     inv_v: f64,
-    max_octaves: f32,
     octaves: f32,
+    /// Pixels spanned by one first-octave cell (the quadratic mean of its two sides).
+    cell_px: f64,
     gain: f32,
-    /// `norm(octaves) / norm(max_octaves)`: rescales fbm2's own normalization.
-    scale: f32,
     missing: f32,
+    /// No octave survives a pixel's average: the noise is its mean, zero, everywhere.
+    flat: bool,
 }
 
-/// Sum of the octave amplitudes `gain^k` up to a fractional octave count.
-fn octave_norm(octaves: f32, gain: f32) -> f32 {
-    let full = octaves.floor() as i32;
-    let mut sum = 0.0;
-    let mut amp = 1.0;
-    for _ in 0..full {
-        sum += amp;
-        amp *= gain;
+/// The share of one gradient octave's swing a one-pixel average keeps when its cells
+/// span `px` pixels, exactly as [`Noise::fbm2_px`] weighs it.
+// TODO(consolidate): the core's `noise::pixel_share` is private; use it once exported.
+fn octave_share(px: f64) -> f32 {
+    if px >= 256.0 {
+        return 1.0;
     }
-    sum + (octaves - full as f32) * amp
-}
-
-/// Sum of the squared octave amplitudes up to a fractional octave count.
-fn octave_power(octaves: f32, gain: f32) -> f32 {
-    let full = octaves.floor() as i32;
-    let mut sum = 0.0;
-    let mut amp = 1.0f32;
-    for _ in 0..full {
-        sum += amp * amp;
-        amp *= gain;
+    if !(px > 0.0) {
+        return 0.0;
     }
-    let f = octaves - full as f32;
-    sum + f * f * amp * amp
+    let p = px as f32;
+    let g = (-NoiseKind::Gradient.softening() / (2.0 * p * p)).exp();
+    ((g - 0.02) * (1.0 / 0.98)).max(0.0)
 }
 
 /// Standard deviation of one octave of gradient noise, measured once.
@@ -83,28 +73,41 @@ impl Fbm {
     /// Noise `scale_px * stretch` long along `angle` and `scale_px` across it.
     pub fn stretched(seed: u64, scale_px: f64, stretch: f64, angle: f64, max_octaves: f32) -> Self {
         let s = scale_px.max(1e-3);
+        let along = s * stretch.max(1e-3);
+        // A pixel average damps each axis separately, so an elongated cell loses as
+        // much as a round one whose side is the quadratic mean of 1/side.
+        let cell_px = (2.0 / (1.0 / (s * s) + 1.0 / (along * along))).sqrt();
         let mut f = Self {
             noise: Noise::new(seed),
             cos: angle.cos(),
             sin: angle.sin(),
-            inv_u: 1.0 / (s * stretch.max(1e-3)),
+            inv_u: 1.0 / along,
             inv_v: 1.0 / s,
-            max_octaves: max_octaves.max(1.0),
-            // The narrow direction decides how many octaves the pixel grid holds.
-            octaves: ((s / 2.0).log2() as f32 + 1.0).clamp(0.0, max_octaves.max(1.0)),
+            octaves: max_octaves.max(1.0),
+            cell_px,
             gain: 0.5,
-            scale: 1.0,
             missing: 0.0,
+            flat: octave_share(cell_px) <= 0.0,
         };
         f.normalize();
         f
     }
 
+    /// Recomputes the swing averaging takes away: each octave loses `1 - share^2` of
+    /// its variance, over the normalization of all of them.
     fn normalize(&mut self) {
-        let full = octave_norm(self.max_octaves, self.gain);
-        self.scale = octave_norm(self.octaves, self.gain) / full;
-        let dropped = (octave_power(self.max_octaves, self.gain) - octave_power(self.octaves, self.gain)).max(0.0);
-        self.missing = dropped.sqrt() / full * octave_std();
+        let (mut norm, mut lost, mut amp, mut px) = (0.0f32, 0.0f32, 1.0f32, self.cell_px);
+        let mut o = 0u32;
+        while (o as f32) < self.octaves {
+            let w = amp * (self.octaves - o as f32).min(1.0);
+            let k = octave_share(px);
+            norm += w;
+            lost += w * w * (1.0 - k * k);
+            amp *= self.gain;
+            px *= 0.5;
+            o += 1;
+        }
+        self.missing = if norm > 0.0 { lost.max(0.0).sqrt() / norm * octave_std() } else { 0.0 };
     }
 
     /// Sets how much each finer octave keeps (default 0.5).
@@ -114,8 +117,8 @@ impl Fbm {
         self
     }
 
-    /// Standard deviation of the detail too fine for the pixel grid (0 when every
-    /// octave fits).
+    /// Standard deviation of the detail a pixel's average takes away (0 when every
+    /// octave is resolved).
     #[inline]
     pub fn missing_std(&self) -> f32 {
         self.missing
@@ -124,12 +127,12 @@ impl Fbm {
     /// The noise at pixel `(x, y)`.
     #[inline]
     pub fn at(&self, x: f64, y: f64) -> f32 {
-        if self.octaves <= 0.0 {
+        if self.flat {
             return 0.0;
         }
         let u = (x * self.cos + y * self.sin) * self.inv_u;
         let v = (y * self.cos - x * self.sin) * self.inv_v;
-        self.noise.fbm2(NoiseKind::Gradient, u, v, self.octaves, self.gain) * self.scale
+        self.noise.fbm2_px(NoiseKind::Gradient, u, v, self.octaves, self.cell_px, self.gain)
     }
 }
 
@@ -300,13 +303,15 @@ mod tests {
         // same strength and reports what it dropped.
         let fine = Fbm::new(7, 32.0, 4.0);
         let coarse = Fbm::new(7, 8.0, 4.0);
-        assert_eq!(fine.missing_std(), 0.0);
         assert!(coarse.missing_std() > 0.0);
+        // Averaging over pixels damps even well-resolved octaves a little.
+        assert!(fine.missing_std() < 0.3 * coarse.missing_std());
         let (mut a, mut b) = (0.0f64, 0.0f64);
         for j in 0..64 {
             for i in 0..64 {
                 let (x, y) = (i as f64 * 4.0 + 2.0, j as f64 * 4.0 + 2.0);
-                let low = Fbm::new(7, 32.0, 1.0).at(x, y) as f64 / octave_norm(4.0, 0.5) as f64;
+                // The first octave alone, normalized over all four (1 + 1/2 + 1/4 + 1/8).
+                let low = Fbm::new(7, 32.0, 1.0).at(x, y) as f64 / 1.875;
                 a += (fine.at(x, y) as f64 - low).powi(2);
                 b += (coarse.at(x / 4.0, y / 4.0) as f64 - low).powi(2);
             }
