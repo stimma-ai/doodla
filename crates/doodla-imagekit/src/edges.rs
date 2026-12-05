@@ -1,6 +1,5 @@
 //! Paper edges on a picture: torn, scissor-cut, deckled, pinked and rounded.
 
-use crate::dist::inside_distance;
 use crate::util::{
     Bounds, alpha_bounds, alpha_of, cover, fbm, is_solid_rect, over, parse_sides, premul, rgb, seg_dist, smoothstep,
 };
@@ -260,7 +259,7 @@ fn torn(layer: &mut Layer, b: Bounds, depth: f32, sides: [bool; 4], core: doodla
     // Distance into the paper: exact analytic box distance for solid rectangles or partial
     // sides, and exact Euclidean inside-distance for arbitrary alpha cutouts.
     let dist_field: Option<Vec<f32>> =
-        if all && !solid_rect { Some(inside_distance(&alpha_of(layer), w, h, true)) } else { None };
+        if all && !solid_rect { Some(inside_distance(&alpha_of(layer), w, h)) } else { None };
     let band = 1.9 * depth;
     let n_meander = Noise::new(rng::hash1(seed, 1));
     let n_core = Noise::new(rng::hash1(seed, 2));
@@ -546,4 +545,27 @@ fn fibers(
             }
         }
     }
+}
+
+/// Distance in pixels from each pixel to the 0.5 contour of `alpha`, measured only
+/// inside (outside pixels get a value at or below zero), with everything beyond the
+/// grid outside so a fully opaque layer measures distance to its own edges. Pixels on
+/// a soft edge use their alpha for sub-pixel placement.
+fn inside_distance(alpha: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let (pw, ph) = (w + 2, h + 2);
+    let to_out = doodla_core::distance::edt_sq(pw, ph, |x, y| {
+        x == 0 || y == 0 || x == pw - 1 || y == ph - 1 || alpha[(y - 1) * w + (x - 1)] < 0.5
+    });
+    let mut d = vec![0.0f32; w * h];
+    par::rows_mut(&mut d, w, |y, row| {
+        for (x, out) in row.iter_mut().enumerate() {
+            let a = alpha[y * w + x];
+            let mut v = if a < 0.5 { a - 0.5 } else { to_out[(y + 1) * pw + x + 1].sqrt() - 0.5 };
+            if a > 0.0 && a < 1.0 && v <= 1.0 {
+                v = a - 0.5;
+            }
+            *out = v;
+        }
+    });
+    d
 }

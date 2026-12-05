@@ -1,12 +1,12 @@
 //! Die-cut stickers: a border that follows the picture's outline, with a shadow,
 //! gloss and a peeling corner.
 
-use crate::dist::edt_sq_fn;
 use crate::shadow::{Shadow, Style};
 use crate::util::{
     LIGHT, alpha_bounds_dual, alpha_of, blur_mask, cover, ensure_margin_with_bounds, mix3, premul, rgb, sample_mask,
     smoothstep,
 };
+use doodla_core::distance::edt_sq;
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
 use doodla_core::{Result, par, rng};
 
@@ -49,7 +49,7 @@ pub const STICKER: OpSpec = OpSpec {
 /// Signed distance (pixels, positive inside) to the sticker outline: the subject grown
 /// by `bw`, then closed by `sm` so notches fill in with round fillets.
 pub fn outline(alpha: &[f32], w: usize, h: usize, bw: f32, sm: f32) -> Vec<f32> {
-    let d1 = edt_sq_fn(w, h, |y, x| alpha[y * w + x] >= 0.5);
+    let d1 = edt_sq(w, h, |x, y| alpha[y * w + x] >= 0.5);
     let smooth_sigma = 0.6 + 0.03 * bw;
     let mut s = vec![0.0f32; w * h];
     if sm <= 0.0 {
@@ -67,7 +67,7 @@ pub fn outline(alpha: &[f32], w: usize, h: usize, bw: f32, sm: f32) -> Vec<f32> 
         let r = bw + sm;
         let r_plus = r + 0.5;
         let r_sq = r_plus * r_plus;
-        let d2 = edt_sq_fn(w, h, |y, x| {
+        let d2 = edt_sq(w, h, |x, y| {
             let i = y * w + x;
             let a = alpha[i];
             if a >= 0.5 {

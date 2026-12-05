@@ -14,7 +14,6 @@
 
 pub mod collage;
 pub mod color;
-pub mod dist;
 pub mod edges;
 pub mod fixings;
 pub mod frames;
@@ -139,12 +138,7 @@ mod tests {
     use doodla_core::{Color, Layer, par};
 
     #[test]
-    fn edt_and_place_are_thread_count_deterministic() {
-        let mask: Vec<bool> = (0..130 * 97).map(|i| (i * 37 + 13) % 19 == 0).collect();
-        let d1 = par::with_threads(1, || dist::edt_sq(&mask, 130, 97));
-        let d4 = par::with_threads(4, || dist::edt_sq(&mask, 130, 97));
-        assert_eq!(d1, d4);
-
+    fn place_is_thread_count_deterministic() {
         let img = Layer::filled(48, 36, 1.0, Color::parse("#3a6ea5").unwrap());
         let pl = collage::Placement { cx: 64.0, cy: 64.0, scale: 0.7, angle: 0.25 };
         let sh = Some((shadow::Style::Drop, Color::parse("black").unwrap()));
