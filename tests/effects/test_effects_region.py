@@ -123,7 +123,9 @@ def test_region_matches_full_render(op, kw, style):
         err = np.abs(got - want).max()
         # Sharp corners fit their walls from nearby edge points; where two are equally
         # near, a region may pick the other one, a difference of a few thousandths.
-        tol = 4e-3 if kw.get("corners") == "sharp" else 2e-3
+        # Mesh warp places its grid in the layer's own pixels (32-bit floats), which
+        # round a little differently when the layer starts elsewhere.
+        tol = 4e-3 if kw.get("corners") == "sharp" else 5e-4 if op == "mesh_warp" else 1e-4
         assert err < tol, (op, kw, region, err)
 
 
@@ -136,7 +138,7 @@ def test_region_matches_at_another_density():
         part = dd.render(prog, density=1.5, region=region, facts=False).numpy(premultiplied=True)
         x0, y0 = int(np.floor(region[0] * 1.5)), int(np.floor(region[1] * 1.5))
         want = full[y0:y0 + part.shape[0], x0:x0 + part.shape[1]]
-        assert np.abs(part - want).max() < 2e-3, op
+        assert np.abs(part - want).max() < 1e-4, op
 
 
 def test_every_effect_declares_its_reach():

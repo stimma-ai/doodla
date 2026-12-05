@@ -2,7 +2,7 @@
 //! painted, drawn, or broadcast through old equipment.
 
 use crate::sdf::cover;
-use crate::util::{doc_px_origin, doc_to_px, gaussian_aligned, linear_rgb, luma, smoothstep, unpremul};
+use crate::util::{doc_px_at, doc_px_origin, doc_to_px, linear_rgb, luma, smoothstep, unpremul};
 use crate::warp::{Edges, Sampler};
 use doodla_core::blur::{self, Edge};
 use doodla_core::color::{
@@ -932,7 +932,7 @@ fn find_edges(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let mut b = layer.data.clone();
-    gaussian_aligned::<4>(&mut b, w, h, sigma, sigma, Edge::Extend, doc_px_origin(layer));
+    blur::gaussian_planes_at::<4>(&mut b, w, h, doc_px_at(layer), sigma, sigma, Edge::Extend);
     let src = b;
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         let (yu, yd) = (y.saturating_sub(1), (y + 1).min(h - 1));
@@ -979,7 +979,7 @@ fn gray_emboss(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let mut l = luminance_plane(layer);
-    gaussian_aligned::<1>(&mut l, w, h, sigma, sigma, Edge::Extend, doc_px_origin(layer));
+    blur::gaussian_planes_at::<1>(&mut l, w, h, doc_px_at(layer), sigma, sigma, Edge::Extend);
     let (ca, sa) = (ang.cos(), ang.sin());
     let norm = sigma * 2.5;
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
@@ -1629,7 +1629,7 @@ fn pointillize(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (ox, oy) = (ox as f32, oy as f32);
     let mut src = layer.data.clone();
     color::to_linear_premul(&mut src);
-    gaussian_aligned::<4>(&mut src, w, h, size / 3.0, size / 3.0, Edge::Extend, doc_px_origin(layer));
+    blur::gaussian_planes_at::<4>(&mut src, w, h, doc_px_at(layer), size / 3.0, size / 3.0, Edge::Extend);
     let samp = Sampler::new(src, w, h, Edges::Extend, Edges::Extend, 1);
     let cell = size / dens.sqrt();
     const PER: i64 = 2;

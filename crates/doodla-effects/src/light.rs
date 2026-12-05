@@ -4,9 +4,7 @@
 //! transparent parts of a layer it becomes glow paint (its alpha is raised to carry
 //! it), so it survives compositing and export and looks the same over black.
 
-use crate::util::{
-    center, doc_px_origin, doc_to_px, frame_px, gaussian_aligned, linear_rgb, luma, reduce_tile, smoothstep,
-};
+use crate::util::{center, doc_px_origin, doc_to_px, frame_px, linear_rgb, luma, smoothstep};
 use crate::warp::{Edges, Sampler};
 use doodla_core::blur::{self, Edge};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
@@ -88,11 +86,9 @@ fn doc_aligned(
     });
 }
 
-/// The document alignment [`add_pyramid_scatter_rgb`] needs for deviations up to
-/// `sigma`: its coarsest level (1/32), times the core blur's reduction there.
-fn pyramid_tile(sigma: f32) -> i64 {
-    32 * reduce_tile(sigma / 32.0)
-}
+/// The document alignment [`add_pyramid_scatter_rgb`] needs: its coarsest level (1/32)
+/// must start on a whole pixel of that level's grid. The blurs anchor themselves.
+const PYRAMID_TILE: i64 = 32;
 
 /// Light cannot ride on zero alpha: compositing and export divide by alpha, so a
 /// transparent pixel holding light would drop it. Where a pixel holds more light than
@@ -349,12 +345,13 @@ fn add_scaled(acc: &mut [f32], src: &[f32], wt: f32) {
     });
 }
 
-/// Sum of Gaussian blurs of `src` at deviations `sigmas` (pixels) with `weights`.
-fn scatter(src: &[f32], w: usize, h: usize, sigmas: &[f32], weights: &[f32]) -> Vec<f32> {
+/// Sum of Gaussian blurs of `src` at deviations `sigmas` (pixels) with `weights`, for
+/// a buffer whose pixel 0 is pixel `at` of its grid over the document.
+fn scatter(src: &[f32], w: usize, h: usize, at: (f64, f64), sigmas: &[f32], weights: &[f32]) -> Vec<f32> {
     let mut acc = vec![0.0f32; src.len()];
     for (&s, &wt) in sigmas.iter().zip(weights) {
         let mut b = src.to_vec();
-        blur::gaussian_planes::<4>(&mut b, w, h, s.max(0.3), s.max(0.3), Edge::Transparent);
+        blur::gaussian_planes_at::<4>(&mut b, w, h, at, s.max(0.3), s.max(0.3), Edge::Transparent);
         add_scaled(&mut acc, &b, wt);
     }
     acc
@@ -363,12 +360,14 @@ fn scatter(src: &[f32], w: usize, h: usize, sigmas: &[f32], weights: &[f32]) -> 
 /// Multi-octave optical scatter via a 3-channel RGB mip pyramid: each `(sigma, weight)`
 /// blurs at the coarsest level where `sigma` is still at least ~1.3 pixels, then the
 /// pyramid collapses upward with bilinear upsampling. Keeps tight cores crisp while wide
-/// tails stay fast.
+/// tails stay fast. Pixel 0 is the document pixel `at`, a multiple of [`PYRAMID_TILE`].
+#[allow(clippy::too_many_arguments)]
 fn add_pyramid_scatter_rgb(
     dst: &mut [f32],
     src_rgb: &[f32],
     w: usize,
     h: usize,
+    at: (i64, i64),
     sigmas: &[f32],
     weights: &[f32],
     gain: f32,
@@ -411,7 +410,8 @@ fn add_pyramid_scatter_rgb(
         let (mw, mh) = (mips[lvl].1, mips[lvl].2);
         let base = if lvl == 0 { src_rgb } else { &mips[lvl].0 };
         let mut b = base.to_vec();
-        blur::gaussian_planes::<3>(&mut b, mw, mh, s_lvl.max(0.3), s_lvl.max(0.3), Edge::Transparent);
+        let lat = ((at.0 >> lvl) as f64, (at.1 >> lvl) as f64);
+        blur::gaussian_planes_at::<3>(&mut b, mw, mh, lat, s_lvl.max(0.3), s_lvl.max(0.3), Edge::Transparent);
         match &mut accs[lvl] {
             Some(a) => add_scaled(a, &b, wt),
             slot => {
@@ -455,12 +455,15 @@ fn add_pyramid_scatter_rgb(
 }
 
 /// Light shed by `src` (full resolution), blurred at `sigmas`, added to `dst`. Small
-/// details are kept at full resolution; wide glows run at half resolution.
+/// details are kept at full resolution; wide glows run at half resolution. Pixel 0 is
+/// the (even) document pixel `at`.
+#[allow(clippy::too_many_arguments)]
 fn add_scatter(
     dst: &mut [f32],
     src: &[f32],
     w: usize,
     h: usize,
+    at: (i64, i64),
     sigmas: &[f32],
     weights: &[f32],
     gain: f32,
@@ -470,10 +473,10 @@ fn add_scatter(
     if smallest >= 3.0 && w > 8 && h > 8 {
         let (hb, w2, h2) = half(src, w, h);
         let s2: Vec<f32> = sigmas.iter().map(|s| s * 0.5).collect();
-        let sc = scatter(&hb, w2, h2, &s2, weights);
+        let sc = scatter(&hb, w2, h2, ((at.0 / 2) as f64, (at.1 / 2) as f64), &s2, weights);
         add_up(dst, w, h, &sc, w2, h2, gain, tint);
     } else {
-        let sc = scatter(src, w, h, sigmas, weights);
+        let sc = scatter(src, w, h, (at.0 as f64, at.1 as f64), sigmas, weights);
         par::rows_zip_mut(dst, w * 4, &sc, w * 4, |_, d, s| {
             for (dp, sp) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
                 for c in 0..3 {
@@ -525,13 +528,13 @@ fn bloom(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         if r <= 0.0 || s <= 0.0 {
             return;
         }
-        doc_aligned(d, w, h, origin, pyramid_tile(r * 2.8), |d, w, h, _| {
+        doc_aligned(d, w, h, origin, PYRAMID_TILE, |d, w, h, at| {
             // Smooth physical gate preserves full highlight radiance while keeping darks clean.
             let b = bright_gate_rgb(d, t, knee);
             // Six-octave optical PSF: tight crisp core through wide soft atmospheric veil.
             let sigmas = [r * 0.05, r * 0.14, r * 0.34, r * 0.75, r * 1.5, r * 2.8];
             let weights = [0.24, 0.28, 0.32, 0.38, 0.42, 0.44];
-            add_pyramid_scatter_rgb(d, &b, w, h, &sigmas, &weights, s, tint);
+            add_pyramid_scatter_rgb(d, &b, w, h, at, &sigmas, &weights, s, tint);
         });
     });
     Ok(Value::None)
@@ -559,9 +562,9 @@ fn glow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let origin = doc_px_origin(layer);
     in_linear(layer, p.b("linear"), |d, w, h| {
-        doc_aligned(d, w, h, origin, pyramid_tile(r), |d, w, h, _| {
+        doc_aligned(d, w, h, origin, PYRAMID_TILE, |d, w, h, at| {
             let src = extract_rgb(d);
-            add_pyramid_scatter_rgb(d, &src, w, h, &[r / 3.0, r], &[0.6, 0.4], s, tint);
+            add_pyramid_scatter_rgb(d, &src, w, h, at, &[r / 3.0, r], &[0.6, 0.4], s, tint);
         });
     });
     Ok(Value::None)
@@ -594,15 +597,15 @@ fn halation(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let origin = doc_px_origin(layer);
     in_linear(layer, p.b("linear"), |d, w, h| {
-        // Half resolution, then blocks of the core blur's reduction at the widest deviation.
-        let tile = 2 * reduce_tile(r * 1.5);
-        doc_aligned(d, w, h, origin, tile, |d, w, h, _| halation_light(d, w, h, t, s, r, tint));
+        // Half resolution starts on an even document pixel.
+        doc_aligned(d, w, h, origin, 2, |d, w, h, at| halation_light(d, w, h, at, t, s, r, tint));
     });
     Ok(Value::None)
 }
 
 /// The halo: highlights above `t`, whitened, scattered at two widths around `r`.
-fn halation_light(d: &mut [f32], w: usize, h: usize, t: f32, s: f32, r: f32, tint: [f32; 3]) {
+#[allow(clippy::too_many_arguments)]
+fn halation_light(d: &mut [f32], w: usize, h: usize, at: (i64, i64), t: f32, s: f32, r: f32, tint: [f32; 3]) {
     let mut b = bright_pass(d, t, 0.6);
     par::chunks_mut(&mut b, 4 * 4096, |_, chunk| {
         for px in chunk.chunks_exact_mut(4) {
@@ -612,7 +615,7 @@ fn halation_light(d: &mut [f32], w: usize, h: usize, t: f32, s: f32, r: f32, tin
             px[2] = m;
         }
     });
-    add_scatter(d, &b, w, h, &[r * 0.5, r * 1.5], &[0.6, 0.4], s, tint);
+    add_scatter(d, &b, w, h, at, &[r * 0.5, r * 1.5], &[0.6, 0.4], s, tint);
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,9 +1230,8 @@ fn anamorphic_streaks(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let origin = doc_px_origin(layer);
     in_linear(layer, p.b("linear"), |d, w, h| {
-        // Half resolution, then blocks of the core blur's reduction along the streak.
-        let tile = 2 * reduce_tile(len * 0.9);
-        doc_aligned(d, w, h, origin, tile, |d, w, h, at| streaks(d, w, h, at, t, len, s, ang, tint));
+        // Half resolution starts on an even document pixel.
+        doc_aligned(d, w, h, origin, 2, |d, w, h, at| streaks(d, w, h, at, t, len, s, ang, tint));
     });
     Ok(Value::None)
 }
@@ -1253,9 +1255,7 @@ fn streaks(d: &mut [f32], w: usize, h: usize, at: (i64, i64), t: f32, len: f32, 
             let (u, v) = (qx * c + qy * sn, -qx * sn + qy * c);
             (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
         }
-        // Start the rotated frame on a block of the core blur's reduction too.
-        let blk = reduce_tile(len * 0.9) as f32;
-        let (i0, j0) = (((u0.floor() - 2.0) / blk).floor() * blk, v0.floor() - 2.0);
+        let (i0, j0) = (u0.floor() - 2.0, v0.floor() - 2.0);
         let rw = (u1.ceil() + 2.0 - i0) as usize;
         let rh = (v1.ceil() + 2.0 - j0) as usize;
         let samp = Sampler::new(std::mem::take(&mut hb), w2, h2, Edges::Transparent, Edges::Transparent, 1);
@@ -1271,7 +1271,8 @@ fn streaks(d: &mut [f32], w: usize, h: usize, at: (i64, i64), t: f32, len: f32, 
         let mut streak = vec![0.0f32; rot.len()];
         for (sx, wt) in [(0.04, 0.45), (0.15, 0.3), (0.45, 0.25)] {
             let mut bb = rot.clone();
-            blur::gaussian_planes::<4>(&mut bb, rw, rh, len * 0.5 * sx * 2.0, 0.6, Edge::Transparent);
+            let at = (i0 as f64, j0 as f64);
+            blur::gaussian_planes_at::<4>(&mut bb, rw, rh, at, len * 0.5 * sx * 2.0, 0.6, Edge::Transparent);
             add_scaled(&mut streak, &bb, wt);
         }
         let samp = Sampler::new(streak, rw, rh, Edges::Transparent, Edges::Transparent, 1);
@@ -1288,7 +1289,8 @@ fn streaks(d: &mut [f32], w: usize, h: usize, at: (i64, i64), t: f32, len: f32, 
         let mut streak = vec![0.0f32; hb.len()];
         for (sx, wt) in [(0.04, 0.45), (0.15, 0.3), (0.45, 0.25)] {
             let mut bb = hb.clone();
-            blur::gaussian_planes::<4>(&mut bb, w2, h2, len * 0.5 * sx * 2.0, 0.6, Edge::Transparent);
+            let at = ((at.0 / 2) as f64, (at.1 / 2) as f64);
+            blur::gaussian_planes_at::<4>(&mut bb, w2, h2, at, len * 0.5 * sx * 2.0, 0.6, Edge::Transparent);
             add_scaled(&mut streak, &bb, wt);
         }
         hb = streak;
@@ -1321,7 +1323,7 @@ fn soft_focus(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let origin = doc_px_origin(layer);
     in_linear(layer, p.b("linear"), |d, w, h| {
         let mut b = d.to_vec();
-        gaussian_aligned::<4>(&mut b, w, h, r, r, Edge::Extend, origin);
+        blur::gaussian_planes_at::<4>(&mut b, w, h, (origin.0 as f64, origin.1 as f64), r, r, Edge::Extend);
         par::rows_zip_mut(d, w * 4, &b, w * 4, |_, o, bl| {
             for (px, bp) in o.chunks_exact_mut(4).zip(bl.chunks_exact(4)) {
                 for c in 0..3 {

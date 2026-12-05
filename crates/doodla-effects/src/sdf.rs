@@ -1,22 +1,17 @@
-//! Signed distance to the edge of a layer's alpha, with sub-pixel accuracy.
+//! Signed distance to the edge of a layer's alpha, with sub-pixel accuracy, and the
+//! same distance with convex corners kept sharp.
 //!
-//! The edge is where alpha crosses 0.5 (treating pixels outside the layer as alpha 0).
-//! Every pair of neighboring pixels whose alphas straddle 0.5 contributes a crossing
-//! point, placed by linear interpolation, so both antialiased and hard edges are
-//! located to a fraction of a pixel. A separable exact 2D Euclidean distance transform
-//! (Felzenszwalb & Huttenlocher) finds every pixel's nearest boundary seed in O(W*H)
-//! independent of range, followed by a 3x3 sub-pixel seed refinement. Distances are in
-//! pixels, positive outside the shape and negative inside.
-//!
-//! TODO(consolidate): `doodla_core::distance::signed_distance_with_edges` gives the same
-//! distances, edge points and normals (with coverage-placed edges), and the mitering
-//! below ports to it directly. Measured on the effects benchmark inputs at 1024 x 1024
-//! it was slower for outline (about 14 to 16.5 ms) and neon (about 29 to 31 ms), and a
-//! little faster for bevel (about 19 to 17.5 ms); switch once it is at least as fast.
+//! The distances and each pixel's nearest piece of edge come from
+//! [`doodla_core::distance::signed_distance_with_edges`] (the edge is where coverage
+//! crosses one half, placed from the coverage of each boundary pixel; pixels outside the
+//! layer count as uncovered). Distances are in pixels, positive outside the shape and
+//! negative inside. Mitering fits each wall of a corner from the edge pieces near the
+//! nearest one.
 
+use doodla_core::distance::{self, EdgePoint};
 use doodla_core::par;
 
-/// A distance field with the nearest edge point of every pixel.
+/// A distance field with the nearest piece of edge of every pixel.
 pub struct Sdf {
     /// Width in pixels.
     pub w: usize,
@@ -24,221 +19,64 @@ pub struct Sdf {
     pub h: usize,
     /// Signed distance in pixels (positive outside); `±INFINITY` if the layer has no edge.
     pub d: Vec<f32>,
-    /// Index of the pixel whose seed is nearest, or `u32::MAX`.
+    /// Index into `edges` of each pixel's nearest piece of edge, or `u32::MAX`.
     near: Vec<u32>,
-    /// Seed point per pixel (pixel coordinates; NaN for none).
-    seed: Vec<[f32; 2]>,
-    /// Outward unit normal of the edge at each seed.
-    normal: Vec<[f32; 2]>,
+    /// The pieces of edge.
+    edges: Vec<EdgePoint>,
 }
 
-/// Band width for cache-friendly transposed column passes.
-const TILE: usize = 32;
+/// The pieces of edge each pixel holds, for scanning the edge near a point.
+struct Cells {
+    /// Offsets into `of` per pixel (`w * h + 1` entries).
+    start: Vec<u32>,
+    /// Piece indices, pixel by pixel.
+    of: Vec<u32>,
+    /// The pixel each piece lies in.
+    pix: Vec<(isize, isize)>,
+}
+
+impl Cells {
+    fn new(edges: &[EdgePoint], w: usize, h: usize) -> Self {
+        let pix: Vec<(isize, isize)> = edges
+            .iter()
+            .map(|e| {
+                // A piece on a pixel side belongs to the covered pixel behind it.
+                let x = (e.x - 0.25 * e.nx).floor().clamp(0.0, (w - 1) as f32) as isize;
+                let y = (e.y - 0.25 * e.ny).floor().clamp(0.0, (h - 1) as f32) as isize;
+                (x, y)
+            })
+            .collect();
+        let mut start = vec![0u32; w * h + 1];
+        for &(x, y) in &pix {
+            start[y as usize * w + x as usize + 1] += 1;
+        }
+        for i in 0..w * h {
+            start[i + 1] += start[i];
+        }
+        let mut fill = start.clone();
+        let mut of = vec![0u32; edges.len()];
+        for (k, &(x, y)) in pix.iter().enumerate() {
+            let c = &mut fill[y as usize * w + x as usize];
+            of[*c as usize] = k as u32;
+            *c += 1;
+        }
+        Self { start, of, pix }
+    }
+
+    /// The pieces held by pixel `j`.
+    #[inline]
+    fn at(&self, j: usize) -> &[u32] {
+        &self.of[self.start[j] as usize..self.start[j + 1] as usize]
+    }
+}
 
 impl Sdf {
     /// The exact sub-pixel signed distance field of `alpha` (`w x h`).
-    /// `_range` is accepted for callers that know their reach; the separable transform
-    /// computes exact distances everywhere in O(w * h).
+    /// `_range` is accepted for callers that know their reach; distances are exact
+    /// everywhere.
     pub fn new(alpha: &[f32], w: usize, h: usize, _range: f32) -> Self {
-        if w == 0 || h == 0 {
-            return Self { w, h, d: Vec::new(), near: Vec::new(), seed: Vec::new(), normal: Vec::new() };
-        }
-        let a_at = |qx: isize, qy: isize| -> f32 {
-            if qx < 0 || qy < 0 || qx >= w as isize || qy >= h as isize {
-                0.0
-            } else {
-                alpha[qy as usize * w + qx as usize]
-            }
-        };
-        let mut seed = vec![[f32::NAN; 2]; w * h];
-        let mut normal = vec![[0.0f32; 2]; w * h];
-        par::rows_mut(&mut seed, w, |y, row| {
-            let yi = y as isize;
-            for (x, s) in row.iter_mut().enumerate() {
-                let xi = x as isize;
-                let ap = alpha[y * w + x];
-                let pin = ap >= 0.5;
-                let cross = |qx: isize, qy: isize, hard: bool| -> Option<(f32, [f32; 2])> {
-                    let aq = a_at(qx, qy);
-                    if (aq >= 0.5) == pin || (hard && (ap - aq).abs() < 0.9) {
-                        return None;
-                    }
-                    let t = ((ap - 0.5) / (ap - aq)).clamp(0.0, 1.0);
-                    let dx = (qx - xi) as f32 * t;
-                    let dy = (qy - yi) as f32 * t;
-                    Some((dx * dx + dy * dy, [x as f32 + 0.5 + dx, y as f32 + 0.5 + dy]))
-                };
-                let pick = |offs: &[(isize, isize)], hard: bool| {
-                    offs.iter()
-                        .filter_map(|&(dx, dy)| cross(xi + dx, yi + dy, hard))
-                        .fold((f32::INFINITY, [f32::NAN; 2]), |b, c| if c.0 < b.0 { c } else { b })
-                };
-                let mut best = pick(&[(1, 0), (-1, 0), (0, 1), (0, -1)], false);
-                // Diagonals catch the tips of hard (unantialiased) corners, where no
-                // axial pair crosses.
-                if best.1[0].is_nan() {
-                    best = pick(&[(1, 1), (-1, 1), (1, -1), (-1, -1)], true);
-                }
-                *s = best.1;
-            }
-        });
-        // Normals from the alpha gradient (Sobel), pointing toward lower alpha.
-        par::rows_mut(&mut normal, w, |y, row| {
-            let yi = y as isize;
-            for (x, n) in row.iter_mut().enumerate() {
-                if seed[y * w + x][0].is_nan() {
-                    continue;
-                }
-                let xi = x as isize;
-                let g = |dx: isize, dy: isize| a_at(xi + dx, yi + dy);
-                let gx = (g(1, -1) + 2.0 * g(1, 0) + g(1, 1)) - (g(-1, -1) + 2.0 * g(-1, 0) + g(-1, 1));
-                let gy = (g(-1, 1) + 2.0 * g(0, 1) + g(1, 1)) - (g(-1, -1) + 2.0 * g(0, -1) + g(1, -1));
-                let l = (gx * gx + gy * gy).sqrt();
-                *n = if l > 1e-6 { [-gx / l, -gy / l] } else { [0.0, 0.0] };
-            }
-        });
-
-        // Pass 1 (rows): nearest seed column x in each row via forward + backward sweep.
-        let mut row_bx = vec![u32::MAX; w * h];
-        par::rows_mut(&mut row_bx, w, |y, row| {
-            let srow = &seed[y * w..(y + 1) * w];
-            let mut last = u32::MAX;
-            for x in 0..w {
-                if !srow[x][0].is_nan() {
-                    last = x as u32;
-                }
-                row[x] = last;
-            }
-            let mut right = u32::MAX;
-            for x in (0..w).rev() {
-                if !srow[x][0].is_nan() {
-                    right = x as u32;
-                }
-                if right != u32::MAX {
-                    let left = row[x];
-                    if left == u32::MAX || (right as usize - x) < (x - left as usize) {
-                        row[x] = right;
-                    }
-                }
-            }
-        });
-
-        // Pass 2 (columns, transposed into bands of TILE columns for cache locality):
-        // exact 1D Felzenszwalb-Huttenlocher lower envelope of parabolas.
-        let mut col_near = vec![u32::MAX; w * h];
-        par::bands_mut(&mut col_near, h, TILE, |x0, band| {
-            let bw = band.len() / h;
-            let mut bx_tile = vec![u32::MAX; bw * h];
-            for y in 0..h {
-                let src = &row_bx[y * w + x0..y * w + x0 + bw];
-                for k in 0..bw {
-                    bx_tile[k * h + y] = src[k];
-                }
-            }
-            let mut f = vec![0.0f64; h];
-            let mut v = vec![0usize; h];
-            let mut z = vec![0.0f64; h + 1];
-            for k in 0..bw {
-                let x = (x0 + k) as i64;
-                let bx_col = &bx_tile[k * h..(k + 1) * h];
-                let out_col = &mut band[k * h..(k + 1) * h];
-                let mut env: isize = -1;
-                for q in 0..h {
-                    let bx = bx_col[q];
-                    if bx == u32::MAX {
-                        continue;
-                    }
-                    let dx = (x - bx as i64) as f64;
-                    let fq = dx * dx;
-                    f[q] = fq;
-                    let qf = q as f64;
-                    let fq_q2 = fq + qf * qf;
-                    loop {
-                        if env < 0 {
-                            env = 0;
-                            v[0] = q;
-                            z[0] = f64::NEG_INFINITY;
-                            z[1] = f64::INFINITY;
-                            break;
-                        }
-                        let vk = v[env as usize];
-                        let vkf = vk as f64;
-                        let s = (fq_q2 - (f[vk] + vkf * vkf)) / (2.0 * (qf - vkf));
-                        if s <= z[env as usize] {
-                            env -= 1;
-                        } else {
-                            env += 1;
-                            v[env as usize] = q;
-                            z[env as usize] = s;
-                            z[env as usize + 1] = f64::INFINITY;
-                            break;
-                        }
-                    }
-                }
-                if env < 0 {
-                    out_col.fill(u32::MAX);
-                } else {
-                    let mut ki = 0usize;
-                    let kmax = env as usize;
-                    for (q, dst) in out_col.iter_mut().enumerate() {
-                        let qf = q as f64;
-                        while ki < kmax && z[ki + 1] < qf {
-                            ki += 1;
-                        }
-                        let sy = v[ki];
-                        *dst = (sy * w) as u32 + bx_col[sy];
-                    }
-                }
-            }
-        });
-
-        // Transpose back in TILE-row bands and refine each nearest discrete seed over its
-        // 3x3 neighborhood so the closest sub-pixel crossing is always chosen.
-        let mut near = vec![u32::MAX; w * h];
-        par::bands_mut(&mut near, w, TILE, |y0, band| {
-            let bh = band.len() / w;
-            for x in 0..w {
-                let col = &col_near[x * h + y0..x * h + y0 + bh];
-                for dy in 0..bh {
-                    band[dy * w + x] = col[dy];
-                }
-            }
-        });
-        let mut d = vec![0.0f32; w * h];
-        par::rows_zip_mut(&mut d, w, alpha, w, |y, drow, arow| {
-            let py = y as f32 + 0.5;
-            let nrow = &near[y * w..(y + 1) * w];
-            for x in 0..w {
-                let inside = arow[x] >= 0.5;
-                let n = nrow[x];
-                let dist = if n == u32::MAX {
-                    f32::INFINITY
-                } else {
-                    let px = x as f32 + 0.5;
-                    let (nx, ny) = ((n as usize % w) as isize, (n as usize / w) as isize);
-                    let mut bd = f32::INFINITY;
-                    let y_lo = (ny - 1).max(0) as usize;
-                    let y_hi = (ny + 1).min(h as isize - 1) as usize;
-                    let x_lo = (nx - 1).max(0) as usize;
-                    let x_hi = (nx + 1).min(w as isize - 1) as usize;
-                    for yy in y_lo..=y_hi {
-                        let srow = &seed[yy * w..];
-                        for xx in x_lo..=x_hi {
-                            let q = srow[xx];
-                            if !q[0].is_nan() {
-                                let d2 = (q[0] - px) * (q[0] - px) + (q[1] - py) * (q[1] - py);
-                                if d2 < bd {
-                                    bd = d2;
-                                }
-                            }
-                        }
-                    }
-                    bd.sqrt()
-                };
-                drow[x] = if inside { -dist } else { dist };
-            }
-        });
-        Self { w, h, d, near, seed, normal }
+        let f = distance::signed_distance_with_edges(alpha, w, h, distance::Edge::Coverage);
+        Self { w, h, d: f.d, near: f.nearest, edges: f.edges }
     }
 
     /// The distance field with convex corners kept sharp (mitered) instead of rounded,
@@ -253,6 +91,10 @@ impl Sdf {
         let (w, h) = (self.w, self.h);
         let miter = miter.max(1.0);
         let mut out = self.d.clone();
+        if self.edges.is_empty() {
+            return out;
+        }
+        let cells = Cells::new(&self.edges, w, h);
         par::rows_mut(&mut out, w, |y, row| {
             let py = y as f32 + 0.5;
             for (x, v) in row.iter_mut().enumerate() {
@@ -264,8 +106,9 @@ impl Sdf {
                 }
                 let px = x as f32 + 0.5;
                 let side = if self.d[i] >= 0.0 { 1.0 } else { -1.0 };
-                let (nx, ny) = ((n as usize % w) as isize, (n as usize / w) as isize);
-                let e0 = self.seed[n as usize];
+                let (nx, ny) = cells.pix[n as usize];
+                let e = &self.edges[n as usize];
+                let e0 = [e.x, e.y];
                 let (dx0, dy0) = (px - e0[0], py - e0[1]);
 
                 // First pass: check a tight 9x9 ring around `e0` to split the two candidate
@@ -277,26 +120,24 @@ impl Sdf {
                 let (mut np, mut nn) = ([0.0f32; 2], [0.0f32; 2]);
                 for yy in (ny - 4).max(0)..(ny + 5).min(h as isize) {
                     for xx in (nx - 4).max(0)..(nx + 5).min(w as isize) {
-                        let j = yy as usize * w + xx as usize;
-                        let q = self.seed[j];
-                        if q[0].is_nan() {
-                            continue;
-                        }
-                        let (rx, ry) = (q[0] - e0[0], q[1] - e0[1]);
-                        let r2 = rx * rx + ry * ry;
-                        if !(2.0..=20.0).contains(&r2) {
-                            continue;
-                        }
-                        let nrm = self.normal[j];
-                        if (dx0 * nrm[0] + dy0 * nrm[1]) * side < min_face {
-                            continue;
-                        }
-                        if dx0 * nrm[1] - dy0 * nrm[0] >= 0.0 {
-                            np[0] += nrm[0];
-                            np[1] += nrm[1];
-                        } else {
-                            nn[0] += nrm[0];
-                            nn[1] += nrm[1];
+                        for &k in cells.at(yy as usize * w + xx as usize) {
+                            let q = &self.edges[k as usize];
+                            let (rx, ry) = (q.x - e0[0], q.y - e0[1]);
+                            let r2 = rx * rx + ry * ry;
+                            if !(2.0..=20.0).contains(&r2) {
+                                continue;
+                            }
+                            let nrm = [q.nx, q.ny];
+                            if (dx0 * nrm[0] + dy0 * nrm[1]) * side < min_face {
+                                continue;
+                            }
+                            if dx0 * nrm[1] - dy0 * nrm[0] >= 0.0 {
+                                np[0] += nrm[0];
+                                np[1] += nrm[1];
+                            } else {
+                                nn[0] += nrm[0];
+                                nn[1] += nrm[1];
+                            }
                         }
                     }
                 }
@@ -320,26 +161,24 @@ impl Sdf {
                 let mut fn_ = WallFit::default();
                 for yy in (ny - 8).max(0)..(ny + 9).min(h as isize) {
                     for xx in (nx - 8).max(0)..(nx + 9).min(w as isize) {
-                        let j = yy as usize * w + xx as usize;
-                        let q = self.seed[j];
-                        if q[0].is_nan() {
-                            continue;
-                        }
-                        let (rx, ry) = (q[0] - e0[0], q[1] - e0[1]);
-                        let r2 = rx * rx + ry * ry;
-                        if !(0.25..=64.0).contains(&r2) {
-                            continue;
-                        }
-                        let nrm = self.normal[j];
-                        if (dx0 * nrm[0] + dy0 * nrm[1]) * side < min_face {
-                            continue;
-                        }
-                        let dp = nrm[0] * up[0] + nrm[1] * up[1];
-                        let dn = nrm[0] * un[0] + nrm[1] * un[1];
-                        if dp > 0.65 && dp > dn + 0.05 && (rx * up[0] + ry * up[1]).abs() <= 2.5 {
-                            fp.push(q[0], q[1]);
-                        } else if dn > 0.65 && dn > dp + 0.05 && (rx * un[0] + ry * un[1]).abs() <= 2.5 {
-                            fn_.push(q[0], q[1]);
+                        for &k in cells.at(yy as usize * w + xx as usize) {
+                            let q = &self.edges[k as usize];
+                            let (rx, ry) = (q.x - e0[0], q.y - e0[1]);
+                            let r2 = rx * rx + ry * ry;
+                            if !(0.25..=64.0).contains(&r2) {
+                                continue;
+                            }
+                            let nrm = [q.nx, q.ny];
+                            if (dx0 * nrm[0] + dy0 * nrm[1]) * side < min_face {
+                                continue;
+                            }
+                            let dp = nrm[0] * up[0] + nrm[1] * up[1];
+                            let dn = nrm[0] * un[0] + nrm[1] * un[1];
+                            if dp > 0.65 && dp > dn + 0.05 && (rx * up[0] + ry * up[1]).abs() <= 2.5 {
+                                fp.push(q.x, q.y);
+                            } else if dn > 0.65 && dn > dp + 0.05 && (rx * un[0] + ry * un[1]).abs() <= 2.5 {
+                                fn_.push(q.x, q.y);
+                            }
                         }
                     }
                 }

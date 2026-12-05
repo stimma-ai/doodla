@@ -1172,8 +1172,11 @@ fn turbulent_displace(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         return Ok(Value::None);
     }
     let scale_px = p.len("scale");
-    let octaves = octaves_for(scale_px, p.i("octaves") as f32);
-    let finest_px = scale_px / 2.0f64.powf((octaves - 1.0).max(0.0) as f64);
+    // Every octave asked for, each kept as far as the pixels can show it; the grid
+    // step follows the finest octave that fits above two pixels.
+    let octaves = p.i("octaves") as f32;
+    let fit = octaves_for(scale_px, octaves);
+    let finest_px = scale_px / 2.0f64.powf((fit - 1.0).max(0.0) as f64);
     let step = if finest_px >= 12.0 { 4 } else { 2 };
     let amount = p.len_scalar("distance");
     let dist = amount.on_grid_of(layer);
@@ -1190,13 +1193,13 @@ fn turbulent_displace(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let (u, v) = to_uv(x, y);
             if is_2d {
                 [
-                    nx.fbm2(NoiseKind::Gradient, u, v, octaves, gain),
-                    ny.fbm2(NoiseKind::Gradient, u + 31.7, v + 11.3, octaves, gain),
+                    nx.fbm2_px(NoiseKind::Gradient, u, v, octaves, scale_px, gain),
+                    ny.fbm2_px(NoiseKind::Gradient, u + 31.7, v + 11.3, octaves, scale_px, gain),
                 ]
             } else {
                 [
-                    nx.fbm3(NoiseKind::Gradient, u, v, z, octaves, gain),
-                    ny.fbm3(NoiseKind::Gradient, u + 31.7, v + 11.3, z, octaves, gain),
+                    nx.fbm3_px(NoiseKind::Gradient, u, v, z, octaves, scale_px, gain),
+                    ny.fbm3_px(NoiseKind::Gradient, u + 31.7, v + 11.3, z, octaves, scale_px, gain),
                 ]
             }
         });
@@ -1219,9 +1222,9 @@ fn turbulent_displace(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let (u, v) = to_uv(x, y);
         // Curl doubles each octave's strength, so damp the finer ones to match.
         if is_2d {
-            [nx.fbm2(NoiseKind::Simplex, u, v, octaves, gain * 0.5)]
+            [nx.fbm2_px(NoiseKind::Simplex, u, v, octaves, scale_px, gain * 0.5)]
         } else {
-            [nx.fbm3(NoiseKind::Simplex, u, v, z, octaves, gain * 0.5)]
+            [nx.fbm3_px(NoiseKind::Simplex, u, v, z, octaves, scale_px, gain * 0.5)]
         }
     });
     let mut psi = vec![0.0f32; w * h];

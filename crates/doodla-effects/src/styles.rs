@@ -8,10 +8,10 @@
 //! reads the alpha the layer has at that point.
 
 use crate::sdf::{Sdf, cover};
-use crate::util::{alpha_of, doc_px_origin, frame_px, gaussian_aligned, smoothstep, unpremul};
+use crate::util::{alpha_of, doc_px_origin, frame_px, smoothstep, unpremul};
 use crate::warp::{Edges, Sampler};
 use doodla_core::blend::composite_pixel;
-use doodla_core::blur::Edge;
+use doodla_core::blur::{self, Edge};
 use doodla_core::op::{
     DefaultValue, MAX_PIXELS, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value, check_grid,
     to_color,
@@ -52,7 +52,7 @@ const fn blend(default: &'static str) -> ParamSpec {
 /// Gaussian blur of a `w x h` coverage map whose pixel 0 is the document pixel `org`.
 fn blur1(v: &mut [f32], w: usize, h: usize, sigma: f32, org: (i64, i64)) {
     if sigma > 0.0 {
-        gaussian_aligned::<1>(v, w, h, sigma, sigma, Edge::Transparent, org);
+        blur::gaussian_planes_at::<1>(v, w, h, (org.0 as f64, org.1 as f64), sigma, sigma, Edge::Transparent);
     }
 }
 
