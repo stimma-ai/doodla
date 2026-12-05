@@ -1,0 +1,353 @@
+"""Showcase for the growth family: the reaction-diffusion patterns as swatches, a
+pattern that changes across the canvas, stripes that follow a flow, coral grown
+out of text, a vine border with leaves and blossoms, trees, roots, leaf veins,
+rivers, lightning, frost on glass, craquelure on a painting, mud, glaze and
+shattered glass, aggregation, L-system plants, differential growth, and growth
+sequences over time."""
+
+import math
+
+import numpy as np
+from _common import dd, grid, inputs
+
+TITLE = "growth: reaction-diffusion, branching, cracks and differential growth"
+
+#: Every cell is a 500-unit square (5 inches) rendered at PX pixels.
+DOC = 500.0
+PX = 512
+INCH = 100.0
+
+# ---------------------------------------------------------------------------
+# Benchmarks and sweeps
+
+_TREE_LINES = None
+
+
+def _tree_lines():
+    global _TREE_LINES
+    if _TREE_LINES is None:
+        _TREE_LINES = dd.tree(size=(1000, 1000), seed=3)
+    return _TREE_LINES
+
+
+ARGS = {
+    "draw_branches": {"lines": _tree_lines(), "leaves": 0.8, "blossoms": 0.1},
+    # The design target: a branching structure of 20,000 segments.
+    "aggregate": {"start": None, "particles": 20000},
+    "colonize": {"start": (500, 990), "spacing": 6.0},
+    "tree": {"base": None, "branches": 3.0, "twigs": 1.0},
+    "roots": {"base": None, "branches": 4.0},
+    "veins": {"base": None, "density": 4.0},
+    "rivers": {"mouths": None, "density": 4.0},
+    "frost": {"feathery": 1.0, "specks": 1.5},
+    "cracks": {"style": "paint"},
+    "lightning": {"start": None, "branches": 2.0},
+    "vine": {"path": None, "spacing": 12.0},
+    "differential_growth": {"shape": None},
+    "lsystem": {"plant": "fern", "iterations": 7},
+    "leaf_outline": {"base": (500, 900), "tip": (500, 100)},
+}
+INPUTS = {"draw_branches": "paper"}
+TARGETS = {
+    "reaction_diffusion": 500.0,
+    "leaf_outline": 5.0,
+    "tree": 300.0,
+    "roots": 300.0,
+    "veins": 300.0,
+    "rivers": 300.0,
+    "colonize": 300.0,
+    "vine": 300.0,
+    "lightning": 300.0,
+    "frost": 300.0,
+    "cracks": 300.0,
+    "aggregate": 300.0,
+    "lsystem": 300.0,
+    "differential_growth": 300.0,
+    "draw_branches": 500.0,
+}
+
+# ---------------------------------------------------------------------------
+# Helpers
+
+
+def page(bg="#f3eee3", stock=None, **paper):
+    """A 5-inch canvas, on real paper when a stock is given."""
+    c = dd.Canvas(DOC, DOC, density=PX / DOC, background=bg)
+    if stock:
+        dd.sheets.call("paper", c, stock=stock, tone=bg, seed=3, inch=INCH, **paper)
+    return c
+
+
+def swatch(field, colors):
+    return dd.colorize(field, colors)
+
+
+def board():
+    return dd.Layer(DOC, DOC, density=PX / DOC)
+
+
+# ---------------------------------------------------------------------------
+# Reaction-diffusion
+
+RD_SWATCHES = [
+    ("spots", ["#f4ead7", "#c0442b"], {}),
+    ("stripes", ["#1d2a3a", "#e8d9b5"], {"angle": 0.25}),
+    ("maze", ["#f1efe8", "#22313f"], {}),
+    ("coral", ["#0f3b47", "#ef8a6b"], {}),
+    ("cells", ["#fbf4e6", "#3d7a5a"], {"t": 0.55}),
+    ("fingerprint", ["#f6f1e9", "#2a2a2e"], {}),
+    ("worms", ["#2b1c33", "#f2c14e"], {}),
+    ("holes", ["#e9e2d0", "#6b4226"], {}),
+]
+
+
+def rd_cells():
+    out = []
+    for name, colors, kw in RD_SWATCHES:
+        f = dd.reaction_diffusion(pattern=name, scale=18, like=board(), seed=4, **kw)
+        out.append((f"reaction_diffusion: {name}", swatch(f, colors)))
+    return out
+
+
+def rd_varying():
+    out = []
+    b = board()
+    # Spots that open into a maze from left to right.
+    mix = dd.ramp(kind="linear", like=b).smoothstep(0.25, 0.75)
+    f = dd.reaction_diffusion(pattern="spots", pattern2="maze", mix=mix, scale=16, like=b, seed=2)
+    out.append(("spots into maze across the canvas", swatch(f, ["#f5efe2", "#20384f"])))
+    # Scale growing from the center outward.
+    scale = dd.ramp(kind="radial", like=b) * 22 + 8
+    f = dd.reaction_diffusion(pattern="maze", scale=scale, like=b, seed=3)
+    out.append(("maze, scale varying by a Field", swatch(f, ["#fbf3e4", "#9c3d2e"])))
+    # Stripes following a swirling flow.
+    flow = dd.curl_flow(scale=260, like=b, seed=5)
+    f = dd.reaction_diffusion(pattern="stripes", flow=flow, scale=15, like=b, seed=1)
+    out.append(("stripes following a curl flow", swatch(f, ["#16241f", "#d9c27a"])))
+    # A pattern kept inside a shape, holes in a heart.
+    t = np.linspace(0, 2 * np.pi, 200)
+    heart = np.stack([250 + 190 * np.sin(t) ** 3,
+                      260 - (150 * np.cos(t) - 60 * np.cos(2 * t) - 25 * np.cos(3 * t) - 10 * np.cos(4 * t))], 1)
+    f = dd.reaction_diffusion(pattern="spots", scale=13, inside=dd.distance(heart, like=b, signed=True, closed=True)
+                              .threshold(0.0).invert(), like=b, seed=6)
+    layer = swatch(f, ["#fbeee9", "#c2264e"])
+    out.append(("spots inside a shape", layer))
+    return out
+
+
+def coral_text(t=1.0):
+    """Coral grown inside the letters from their cores outward."""
+    b = board()
+    style = dict(x=250, y=330, size=185, align="center", font="Playfair Display", weight=900, like=b)
+    dist = dd.text_field("grow", kind="distance", **style)
+    core = (dist * -1 - 5).clamp(0, 1)
+    shape = (dist * -1 + 5).clamp(0, 1)
+    f = dd.reaction_diffusion(pattern="coral", scale=8, grow_from=core, inside=shape, t=t, seed=3, like=b)
+    return swatch(f, ["#0d3540", "#ff8a6e"])
+
+
+# ---------------------------------------------------------------------------
+# Branching
+
+
+def tree_cell(autumn=False):
+    layer = page("#f1ead8", stock="cold_press", tooth=0.6)
+    lines = dd.tree(like=layer, seed=11 if autumn else 3, branches=1.4, twigs=0.8)
+    if autumn:
+        layer.draw_branches(lines, color="#3b2a1e", leaves=0.75, leaf_color="#c8662a", variety=0.8, seed=2)
+    else:
+        layer.draw_branches(lines, color="#2f2218", leaves=0.85, leaf_color="#5b8a3c", blossoms=0.12,
+                            blossom_color="#f4c6d2", seed=3)
+    return layer
+
+
+def vine_border():
+    layer = page("#f6f0e2", stock="cotton_rag")
+    lines = dd.vine(like=layer, seed=7, spacing=20, tendrils=0.3, shoots=0.2)
+    layer.draw_branches(lines, color="#4a3b23", leaves=0.9, leaf_color="#5f8f43", leaf_shape="pointed",
+                        blossoms=0.18, blossom_color="#e9a0b3", seed=7)
+    layer.fill("#3d3324")
+    layer.no_stroke()
+    layer.text_font("Great Vibes")
+    layer.text_size(58)
+    layer.text_align("center", "center")
+    layer.text("Ada & Lin", 250, 240)
+    layer.text_font("EB Garamond")
+    layer.text_size(17)
+    layer.text("the ninth of June", 250, 300)
+    return layer
+
+
+def heart_vine():
+    layer = page("#f7efe9", stock="cotton_rag")
+    t = np.linspace(0, 2 * np.pi, 160, endpoint=False)
+    heart = np.stack([250 + 175 * np.sin(t) ** 3,
+                      235 - (140 * np.cos(t) - 55 * np.cos(2 * t) - 22 * np.cos(3 * t) - 9 * np.cos(4 * t))], 1)
+    lines = dd.vine(path=heart, closed=True, like=layer, spacing=18, seed=4, tendrils=0.35)
+    layer.draw_branches(lines, color="#5a3d2b", leaves=0.8, leaf_shape="heart", leaf_color="#4f8a55",
+                        blossoms=0.25, blossom_color="#d9587a", seed=4)
+    return layer
+
+
+def roots_cell():
+    layer = page("#3b2a20")
+    layer.draw_branches(dd.roots(like=layer, base=(250, 20), seed=5, branches=1.6), color="#e7d3b0")
+    return layer
+
+
+def veins_cell():
+    layer = page("#e9efe0")
+    base, tip = (250, 478), (250, 26)
+    layer.fill("#86b764")
+    layer.no_stroke()
+    layer.polygon(dd.leaf_outline(base, tip, width=300))
+    layer.draw_branches(dd.veins(like=layer, base=base, tip=tip, width=300, density=1.8, seed=2),
+                        color="#e9f4d8", thickness=0.9)
+    return layer
+
+
+def rivers_cell():
+    layer = page("#efe6cf", stock="laid")
+    lines = dd.rivers(like=layer, mouths=[(40, 470), (470, 330)], seed=8, density=1.6, meander=0.7)
+    layer.draw_branches(lines, color="#3d6f99")
+    return layer
+
+
+def lightning_cell():
+    layer = dd.Layer(DOC, DOC, density=PX / DOC, background="#0b0e1d")
+    for s, (a, b) in enumerate([((230, 0), (300, 500)), ((420, 0), (470, 260))]):
+        layer.draw_branches(dd.lightning(start=a, end=b, like=layer, seed=9 + s, branches=1.0 - 0.4 * s),
+                            color="#eef2ff")
+    layer.glow(strength=0.7, radius=14)
+    return layer
+
+
+def frost_cell():
+    layer = dd.Layer(DOC, DOC, density=PX / DOC, background="#1c3550")
+    layer.draw_branches(dd.frost(like=layer, seed=4, feathery=0.8, specks=0.5), color="#eef6fc")
+    layer.glow(strength=0.25, radius=5)
+    return layer
+
+
+def craquelure_cell():
+    layer = inputs.photo("pearl-earring", PX, DOC)
+    lines = dd.cracks(style="paint", like=layer, seed=3)
+    layer.draw_branches(lines, color="#20150cbb")
+    return layer
+
+
+def cracks_cell(style, bg, ink, **kw):
+    layer = page(bg)
+    layer.draw_branches(dd.cracks(style=style, like=layer, seed=5, **kw), color=ink)
+    return layer
+
+
+def dla_cell():
+    layer = dd.Layer(DOC, DOC, density=PX / DOC, background="#101820")
+    layer.draw_branches(dd.aggregate(like=layer, particles=9000, seed=2), color="#bfe3f0")
+    return layer
+
+
+def coral_dla_cell():
+    layer = page("#e7eef0")
+    layer.draw_branches(dd.aggregate(like=layer, edge="bottom", particles=11000, drift=0.35, seed=4),
+                        color="#cf5a43")
+    return layer
+
+
+def plants_cell():
+    layer = page("#f2efe4", stock="hot_press")
+    for x, name, col, seed in [(95, "fern", "#3f6b3a", 1), (250, "weed", "#566b2f", 2), (405, "seaweed", "#2f6b62", 3)]:
+        layer.draw_branches(dd.lsystem(plant=name, base=(x, 480), height=300 if name != "weed" else 380,
+                                       like=layer, seed=seed), color=col)
+    return layer
+
+
+def dg_cell():
+    layer = page("#f6ece6")
+    lines = dd.differential_growth(like=layer, steps=700, seed=3, irregular=0.7)
+    layer.draw_branches(lines, color="#b33a3a")
+    return layer
+
+
+def sequence(fn, ts):
+    return [fn(t) for t in ts]
+
+
+def tree_at(t):
+    layer = page("#f1ead8")
+    layer.draw_branches(dd.tree(like=layer, seed=3, t=t), color="#2f2218", leaves=0.85 if t >= 0.99 else 0.0,
+                        leaf_color="#5b8a3c", seed=3)
+    return layer
+
+
+def dg_at(t):
+    layer = page("#f6ece6")
+    layer.draw_branches(dd.differential_growth(like=layer, steps=700, seed=3, t=t), color="#b33a3a")
+    return layer
+
+
+def vine_at(t):
+    layer = page("#f6f0e2")
+    layer.draw_branches(dd.vine(like=layer, seed=7, spacing=20, t=t), color="#4a3b23", leaves=0.9,
+                        leaf_color="#5f8f43", seed=7)
+    return layer
+
+
+# ---------------------------------------------------------------------------
+# Programs (timed by the benchmark)
+
+
+@dd.program(size=(1000, 700))
+def botanical_border(p, seed: int = 7, t: float = 1.0):
+    p.background("#f6f0e2")
+    lines = dd.vine(seed=seed, t=t)
+    p.draw_branches(lines, color="#4a3b23", leaves=0.9, leaf_color="#5f8f43", blossoms=0.15, seed=seed)
+
+
+@dd.program(size=(1000, 1000))
+def coral_letters(p, seed: int = 3, t: float = 1.0):
+    letters = dd.text_field("grow", x=500, y=600, size=380, align="center", weight=900)
+    f = dd.reaction_diffusion(pattern="coral", scale=16, grow_from=letters, t=0.3 + 0.7 * t, seed=seed)
+    p.image(dd.colorize(f, ["#0d3540", "#ff8a6e"]), 0, 0)
+
+
+PROGRAMS = {"botanical_border": botanical_border, "coral_letters": coral_letters}
+
+
+# ---------------------------------------------------------------------------
+# The sheet
+
+
+def sheet():
+    cells = []
+    cells += rd_cells()
+    cells += rd_varying()
+    cells.append(("coral grown from text", coral_text()))
+    cells.append(("vine border with leaves and blossoms", vine_border()))
+    cells.append(("vine around a heart, heart leaves", heart_vine()))
+    cells.append(("tree with leaves and blossoms", tree_cell()))
+    cells.append(("autumn tree", tree_cell(autumn=True)))
+    cells.append(("roots", roots_cell()))
+    cells.append(("leaf veins", veins_cell()))
+    cells.append(("rivers draining to the sea", rivers_cell()))
+    cells.append(("lightning, with glow", lightning_cell()))
+    cells.append(("frost on glass", frost_cell()))
+    cells.append(("craquelure on a painting", craquelure_cell()))
+    cells.append(("mud cracks", cracks_cell("mud", "#b58c5c", "#3b2716")))
+    cells.append(("glaze crackle", cracks_cell("glaze", "#d7e3dc", "#4b5a55")))
+    cells.append(("shattered glass", cracks_cell("shatter", "#9fb6c4", "#f5fbff")))
+    cells.append(("aggregation from a point", dla_cell()))
+    cells.append(("aggregation from an edge, drifting", coral_dla_cell()))
+    cells.append(("L-system plants: fern, weed, seaweed", plants_cell()))
+    cells.append(("differential growth", dg_cell()))
+    for t, c in zip((0.15, 0.35, 0.6, 1.0), sequence(tree_at, (0.15, 0.35, 0.6, 1.0))):
+        cells.append((f"tree, t = {t}", c))
+    for t, c in zip((0.15, 0.45, 1.0), sequence(dg_at, (0.15, 0.45, 1.0))):
+        cells.append((f"differential growth, t = {t}", c))
+    for t in (0.15, 0.4, 1.0):
+        cells.append((f"coral text, t = {t}", coral_text(t)))
+    for t in (0.3, 0.65):
+        cells.append((f"vine, t = {t}", vine_at(t)))
+    return grid([c for _, c in cells], [lab for lab, _ in cells], cols=6, cell=PX, title=TITLE,
+                notes="every cell 5 x 5 inches; reaction-diffusion fields colorized with two colors")

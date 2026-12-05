@@ -93,26 +93,9 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         seeds.push([b.x + b.w * 0.5, b.y + b.h * 0.5]);
     }
     let from_edge = edge != "none";
-    let mut fine = Grid::new(b, r * 8.0, 2.0 * r);
-    let coarse_cell = 16.0 * r;
-    let cnx = (b.w / coarse_cell).ceil() as usize + 3;
-    let cny = (b.h / coarse_cell).ceil() as usize + 3;
-    let mut coarse = vec![0u32; cnx * cny];
-    let cidx = |q: [f64; 2]| -> Option<(usize, usize)> {
-        let i = ((q[0] - b.x) / coarse_cell).floor() as isize + 1;
-        let j = ((q[1] - b.y) / coarse_cell).floor() as isize + 1;
-        (i >= 0 && j >= 0 && (i as usize) < cnx && (j as usize) < cny).then_some((i as usize, j as usize))
-    };
-    let add = |tree: &mut Tree, fine: &mut Grid, coarse: &mut Vec<u32>, q: [f64; 2], parent: u32, birth: f32| {
-        let id = tree.push(q, parent, birth);
-        fine.insert(q, id);
-        if let Some((i, j)) = cidx(q) {
-            coarse[j * cnx + i] += 1;
-        }
-        id
-    };
+    let mut cl = Cluster::new(b, r);
     for s in &seeds {
-        add(&mut tree, &mut fine, &mut coarse, *s, ROOT, 0.0);
+        cl.add(&mut tree, *s, ROOT, 0.0);
     }
     let roots = tree.nodes.len();
     let target = p.i("particles").max(1) as usize;
@@ -131,6 +114,7 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         seeds.iter().map(|s| ((s[0] - center[0]).powi(2) + (s[1] - center[1]).powi(2)).sqrt()).fold(0.0f64, f64::max);
     let mut launched = 0u64;
     let mut stuck = 0usize;
+    let walk = Walk { region: &region, b, r, stick, drift, from_edge, center };
     // Walkers run in fixed-size batches against the cluster as it was, in parallel,
     // then stick in launch order; one that lands on a particle stuck earlier in the
     // same batch is dropped. Batches grow with the cluster.
@@ -139,33 +123,17 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let first = launched;
         launched += batch as u64;
         let nodes = &tree.nodes;
-        let fine_ref = &fine;
-        let coarse_ref = &coarse;
+        let cl_ref = &cl;
         let results: Vec<Option<([f64; 2], u32)>> = doodla_core::par::map(batch, |k| {
             let mut rng = Rng::new(seed, first + k as u64);
-            walk(
-                &mut rng,
-                &region,
-                b,
-                r,
-                stick,
-                drift,
-                from_edge,
-                center,
-                extent,
-                nodes,
-                fine_ref,
-                coarse_ref,
-                coarse_cell,
-                cnx,
-                cny,
-            )
+            walk.run(&mut rng, extent, nodes, cl_ref)
         });
+        let before = tree.nodes.len();
         for res in results.into_iter().flatten() {
             let (q, parent) = res;
             let mut clash = false;
-            fine.near(q, 2.0 * r, |id| {
-                if id as usize >= roots && (id as usize) + batch >= tree.nodes.len() {
+            cl.fine.near(q, 2.0 * r, |id| {
+                if id as usize >= roots.max(before) {
                     let o = tree.nodes[id as usize].p;
                     if (o[0] - q[0]).powi(2) + (o[1] - q[1]).powi(2) < (1.4 * r).powi(2) {
                         clash = true;
@@ -175,7 +143,7 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if clash {
                 continue;
             }
-            add(&mut tree, &mut fine, &mut coarse, q, parent, stuck as f32);
+            cl.add(&mut tree, q, parent, stuck as f32);
             stuck += 1;
             extent = extent.max(((q[0] - center[0]).powi(2) + (q[1] - center[1]).powi(2)).sqrt());
             if stuck >= target {
@@ -189,98 +157,197 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     Ok(lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 0)))
 }
 
-/// One walker: where it sticks and to which particle, or `None` if it wandered off.
-#[allow(clippy::too_many_arguments)]
-fn walk(
-    rng: &mut Rng,
-    region: &Region,
+/// The aggregate so far, indexed for walkers: particles in a fine grid, a distance
+/// grid (to the nearest particle, up to a cap) kept up to date as particles stick,
+/// and coarse occupancy for long jumps far away.
+struct Cluster {
+    fine: Grid,
+    x0: f64,
+    y0: f64,
+    h: f64,
+    nx: usize,
+    ny: usize,
+    cap: f32,
+    dist: Vec<f32>,
+    cc: f64,
+    cnx: usize,
+    cny: usize,
+    coarse: Vec<u32>,
+}
+
+impl Cluster {
+    fn new(b: doodla_core::Rect, r: f64) -> Self {
+        let h = 2.0 * r;
+        let cap = 32.0 * r;
+        let margin = cap + 4.0 * h;
+        let (x0, y0) = (b.x - margin, b.y - margin);
+        let nx = ((b.w + 2.0 * margin) / h).ceil() as usize + 1;
+        let ny = ((b.h + 2.0 * margin) / h).ceil() as usize + 1;
+        let cc = cap;
+        let cnx = ((b.w + 2.0 * margin) / cc).ceil() as usize + 1;
+        let cny = ((b.h + 2.0 * margin) / cc).ceil() as usize + 1;
+        Cluster {
+            fine: Grid::new(b, margin, h),
+            x0,
+            y0,
+            h,
+            nx,
+            ny,
+            cap: cap as f32,
+            dist: vec![cap as f32; nx * ny],
+            cc,
+            cnx,
+            cny,
+            coarse: vec![0; cnx * cny],
+        }
+    }
+
+    fn add(&mut self, tree: &mut Tree, q: [f64; 2], parent: u32, birth: f32) -> u32 {
+        let id = tree.push(q, parent, birth);
+        self.fine.insert(q, id);
+        let reach = self.cap as f64;
+        let i0 = (((q[0] - reach - self.x0) / self.h).floor().max(0.0)) as usize;
+        let j0 = (((q[1] - reach - self.y0) / self.h).floor().max(0.0)) as usize;
+        let i1 = ((((q[0] + reach - self.x0) / self.h).ceil()) as usize).min(self.nx - 1);
+        let j1 = ((((q[1] + reach - self.y0) / self.h).ceil()) as usize).min(self.ny - 1);
+        for j in j0..=j1 {
+            let cy = self.y0 + (j as f64 + 0.5) * self.h;
+            for i in i0..=i1 {
+                let cx = self.x0 + (i as f64 + 0.5) * self.h;
+                let d = (((cx - q[0]).powi(2) + (cy - q[1]).powi(2)).sqrt() as f32).min(self.cap);
+                let v = &mut self.dist[j * self.nx + i];
+                if d < *v {
+                    *v = d;
+                }
+            }
+        }
+        let ci = (((q[0] - self.x0) / self.cc).floor().max(0.0) as usize).min(self.cnx - 1);
+        let cj = (((q[1] - self.y0) / self.cc).floor().max(0.0) as usize).min(self.cny - 1);
+        self.coarse[cj * self.cnx + ci] += 1;
+        id
+    }
+
+    /// A lower bound on the distance from `q` to the nearest particle center, and
+    /// whether the bound is capped (nothing within the cap).
+    #[inline]
+    fn clearance(&self, q: [f64; 2]) -> (f64, bool) {
+        let i = ((q[0] - self.x0) / self.h).floor();
+        let j = ((q[1] - self.y0) / self.h).floor();
+        if i < 0.0 || j < 0.0 || i as usize >= self.nx || j as usize >= self.ny {
+            return (self.cap as f64, true);
+        }
+        let d = self.dist[j as usize * self.nx + i as usize];
+        ((d as f64 - self.h * 0.7072).max(0.0), d >= self.cap)
+    }
+
+    /// Whether the coarse cells around `q` are all empty (nothing within one coarse cell).
+    #[inline]
+    fn far_from_all(&self, q: [f64; 2]) -> bool {
+        let ci = ((q[0] - self.x0) / self.cc).floor() as isize;
+        let cj = ((q[1] - self.y0) / self.cc).floor() as isize;
+        for dj in -1..=1 {
+            for di in -1..=1 {
+                let (i, j) = (ci + di, cj + dj);
+                if i >= 0
+                    && j >= 0
+                    && (i as usize) < self.cnx
+                    && (j as usize) < self.cny
+                    && self.coarse[j as usize * self.cnx + i as usize] > 0
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// The fixed settings of every walker.
+struct Walk<'a> {
+    region: &'a Region,
     b: doodla_core::Rect,
     r: f64,
     stick: f64,
     drift: [f64; 2],
     from_edge: bool,
     center: [f64; 2],
-    extent: f64,
-    nodes: &[crate::tree::Node],
-    fine: &Grid,
-    coarse: &[u32],
-    cc: f64,
-    cnx: usize,
-    cny: usize,
-) -> Option<([f64; 2], u32)> {
-    let launch_r = extent + 12.0 * r;
-    let mut q = if from_edge {
-        [b.x + rng.f64() * b.w, b.y + rng.f64() * b.h]
-    } else {
-        let a = rng.f64() * TAU;
-        [center[0] + a.cos() * launch_r, center[1] + a.sin() * launch_r]
-    };
-    let far = (launch_r * 2.5).max(b.w.max(b.h) * 0.25);
-    for _ in 0..30_000 {
-        // Far from everything (all nine coarse cells empty): a long safe jump.
-        let ci = ((q[0] - b.x) / cc).floor() as isize + 1;
-        let cj = ((q[1] - b.y) / cc).floor() as isize + 1;
-        let mut empty = true;
-        'outer: for dj in -1..=1 {
-            for di in -1..=1 {
-                let (i, j) = (ci + di, cj + dj);
-                if i >= 0
-                    && j >= 0
-                    && (i as usize) < cnx
-                    && (j as usize) < cny
-                    && coarse[j as usize * cnx + i as usize] > 0
-                {
-                    empty = false;
-                    break 'outer;
+}
+
+impl Walk<'_> {
+    /// One walker: where it sticks and to which particle, or `None` if it gave up.
+    fn run(&self, rng: &mut Rng, extent: f64, nodes: &[crate::tree::Node], cl: &Cluster) -> Option<([f64; 2], u32)> {
+        let (b, r, center) = (self.b, self.r, self.center);
+        let launch_r = extent + 12.0 * r;
+        // Launch on a circle around the cluster while it fits in the region, else
+        // anywhere in the region clear of the cluster.
+        let fits = center[0] - launch_r >= b.x
+            && center[0] + launch_r <= b.x + b.w
+            && center[1] - launch_r >= b.y
+            && center[1] + launch_r <= b.y + b.h;
+        let launch = |rng: &mut Rng| {
+            if self.from_edge || !fits {
+                for _ in 0..64 {
+                    let q = [b.x + rng.f64() * b.w, b.y + rng.f64() * b.h];
+                    if self.region.contains(q[0], q[1]) && cl.clearance(q).0 > 4.0 * r {
+                        return q;
+                    }
                 }
-            }
-        }
-        let jump = if empty {
-            cc * 0.9
-        } else {
-            // Nearest particle close by.
-            let mut best = (f64::INFINITY, u32::MAX);
-            fine.near(q, 8.0 * r, |id| {
-                let o = nodes[id as usize].p;
-                let d = (o[0] - q[0]).powi(2) + (o[1] - q[1]).powi(2);
-                if d < best.0 {
-                    best = (d, id);
-                }
-            });
-            let d = best.0.sqrt();
-            if d <= 2.0 * r * 1.05 {
-                if rng.f64() < stick {
-                    // Settle exactly touching.
-                    let o = nodes[best.1 as usize].p;
-                    let (dx, dy) = (q[0] - o[0], q[1] - o[1]);
-                    let m = (dx * dx + dy * dy).sqrt().max(1e-12);
-                    return Some(([o[0] + dx / m * 2.0 * r, o[1] + dy / m * 2.0 * r], best.1));
-                }
-                0.5 * r
-            } else if d.is_finite() {
-                (d - 2.0 * r).max(0.5 * r)
+                [b.x + rng.f64() * b.w, b.y + rng.f64() * b.h]
             } else {
-                6.0 * r
+                let a = rng.f64() * TAU;
+                [center[0] + a.cos() * launch_r, center[1] + a.sin() * launch_r]
             }
         };
-        let a = rng.f64() * TAU;
-        let nq = [q[0] + (a.cos() + drift[0]) * jump, q[1] + (a.sin() + drift[1]) * jump];
-        if !region.contains(nq[0], nq[1]) {
-            if from_edge {
+        let mut q = launch(rng);
+        let far = (launch_r * 2.5).max(b.w.max(b.h) * 0.25);
+        let dm = (self.drift[0] * self.drift[0] + self.drift[1] * self.drift[1]).sqrt();
+        for _ in 0..20_000 {
+            let (clear, capped) = cl.clearance(q);
+            let jump = if capped && cl.far_from_all(q) {
+                cl.cc * 0.9
+            } else if clear > 3.0 * r {
+                clear - 2.0 * r
+            } else {
+                // Close: find the nearest particle exactly.
+                let mut best = (f64::INFINITY, u32::MAX);
+                cl.fine.near(q, 4.0 * r, |id| {
+                    let o = nodes[id as usize].p;
+                    let d = (o[0] - q[0]).powi(2) + (o[1] - q[1]).powi(2);
+                    if d < best.0 || (d == best.0 && id < best.1) {
+                        best = (d, id);
+                    }
+                });
+                let d = best.0.sqrt();
+                if d <= 2.0 * r * 1.05 {
+                    if rng.f64() < self.stick {
+                        // Settle exactly touching.
+                        let o = nodes[best.1 as usize].p;
+                        let (dx, dy) = (q[0] - o[0], q[1] - o[1]);
+                        let m = (dx * dx + dy * dy).sqrt().max(1e-12);
+                        return Some(([o[0] + dx / m * 2.0 * r, o[1] + dy / m * 2.0 * r], best.1));
+                    }
+                    0.5 * r
+                } else if d.is_finite() {
+                    (d - 2.0 * r).max(0.5 * r)
+                } else {
+                    2.0 * r
+                }
+            };
+            // A random step, leaning with the drift (scaled so it never oversteps).
+            let a = rng.f64() * TAU;
+            let s = jump / (1.0 + dm);
+            let nq = [q[0] + (a.cos() + self.drift[0]) * s, q[1] + (a.sin() + self.drift[1]) * s];
+            if !self.region.contains(nq[0], nq[1]) {
+                // The edge of the region holds walkers in.
                 continue;
             }
-            // Back to the launch circle.
-            let a = rng.f64() * TAU;
-            q = [center[0] + a.cos() * launch_r, center[1] + a.sin() * launch_r];
-            continue;
+            q = nq;
+            if fits && !self.from_edge && ((q[0] - center[0]).powi(2) + (q[1] - center[1]).powi(2)).sqrt() > far {
+                q = launch(rng);
+            }
         }
-        q = nq;
-        if !from_edge && ((q[0] - center[0]).powi(2) + (q[1] - center[1]).powi(2)).sqrt() > far {
-            let a = rng.f64() * TAU;
-            q = [center[0] + a.cos() * launch_r, center[1] + a.sin() * launch_r];
-        }
+        None
     }
-    None
 }
 
 // ---------------------------------------------------------------------------

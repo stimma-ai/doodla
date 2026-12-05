@@ -192,3 +192,63 @@ impl Grid {
         }
     }
 }
+
+/// A uniform grid built once over a fixed point set (counting sort): cheap to
+/// rebuild every step, for simulations whose points all move.
+pub struct FlatGrid {
+    x0: f64,
+    y0: f64,
+    cell: f64,
+    nx: usize,
+    ny: usize,
+    start: Vec<u32>,
+    items: Vec<u32>,
+}
+
+impl FlatGrid {
+    /// Buckets `pts` (item `i` is `pts[i]`) in square cells of `cell`.
+    pub fn build(pts: &[[f64; 2]], cell: f64) -> Self {
+        let b = poly_bounds(pts);
+        let mut cell = cell.max(1e-9);
+        while ((b.w / cell) as usize + 1) * ((b.h / cell) as usize + 1) > 8_000_000 {
+            cell *= 2.0;
+        }
+        let nx = (b.w / cell) as usize + 1;
+        let ny = (b.h / cell) as usize + 1;
+        let idx = |q: &[f64; 2]| {
+            let i = (((q[0] - b.x) / cell) as usize).min(nx - 1);
+            let j = (((q[1] - b.y) / cell) as usize).min(ny - 1);
+            j * nx + i
+        };
+        let mut start = vec![0u32; nx * ny + 1];
+        for q in pts {
+            start[idx(q) + 1] += 1;
+        }
+        for k in 0..nx * ny {
+            start[k + 1] += start[k];
+        }
+        let mut fill = start.clone();
+        let mut items = vec![0u32; pts.len()];
+        for (i, q) in pts.iter().enumerate() {
+            let c = idx(q);
+            items[fill[c] as usize] = i as u32;
+            fill[c] += 1;
+        }
+        FlatGrid { x0: b.x, y0: b.y, cell, nx, ny, start, items }
+    }
+
+    /// Calls `f(item)` for every item in the cells within `r` of a point.
+    #[inline]
+    pub fn near(&self, p: [f64; 2], r: f64, mut f: impl FnMut(u32)) {
+        let lo = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
+        let (i0, j0) = (lo(p[0] - r, self.x0, self.nx), lo(p[1] - r, self.y0, self.ny));
+        let (i1, j1) = (lo(p[0] + r, self.x0, self.nx), lo(p[1] + r, self.y0, self.ny));
+        for j in j0..=j1 {
+            let row = j * self.nx;
+            let (a, b) = (self.start[row + i0] as usize, self.start[row + i1 + 1] as usize);
+            for &id in &self.items[a..b] {
+                f(id);
+            }
+        }
+    }
+}

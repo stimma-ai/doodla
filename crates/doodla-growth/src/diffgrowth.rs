@@ -2,7 +2,7 @@
 //! away, so it buckles and folds into coral-like or brain-like ruffles.
 
 use crate::colonize::canvas;
-use crate::region::{Grid, Region};
+use crate::region::{FlatGrid, Region};
 use crate::tree::{Line, lines_value};
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
 use doodla_core::rng::{hash2, unit_f64};
@@ -145,12 +145,10 @@ fn step(curves: &mut [Curve], region: &Region, spacing: f64, repel: f64, it: usi
     for c in curves.iter() {
         flat.extend_from_slice(&c.pts);
     }
-    let b = crate::region::poly_bounds(&flat);
-    let mut grid = Grid::new(b, repel * 2.0, repel);
+    let grid = FlatGrid::build(&flat, repel);
     let mut owner: Vec<(u32, u32)> = Vec::with_capacity(flat.len());
     for (ci, c) in curves.iter().enumerate() {
-        for (i, q) in c.pts.iter().enumerate() {
-            grid.insert(*q, owner.len() as u32);
+        for i in 0..c.pts.len() {
             owner.push((ci as u32, i as u32));
         }
     }
@@ -209,7 +207,7 @@ fn step(curves: &mut [Curve], region: &Region, spacing: f64, repel: f64, it: usi
                     return;
                 }
             }
-            let o = curves_ref[oc as usize].pts[oi as usize];
+            let o = flat[id as usize];
             let (dx, dy) = (q[0] - o[0], q[1] - o[1]);
             let d2 = dx * dx + dy * dy;
             if d2 < r2 && d2 > 1e-18 {

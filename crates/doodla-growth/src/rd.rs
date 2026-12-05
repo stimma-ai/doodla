@@ -23,7 +23,7 @@ const DV: f32 = 0.05;
 /// of anisotropy; at most 0.7 keeps every stencil weight positive.
 const ALONG: f32 = 0.65;
 /// Time step.
-const DT: f32 = 1.0;
+const DT: f32 = 1.6;
 /// Solve cells per pattern wavelength at the base diffusion rate (measured).
 const CELLS_PER_WAVE: f64 = 9.3;
 /// Fewest solve cells per wavelength anywhere (where `scale` is smallest).
@@ -39,7 +39,7 @@ struct Preset {
     name: &'static str,
     feed: f32,
     kill: f32,
-    /// Steps to settle from scattered seeds.
+    /// Time to settle from scattered seeds, in units of the reaction (steps of 1).
     steps: u32,
     /// Fraction of seed sites that start with `v` in them.
     seeds: f32,
@@ -569,7 +569,7 @@ fn solve(s: &Setup, origin: &Origin, inside: Option<&Field>) -> Field {
         keep: keep.map(|k| Coef::from(k, w)),
     };
     let base = if s.steps > 0 { s.steps } else { pa.steps.max(if s.mix.bounds().1 > 0.0 { pb.steps } else { 0 }) };
-    let base = if s.steps > 0 { base as f32 } else { base as f32 / slowest.max(0.25) };
+    let base = if s.steps > 0 { base as f32 } else { base as f32 / DT / slowest.max(0.25) };
     let steps = (base * s.t.clamp(0.0, 1.0) as f32).round() as u32;
     st.run(&cells, steps);
     let mut out = Field::new(w, h, ext);

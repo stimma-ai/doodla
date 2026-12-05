@@ -247,3 +247,33 @@ fn draw_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
     Ok(Value::None)
 }
+
+/// The outline of one leaf, for drawing leaves of your own.
+pub const LEAF_OUTLINE: OpSpec = OpSpec {
+    name: "leaf_outline",
+    family: "growth",
+    kind: OpKind::Constructor,
+    doc: "The outline of a leaf from its stem end to its tip, as an (n, 2) polygon: the same shapes \
+          draw_branches puts at the tips, and the blade veins() fills.",
+    params: &[
+        ParamSpec::new("base", ParamKind::Any, DefaultValue::Required).doc("(x, y) where the stem meets the leaf."),
+        ParamSpec::new("tip", ParamKind::Any, DefaultValue::Required).doc("(x, y) of the leaf's tip."),
+        ParamSpec::length("width", 0.0).optional().range(0.0, 1e6).doc("Blade width. Default: by shape."),
+        ParamSpec::choice("shape", &["pointed", "round", "narrow", "heart"], "pointed").doc("Leaf outline."),
+    ],
+    run: leaf_outline_op,
+};
+
+fn leaf_outline_op(_: &mut OpCtx, p: &Params) -> Result<Value> {
+    let base = crate::region::point(p.get("base"), "leaf_outline: base")?;
+    let tip = crate::region::point(p.get("tip"), "leaf_outline: tip")?;
+    let (dx, dy) = (tip[0] - base[0], tip[1] - base[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 0.0 {
+        return Err(Error::value("leaf_outline: base and tip must differ"));
+    }
+    let dir = [dx / len, dy / len];
+    let pts =
+        if p.is_set("width") { leaf_outline(base, tip, p.f("width"), 24) } else { leaf(base, dir, len, p.s("shape")) };
+    Ok(doodla_fields::util::line_value(&pts))
+}

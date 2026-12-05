@@ -1,0 +1,148 @@
+{
+  "family": "growth",
+  "ops": {
+    "aggregate": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 55.98,
+        "2048": 62.69
+      },
+      "target_ms": 300.0
+    },
+    "colonize": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 78.47,
+        "2048": 91.53
+      },
+      "target_ms": 300.0
+    },
+    "cracks": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 4.1,
+        "2048": 4.14
+      },
+      "target_ms": 300.0
+    },
+    "differential_growth": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 131.64,
+        "2048": 125.17
+      },
+      "target_ms": 300.0
+    },
+    "draw_branches": {
+      "kind": "material",
+      "ms": {
+        "1024": 5.11,
+        "2048": 9.59
+      },
+      "target_ms": 500.0
+    },
+    "frost": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 4.27,
+        "2048": 5.33
+      },
+      "target_ms": 300.0
+    },
+    "leaf_outline": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 1.15,
+        "2048": 1.17
+      },
+      "target_ms": 5.0
+    },
+    "lightning": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 2.3,
+        "2048": 2.34
+      },
+      "target_ms": 300.0
+    },
+    "lsystem": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 1.2,
+        "2048": 1.21
+      },
+      "target_ms": 300.0
+    },
+    "reaction_diffusion": {
+      "kind": "field",
+      "ms": {
+        "1024": 335.16,
+        "2048": 383.29
+      },
+      "target_ms": 500.0
+    },
+    "rivers": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 8.56,
+        "2048": 8.73
+      },
+      "target_ms": 300.0
+    },
+    "roots": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 3.91,
+        "2048": 5.39
+      },
+      "target_ms": 300.0
+    },
+    "tree": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 14.76,
+        "2048": 14.57
+      },
+      "target_ms": 300.0
+    },
+    "veins": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 13.27,
+        "2048": 14.11
+      },
+      "target_ms": 300.0
+    },
+    "vine": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 1.57,
+        "2048": 1.53
+      },
+      "target_ms": 300.0
+    }
+  },
+  "programs": {
+    "botanical_border": {
+      "kind": "program",
+      "ms": {
+        "1024": 4.98,
+        "2048": 28.09
+      },
+      "target_ms": 2000.0
+    },
+    "coral_letters": {
+      "kind": "program",
+      "ms": {
+        "1024": 94.78,
+        "2048": 165.51
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}

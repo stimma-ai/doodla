@@ -177,7 +177,7 @@ pub fn grow(c: &Colonize) -> Tree {
             stuck = 0;
         }
     }
-    tree.normalize_births();
+    tree.births_by_rank();
     tree
 }
 

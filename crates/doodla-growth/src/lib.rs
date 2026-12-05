@@ -41,6 +41,7 @@ pub fn register(reg: &mut Registry) {
         aggregate::AGGREGATE,
         aggregate::LSYSTEM,
         draw::DRAW_BRANCHES,
+        draw::LEAF_OUTLINE,
     ] {
         reg.add(op);
     }

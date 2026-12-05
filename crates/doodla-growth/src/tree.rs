@@ -176,6 +176,18 @@ impl Tree {
         }
     }
 
+    /// Sets birth times to each node's rank in growth order (ties keep their order), so
+    /// progress `t` reveals an even share of the nodes.
+    pub fn births_by_rank(&mut self) {
+        let n = self.nodes.len();
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| self.nodes[a].birth.total_cmp(&self.nodes[b].birth).then(a.cmp(&b)));
+        let d = (n.max(2) - 1) as f32;
+        for (rank, i) in order.into_iter().enumerate() {
+            self.nodes[i].birth = rank as f32 / d;
+        }
+    }
+
     /// Rescales birth times to 0..1 in growth order.
     pub fn normalize_births(&mut self) {
         let hi = self.nodes.iter().map(|n| n.birth).fold(0.0f32, f32::max);
