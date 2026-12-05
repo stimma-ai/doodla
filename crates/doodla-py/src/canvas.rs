@@ -1103,13 +1103,14 @@ impl PyCanvas {
                 } else {
                     1.0
                 };
+                let doc = crate::render::document_rect(slf.as_any());
                 let mut slf = slf.borrow_mut();
                 PyCanvas::with(&mut slf, |st, layer| {
                     let saved = st.style.clone();
                     st.style.transform = Affine::IDENTITY;
                     st.style.erase = None;
                     st.style.opacity = alpha;
-                    let e = layer.extent();
+                    let e = doc.unwrap_or_else(|| layer.extent());
                     st.image(layer, &img, [e.x, e.y, e.w, e.h], [0.0, 0.0, img.width as f64, img.height as f64]);
                     st.style = saved;
                 });

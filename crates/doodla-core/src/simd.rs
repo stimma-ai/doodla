@@ -6,12 +6,20 @@
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-/// Returns true when the current CPU supports AVX2 and FMA.
+/// Returns true when the current CPU supports AVX2 and FMA and the vector paths are
+/// enabled. Setting the environment variable `DOODLA_SIMD=0` before the first call
+/// forces the portable scalar fallback everywhere (used to test it on machines that
+/// have AVX2).
 #[inline]
 pub fn has_avx2_fma() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::var("DOODLA_SIMD").map_or(true, |v| v != "0")
+                && std::arch::is_x86_feature_detected!("avx2")
+                && std::arch::is_x86_feature_detected!("fma")
+        })
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -111,9 +119,8 @@ fn to_linear_premul_scalar(data: &mut [f32]) {
     for p in data.chunks_exact_mut(4) {
         let a = p[3];
         if a > 0.0 && a != 1.0 {
-            let inv = 1.0 / a;
             for c in &mut p[..3] {
-                let v = *c * inv;
+                let v = *c / a;
                 *c =
                     if (0.0..=1.0).contains(&v) { srgb_to_linear_unit(v) } else { crate::color::srgb_to_linear(v) } * a;
             }
@@ -131,9 +138,8 @@ fn to_srgb_premul_scalar(data: &mut [f32]) {
     for p in data.chunks_exact_mut(4) {
         let a = p[3];
         if a > 0.0 && a != 1.0 {
-            let inv = 1.0 / a;
             for c in &mut p[..3] {
-                let v = *c * inv;
+                let v = *c / a;
                 *c =
                     if (0.0..=1.0).contains(&v) { linear_to_srgb_unit(v) } else { crate::color::linear_to_srgb(v) } * a;
             }
@@ -588,6 +594,10 @@ pub(crate) fn resample_h4_row(srow: &[f32], out: &mut [f32], start: &[usize], we
         }
         return;
     }
+    resample_h4_row_scalar(srow, out, start, weights, stride);
+}
+
+fn resample_h4_row_scalar(srow: &[f32], out: &mut [f32], start: &[usize], weights: &[f32], stride: usize) {
     for (o, &s) in start.iter().enumerate() {
         let wslice = &weights[o * stride..(o + 1) * stride];
         let mut acc = [0.0f32; 4];
@@ -863,11 +873,9 @@ unsafe fn composite_row_avx2(mode: BlendMode, dst: &mut [f32], src: &[f32], opac
         }
         BlendMode::Add => {
             run_sep!(|d: __m256, s: __m256| {
-                let sa = _mm256_permute_ps(s, 0xFF);
-                let ba = _mm256_permute_ps(d, 0xFF);
-                let rgb = _mm256_add_ps(s, d);
-                let alpha = _mm256_fnmadd_ps(sa, ba, _mm256_add_ps(sa, ba));
-                _mm256_blend_ps::<0x88>(rgb, alpha)
+                // Premultiplied sum; coverage adds up to 1.
+                let sum = _mm256_add_ps(s, d);
+                _mm256_blend_ps::<0x88>(sum, _mm256_min_ps(sum, one))
             });
         }
         BlendMode::Darken => {
@@ -1121,15 +1129,15 @@ unsafe fn composite_nonsep_avx2(mode: BlendMode, dst: &mut [f32], src: &[f32], o
             let sa = _mm256_mul_ps(sa0, cov);
             let s_pos = _mm256_cmp_ps::<_CMP_GT_OQ>(sa0, zero);
             let b_pos = _mm256_cmp_ps::<_CMP_GT_OQ>(ba, zero);
-            let sinv = _mm256_and_ps(_mm256_div_ps(one, _mm256_blendv_ps(one, sa0, s_pos)), s_pos);
-            let binv = _mm256_and_ps(_mm256_div_ps(one, _mm256_blendv_ps(one, ba, b_pos)), b_pos);
-
-            let csr = _mm256_mul_ps(sr0, sinv);
-            let csg = _mm256_mul_ps(sg0, sinv);
-            let csb = _mm256_mul_ps(sb0, sinv);
-            let cbr = _mm256_mul_ps(br, binv);
-            let cbg = _mm256_mul_ps(bg, binv);
-            let cbb = _mm256_mul_ps(bb, binv);
+            // Divide (not multiply by a reciprocal) so subnormal alphas stay finite.
+            let safe_sa = _mm256_blendv_ps(one, sa0, s_pos);
+            let safe_ba = _mm256_blendv_ps(one, ba, b_pos);
+            let csr = _mm256_and_ps(_mm256_div_ps(sr0, safe_sa), s_pos);
+            let csg = _mm256_and_ps(_mm256_div_ps(sg0, safe_sa), s_pos);
+            let csb = _mm256_and_ps(_mm256_div_ps(sb0, safe_sa), s_pos);
+            let cbr = _mm256_and_ps(_mm256_div_ps(br, safe_ba), b_pos);
+            let cbg = _mm256_and_ps(_mm256_div_ps(bg, safe_ba), b_pos);
+            let cbb = _mm256_and_ps(_mm256_div_ps(bb, safe_ba), b_pos);
 
             let (mr, mg, mb) = match mode {
                 BlendMode::Hue => {
@@ -1188,6 +1196,10 @@ pub(crate) fn mix_const_slice(out: &mut [f32], orig: &[f32], t: f32) {
         }
         return;
     }
+    mix_const_slice_scalar(out, orig, t);
+}
+
+fn mix_const_slice_scalar(out: &mut [f32], orig: &[f32], t: f32) {
     for (o, &b) in out.iter_mut().zip(orig) {
         *o = (*o - b).mul_add(t, b);
     }
@@ -1238,6 +1250,10 @@ pub(crate) fn mix_rgba_mask_row(out: &mut [f32], orig: &[f32], mask: &[f32], amo
         }
         return;
     }
+    mix_rgba_mask_row_scalar(out, orig, mask, amount);
+}
+
+fn mix_rgba_mask_row_scalar(out: &mut [f32], orig: &[f32], mask: &[f32], amount: f32) {
     for (x, &m) in mask.iter().enumerate() {
         let t = m.clamp(0.0, 1.0) * amount;
         let base = x * 4;
@@ -1272,6 +1288,182 @@ unsafe fn mix_rgba_mask_row_avx2(out: &mut [f32], orig: &[f32], mask: &[f32], am
         let base = x * 4;
         for c in 0..4 {
             out[base + c] = (out[base + c] - orig[base + c]).mul_add(t, orig[base + c]);
+        }
+    }
+}
+
+/// Every vector kernel against its scalar fallback on random inputs, including the
+/// awkward values (zero and full alpha, out-of-gamut color, subnormal alpha) and
+/// lengths that leave a scalar tail.
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::blend::BlendMode;
+
+    fn avx() -> bool {
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+    }
+
+    /// Premultiplied RGBA pixels, mostly valid, with edge cases mixed in.
+    fn pixels(n: usize, seed: u64) -> Vec<f32> {
+        let mut r = crate::rng::rng(seed, 0);
+        let mut out = Vec::with_capacity(n * 4);
+        for i in 0..n {
+            let a = match i % 7 {
+                0 => 0.0,
+                1 => 1.0,
+                2 => 1.0e-40,
+                _ => r.f32(),
+            };
+            let over = if i % 11 == 3 { 1.6 } else { 1.0 };
+            for _ in 0..3 {
+                out.push(r.f32() * a * over);
+            }
+            out.push(a);
+        }
+        out
+    }
+
+    fn close(a: &[f32], b: &[f32], tol: f32, what: &str) {
+        assert_eq!(a.len(), b.len(), "{what}: lengths");
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            let ok = (x - y).abs() <= tol * (1.0 + x.abs().max(y.abs())) || (x.is_nan() && y.is_nan());
+            assert!(ok, "{what}: index {i}: vector {x} vs scalar {y}");
+            assert!(x.is_finite(), "{what}: index {i} is not finite: {x}");
+        }
+    }
+
+    #[test]
+    fn color_conversion_matches_scalar() {
+        if !avx() {
+            return;
+        }
+        for n in [1, 7, 8, 9, 63, 64, 257] {
+            let src = pixels(n, n as u64);
+            let (mut a, mut b) = (src.clone(), src.clone());
+            unsafe { to_linear_premul_avx2(&mut a) };
+            to_linear_premul_scalar(&mut b);
+            close(&a, &b, 2e-6, "to_linear");
+            let (mut a, mut b) = (src.clone(), src.clone());
+            unsafe { to_srgb_premul_avx2(&mut a) };
+            to_srgb_premul_scalar(&mut b);
+            close(&a, &b, 2e-6, "to_srgb");
+        }
+    }
+
+    #[test]
+    fn subnormal_alpha_stays_finite() {
+        let mut px = vec![1.0e-40f32, 0.0, 0.0, 1.0e-40];
+        to_linear_premul_scalar(&mut px);
+        assert!(px.iter().all(|v| v.is_finite()), "{px:?}");
+        let mut px = vec![1.0e-40f32, 0.0, 0.0, 1.0e-40];
+        to_srgb_premul_scalar(&mut px);
+        assert!(px.iter().all(|v| v.is_finite()), "{px:?}");
+        let c = crate::color::Color::from_premultiplied([1.0e-40, 0.0, 0.0, 1.0e-40]);
+        assert!((c.r - 1.0).abs() < 1e-6 && c.g == 0.0, "{c:?}");
+    }
+
+    #[test]
+    fn convolution_matches_scalar() {
+        if !avx() {
+            return;
+        }
+        let half = [0.4f32, 0.2, 0.08, 0.02];
+        let rad = half.len() - 1;
+        for n in [1usize, 5, 8, 13, 64] {
+            let padded = pixels(n + 2 * rad, 3);
+            let (mut a, mut b) = (vec![0.0; n * 4], vec![0.0; n * 4]);
+            unsafe { convolve_sym_h4_avx2(&padded, &mut a, n, &half) };
+            convolve_sym_h_scalar::<4>(&padded, &mut b, n, &half);
+            close(&a, &b, 1e-6, "convolve_h4");
+            let padded1: Vec<f32> = padded.iter().step_by(4).copied().collect();
+            let (mut a, mut b) = (vec![0.0; n], vec![0.0; n]);
+            unsafe { convolve_sym_h1_avx2(&padded1, &mut a, n, &half) };
+            convolve_sym_h_scalar::<1>(&padded1, &mut b, n, &half);
+            close(&a, &b, 1e-6, "convolve_h1");
+            let sf = n * 4;
+            let rows = pixels((2 * rad + 1) * n, 5);
+            let (mut a, mut b) = (vec![0.0; sf], vec![0.0; sf]);
+            unsafe { convolve_sym_v_row_avx2(&rows, sf, rad, &mut a, &half) };
+            convolve_sym_v_row_scalar(&rows, sf, rad, &mut b, &half);
+            close(&a, &b, 1e-6, "convolve_v");
+        }
+    }
+
+    #[test]
+    fn resampling_matches_scalar() {
+        if !avx() {
+            return;
+        }
+        let weights = [-0.05f32, 0.3, 0.55, 0.25, -0.05];
+        for n in [1usize, 3, 8, 21] {
+            let src = pixels(n * weights.len(), 9);
+            let rl = n * 4;
+            let (mut a, mut b) = (vec![0.0; rl], vec![0.0; rl]);
+            unsafe { resample_v_row_avx2(&src, rl, 0, &weights, &mut a) };
+            resample_v_row_scalar(&src, rl, 0, &weights, &mut b);
+            close(&a, &b, 1e-6, "resample_v");
+            let row = pixels(n + weights.len(), 10);
+            let start: Vec<usize> = (0..n).collect();
+            let wts: Vec<f32> = (0..n).flat_map(|_| weights).collect();
+            let (mut a, mut b) = (vec![0.0; rl], vec![0.0; rl]);
+            unsafe { resample_h4_row_avx2(&row, &mut a, &start, &wts, weights.len()) };
+            resample_h4_row_scalar(&row, &mut b, &start, &wts, weights.len());
+            close(&a, &b, 1e-6, "resample_h4");
+        }
+    }
+
+    #[test]
+    fn blend_modes_match_scalar() {
+        if !avx() {
+            return;
+        }
+        for (name, mode) in BlendMode::ALL {
+            for n in [1usize, 2, 3, 8, 17, 64] {
+                let dst = pixels(n, 21 + n as u64);
+                let src = pixels(n, 77 + n as u64);
+                let mask: Vec<f32> = (0..n).map(|i| [0.0, 1.0, 0.3, 1.4, -0.2][i % 5]).collect();
+                for (opacity, m) in [(1.0, None), (0.6, None), (1.0, Some(&mask[..])), (0.5, Some(&mask[..]))] {
+                    let (mut a, mut b) = (dst.clone(), dst.clone());
+                    unsafe { composite_row_avx2(mode, &mut a, &src, opacity, m) };
+                    composite_row_scalar(mode, &mut b, &src, opacity, m);
+                    close(&a, &b, 2e-5, &format!("blend {name} n={n} opacity={opacity} mask={}", m.is_some()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixing_matches_scalar() {
+        if !avx() {
+            return;
+        }
+        for n in [1usize, 3, 8, 33] {
+            let out = pixels(n, 1);
+            let orig = pixels(n, 2);
+            let (mut a, mut b) = (out.clone(), out.clone());
+            unsafe { mix_const_slice_avx2(&mut a, &orig, 0.37) };
+            mix_const_slice_scalar(&mut b, &orig, 0.37);
+            close(&a, &b, 1e-6, "mix_const");
+            let mask: Vec<f32> = (0..n).map(|i| (i as f32 * 0.31) % 1.3 - 0.1).collect();
+            let (mut a, mut b) = (out.clone(), out.clone());
+            unsafe { mix_rgba_mask_row_avx2(&mut a, &orig, &mask, 0.8) };
+            mix_rgba_mask_row_scalar(&mut b, &orig, &mask, 0.8);
+            close(&a, &b, 1e-6, "mix_mask");
+        }
+    }
+
+    #[test]
+    fn normals_match_scalar() {
+        if !avx() {
+            return;
+        }
+        for w in [3usize, 9, 10, 40] {
+            let rows: Vec<Vec<f32>> = (0..3).map(|k| pixels(w, 40 + k).iter().step_by(4).copied().collect()).collect();
+            let (mut a, mut b) = (vec![[0.0f32; 3]; w], vec![[0.0f32; 3]; w]);
+            unsafe { sobel_normals_interior_avx2(&rows[0], &rows[1], &rows[2], &mut a, 2.0, 1.5) };
+            sobel_normals_interior_scalar(&rows[0], &rows[1], &rows[2], &mut b, 2.0, 1.5);
+            close(&a.concat(), &b.concat(), 1e-6, "normals");
         }
     }
 }

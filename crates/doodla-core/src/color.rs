@@ -50,8 +50,8 @@ impl Color {
     /// The straight-alpha color of a premultiplied pixel.
     pub fn from_premultiplied(p: [f32; 4]) -> Self {
         if p[3] > 0.0 {
-            let inv = 1.0 / p[3];
-            Self::rgba(p[0] * inv, p[1] * inv, p[2] * inv, p[3])
+            // Division keeps subnormal alphas finite, where a reciprocal overflows.
+            Self::rgba(p[0] / p[3], p[1] / p[3], p[2] / p[3], p[3])
         } else {
             Self::TRANSPARENT
         }
@@ -85,6 +85,9 @@ impl Color {
     /// Builds a color from p5-style numeric arguments under a color mode:
     /// `(gray)`, `(gray, alpha)`, `(a, b, c)` or `(a, b, c, alpha)`.
     pub fn from_p5(args: &[f64], mode: &ColorMode) -> Result<Color> {
+        if let Some(bad) = args.iter().find(|v| !v.is_finite()) {
+            return Err(Error::value(format!("color numbers must be finite, got {bad}")));
+        }
         let m = mode.max;
         let n = |v: f64, max: f64| (v / max) as f32;
         match args.len() {

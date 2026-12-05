@@ -43,15 +43,27 @@ impl Edge {
 /// Gaussian blur of a layer with standard deviation `sigma_x`, `sigma_y` in pixels.
 /// With `linear`, the blur runs in linear light.
 pub fn gaussian_layer(layer: &mut Layer, sigma_x: f32, sigma_y: f32, edge: Edge, linear: bool) {
-    if sigma_x <= 0.0 && sigma_y <= 0.0 {
-        return;
-    }
     let (w, h) = (layer.width, layer.height);
     if w == 0 || h == 0 {
         return;
     }
-    let fx = reduce_factor(sigma_x);
-    let fy = reduce_factor(sigma_y);
+    let sigma_x = clamp_sigma(sigma_x, w);
+    let sigma_y = clamp_sigma(sigma_y, h);
+    if sigma_x <= 0.0 && sigma_y <= 0.0 {
+        return;
+    }
+    let fx = reduce_factor(sigma_x, w);
+    let fy = reduce_factor(sigma_y, h);
+    if edge == Edge::Wrap && (w % fx != 0 || h % fy != 0) {
+        if linear {
+            convert_rows(&mut layer.data, w, true);
+        }
+        gaussian_wrap_fractional::<4>(&mut layer.data, w, h, sigma_x, sigma_y, fx, fy);
+        if linear {
+            convert_rows(&mut layer.data, w, false);
+        }
+        return;
+    }
     if linear && (fx > 1 || fy > 1) {
         // Fuse linear decode into reduction and sRGB encode into expansion so we touch
         // the full-resolution buffer once on read and once on write.
@@ -82,8 +94,14 @@ pub fn gaussian_planes<const C: usize>(data: &mut [f32], w: usize, h: usize, sig
     if w == 0 || h == 0 {
         return;
     }
-    let fx = reduce_factor(sigma_x);
-    let fy = reduce_factor(sigma_y);
+    let sigma_x = clamp_sigma(sigma_x, w);
+    let sigma_y = clamp_sigma(sigma_y, h);
+    let fx = reduce_factor(sigma_x, w);
+    let fy = reduce_factor(sigma_y, h);
+    if edge == Edge::Wrap && (w % fx != 0 || h % fy != 0) {
+        gaussian_wrap_fractional::<C>(data, w, h, sigma_x, sigma_y, fx, fy);
+        return;
+    }
     if fx == 1 && fy == 1 {
         separable::<C>(data, w, h, &plan_gauss(sigma_x), &plan_gauss(sigma_y), edge);
         return;
@@ -101,12 +119,165 @@ pub fn gaussian_planes<const C: usize>(data: &mut [f32], w: usize, h: usize, sig
 
 const REDUCE_ABOVE: f32 = 8.0;
 
-fn reduce_factor(sigma: f32) -> usize {
+/// Deviations above this many times the image size change nothing visible (the image
+/// is spread to near zero, or to its edge color with `Extend`); capping there keeps
+/// kernels and reduction factors bounded for any input, including infinity.
+const MAX_SIGMA_PER_PIXEL: f32 = 64.0;
+
+/// A usable deviation: NaN and negative become 0, and huge values are capped.
+fn clamp_sigma(sigma: f32, n: usize) -> f32 {
+    if sigma > 0.0 { sigma.min(MAX_SIGMA_PER_PIXEL * n.max(1) as f32) } else { 0.0 }
+}
+
+/// The power-of-two reduction for a deviation, never more than the image size needs.
+fn reduce_factor(sigma: f32, n: usize) -> usize {
+    let cap = n.max(1).next_power_of_two();
     let mut f = 1;
-    while sigma / f as f32 >= REDUCE_ABOVE {
+    while f < cap && sigma / f as f32 >= REDUCE_ABOVE {
         f *= 2;
     }
     f
+}
+
+/// Converts interleaved RGBA rows to linear light (`to_linear`) or back to sRGB.
+fn convert_rows(data: &mut [f32], w: usize, to_linear: bool) {
+    crate::par::rows_mut(data, w * 4, |_, row| {
+        if to_linear {
+            simd::to_linear_premul_slice(row);
+        } else {
+            simd::to_srgb_premul_slice(row);
+        }
+    });
+}
+
+/// A linear map between two sample grids along one axis: for each output, the input
+/// indices and weights.
+struct AxisMap {
+    start: Vec<usize>,
+    idx: Vec<usize>,
+    wgt: Vec<f32>,
+}
+
+impl AxisMap {
+    fn taps(&self, o: usize) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let (a, b) = (self.start[o], self.start[o + 1]);
+        self.idx[a..b].iter().copied().zip(self.wgt[a..b].iter().copied())
+    }
+
+    fn len(&self) -> usize {
+        self.start.len() - 1
+    }
+
+    /// Area averaging of `n` samples into `m` cells of `n / m` samples each, on a circle.
+    fn reduce_wrap(n: usize, m: usize) -> Self {
+        let s = n as f64 / m as f64;
+        let mut out = AxisMap { start: vec![0], idx: Vec::new(), wgt: Vec::new() };
+        for j in 0..m {
+            let (a, b) = (j as f64 * s, (j + 1) as f64 * s);
+            let mut i = a.floor() as usize;
+            while (i as f64) < b {
+                let overlap = (b.min(i as f64 + 1.0) - a.max(i as f64)).max(0.0);
+                if overlap > 0.0 {
+                    out.idx.push(i % n);
+                    out.wgt.push((overlap / s) as f32);
+                }
+                i += 1;
+            }
+            out.start.push(out.idx.len());
+        }
+        out
+    }
+
+    /// Bilinear expansion of `m` cells back onto `n` samples, on a circle.
+    fn expand_wrap(m: usize, n: usize) -> Self {
+        let s = n as f64 / m as f64;
+        let mut out = AxisMap { start: vec![0], idx: Vec::new(), wgt: Vec::new() };
+        for x in 0..n {
+            let u = (x as f64 + 0.5) / s - 0.5;
+            let i0 = u.floor();
+            let t = (u - i0) as f32;
+            let i0 = i0 as isize;
+            out.idx.push(i0.rem_euclid(m as isize) as usize);
+            out.wgt.push(1.0 - t);
+            out.idx.push((i0 + 1).rem_euclid(m as isize) as usize);
+            out.wgt.push(t);
+            out.start.push(out.idx.len());
+        }
+        out
+    }
+}
+
+/// Applies `map` along rows: `w`-wide rows become `map.len()`-wide rows.
+fn map_rows<const C: usize>(src: &[f32], w: usize, h: usize, map: &AxisMap) -> Vec<f32> {
+    let nw = map.len();
+    let mut out = vec![0.0f32; nw * h * C];
+    crate::par::rows_mut(&mut out, nw * C, |y, row| {
+        let srow = &src[y * w * C..(y + 1) * w * C];
+        for o in 0..nw {
+            let mut acc = [0.0f32; C];
+            for (i, wt) in map.taps(o) {
+                for c in 0..C {
+                    acc[c] = srow[i * C + c].mul_add(wt, acc[c]);
+                }
+            }
+            row[o * C..o * C + C].copy_from_slice(&acc);
+        }
+    });
+    out
+}
+
+/// Applies `map` along columns: `h` rows become `map.len()` rows.
+fn map_cols<const C: usize>(src: &[f32], w: usize, map: &AxisMap, out: &mut [f32]) {
+    let rl = w * C;
+    crate::par::rows_mut(out, rl, |o, row| {
+        row.fill(0.0);
+        for (i, wt) in map.taps(o) {
+            let srow = &src[i * rl..(i + 1) * rl];
+            for (d, &v) in row.iter_mut().zip(srow) {
+                *d = v.mul_add(wt, *d);
+            }
+        }
+    });
+}
+
+/// Circular Gaussian for sizes the power-of-two reduction does not divide: the image is
+/// area-averaged onto a grid whose cells exactly tile the period, blurred there with
+/// wrapping, and expanded back, so the blur keeps its mass and moves with the input.
+fn gaussian_wrap_fractional<const C: usize>(
+    data: &mut [f32],
+    w: usize,
+    h: usize,
+    sigma_x: f32,
+    sigma_y: f32,
+    fx: usize,
+    fy: usize,
+) {
+    let cells = |n: usize, f: usize| ((n as f64 / f as f64).round() as usize).clamp(1, n);
+    let (rw, rh) = (cells(w, fx), cells(h, fy));
+    // Variance added by area reduction and bilinear expansion at scale `s`.
+    let rest = |sigma: f32, n: usize, m: usize| {
+        if m == n {
+            return sigma;
+        }
+        let s = (n as f64 / m as f64) as f32;
+        let s2 = s * s;
+        ((sigma * sigma - (s2 - 1.0) / 12.0 - s2 / 6.0).max(0.0)).sqrt() / s
+    };
+    let small = map_rows::<C>(data, w, h, &AxisMap::reduce_wrap(w, rw));
+    let mut small2 = vec![0.0f32; rw * rh * C];
+    map_cols::<C>(&small, rw, &AxisMap::reduce_wrap(h, rh), &mut small2);
+    separable::<C>(
+        &mut small2,
+        rw,
+        rh,
+        &plan_gauss(rest(sigma_x, w, rw)),
+        &plan_gauss(rest(sigma_y, h, rh)),
+        Edge::Wrap,
+    );
+    let mut tall = vec![0.0f32; rw * h * C];
+    map_cols::<C>(&small2, rw, &AxisMap::expand_wrap(rh, h), &mut tall);
+    let wide = map_rows::<C>(&tall, rw, h, &AxisMap::expand_wrap(rw, w));
+    data.copy_from_slice(&wide);
 }
 
 #[inline]
@@ -300,8 +471,8 @@ pub fn box_layer(layer: &mut Layer, rx: f32, ry: f32, passes: usize, edge: Edge,
         &mut layer.data,
         layer.width,
         layer.height,
-        &plan_box(rx, passes),
-        &plan_box(ry, passes),
+        &plan_box(rx, passes, layer.width),
+        &plan_box(ry, passes, layer.height),
         edge,
         linear,
     );
@@ -309,7 +480,8 @@ pub fn box_layer(layer: &mut Layer, rx: f32, ry: f32, passes: usize, edge: Edge,
 
 /// Box blur of a field; see [`box_layer`].
 pub fn box_field(field: &mut Field, rx: f32, ry: f32, passes: usize, edge: Edge) {
-    separable::<1>(&mut field.data, field.width, field.height, &plan_box(rx, passes), &plan_box(ry, passes), edge);
+    let (w, h) = (field.width, field.height);
+    separable::<1>(&mut field.data, w, h, &plan_box(rx, passes, w), &plan_box(ry, passes, h), edge);
 }
 
 /// How one axis is filtered.
@@ -342,10 +514,13 @@ fn plan_gauss(sigma: f32) -> Plan {
     Plan::SymGauss(gauss_half_kernel(sigma as f64))
 }
 
-fn plan_box(radius: f32, passes: usize) -> Plan {
+fn plan_box(radius: f32, passes: usize, n: usize) -> Plan {
     if !(radius > 0.0) || passes == 0 {
         return Plan::Identity;
     }
+    // Like the Gaussian's cap: wider boxes change nothing visible and would need
+    // unbounded padding.
+    let radius = radius.min(MAX_SIGMA_PER_PIXEL * n.max(1) as f32);
     let r = radius.floor() as usize;
     Plan::Boxes { r, alpha: (radius - r as f32) as f64, passes }
 }
@@ -707,5 +882,50 @@ mod tests {
             l.data
         };
         assert_eq!(run(1), run(7));
+    }
+
+    #[test]
+    fn wrapped_blur_keeps_mass_and_moves_with_the_input() {
+        // 65 does not divide by the reduction factor; the blur must still be circular.
+        let sum_at = |x: usize, linear: bool| {
+            let mut l = Layer::new(65, 1, 1.0);
+            l.set_pixel(x, 0, [1.0, 1.0, 1.0, 1.0]);
+            gaussian_layer(&mut l, 12.0, 0.0, Edge::Wrap, linear);
+            let a: Vec<f32> = l.data.chunks_exact(4).map(|p| p[3]).collect();
+            (a.iter().sum::<f32>(), a)
+        };
+        for linear in [false, true] {
+            let (s0, a0) = sum_at(0, linear);
+            let (s32, a32) = sum_at(32, linear);
+            assert!((s0 - 1.0).abs() < 0.01, "mass at x=0: {s0}");
+            assert!((s32 - 1.0).abs() < 0.01, "mass at x=32: {s32}");
+            // Translating the impulse translates the result.
+            for x in 0..65 {
+                let b = a32[(x + 32) % 65];
+                assert!((a0[x] - b).abs() < 2e-3, "x={x}: {} vs {b}", a0[x]);
+            }
+        }
+        // Fields too, in 2D, with sizes that leave a remainder on both axes.
+        let mut f = Field::new(37, 23, crate::Rect::new(0.0, 0.0, 37.0, 23.0));
+        f.data[0] = 1.0;
+        gaussian_field(&mut f, 20.0, 20.0, Edge::Wrap);
+        let s: f32 = f.data.iter().sum();
+        assert!((s - 1.0).abs() < 0.01, "{s}");
+    }
+
+    #[test]
+    fn huge_or_invalid_deviations_finish() {
+        let mut l = Layer::new(3, 2, 1.0);
+        l.set_pixel(1, 1, [1.0, 1.0, 1.0, 1.0]);
+        for sigma in [f32::INFINITY, f32::MAX, 1.0e30, f32::NAN] {
+            for edge in [Edge::Transparent, Edge::Extend, Edge::Wrap] {
+                let mut m = l.clone();
+                gaussian_layer(&mut m, sigma, sigma, edge, true);
+                assert!(m.data.iter().all(|v| v.is_finite()), "{sigma} {edge:?}");
+                let mut m = l.clone();
+                box_layer(&mut m, sigma, sigma, 3, edge, false);
+                assert!(m.data.iter().all(|v| v.is_finite()), "box {sigma} {edge:?}");
+            }
+        }
     }
 }

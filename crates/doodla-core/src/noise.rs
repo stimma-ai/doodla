@@ -287,7 +287,7 @@ impl Noise {
 
         let (px, py) = (self.period[0], self.period[1]);
         let sk = seed_key(self.seed);
-        if px <= 0 || py <= 0 {
+        if px <= 0 && py <= 0 {
             let s = (x + y) * F2;
             let fi = (x + s).floor();
             let fj = (y + s).floor();
@@ -332,10 +332,19 @@ impl Noise {
         // sqrt(2/3)) and repeats across them every e1 + 2 e2 (length sqrt(2)), which is
         // perpendicular. Map x onto whole rows of e1 and y onto whole steps of e1 + 2 e2,
         // then reduce lattice indices by those two periods before hashing.
-        let m = (px as f64 * INV_SQRT_2_3).round().max(1.0);
-        let n_p = (py as f64 * INV_SQRT_2).round().max(1.0);
-        let sx = x * (m / px as f64);
-        let sy = y * (n_p / py as f64);
+        // An axis without a period keeps the same scale and is not reduced.
+        let (m, sx) = if px > 0 {
+            let m = (px as f64 * INV_SQRT_2_3).round().max(1.0);
+            (m, x * (m / px as f64))
+        } else {
+            (0.0, x * INV_SQRT_2_3)
+        };
+        let (n_p, sy) = if py > 0 {
+            let n_p = (py as f64 * INV_SQRT_2).round().max(1.0);
+            (n_p, y * (n_p / py as f64))
+        } else {
+            (0.0, y * INV_SQRT_2)
+        };
         let tx = sx * (1.0 - G2) + sy * (1.0 - 3.0 * G2);
         let ty = sx * (-G2) + sy * (2.0 - 3.0 * G2);
 
@@ -358,8 +367,10 @@ impl Noise {
             if t <= 0.0 {
                 return 0.0;
             }
-            let k = b.div_euclid(two_ni);
-            let h = hash_xy(hash_x(sk, (a - ni * k).rem_euclid(mi)), ((b - two_ni * k) as u64).wrapping_mul(K_Y));
+            let k = if two_ni > 0 { b.div_euclid(two_ni) } else { 0 };
+            let a = a - ni * k;
+            let a = if mi > 0 { a.rem_euclid(mi) } else { a };
+            let h = hash_xy(hash_x(sk, a), ((b - two_ni * k) as u64).wrapping_mul(K_Y));
             let t2 = t * t;
             t2 * t2 * grad2_dot(h, dx, dy)
         };
@@ -367,9 +378,13 @@ impl Noise {
         n * 99.2
     }
 
-    /// 3D simplex noise.
+    /// 3D simplex noise. The skewed 3D simplex lattice does not repeat on whole cells,
+    /// so tiled noise (any period set) uses [`Noise::gradient3`], which tiles exactly.
     #[inline]
     pub fn simplex3(&self, x: f64, y: f64, z: f64) -> f32 {
+        if self.period.iter().any(|&p| p > 0) {
+            return self.gradient3(x, y, z);
+        }
         const F3: f64 = 1.0 / 3.0;
         const G3: f32 = 1.0 / 6.0;
         let s = (x + y + z) * F3;
@@ -443,7 +458,66 @@ impl Noise {
                 }
             }
         }
-        [best0.sqrt(), best1.sqrt()]
+        let (b0, b1) = self.worley2_rings(i, j, fx, fy, best0, best1, true);
+        [b0.sqrt(), b1.sqrt()]
+    }
+
+    /// Widens a 2D cellular search past the 3 x 3 block, ring by ring, until no unvisited
+    /// cell can hold a feature nearer than the current nearest (or second nearest, with
+    /// `second`). Distances are squared. Almost every sample returns at once.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn worley2_rings(&self, i: i64, j: i64, fx: f32, fy: f32, b0: f32, b1: f32, second: bool) -> (f32, f32) {
+        let edge = fx.min(1.0 - fx).min(fy).min(1.0 - fy);
+        let need = |b0: f32, b1: f32| if second { b1 } else { b0 };
+        if need(b0, b1) <= (1.0 + edge) * (1.0 + edge) {
+            return (b0, b1);
+        }
+        self.worley2_rings_slow(i, j, fx, fy, b0, b1, second, edge)
+    }
+
+    #[cold]
+    #[allow(clippy::too_many_arguments)]
+    fn worley2_rings_slow(
+        &self,
+        i: i64,
+        j: i64,
+        fx: f32,
+        fy: f32,
+        mut b0: f32,
+        mut b1: f32,
+        second: bool,
+        edge: f32,
+    ) -> (f32, f32) {
+        let sk = seed_key(self.seed);
+        let wrap = |v: i64, p: i64| if p > 0 { v.rem_euclid(p) } else { v };
+        for r in 2i64..=8 {
+            for dj in -r..=r {
+                for di in -r..=r {
+                    if di.abs() != r && dj.abs() != r {
+                        continue;
+                    }
+                    let h = hash_xy(
+                        hash_x(sk, wrap(i + di, self.period[0])),
+                        (wrap(j + dj, self.period[1]) as u64).wrapping_mul(K_Y),
+                    );
+                    let px = di as f32 - fx + unit_f32(h);
+                    let py = dj as f32 - fy + unit_f32(h.rotate_left(24));
+                    let d = px.mul_add(px, py * py);
+                    if d < b0 {
+                        b1 = b0;
+                        b0 = d;
+                    } else if d < b1 {
+                        b1 = d;
+                    }
+                }
+            }
+            let bound = r as f32 + edge;
+            if (if second { b1 } else { b0 }) <= bound * bound {
+                break;
+            }
+        }
+        (b0, b1)
     }
 
     /// Faster nearest-only 2D cellular distance used by `sample2`.
@@ -470,7 +544,7 @@ impl Noise {
                 }
             }
         }
-        best0.sqrt()
+        self.worley2_rings(i, j, fx, fy, best0, f32::MAX, false).0.sqrt()
     }
 
     /// 3D cellular noise: nearest and second-nearest feature distances in cells.
@@ -509,7 +583,49 @@ impl Noise {
                 }
             }
         }
+        let edge = fx.min(1.0 - fx).min(fy).min(1.0 - fy).min(fz).min(1.0 - fz);
+        if best1 > (1.0 + edge) * (1.0 + edge) {
+            (best0, best1) = self.worley3_rings_slow([i, j, k], [fx, fy, fz], best0, best1, edge);
+        }
         [best0.sqrt(), best1.sqrt()]
+    }
+
+    /// The 3D counterpart of the 2D ring search, for the second-nearest distance.
+    #[cold]
+    fn worley3_rings_slow(&self, c: [i64; 3], f: [f32; 3], mut b0: f32, mut b1: f32, edge: f32) -> (f32, f32) {
+        let sk = seed_key(self.seed);
+        let wrap = |v: i64, p: i64| if p > 0 { v.rem_euclid(p) } else { v };
+        for r in 2i64..=8 {
+            for dj in -r..=r {
+                for di in -r..=r {
+                    for dk in -r..=r {
+                        if di.abs() != r && dj.abs() != r && dk.abs() != r {
+                            continue;
+                        }
+                        let hxy = hash_xy(
+                            hash_x(sk, wrap(c[0] + di, self.period[0])),
+                            (wrap(c[1] + dj, self.period[1]) as u64).wrapping_mul(K_Y),
+                        );
+                        let h = hash_xyz(hxy, (wrap(c[2] + dk, self.period[2]) as u64).wrapping_mul(K_Z));
+                        let px = di as f32 - f[0] + unit_f32(h);
+                        let py = dj as f32 - f[1] + unit_f32(h.rotate_left(21));
+                        let pz = dk as f32 - f[2] + unit_f32(h.rotate_left(42));
+                        let d = px.mul_add(px, py.mul_add(py, pz * pz));
+                        if d < b0 {
+                            b1 = b0;
+                            b0 = d;
+                        } else if d < b1 {
+                            b1 = d;
+                        }
+                    }
+                }
+            }
+            let bound = r as f32 + edge;
+            if b1 <= bound * bound {
+                break;
+            }
+        }
+        (b0, b1)
     }
 
     /// One octave of the given kind in 2D, roughly `-1..1`.
@@ -686,6 +802,56 @@ mod tests {
                 let b = n.fbm2(kind, x + 4.0, y + 3.0, 3.0, 0.5);
                 assert!((a - b).abs() < 1e-5, "{kind:?}");
             }
+        }
+    }
+
+    #[test]
+    fn tiled_simplex_repeats_on_each_given_axis() {
+        let n = Noise::tiled(9, 4, 3, 5);
+        let a = n.simplex3(0.3, 0.7, 0.2);
+        assert!((a - n.simplex3(4.3, 0.7, 0.2)).abs() < 1e-5);
+        assert!((a - n.simplex3(0.3, 3.7, 0.2)).abs() < 1e-5);
+        assert!((a - n.simplex3(0.3, 0.7, 5.2)).abs() < 1e-5);
+        // A period on one axis only.
+        for (px, py) in [(4, 0), (0, 3)] {
+            let n = Noise::tiled(9, px, py, 0);
+            for (x, y) in [(0.3, 0.7), (2.9, -1.2), (-3.4, 5.5)] {
+                let a = n.simplex2(x, y);
+                let b = n.simplex2(x + px as f64, y + py as f64);
+                assert!((a - b).abs() < 1e-5, "({px}, {py}) at ({x}, {y}): {a} vs {b}");
+            }
+            assert!(n.simplex2(0.3, 0.7) != n.simplex2(0.3 + 0.37, 0.7 + 0.41));
+        }
+    }
+
+    #[test]
+    fn worley_finds_features_beyond_the_neighbor_cells() {
+        // Brute force over a wide neighborhood agrees with the fast search everywhere.
+        let n = Noise::new(111);
+        let brute = |x: f64, y: f64| {
+            let (i, j) = (x.floor() as i64, y.floor() as i64);
+            let sk = seed_key(111);
+            let mut d: Vec<f32> = Vec::new();
+            for dj in -5..=5i64 {
+                for di in -5..=5i64 {
+                    let h = hash_xy(hash_x(sk, i + di), ((j + dj) as u64).wrapping_mul(K_Y));
+                    let px = (i + di) as f64 + unit_f32(h) as f64 - x;
+                    let py = (j + dj) as f64 + unit_f32(h.rotate_left(24)) as f64 - y;
+                    d.push((px * px + py * py).sqrt() as f32);
+                }
+            }
+            d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            [d[0], d[1]]
+        };
+        let w = n.worley2(0.99, 0.01);
+        let b = brute(0.99, 0.01);
+        assert!((w[0] - b[0]).abs() < 1e-4 && (w[1] - b[1]).abs() < 1e-4, "{w:?} vs {b:?}");
+        let mut r = crate::rng::rng(5, 0);
+        for _ in 0..4000 {
+            let (x, y) = (r.f64() * 40.0 - 20.0, r.f64() * 40.0 - 20.0);
+            let (w, b) = (n.worley2(x, y), brute(x, y));
+            assert!((w[0] - b[0]).abs() < 1e-4 && (w[1] - b[1]).abs() < 1e-4, "({x}, {y}): {w:?} vs {b:?}");
+            assert!((n.worley2_f1(x, y) - b[0]).abs() < 1e-4);
         }
     }
 }

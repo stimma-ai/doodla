@@ -2,8 +2,8 @@
 
 use crate::convert::to_pyerr;
 use crate::layer::PyLayer;
-use doodla_core::Layer;
 use doodla_core::blend::{BlendMode, Composite, composite as composite_layers};
+use doodla_core::{Layer, Rect};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::sync::Arc;
@@ -68,4 +68,14 @@ pub fn set_origin(layer: &Bound<'_, PyLayer>, x: f64, y: f64) -> PyResult<()> {
     let mut l = layer.borrow_mut();
     Arc::make_mut(&mut l.inner).origin = (x, y);
     Ok(())
+}
+
+/// The document rectangle a canvas belongs to, when it is a region of a larger
+/// document: its `_document` attribute `(x, y, w, h)`, set by the program renderer.
+/// Verbs that fill "the whole canvas" with an image place it on this rectangle so a
+/// region shows the same part of the image as the full render.
+pub fn document_rect(obj: &Bound<'_, PyAny>) -> Option<Rect> {
+    let v = obj.getattr("_document").ok()?;
+    let (x, y, w, h): (f64, f64, f64, f64) = v.extract().ok()?;
+    ([x, y, w, h].iter().all(|v| v.is_finite()) && w > 0.0 && h > 0.0).then(|| Rect::new(x, y, w, h))
 }

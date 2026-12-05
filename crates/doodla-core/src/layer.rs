@@ -22,6 +22,10 @@ impl Rect {
     }
 }
 
+/// The most pixels a layer may have (2^28, 4 GiB of samples): enough for a poster at
+/// print resolution, small enough that a typo in a density fails cleanly.
+pub const MAX_LAYER_PIXELS: usize = 1 << 28;
+
 /// RGBA pixels: `f32`, premultiplied alpha, sRGB-encoded, unclamped, row-major,
 /// four values per pixel.
 ///
@@ -54,8 +58,35 @@ impl Layer {
     }
 
     /// A layer whose document size is `w x h` units at `density` pixels per unit.
+    /// Each side is `round(size * density)` pixels (halves round up), at least one.
     pub fn with_doc_size(w: f64, h: f64, density: f64) -> Self {
-        Self::new((w * density).round().max(1.0) as usize, (h * density).round().max(1.0) as usize, density)
+        let (pw, ph) = Self::doc_pixels(w, h, density);
+        Self::new(pw, ph, density)
+    }
+
+    /// Pixel size for a document size: `round(size * density)` (halves round up), at
+    /// least 1 on each side.
+    pub fn doc_pixels(w: f64, h: f64, density: f64) -> (usize, usize) {
+        ((w * density).round().max(1.0) as usize, (h * density).round().max(1.0) as usize)
+    }
+
+    /// Like [`Layer::with_doc_size`], but checks that the size and density are finite
+    /// and positive and that the layer stays under [`MAX_LAYER_PIXELS`].
+    pub fn try_with_doc_size(w: f64, h: f64, density: f64) -> crate::Result<Self> {
+        let ok = |v: f64| v.is_finite() && v > 0.0;
+        if !(ok(w) && ok(h) && ok(density)) {
+            return Err(crate::Error::value(format!(
+                "layer width, height and density must be positive finite numbers, got {w} x {h} at density {density}"
+            )));
+        }
+        let (pw, ph) = ((w * density).round().max(1.0), (h * density).round().max(1.0));
+        if !(pw * ph <= MAX_LAYER_PIXELS as f64) {
+            return Err(crate::Error::value(format!(
+                "a {w} x {h} layer at density {density} would be {pw} x {ph} pixels, over the limit of \
+                 {MAX_LAYER_PIXELS} pixels"
+            )));
+        }
+        Ok(Self::new(pw as usize, ph as usize, density))
     }
 
     /// Wraps existing premultiplied data. Panics if the length does not match.

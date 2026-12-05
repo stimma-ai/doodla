@@ -33,10 +33,7 @@ impl PyLayer {
     #[new]
     #[pyo3(signature = (width, height, density = 1.0, background = None))]
     fn new(width: f64, height: f64, density: f64, background: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
-        if !(width > 0.0 && height > 0.0 && density > 0.0) {
-            return Err(PyValueError::new_err("Layer width, height and density must be positive"));
-        }
-        let mut l = Layer::with_doc_size(width, height, density);
+        let mut l = Layer::try_with_doc_size(width, height, density).map_err(to_pyerr)?;
         if let Some(bg) = background {
             l.fill(to_color(&crate::convert::to_value(bg)?).map_err(to_pyerr)?);
         }
@@ -64,6 +61,15 @@ impl PyLayer {
                 )));
             }
         };
+        check_density(density)?;
+        if w == 0 || h == 0 {
+            return Err(PyValueError::new_err(format!(
+                "a Layer needs at least one pixel, got an array of shape {shape:?}"
+            )));
+        }
+        if w.checked_mul(h).is_none_or(|n| n > doodla_core::layer::MAX_LAYER_PIXELS) {
+            return Err(PyValueError::new_err(format!("a {w} x {h} array is over the layer size limit")));
+        }
         let src = a.to_vec()?;
         let k = if is_u8 { 1.0 / 255.0 } else { 1.0 };
         let mut data = vec![0.0f32; w * h * 4];
@@ -90,11 +96,12 @@ impl PyLayer {
         let mut data = l.data.clone();
         if !premultiplied {
             for px in data.chunks_exact_mut(4) {
-                if px[3] > 0.0 {
-                    let inv = 1.0 / px[3];
-                    px[0] *= inv;
-                    px[1] *= inv;
-                    px[2] *= inv;
+                let a = px[3];
+                if a > 0.0 {
+                    // Divide: a reciprocal of a subnormal alpha overflows to infinity.
+                    px[0] /= a;
+                    px[1] /= a;
+                    px[2] /= a;
                 }
             }
         }
@@ -171,10 +178,18 @@ impl PyLayer {
     }
 }
 
+fn check_density(density: f64) -> PyResult<()> {
+    if !(density.is_finite() && density > 0.0) {
+        return Err(PyValueError::new_err(format!("density must be a positive finite number, got {density}")));
+    }
+    Ok(())
+}
+
 /// Reads a PNG or JPEG file into a Layer at `density` pixels per document unit.
 #[pyfunction]
 #[pyo3(signature = (path, density = 1.0))]
 pub fn load_image(py: Python<'_>, path: std::path::PathBuf, density: f64) -> PyResult<PyLayer> {
+    check_density(density)?;
     let bytes = std::fs::read(&path)?;
     let layer = py.detach(move || image::decode(&bytes, density)).map_err(to_pyerr)?;
     Ok(PyLayer { inner: Arc::new(layer) })
@@ -200,7 +215,16 @@ impl PyField {
             return Err(PyValueError::new_err(format!("a Field needs a 2D array, got shape {shape:?}")));
         };
         let (h, w) = (*h, *w);
+        if w == 0 || h == 0 {
+            return Err(PyValueError::new_err(format!("a Field needs at least one sample, got shape {shape:?}")));
+        }
         let (x, y, ew, eh) = extent.unwrap_or((0.0, 0.0, w as f64, h as f64));
+        if !([x, y, ew, eh].iter().all(|v| v.is_finite()) && ew > 0.0 && eh > 0.0) {
+            return Err(PyValueError::new_err(format!(
+                "a Field's extent must be finite with a positive width and height, got {:?}",
+                (x, y, ew, eh)
+            )));
+        }
         Ok(Self { inner: Arc::new(Field::from_data(w, h, Rect::new(x, y, ew, eh), a.to_vec()?)) })
     }
 

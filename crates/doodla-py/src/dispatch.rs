@@ -4,7 +4,7 @@ use crate::convert::{PyObject_, from_value, to_pyerr, to_value};
 use crate::layer::PyLayer;
 use crate::registry;
 use doodla_core::Rect;
-use doodla_core::op::{DefaultValue, Env, OpKind, ParamKind, Target, Value};
+use doodla_core::op::{DefaultValue, Env, OpKind, OpSpec, ParamKind, Reach, Target, Value};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
@@ -15,7 +15,8 @@ use pyo3::types::{PyDict, PyList, PyString};
 /// Reserved keywords set the surroundings: `_like` (a Layer whose grid and density a
 /// field or constructor uses), `_size` (`(width, height)` in document units),
 /// `_canvas` (full document rectangle `(x, y, w, h)` or `(w, h)` in document units),
-/// `_density`, `_inch`, `_seed`. Validation, unit conversion, `mask=` and `amount=`
+/// `_density`, `_inch`, `_seed`, and `_track` (a list the call appends its reach to, in
+/// document units; see `doodla_core::op::Reach`). Validation, unit conversion, `mask=` and `amount=`
 /// happen in the core dispatcher, with the GIL released while the op runs.
 #[pyfunction]
 #[pyo3(signature = (name, target = None, **kwargs))]
@@ -29,6 +30,7 @@ pub fn call_op(
     let spec = reg.get(name).map_err(to_pyerr)?;
     let mut env = Env::default();
     let mut size: Option<(f64, f64)> = None;
+    let mut track: Option<Bound<'_, PyList>> = None;
     let mut args = match kwargs {
         Some(kw) => Vec::with_capacity(kw.len()),
         None => Vec::new(),
@@ -76,7 +78,18 @@ pub fn call_op(
                 }
                 "_seed" => {
                     if !v.is_none() {
-                        env.seed = v.extract()?;
+                        // Negative seeds wrap, the same as an op's own `seed=` argument.
+                        env.seed = match v.extract::<i64>() {
+                            Ok(s) => s as u64,
+                            Err(_) => v.extract::<u64>()?,
+                        };
+                    }
+                }
+                "_track" => {
+                    if !v.is_none() {
+                        track = Some(
+                            v.cast::<PyList>().map_err(|_| PyTypeError::new_err("_track expects a list"))?.clone(),
+                        );
                     }
                 }
                 _ => args.push((key.to_owned(), to_value(&v)?)),
@@ -93,15 +106,17 @@ pub fn call_op(
             spec.name
         )));
     }
+    let mut reach = 0.0f64;
+    let tracked = if track.is_some() { Some(&mut reach) } else { None };
     let out: Value = match target {
         Some(t) if !t.is_none() => {
             if let Ok(layer) = t.cast::<PyLayer>() {
                 let mut guard = layer.borrow_mut();
                 let l = std::sync::Arc::make_mut(&mut guard.inner);
-                py.detach(|| reg.call_spec(spec, Target::Layer(l), args, env)).map_err(to_pyerr)?
+                py.detach(|| reg.call_tracked(spec, Target::Layer(l), args, env, tracked)).map_err(to_pyerr)?
             } else if let Ok(obj) = t.cast::<PyObject_>() {
                 let o = obj.get().inner.clone();
-                py.detach(|| reg.call_spec(spec, Target::Object(&o), args, env)).map_err(to_pyerr)?
+                py.detach(|| reg.call_tracked(spec, Target::Object(&o), args, env, tracked)).map_err(to_pyerr)?
             } else {
                 return Err(PyTypeError::new_err(format!(
                     "{}() works on a Layer or an object, not {}",
@@ -110,8 +125,11 @@ pub fn call_op(
                 )));
             }
         }
-        _ => py.detach(|| reg.call_spec(spec, Target::None, args, env)).map_err(to_pyerr)?,
+        _ => py.detach(|| reg.call_tracked(spec, Target::None, args, env, tracked)).map_err(to_pyerr)?,
     };
+    if let Some(list) = track {
+        list.append(reach)?;
+    }
     from_value(py, out)
 }
 
@@ -157,6 +175,12 @@ pub fn ops(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
         d.set_item("family", spec.family)?;
         d.set_item("kind", spec.kind.name())?;
         d.set_item("doc", spec.doc)?;
+        let reach = match reg_reach(spec) {
+            Reach::Unknown => "unknown",
+            Reach::Local => "local",
+            Reach::Lengths(..) | Reach::Fn(_) => "bounded",
+        };
+        d.set_item("reach", reach)?;
         let params = PyList::empty(py);
         for p in spec.params {
             let pd = PyDict::new(py);
@@ -179,4 +203,8 @@ pub fn ops(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
         out.append(d)?;
     }
     Ok(out)
+}
+
+fn reg_reach(spec: &OpSpec) -> Reach {
+    registry().reach(spec)
 }

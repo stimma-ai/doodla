@@ -277,6 +277,53 @@ impl OpSpec {
     }
 }
 
+/// How far from a pixel an op reads to produce it, in pixels. Region renders use it to
+/// size the margin they draw around the requested rectangle, so a region matches the
+/// same area of a full render. Declare it with [`Registry::set_reach`] next to
+/// [`Registry::add`].
+#[derive(Clone, Copy, Debug)]
+pub enum Reach {
+    /// Not declared. A region render of a program that calls the op renders the whole
+    /// document and crops it, which is always correct but slower.
+    Unknown,
+    /// Each output pixel depends only on inputs at the same document point: color and
+    /// tone changes, and materials or fields computed from document coordinates.
+    Local,
+    /// The sum of `factor * value` over the listed length parameters (in pixels, using
+    /// the largest value when a parameter is a Field), plus a fixed number of pixels.
+    Lengths(&'static [(&'static str, f64)], f64),
+    /// Computed from the bound arguments, in pixels. Return `f64::INFINITY` when the
+    /// result depends on the whole layer (for example `edges="wrap"`).
+    Fn(fn(&Params) -> f64),
+}
+
+impl Reach {
+    /// The reach in pixels for these arguments; infinite when unknown.
+    pub fn pixels(&self, p: &Params) -> f64 {
+        let r = match self {
+            Reach::Unknown => f64::INFINITY,
+            Reach::Local => 0.0,
+            Reach::Lengths(list, px) => {
+                let mut sum = *px;
+                for (name, k) in list.iter() {
+                    let v = match p.get(name) {
+                        Value::None => 0.0,
+                        Value::Field(_) => {
+                            let (lo, hi) = p.len_scalar(name).bounds();
+                            lo.abs().max(hi.abs())
+                        }
+                        _ => p.len(name).abs(),
+                    };
+                    sum += k.abs() * v;
+                }
+                sum
+            }
+            Reach::Fn(f) => f(p),
+        };
+        if r.is_nan() { f64::INFINITY } else { r.max(0.0) }
+    }
+}
+
 /// A float array with a shape (numpy arrays in Python).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Array {
@@ -744,6 +791,7 @@ impl OpCtx<'_> {
 pub struct Registry {
     ops: Vec<OpSpec>,
     index: HashMap<&'static str, usize>,
+    reach: HashMap<&'static str, Reach>,
 }
 
 impl Registry {
@@ -753,9 +801,15 @@ impl Registry {
     }
 
     /// Adds an op. Panics on a duplicate name or a malformed spec, so mistakes fail
-    /// the first test that builds the registry.
+    /// the first test that builds the registry (and the extension's import).
     pub fn add(&mut self, spec: OpSpec) {
-        assert!(!self.index.contains_key(spec.name), "op '{}' registered twice", spec.name);
+        if let Some(&i) = self.index.get(spec.name) {
+            let first = self.ops[i].family;
+            panic!(
+                "op '{}' is registered twice: by family '{first}' and by family '{}'; op names must be unique",
+                spec.name, spec.family
+            );
+        }
         for p in spec.params {
             assert!(
                 p.name != "mask" && p.name != "amount" || !spec.kind.edits_layer(),
@@ -768,6 +822,26 @@ impl Registry {
         }
         self.index.insert(spec.name, self.ops.len());
         self.ops.push(spec);
+    }
+
+    /// Declares how far op `name` reads around each pixel (see [`Reach`]). Ops without
+    /// a declaration are [`Reach::Unknown`]. Panics if the op is not registered or a
+    /// listed parameter is not a length.
+    pub fn set_reach(&mut self, name: &str, reach: Reach) {
+        let Some(&i) = self.index.get(name) else { panic!("set_reach: there is no op named '{name}'") };
+        let spec = self.ops[i];
+        if let Reach::Lengths(list, _) = reach {
+            for (p, _) in list.iter() {
+                let ok = spec.param(p).is_some_and(|ps| ps.kind == ParamKind::Length);
+                assert!(ok, "set_reach: op '{}' has no length parameter '{p}'", spec.name);
+            }
+        }
+        self.reach.insert(spec.name, reach);
+    }
+
+    /// The declared reach of an op.
+    pub fn reach(&self, spec: &OpSpec) -> Reach {
+        self.reach.get(spec.name).copied().unwrap_or(Reach::Unknown)
     }
 
     /// Every op in registration order.
@@ -793,6 +867,19 @@ impl Registry {
 
     /// Like [`Registry::call`], skipping the name lookup when the caller already holds the [`OpSpec`].
     pub fn call_spec(&self, spec: &OpSpec, target: Target<'_>, args: Vec<(String, Value)>, env: Env) -> Result<Value> {
+        self.call_tracked(spec, target, args, env, None)
+    }
+
+    /// Like [`Registry::call_spec`], also adding the call's reach (see [`Reach`]), in
+    /// document units, to `reach` once the arguments are bound.
+    pub fn call_tracked(
+        &self,
+        spec: &OpSpec,
+        target: Target<'_>,
+        args: Vec<(String, Value)>,
+        env: Env,
+        reach: Option<&mut f64>,
+    ) -> Result<Value> {
         let mut env = env;
         if let Target::Layer(l) = &target {
             env.density = l.density;
@@ -805,6 +892,9 @@ impl Registry {
         let mut args = args;
         let (mask, amount) = if spec.kind.edits_layer() { take_mix_args(spec, &mut args)? } else { (None, None) };
         let params = bind(spec, args, &env)?;
+        if let Some(r) = reach {
+            *r += self.reach(spec).pixels(&params) / env.density;
+        }
         let scratch = Scratch::default();
         let mut ctx = OpCtx {
             op: spec.name,
@@ -989,11 +1079,30 @@ fn apply_mix(layer: &mut Layer, orig: &Layer, mask: Option<&MixMask>, amount: Op
                     }
                 }
             } else {
-                let alpha = Arc::new(Field::from_alpha(ml));
+                let alpha = Arc::new(layer_coverage_on_grid_of(ml, layer));
                 apply_mix(layer, orig, Some(&MixMask::Field(alpha)), amt);
             }
         }
     }
+}
+
+/// The alpha of `mask` sampled at `target`'s pixel centers: bilinear inside the mask
+/// layer's extent and zero outside it, since a layer covers only its own placement.
+fn layer_coverage_on_grid_of(mask: &Layer, target: &Layer) -> Field {
+    let alpha = Field::from_alpha(mask);
+    let e = mask.extent();
+    let mut out = Field::new(target.width, target.height, target.extent());
+    let w = target.width;
+    if w > 0 && target.height > 0 {
+        crate::par::rows_mut(&mut out.data, w, |y, row| {
+            for (x, v) in row.iter_mut().enumerate() {
+                let (dx, dy) = target.pixel_center(x, y);
+                let inside = dx >= e.x && dx < e.x + e.w && dy >= e.y && dy < e.y + e.h;
+                *v = if inside { alpha.sample(dx, dy) } else { 0.0 };
+            }
+        });
+    }
+    out
 }
 
 /// Removes `mask` and `amount` from the arguments and converts them.
@@ -1009,8 +1118,14 @@ fn take_mix_args(spec: &OpSpec, args: &mut Vec<(String, Value)>) -> Result<(Opti
             if is_mask {
                 mask = match v {
                     Value::None => None,
-                    Value::Field(f) => Some(MixMask::Field(f)),
-                    Value::Layer(l) => Some(MixMask::Layer(l)),
+                    Value::Field(f) => {
+                        check_field(&f).map_err(|m| Error::value(format!("{}: mask: {m}", spec.name)))?;
+                        Some(MixMask::Field(f))
+                    }
+                    Value::Layer(l) => {
+                        check_layer(&l).map_err(|m| Error::value(format!("{}: mask: {m}", spec.name)))?;
+                        Some(MixMask::Layer(l))
+                    }
                     v => {
                         return Err(Error::type_(format!(
                             "{}: mask expects a Field or a Layer, got {}",
@@ -1022,7 +1137,10 @@ fn take_mix_args(spec: &OpSpec, args: &mut Vec<(String, Value)>) -> Result<(Opti
             } else {
                 amount = match v {
                     Value::None => None,
-                    Value::Field(f) => Some(Scalar::Field { field: f, scale: 1.0 }),
+                    Value::Field(f) => {
+                        check_field(&f).map_err(|m| Error::value(format!("{}: amount: {m}", spec.name)))?;
+                        Some(Scalar::Field { field: f, scale: 1.0 })
+                    }
                     v => match v.as_f64() {
                         Some(a) if !a.is_finite() => {
                             return Err(Error::value(format!(
@@ -1076,34 +1194,51 @@ pub fn bind(spec: &OpSpec, args: Vec<(String, Value)>, env: &Env) -> Result<Para
                 names.join(", ")
             )));
         };
-        out[i] = convert(spec, &spec.params[i], v, env)?;
+        let already = if n <= 64 { (provided & (1u64 << i)) != 0 } else { provided_wide[i] };
+        if already {
+            return Err(Error::type_(format!(
+                "{}() got multiple values for argument '{}'",
+                spec.name, spec.params[i].name
+            )));
+        }
         if n <= 64 {
             provided |= 1u64 << i;
         } else {
             provided_wide[i] = true;
         }
+        // An explicit None for a parameter with a real default means "use the default".
+        if matches!(v, Value::None) && !matches!(spec.params[i].default, DefaultValue::Required | DefaultValue::None) {
+            out[i] = default_value(&spec.params[i])?;
+            continue;
+        }
+        out[i] = convert(spec, &spec.params[i], v, env)?;
     }
 
     for (i, p) in spec.params.iter().enumerate() {
         let is_set = if n <= 64 { (provided & (1u64 << i)) != 0 } else { provided_wide[i] };
         if !is_set {
-            out[i] = match p.default {
-                DefaultValue::Required => {
-                    return Err(Error::type_(format!("{}() is missing the required argument '{}'", spec.name, p.name)));
-                }
-                DefaultValue::None => Value::None,
-                DefaultValue::Bool(b) => Value::Bool(b),
-                DefaultValue::Int(v) => Value::Int(v),
-                DefaultValue::Float(f) => Value::Float(f),
-                DefaultValue::Str(s) => match p.kind {
-                    ParamKind::Color => Value::Color(Color::parse(s)?),
-                    _ => Value::Str(s.to_string()),
-                },
-            };
+            if p.default == DefaultValue::Required {
+                return Err(Error::type_(format!("{}() is missing the required argument '{}'", spec.name, p.name)));
+            }
+            out[i] = default_value(p)?;
         }
     }
 
     Ok(Params { op: spec.name, params: spec.params, values: out, density: env.density, seed: env.seed })
+}
+
+/// The value a parameter takes when it is not given.
+fn default_value(p: &ParamSpec) -> Result<Value> {
+    Ok(match p.default {
+        DefaultValue::Required | DefaultValue::None => Value::None,
+        DefaultValue::Bool(b) => Value::Bool(b),
+        DefaultValue::Int(v) => Value::Int(v),
+        DefaultValue::Float(f) => Value::Float(f),
+        DefaultValue::Str(s) => match p.kind {
+            ParamKind::Color => Value::Color(Color::parse(s)?),
+            _ => Value::Str(s.to_string()),
+        },
+    })
 }
 
 fn check_value_finite(v: &Value) -> std::result::Result<(), f64> {
@@ -1160,6 +1295,12 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
             DefaultValue::Required => Err(Error::type_(format!("{} is required", who()))),
             _ => Ok(Value::None),
         };
+    }
+    if let Value::Field(f) = &v {
+        check_field(f).map_err(|m| Error::value(format!("{}: {m}", who())))?;
+    }
+    if let Value::Layer(l) = &v {
+        check_layer(l).map_err(|m| Error::value(format!("{}: {m}", who())))?;
     }
     if p.varying || p.kind == ParamKind::Scalar {
         if let Value::Field(f) = v {
@@ -1313,6 +1454,33 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
             v
         }
     })
+}
+
+/// Checks that a Field can be sampled: at least one sample, a finite positive extent,
+/// and only finite values.
+pub fn check_field(f: &Field) -> std::result::Result<(), String> {
+    if f.width == 0 || f.height == 0 || f.data.len() != f.width * f.height {
+        return Err(format!("the Field is empty ({} x {} samples)", f.width, f.height));
+    }
+    let e = f.extent;
+    if !(rect_finite(e) && e.w > 0.0 && e.h > 0.0) {
+        return Err("the Field's extent must be finite with a positive size".into());
+    }
+    if let Some(bad) = f.data.iter().find(|v| !v.is_finite()) {
+        return Err(format!("the Field must contain only finite numbers, got {bad}"));
+    }
+    Ok(())
+}
+
+/// Checks that a Layer argument has pixels and a usable density.
+pub fn check_layer(l: &Layer) -> std::result::Result<(), String> {
+    if l.width == 0 || l.height == 0 {
+        return Err(format!("the Layer is empty ({} x {} pixels)", l.width, l.height));
+    }
+    if !(l.density.is_finite() && l.density > 0.0 && l.origin.0.is_finite() && l.origin.1.is_finite()) {
+        return Err("the Layer needs a finite positive density and a finite origin".into());
+    }
+    Ok(())
 }
 
 /// Converts a color argument: a [`Color`], a name or hex string, a gray number, or a
@@ -1790,5 +1958,136 @@ mod tests {
         .unwrap();
         assert!((l2.data[0] - 0.25).abs() < 1e-6);
         assert!((l2.data[4] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    #[should_panic(expected = "op 'add_light' is registered twice: by family 'test' and by family 'other'")]
+    fn duplicate_names_fail_naming_both_families() {
+        let mut r = reg();
+        r.add(OpSpec { family: "other", ..ADD });
+    }
+
+    #[test]
+    fn explicit_none_means_the_default() {
+        let r = reg();
+        let mut l = Layer::new(1, 1, 1.0);
+        let out = r
+            .call(
+                "add_light",
+                Target::Layer(&mut l),
+                args(&[("by", Value::None), ("width", Value::None), ("mode", Value::None), ("tint", Value::None)]),
+                Env::default(),
+            )
+            .unwrap();
+        assert_eq!(out.as_f64(), Some(2.0));
+        assert_eq!(l.data[0], 0.5);
+    }
+
+    #[test]
+    fn a_parameter_given_twice_is_an_error() {
+        let r = reg();
+        let mut l = Layer::new(1, 1, 1.0);
+        let e = r
+            .call(
+                "add_light",
+                Target::Layer(&mut l),
+                args(&[("by", Value::Float(0.1)), ("By", Value::Float(0.3))]),
+                Env::default(),
+            )
+            .unwrap_err();
+        assert!(e.message.contains("multiple values for argument 'by'"), "{}", e.message);
+    }
+
+    #[test]
+    fn unusable_fields_are_rejected_with_the_op_name() {
+        let r = reg();
+        let mut l = Layer::filled(1, 1, 1.0, Color::rgb(0.0, 0.0, 0.0));
+        let empty = Field { width: 0, height: 1, extent: l.extent(), data: vec![] };
+        let nan = Field::from_data(1, 1, l.extent(), vec![f32::NAN]);
+        for (key, f) in [("mask", &empty), ("mask", &nan), ("amount", &empty), ("amount", &nan)] {
+            let e = r
+                .call(
+                    "add_light",
+                    Target::Layer(&mut l),
+                    args(&[(key, Value::Field(Arc::new(f.clone())))]),
+                    Env::default(),
+                )
+                .unwrap_err();
+            assert!(e.message.starts_with(&format!("add_light: {key}:")), "{}", e.message);
+        }
+        assert!(l.data.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn a_layer_mask_covers_only_its_own_placement() {
+        let r = reg();
+        let mut l = Layer::filled(3, 1, 1.0, Color::rgb(0.0, 0.0, 0.0));
+        let m = Layer::filled(1, 1, 1.0, Color::rgb(1.0, 1.0, 1.0));
+        r.call(
+            "add_light",
+            Target::Layer(&mut l),
+            args(&[("by", Value::Float(1.0)), ("mask", Value::Layer(Arc::new(m)))]),
+            Env::default(),
+        )
+        .unwrap();
+        assert_eq!(l.data[0], 1.0);
+        assert_eq!(l.data[4], 0.0);
+        assert_eq!(l.data[8], 0.0);
+    }
+
+    #[test]
+    fn reach_is_declared_and_tracked_in_document_units() {
+        fn wide(p: &Params) -> f64 {
+            if p.s("mode") == "hard" { f64::INFINITY } else { 7.0 }
+        }
+        let mut r = reg();
+        let mut l = Layer::new(2, 2, 4.0);
+        let mut track = 0.0;
+        r.call_tracked(r.get("add_light").unwrap(), Target::Layer(&mut l), vec![], Env::default(), Some(&mut track))
+            .unwrap();
+        assert!(track.is_infinite(), "undeclared ops have unknown reach");
+        r.set_reach("add_light", Reach::Lengths(&[("width", 3.0)], 2.0));
+        let mut track = 0.0;
+        let spec = *r.get("add_light").unwrap();
+        r.call_tracked(
+            &spec,
+            Target::Layer(&mut l),
+            args(&[("width", Value::Float(1.5))]),
+            Env::default(),
+            Some(&mut track),
+        )
+        .unwrap();
+        // (3 * 1.5 units * 4 px/unit + 2 px) / 4 px/unit.
+        assert!((track - 5.0).abs() < 1e-9, "{track}");
+        r.set_reach("add_light", Reach::Fn(wide));
+        let mut track = 1.0;
+        r.call_tracked(&spec, Target::Layer(&mut l), vec![], Env::default(), Some(&mut track)).unwrap();
+        assert!((track - 2.75).abs() < 1e-9, "{track}");
+        r.call_tracked(
+            &spec,
+            Target::Layer(&mut l),
+            args(&[("mode", Value::Str("hard".into()))]),
+            Env::default(),
+            Some(&mut track),
+        )
+        .unwrap();
+        assert!(track.is_infinite());
+        r.set_reach("add_light", Reach::Local);
+        let mut track = 0.0;
+        r.call_tracked(&spec, Target::Layer(&mut l), vec![], Env::default(), Some(&mut track)).unwrap();
+        assert_eq!(track, 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "has no length parameter 'by'")]
+    fn reach_lengths_must_name_length_parameters() {
+        let mut r = reg();
+        r.set_reach("add_light", Reach::Lengths(&[("by", 1.0)], 0.0));
+    }
+
+    #[test]
+    fn colors_reject_non_finite_numbers() {
+        assert!(to_color(&Value::Float(f64::NAN)).is_err());
+        assert!(Color::from_p5(&[1.0, f64::INFINITY, 0.0], &ColorMode::default()).is_err());
     }
 }

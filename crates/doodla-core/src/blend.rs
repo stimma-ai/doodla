@@ -35,7 +35,8 @@ pub enum BlendMode {
     Difference,
     /// Like difference with lower contrast.
     Exclusion,
-    /// Sum of the two (linear dodge).
+    /// Sum of the two (linear dodge, the canvas "lighter" operator): premultiplied
+    /// colors add and coverage adds up to 1.
     Add,
     /// Source hue with backdrop saturation and luminosity.
     Hue,
@@ -223,11 +224,19 @@ pub fn composite_pixel(mode: BlendMode, dst: &mut [f32], src: &[f32], cover: f32
         dst[3] = sa + ba * k;
         return;
     }
-    // Straight colors for the blend function.
-    let sinv = if src[3] > 0.0 { 1.0 / src[3] } else { 0.0 };
-    let binv = if ba > 0.0 { 1.0 / ba } else { 0.0 };
-    let cs = [src[0] * sinv, src[1] * sinv, src[2] * sinv];
-    let cb = [dst[0] * binv, dst[1] * binv, dst[2] * binv];
+    if mode == BlendMode::Add {
+        // The additive ("lighter") operator: premultiplied sum, coverage capped at 1.
+        for i in 0..3 {
+            dst[i] += src[i] * cover;
+        }
+        dst[3] = (sa + ba).min(1.0);
+        return;
+    }
+    // Straight colors for the blend function. Dividing (rather than multiplying by a
+    // reciprocal) keeps subnormal alphas finite.
+    let sa0 = src[3];
+    let cs = if sa0 > 0.0 { [src[0] / sa0, src[1] / sa0, src[2] / sa0] } else { [0.0; 3] };
+    let cb = if ba > 0.0 { [dst[0] / ba, dst[1] / ba, dst[2] / ba] } else { [0.0; 3] };
     let mixed = if mode.separable() {
         [blend_channel(mode, cb[0], cs[0]), blend_channel(mode, cb[1], cs[1]), blend_channel(mode, cb[2], cs[2])]
     } else {
@@ -453,6 +462,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn add_sums_coverage() {
+        // Half-alpha blue added over half-alpha red: the "lighter" operator gives full
+        // coverage, not source-over's 0.75.
+        let mut d = Color::rgba(1.0, 0.0, 0.0, 0.5).premultiplied();
+        composite_pixel(BlendMode::Add, &mut d, &Color::rgba(0.0, 0.0, 1.0, 0.5).premultiplied(), 1.0);
+        assert!((d[0] - 0.5).abs() < 1e-6 && d[1] == 0.0 && (d[2] - 0.5).abs() < 1e-6, "{d:?}");
+        assert!((d[3] - 1.0).abs() < 1e-6, "{d:?}");
+        // Coverage never exceeds 1.
+        let mut d = Color::rgb(0.5, 0.5, 0.5).premultiplied();
+        composite_pixel(BlendMode::Add, &mut d, &Color::rgb(0.5, 0.5, 0.5).premultiplied(), 1.0);
+        assert_eq!(d, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn subnormal_alpha_does_not_poison_blends() {
+        for (_, mode) in BlendMode::ALL {
+            let mut d = [0.2, 0.3, 0.4, 0.5];
+            composite_pixel(mode, &mut d, &[1.0e-40, 0.0, 0.0, 1.0e-40], 1.0);
+            assert!(d.iter().all(|v| v.is_finite()), "{mode:?}: {d:?}");
+            let mut d = [1.0e-40, 0.0, 0.0, 1.0e-40];
+            composite_pixel(mode, &mut d, &[0.2, 0.3, 0.4, 0.5], 1.0);
+            assert!(d.iter().all(|v| v.is_finite()), "{mode:?}: {d:?}");
         }
     }
 }

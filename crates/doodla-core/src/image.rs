@@ -142,11 +142,13 @@ pub fn encode_jpeg(layer: &Layer, opts: JpegOptions) -> Result<Vec<u8>> {
     let mut raw = vec![0u8; w * h * 3];
     if opts.dither {
         let map = blue_noise();
+        let (ox, oy) = dither_offset(layer);
         crate::par::rows_mut(&mut raw, w * 3, |y, row| {
             let srow = layer.row(y);
-            let m0 = &map[((y) & 63) * BLUE..((y) & 63) * BLUE + BLUE];
-            let m1 = &map[((y + 37) & 63) * BLUE..((y + 37) & 63) * BLUE + BLUE];
-            let m2 = &map[((y + 11) & 63) * BLUE..((y + 11) & 63) * BLUE + BLUE];
+            let my = y + oy;
+            let m0 = &map[((my) & 63) * BLUE..((my) & 63) * BLUE + BLUE];
+            let m1 = &map[((my + 37) & 63) * BLUE..((my + 37) & 63) * BLUE + BLUE];
+            let m2 = &map[((my + 11) & 63) * BLUE..((my + 11) & 63) * BLUE + BLUE];
             for x in 0..w {
                 let p = &srow[x * 4..x * 4 + 4];
                 let k = 1.0 - p[3].clamp(0.0, 1.0);
@@ -154,9 +156,10 @@ pub fn encode_jpeg(layer: &Layer, opts: JpegOptions) -> Result<Vec<u8>> {
                 let g = p[1].mul_add(1.0, bg[1] * k).clamp(0.0, 1.0);
                 let b = p[2].mul_add(1.0, bg[2] * k).clamp(0.0, 1.0);
                 let o = x * 3;
-                row[o] = r.mul_add(255.0, m0[x & 63]).min(255.0) as u8;
-                row[o + 1] = g.mul_add(255.0, m1[(x + 19) & 63]).min(255.0) as u8;
-                row[o + 2] = b.mul_add(255.0, m2[(x + 41) & 63]).min(255.0) as u8;
+                let mx = x + ox;
+                row[o] = r.mul_add(255.0, m0[mx & 63]).min(255.0) as u8;
+                row[o + 1] = g.mul_add(255.0, m1[(mx + 19) & 63]).min(255.0) as u8;
+                row[o + 2] = b.mul_add(255.0, m2[(mx + 41) & 63]).min(255.0) as u8;
             }
         });
     } else {
@@ -187,14 +190,24 @@ pub fn encode_jpeg(layer: &Layer, opts: JpegOptions) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Where the layer's first pixel falls in the document's pixel grid, modulo the dither
+/// map, so a region exported on its own dithers exactly like the same area of the
+/// full image.
+fn dither_offset(layer: &Layer) -> (usize, usize) {
+    let at = |o: f64| {
+        let p = (o * layer.density).round();
+        if p.is_finite() { (p.rem_euclid(BLUE as f64)) as usize } else { 0 }
+    };
+    (at(layer.origin.0), at(layer.origin.1))
+}
+
 #[inline(always)]
 fn unpremul_rgba(p: &[f32]) -> [f32; 4] {
     let a = p[3];
     if a >= 1.0 {
         [p[0].clamp(0.0, 1.0), p[1].clamp(0.0, 1.0), p[2].clamp(0.0, 1.0), 1.0]
     } else if a > 0.0 {
-        let inv = 1.0 / a;
-        [(p[0] * inv).clamp(0.0, 1.0), (p[1] * inv).clamp(0.0, 1.0), (p[2] * inv).clamp(0.0, 1.0), a]
+        [(p[0] / a).clamp(0.0, 1.0), (p[1] / a).clamp(0.0, 1.0), (p[2] / a).clamp(0.0, 1.0), a]
     } else {
         [0.0; 4]
     }
@@ -215,8 +228,10 @@ pub fn encode_png(layer: &Layer, opts: PngOptions) -> Result<Vec<u8>> {
     if bpc == 1 {
         if opts.dither {
             let map = blue_noise();
+            let (ox, oy) = dither_offset(layer);
             crate::par::rows_mut(&mut raw, w * 4, |y, row| {
                 let srow = layer.row(y);
+                let y = y + oy;
                 let m0 = &map[((y) & 63) * BLUE..((y) & 63) * BLUE + BLUE];
                 let m1 = &map[((y + 37) & 63) * BLUE..((y + 37) & 63) * BLUE + BLUE];
                 let m2 = &map[((y + 11) & 63) * BLUE..((y + 11) & 63) * BLUE + BLUE];
@@ -224,10 +239,11 @@ pub fn encode_png(layer: &Layer, opts: PngOptions) -> Result<Vec<u8>> {
                 for x in 0..w {
                     let o = x * 4;
                     let v = unpremul_rgba(&srow[o..o + 4]);
-                    row[o] = v[0].mul_add(255.0, m0[x & 63]).min(255.0) as u8;
-                    row[o + 1] = v[1].mul_add(255.0, m1[(x + 19) & 63]).min(255.0) as u8;
-                    row[o + 2] = v[2].mul_add(255.0, m2[(x + 41) & 63]).min(255.0) as u8;
-                    row[o + 3] = v[3].mul_add(255.0, m3[(x + 29) & 63]).min(255.0) as u8;
+                    let mx = x + ox;
+                    row[o] = v[0].mul_add(255.0, m0[mx & 63]).min(255.0) as u8;
+                    row[o + 1] = v[1].mul_add(255.0, m1[(mx + 19) & 63]).min(255.0) as u8;
+                    row[o + 2] = v[2].mul_add(255.0, m2[(mx + 41) & 63]).min(255.0) as u8;
+                    row[o + 3] = v[3].mul_add(255.0, m3[(mx + 29) & 63]).min(255.0) as u8;
                 }
             });
         } else {
@@ -292,6 +308,7 @@ pub fn decode_png(bytes: &[u8], density: f64) -> Result<Layer> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut reader = dec.read_info().map_err(err)?;
+    let gamma = png_source_gamma(reader.info());
     let size = reader.output_buffer_size().ok_or_else(|| Error::io("PNG too large"))?;
     let mut buf = vec![0u8; size];
     let info = reader.next_frame(&mut buf).map_err(err)?;
@@ -405,7 +422,40 @@ pub fn decode_png(bytes: &[u8], density: f64) -> Result<Layer> {
             }),
         }
     }
+    if let Some(g) = gamma {
+        reencode_from_gamma(&mut layer, g);
+    }
     Ok(layer)
+}
+
+/// The PNG's encoding gamma when it is not sRGB: `None` for sRGB (an `sRGB` chunk, an
+/// ICC profile, no gamma information, or a gamma within 2% of the sRGB curve's 1/2.2).
+fn png_source_gamma(info: &png::Info) -> Option<f32> {
+    if info.srgb.is_some() || info.icc_profile.is_some() {
+        return None;
+    }
+    let g = info.gama_chunk.or(info.source_gamma)?.into_value();
+    if !(g.is_finite() && g > 0.0) || (g * 2.2 - 1.0).abs() < 0.02 {
+        return None;
+    }
+    Some(g)
+}
+
+/// Converts samples stored as `light ^ gamma` to the layer's sRGB encoding.
+fn reencode_from_gamma(layer: &mut Layer, gamma: f32) {
+    let inv = 1.0 / gamma;
+    crate::par::rows_mut(&mut layer.data, layer.width * 4, |_, row| {
+        for px in row.chunks_exact_mut(4) {
+            let a = px[3];
+            if a <= 0.0 {
+                continue;
+            }
+            for c in &mut px[..3] {
+                let v = (*c / a).clamp(0.0, 1.0);
+                *c = crate::color::linear_to_srgb(v.powf(inv)) * a;
+            }
+        }
+    });
 }
 
 /// Decodes a baseline or progressive JPEG.
@@ -525,5 +575,46 @@ mod tests {
         // The mean is kept.
         let mean = |d: &Layer| (0..256).map(|x| d.pixel(x, 1)[0]).sum::<f32>() / 256.0;
         assert!((mean(&dith) - mean(&l)).abs() < 0.5 / 255.0);
+    }
+
+    #[test]
+    fn dither_follows_document_position() {
+        // A crop exported on its own quantizes exactly like the same pixels of the whole.
+        let mut full = Layer::new(160, 16, 1.0);
+        full.fill(Color::rgb(127.5 / 255.0, 127.5 / 255.0, 127.5 / 255.0));
+        let whole = decode(&encode_png(&full, PngOptions::default()).unwrap(), 1.0).unwrap();
+        let mut crop = Layer::new(8, 8, 1.0);
+        crop.fill(Color::rgb(127.5 / 255.0, 127.5 / 255.0, 127.5 / 255.0));
+        crop.origin = (97.0, 2.0);
+        let part = decode(&encode_png(&crop, PngOptions::default()).unwrap(), 1.0).unwrap();
+        for y in 0..8 {
+            for x in 0..8 {
+                assert_eq!(part.pixel(x, y), whole.pixel(97 + x, 2 + y), "({x}, {y})");
+            }
+        }
+    }
+
+    /// A one-pixel 8-bit grayscale PNG with a gAMA chunk and no sRGB chunk.
+    fn gray_png_with_gamma(sample: u8, gamma: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, 1, 1);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_source_gamma(png::ScaledFloat::from_scaled(gamma));
+            let mut wr = enc.write_header().unwrap();
+            wr.write_image_data(&[sample]).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn png_gamma_is_converted_to_srgb() {
+        // Linear samples (gamma 1): 128/255 of full light encodes to about 0.7366 in sRGB.
+        let l = decode(&gray_png_with_gamma(128, 100_000), 1.0).unwrap();
+        assert!((l.data[0] - 0.73665).abs() < 2e-3, "{}", l.data[0]);
+        // The usual 1/2.2 is treated as sRGB and left alone.
+        let l = decode(&gray_png_with_gamma(128, 45_455), 1.0).unwrap();
+        assert!((l.data[0] - 128.0 / 255.0).abs() < 1e-6, "{}", l.data[0]);
     }
 }
