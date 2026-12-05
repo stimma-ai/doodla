@@ -32,7 +32,9 @@
 mod distance;
 pub mod height;
 pub mod light;
+pub mod materials;
 mod ops;
+mod ops_materials;
 mod shadow;
 pub mod surface;
 

@@ -12,6 +12,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 pub(crate) fn register(reg: &mut Registry) {
+    crate::ops_materials::register(reg);
     reg.add(RELIEF);
     reg.add(RELIEF_HEIGHT);
     reg.add(EMBOSS);
@@ -23,19 +24,19 @@ pub(crate) fn register(reg: &mut Registry) {
 // ---------------------------------------------------------------------------
 // Shared parameters
 
-const P_SHAPE: ParamSpec = ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required)
+pub(crate) const P_SHAPE: ParamSpec = ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required)
     .doc("The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance.");
-const P_ANGLE: ParamSpec = ParamSpec::angle("light_angle", -0.75 * PI)
+pub(crate) const P_ANGLE: ParamSpec = ParamSpec::angle("light_angle", -0.75 * PI)
     .sweep(-PI, PI)
     .doc("Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left.");
-const P_ELEV: ParamSpec = ParamSpec::angle("light_elevation", 35.0 * PI / 180.0)
+pub(crate) const P_ELEV: ParamSpec = ParamSpec::angle("light_elevation", 35.0 * PI / 180.0)
     .range(0.0, FRAC_PI_2)
     .sweep(0.15, 1.4)
     .doc("Height of the light above the page: small values graze, '90deg' is straight overhead.");
-const P_POS: ParamSpec = ParamSpec::new("light_position", ParamKind::Any, DefaultValue::None)
+pub(crate) const P_POS: ParamSpec = ParamSpec::new("light_position", ParamKind::Any, DefaultValue::None)
     .doc("A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation.");
-const P_LCOLOR: ParamSpec = ParamSpec::color("light_color", "white").doc("Color of the key light.");
-const P_SOURCE: ParamSpec = ParamSpec::choice("source", &["auto", "coverage", "distance"], "auto").doc(
+pub(crate) const P_LCOLOR: ParamSpec = ParamSpec::color("light_color", "white").doc("Color of the key light.");
+pub(crate) const P_SOURCE: ParamSpec = ParamSpec::choice("source", &["auto", "coverage", "distance"], "auto").doc(
     "How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values.",
 );
 
@@ -43,21 +44,21 @@ macro_rules! with_light {
     ($($p:expr),* $(,)?) => { &[$($p,)* P_ANGLE, P_ELEV, P_POS, P_LCOLOR] };
 }
 
-fn lin(c: Color) -> [f32; 3] {
+pub(crate) fn lin(c: Color) -> [f32; 3] {
     [srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b)]
 }
 
 /// Document units per millimeter.
-fn mm(ctx: &OpCtx) -> f64 {
+pub(crate) fn mm(ctx: &OpCtx) -> f64 {
     ctx.inch / 25.4
 }
 
 /// A length in document units, or `default` when the optional parameter is unset.
-fn len_or(p: &Params, name: &str, default: f64) -> f64 {
+pub(crate) fn len_or(p: &Params, name: &str, default: f64) -> f64 {
     if p.is_set(name) { p.f(name) } else { default }
 }
 
-fn read_light(p: &Params, ctx: &OpCtx) -> Result<Light> {
+pub(crate) fn read_light(p: &Params, ctx: &OpCtx) -> Result<Light> {
     let mut light = Light::directional(p.angle("light_angle"), p.angle("light_elevation"));
     light.color = lin(p.color("light_color"));
     if p.is_set("light_position") {
@@ -90,7 +91,7 @@ pub(crate) fn check_field(f: &Field, op: &str, what: &str) -> Result<()> {
 }
 
 /// Refuses a shape with no samples or with NaN samples.
-fn check_shape(v: &Value, op: &str) -> Result<()> {
+pub(crate) fn check_shape(v: &Value, op: &str) -> Result<()> {
     match v {
         Value::Field(f) => check_field(f, op, "shape"),
         Value::Layer(l) => {
@@ -107,7 +108,7 @@ fn check_shape(v: &Value, op: &str) -> Result<()> {
 }
 
 /// The shape as coverage 0..1 on `layer`'s grid.
-fn coverage_on<'a>(v: &'a Value, layer: &Layer, source: &str) -> Result<Cow<'a, Field>> {
+pub(crate) fn coverage_on<'a>(v: &'a Value, layer: &Layer, source: &str) -> Result<Cow<'a, Field>> {
     match v {
         Value::Layer(l) => {
             let f = Field::from_alpha(l);
@@ -131,7 +132,7 @@ fn coverage_on<'a>(v: &'a Value, layer: &Layer, source: &str) -> Result<Cow<'a, 
     }
 }
 
-fn is_distance(f: &Field, source: &str) -> bool {
+pub(crate) fn is_distance(f: &Field, source: &str) -> bool {
     match source {
         "distance" => true,
         "coverage" => false,
@@ -543,6 +544,7 @@ fn foil_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             ..Default::default()
         },
         canvas: ctx.canvas,
+        film: None,
     };
     let shape = p.get("shape").clone();
     let source = p.s("source").to_string();

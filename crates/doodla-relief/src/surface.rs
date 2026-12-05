@@ -20,6 +20,7 @@ use crate::light::{
     self, BlinnPrep, Light, ReliefShading, ReliefTerms, blinn, fast_blur_1ch, luminance, on_grid_cow, sub_extent,
     to_linear_sub, to_srgb_sub,
 };
+use crate::materials::Film;
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
 use doodla_core::{Field, Layer, Rect, color, par};
 
@@ -58,6 +59,9 @@ pub struct Environment {
     pub glow: f32,
     /// Width of that glow, in the same units as `horizon_soft`.
     pub glow_width: f32,
+    /// How the sky fades from zenith to horizon: 0.5 holds the horizon color high
+    /// up the sky, larger values keep the zenith color down toward the horizon.
+    pub sky_curve: f32,
     /// Up to four soft boxes; unused ones have zero intensity.
     pub strips: [Strip; 4],
 }
@@ -88,6 +92,7 @@ pub(crate) struct PreparedEnv {
     rot_c: f32,
     sky_off: f32,
     inv_sky: f32,
+    sky_curve: f32,
     inv_gnd: f32,
     n_strips: usize,
     strips: [PreparedStrip; 4],
@@ -138,6 +143,7 @@ impl PreparedEnv {
             rot_c: rot.1,
             sky_off: blur * 0.5,
             inv_sky: 1.0 / (1.0 + blur),
+            sky_curve: env.sky_curve,
             inv_gnd: 1.0 / (env.horizon_soft + blur),
             n_strips,
             strips,
@@ -151,7 +157,8 @@ impl PreparedEnv {
         let px = qx * self.rot_c - qy * self.rot_s;
         let py = qx * self.rot_s + qy * self.rot_c;
         let q = (px * px + py * py).sqrt();
-        let t_sky = smooth((q.sqrt() - self.sky_off) * self.inv_sky);
+        let qs = if self.sky_curve == 0.5 { q.sqrt() } else { q.powf(self.sky_curve) };
+        let t_sky = smooth((qs - self.sky_off) * self.inv_sky);
         let t_gnd = smooth((q - 1.0) * self.inv_gnd);
         let t_nadir = 1.0 - 1.0 / q.max(1.0);
         let mut room = [0.0f32; 3];
@@ -233,13 +240,14 @@ fn smooth(x: f32) -> f32 {
 /// two soft boxes high up. Tilted so the horizon crosses a flat face, it gives the
 /// classic look of polished chrome lettering.
 pub const HORIZON: Environment = Environment {
-    zenith: [0.035, 0.075, 0.20],
+    zenith: [0.03, 0.065, 0.19],
     horizon: [0.62, 0.72, 0.90],
-    ground: [0.022, 0.016, 0.012],
-    nadir: [0.30, 0.22, 0.15],
+    ground: [0.03, 0.022, 0.016],
+    nadir: [0.62, 0.46, 0.30],
     horizon_soft: 0.025,
     glow: 1.1,
     glow_width: 0.05,
+    sky_curve: 1.5,
     strips: [
         Strip { angle: std::f32::consts::FRAC_PI_2, offset: 0.0, width: 0.05, length: 0.35, intensity: 1.4 },
         Strip { angle: 0.3, offset: 0.62, width: 0.03, length: 0.5, intensity: 1.2 },
@@ -258,6 +266,7 @@ pub const STUDIO: Environment = Environment {
     horizon_soft: 0.25,
     glow: 0.0,
     glow_width: 0.1,
+    sky_curve: 0.5,
     strips: [
         Strip { angle: 0.5, offset: 0.07, width: 0.028, length: 0.9, intensity: 2.0 },
         Strip { angle: 0.5, offset: -0.17, width: 0.022, length: 1.0, intensity: 1.0 },
@@ -275,6 +284,7 @@ pub const SOFTBOX: Environment = Environment {
     horizon_soft: 0.25,
     glow: 0.0,
     glow_width: 0.1,
+    sky_curve: 0.5,
     strips: [
         Strip { angle: 0.7, offset: 0.12, width: 0.07, length: 1.2, intensity: 1.5 },
         Strip { angle: 0.7, offset: -0.3, width: 0.08, length: 1.2, intensity: 0.12 },
@@ -292,6 +302,7 @@ pub const WINDOW: Environment = Environment {
     horizon_soft: 0.25,
     glow: 0.0,
     glow_width: 0.1,
+    sky_curve: 0.5,
     strips: [
         Strip { angle: 0.0, offset: -0.1, width: 0.025, length: 0.1, intensity: 2.4 },
         Strip { angle: 0.0, offset: 0.03, width: 0.025, length: 0.1, intensity: 2.2 },
@@ -309,6 +320,7 @@ pub const DARK: Environment = Environment {
     horizon_soft: 0.25,
     glow: 0.0,
     glow_width: 0.1,
+    sky_curve: 0.5,
     strips: [
         Strip { angle: 0.6, offset: 0.04, width: 0.02, length: 1.0, intensity: 2.6 },
         Strip { angle: 0.6, offset: 0.45, width: 0.04, length: 0.8, intensity: 0.8 },
@@ -327,6 +339,7 @@ pub const SKY: Environment = Environment {
     horizon_soft: 0.25,
     glow: 0.0,
     glow_width: 0.1,
+    sky_curve: 0.5,
     strips: [
         Strip { angle: 1.2, offset: 0.16, width: 0.05, length: 1.0, intensity: 0.7 },
         NO_STRIP,
@@ -466,7 +479,7 @@ impl View {
 
 /// The geometry of one shaded pixel: what it faces and what it reflects.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Geo {
+pub struct Geo {
     /// Unit normal.
     pub n: [f32; 3],
     /// Cosine between normal and view.
@@ -688,7 +701,7 @@ pub fn shade_surface(
     view: &View,
 ) {
     let (w, h) = (layer.width, layer.height);
-    shade_surface_sub(layer, 0, 0, w, h, coverage, terms, light, surface, view, None);
+    shade_surface_sub(layer, 0, 0, w, h, coverage, terms, light, surface, view, None, None);
 }
 
 /// Shades `surface` into a sub-rectangle `(x0..x0+bw, y0..y0+bh)` of `layer` (linear light).
@@ -705,9 +718,12 @@ fn shade_surface_sub(
     surface: &Surface,
     view: &View,
     brush_mod: Option<&[f32]>,
+    film: Option<&Film>,
 ) {
     let lw = layer.width;
     let shader = Shader::new(layer, light, surface, view, 0.0);
+    let film_prep = film.map(|f| (f, f.prepare(&surface.env, surface.sheen_angle, layer.density)));
+    let (density, origin) = (layer.density, layer.origin);
     let opaque = surface.base.is_some();
     let slice = &mut layer.data[y0 * lw * 4..(y0 + bh) * lw * 4];
     par::rows_mut(slice, lw * 4, |ly, row| {
@@ -721,7 +737,16 @@ fn shade_surface_sub(
             let x = x0 + lx;
             let p = &mut row[x * 4..x * 4 + 4];
             let g = shader.geo(x, y, terms.normals[i]);
-            let f = shader.fresnel(&g, surface.f0);
+            let mut f = shader.fresnel(&g, surface.f0);
+            let mut extra = [0.0f32; 3];
+            if let Some((fm, prep)) = &film_prep {
+                let dx = origin.0 + (x as f64 + 0.5) / density;
+                let dy = origin.1 + (y as f64 + 0.5) / density;
+                let (mul, add) = fm.shade(&g, dx, dy, prep);
+                f = std::array::from_fn(|k| (f[k] * mul[k]).min(1.0));
+                let lit = 0.55 + 0.45 * terms.lit[i];
+                extra = add.map(|a| a * lit);
+            }
             let albedo = match surface.base {
                 Some(b) => b,
                 None => {
@@ -730,7 +755,10 @@ fn shade_surface_sub(
                 }
             };
             let bm = brush_mod.map_or(1.0, |b| 1.0 + 0.16 * b[i]);
-            let c = shader.shade(&g, terms.lit[i], terms.open[i], albedo, f, bm);
+            let mut c = shader.shade(&g, terms.lit[i], terms.open[i], albedo, f, bm);
+            if film_prep.is_some() {
+                c = std::array::from_fn(|k| shoulder(c[k] + extra[k]));
+            }
             composite(p, c, cov, opaque);
         }
     });
@@ -756,6 +784,8 @@ pub struct Foil {
     /// The whole document, in document units: the camera that sees the reflection
     /// stands over it ([`View::over`]). An empty rectangle uses the layer's extent.
     pub canvas: Rect,
+    /// A holographic or iridescent film on the metal, if any.
+    pub film: Option<Film>,
 }
 
 /// Precomputed fBm simplex evaluator (avoids re-mixing octave seeds per pixel).
@@ -1091,7 +1121,20 @@ pub(crate) fn stamp_foil_with(
     let terms = light::terms_on_grid(&hf, density, light, &foil.paper);
     to_linear_sub(layer, x0, y0, bw, bh);
     light::apply_terms_linear_sub(layer, x0, y0, &hf, &terms, light, &foil.paper);
-    shade_surface_sub(layer, x0, y0, bw, bh, &held, &terms, light, &foil.surface, &view, brush_buf.as_deref());
+    shade_surface_sub(
+        layer,
+        x0,
+        y0,
+        bw,
+        bh,
+        &held,
+        &terms,
+        light,
+        &foil.surface,
+        &view,
+        brush_buf.as_deref(),
+        foil.film.as_ref(),
+    );
     to_srgb_sub(layer, x0, y0, bw, bh);
 }
 
@@ -1181,7 +1224,7 @@ pub fn spot_gloss(layer: &mut Layer, coverage: &Field, gloss: &Gloss, light: &Li
     }
     light::apply_terms_linear_sub(layer, x0, y0, &hf, &terms, light, &gloss.shading);
     let view = View::over(gloss.canvas, layer);
-    shade_surface_sub(layer, x0, y0, bw, bh, &cov_sub, &terms, light, &gloss.surface, &view, None);
+    shade_surface_sub(layer, x0, y0, bw, bh, &cov_sub, &terms, light, &gloss.surface, &view, None, None);
     to_srgb_sub(layer, x0, y0, bw, bh);
 }
 
