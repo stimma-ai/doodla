@@ -109,41 +109,131 @@ pub(crate) fn edt(seed: &[bool], w: usize, h: usize) -> (Vec<f32>, Vec<u32>) {
     (dist, near)
 }
 
+/// Signed distance from a unit pixel's center to a straight edge that covers `a` of
+/// the pixel, for an edge with unit normal `(gx, gy)`: positive when the center is
+/// outside. Exact for straight edges at any angle.
+fn coverage_distance(a: f32, gx: f32, gy: f32) -> f32 {
+    let (mut gx, mut gy) = (gx.abs(), gy.abs());
+    if gx < gy {
+        std::mem::swap(&mut gx, &mut gy);
+    }
+    let a = a.clamp(0.0, 1.0);
+    if gy < 1e-6 {
+        return 0.5 - a;
+    }
+    // A corner of the square is cut off below a1 coverage and above 1 - a1.
+    let a1 = 0.5 * gy / gx;
+    if a < a1 {
+        0.5 * (gx + gy) - (2.0 * gx * gy * a).sqrt()
+    } else if a < 1.0 - a1 {
+        (0.5 - a) * gx
+    } else {
+        -0.5 * (gx + gy) + (2.0 * gx * gy * (1.0 - a)).sqrt()
+    }
+}
+
 /// Signed distance (pixels) from each pixel center to the shape's edge: negative
-/// inside, positive outside, with the edge at half of the local full alpha. Pixels
-/// on the edge use their coverage for sub-pixel placement. Also returns, for every
-/// pixel, the nearest inside pixel.
+/// inside, positive outside, with the edge at half of the local full alpha. Every
+/// edge pixel places a point of the edge from its coverage and alpha gradient; other
+/// pixels measure to the nearest such point along its normal, rounding off past the
+/// end of its edge segment, so curves stay smooth and corners stay round. Also
+/// returns, for every pixel, the nearest inside pixel.
 fn signed_distance(l: &Layer) -> (Vec<f32>, Vec<u32>) {
     let (w, h) = (l.width, l.height);
     let alpha: Vec<f32> = l.data.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
     // The alpha of solid areas nearby (largest in a 5 x 5 window), so a shape drawn at
     // 80% opacity has its edge at 40%.
     let plateau = crate::morph::max_filter1(&alpha, w, h, 2);
-    let inside: Vec<bool> = alpha.iter().zip(&plateau).map(|(&a, &p)| p > 0.0 && a >= 0.5 * p).collect();
-    let outside: Vec<bool> = inside.iter().map(|&b| !b).collect();
-    let (d_out, near_in) = edt(&inside, w, h);
-    let (d_in, _) = edt(&outside, w, h);
+    let cov: Vec<f32> =
+        alpha.iter().zip(&plateau).map(|(&a, &p)| if p > 0.0 { (a / p).min(1.0) } else { 0.0 }).collect();
+    let inside: Vec<bool> = cov.iter().map(|&c| c >= 0.5).collect();
+    let (_, near_in) = edt(&inside, w, h);
+    let at = |x: isize, y: isize| cov[y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize];
+    // Edge pixels: partly covered, or with a 4-neighbor on the other side.
+    let mut edge = vec![false; w * h];
+    // Edge point (x, y) and outward normal per edge pixel.
+    let mut pts = vec![[0.0f32; 4]; w * h];
+    let pair: Vec<(&mut [bool], &mut [[f32; 4]])> = edge.chunks_mut(w).zip(pts.chunks_mut(w)).collect();
+    let mut pair = pair;
+    par::chunks_mut(&mut pair, 1, |y, item| {
+        let (erow, prow) = &mut item[0];
+        let yi = y as isize;
+        for x in 0..w {
+            let xi = x as isize;
+            let c = at(xi, yi);
+            if c <= 0.0 || c >= 1.0 {
+                // A pixel-aligned step: the edge is the border shared with a neighbor
+                // that is fully on the other side.
+                let target = if c >= 1.0 { 0.0 } else { 1.0 };
+                let mut n = (0.0f32, 0.0f32);
+                for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                    if at(xi + dx, yi + dy) == target
+                        && xi + dx >= 0
+                        && yi + dy >= 0
+                        && ((xi + dx) as usize) < w
+                        && ((yi + dy) as usize) < h
+                    {
+                        n.0 += dx as f32;
+                        n.1 += dy as f32;
+                    }
+                }
+                let len = n.0.hypot(n.1);
+                if len == 0.0 {
+                    continue;
+                }
+                // Outward normal: toward empty neighbors from a full pixel, away from
+                // full neighbors for an empty one.
+                let (nx, ny) = if c >= 1.0 { (n.0 / len, n.1 / len) } else { (-n.0 / len, -n.1 / len) };
+                let f = if c >= 1.0 { -0.5 } else { 0.5 };
+                erow[x] = true;
+                prow[x] = [x as f32 + 0.5 - f * nx, y as f32 + 0.5 - f * ny, nx, ny];
+                continue;
+            }
+            // A partly covered pixel holds an edge only when the 0.5 crossing passes
+            // next to it; the inside of a translucent shape does not.
+            let me = c >= 0.5;
+            let mut crosses = false;
+            for dy in -1..=1isize {
+                for dx in -1..=1isize {
+                    crosses |= (at(xi + dx, yi + dy) >= 0.5) != me;
+                }
+            }
+            if !crosses {
+                continue;
+            }
+            let r2 = std::f32::consts::SQRT_2;
+            let gx = (at(xi + 1, yi - 1) + r2 * at(xi + 1, yi) + at(xi + 1, yi + 1))
+                - (at(xi - 1, yi - 1) + r2 * at(xi - 1, yi) + at(xi - 1, yi + 1));
+            let gy = (at(xi - 1, yi + 1) + r2 * at(xi, yi + 1) + at(xi + 1, yi + 1))
+                - (at(xi - 1, yi - 1) + r2 * at(xi, yi - 1) + at(xi + 1, yi - 1));
+            let g = gx.hypot(gy);
+            if g < 1e-6 {
+                continue;
+            }
+            // Outward normal points down the alpha slope.
+            let (nx, ny) = (-gx / g, -gy / g);
+            let f = coverage_distance(c, nx, ny);
+            erow[x] = true;
+            prow[x] = [x as f32 + 0.5 - f * nx, y as f32 + 0.5 - f * ny, nx, ny];
+        }
+    });
+    let (_, near_edge) = edt(&edge, w, h);
     let mut s = vec![0.0f32; w * h];
     par::rows_mut(&mut s, w, |y, row| {
         for x in 0..w {
             let i = y * w + x;
-            // On the edge when a 4-neighbor is on the other side.
-            let other = |xx: isize, yy: isize| {
-                xx >= 0
-                    && yy >= 0
-                    && (xx as usize) < w
-                    && (yy as usize) < h
-                    && inside[yy as usize * w + xx as usize] != inside[i]
-            };
-            let (xi, yi) = (x as isize, y as isize);
-            let edge = other(xi - 1, yi) || other(xi + 1, yi) || other(xi, yi - 1) || other(xi, yi + 1);
-            row[x] = if edge && plateau[i] > 0.0 {
-                0.5 - (alpha[i] / plateau[i]).min(1.0)
-            } else if inside[i] {
-                0.5 - d_in[i].sqrt()
-            } else {
-                d_out[i].sqrt() - 0.5
-            };
+            let q = near_edge[i];
+            let sign = if inside[i] { -1.0 } else { 1.0 };
+            if q == u32::MAX {
+                row[x] = sign * 1.0e6;
+                continue;
+            }
+            let [ex, ey, nx, ny] = pts[q as usize];
+            let (vx, vy) = (x as f32 + 0.5 - ex, y as f32 + 0.5 - ey);
+            let proj = vx * nx + vy * ny;
+            let tang = (-vx * ny + vy * nx).abs();
+            let d = proj.hypot((tang - 0.5).max(0.0));
+            row[x] = if edge[i] { proj } else { sign * d };
         }
     });
     (s, near_in)
@@ -183,6 +273,8 @@ fn grow(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     }
     let (s, near) = signed_distance(layer);
     let src = layer.data.clone();
+    let alpha: Vec<f32> = src.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
+    let plateau = crate::morph::max_filter1(&alpha, layer.width, layer.height, 2);
     let w = layer.width;
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
         for x in 0..w {
@@ -193,9 +285,11 @@ fn grow(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
             if near[i] == u32::MAX {
                 continue;
             }
-            let (nc, na_) = unpremul(&src[near[i] as usize * 4..near[i] as usize * 4 + 4]);
-            let c = if oa >= 0.5 * na_ { own } else { nc };
-            let na = (cov * na_).max(oa);
+            let q = near[i] as usize;
+            let (nc, _) = unpremul(&src[q * 4..q * 4 + 4]);
+            let full = plateau[q];
+            let c = if oa >= 0.5 * full { own } else { nc };
+            let na = (cov * full).max(oa);
             px[0] = c[0] * na;
             px[1] = c[1] * na;
             px[2] = c[2] * na;
@@ -567,6 +661,18 @@ mod tests {
                 assert_eq!((x as f32 - qx as f32).powi(2) + (y as f32 - qy as f32).powi(2), best);
             }
         }
+    }
+
+    #[test]
+    fn coverage_distance_is_exact_for_lines() {
+        // A vertical edge covering 30% of a pixel sits 0.2 past its center.
+        assert!((coverage_distance(0.3, 1.0, 0.0) - 0.2).abs() < 1e-6);
+        // A diagonal edge through the center covers half.
+        let k = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(coverage_distance(0.5, k, k).abs() < 1e-6);
+        // Cutting a corner of area 1/8 along the diagonal: the line is at distance
+        // sqrt(2) / 4 from the center.
+        assert!((coverage_distance(0.125, k, k) - 0.5 * k).abs() < 1e-5);
     }
 
     #[test]

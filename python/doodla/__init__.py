@@ -29,3 +29,6 @@ __all__ += _fields._install(globals())
 from .families import text as _text  # noqa: E402
 
 _text._install(globals())
+from .families import filters as _filters  # noqa: E402
+
+_filters._install(globals())

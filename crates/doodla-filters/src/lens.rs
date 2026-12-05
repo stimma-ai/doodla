@@ -205,19 +205,39 @@ fn lens_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     }
     let shape = Shape::new(blades, rot);
     util::in_linear(layer, linear, |l| {
-        // Highlight boost, decided on encoded brightness so the threshold reads the
-        // way it looks.
+        // Highlight boost. A highlight is a pixel that is bright (decided on encoded
+        // values, so the threshold reads the way it looks) and small next to its
+        // bokeh disc: a lamp, a glint. Broad bright areas such as a white wall or sky
+        // are not boosted, and neither is anything in focus.
         if boost > 0.0 {
-            let k = 3.0 * boost;
-            util::map_px(l, |_, _, px| {
-                let a = px[3];
-                if a <= 0.0 {
+            let (w, h) = (l.width, l.height);
+            let m: Vec<f32> = l
+                .data
+                .chunks_exact(4)
+                .map(|px| {
+                    let a = px[3];
+                    if a <= 0.0 {
+                        return 0.0;
+                    }
+                    doodla_core::color::linear_to_srgb_fast((px[0].max(px[1]).max(px[2]) / a).clamp(0.0, 1.0))
+                })
+                .collect();
+            let sigma = (0.3 * hi).max(2.0);
+            let mut local =
+                doodla_core::Field::from_data(w, h, doodla_core::Rect::new(0.0, 0.0, w as f64, h as f64), m.clone());
+            doodla_core::blur::gaussian_field(&mut local, sigma, sigma, Edge::Extend);
+            let stops = 4.0 * boost;
+            let rr = &r;
+            util::map_px(l, |x, y, px| {
+                let i = y * w + x;
+                let e = m[i];
+                if e <= thr {
                     return;
                 }
-                let m = px[0].max(px[1]).max(px[2]) / a;
-                let enc = doodla_core::color::linear_to_srgb_fast(m.min(1.0));
-                let s = smoothstep(thr, 1.0, enc);
-                let g = 1.0 + k * s * s;
+                let bright = smoothstep(thr, 1.0, e);
+                let isolated = 1.0 - smoothstep(0.25, 0.6, local.data[i] / e.max(1e-4));
+                let focus = smoothstep(0.5, 2.0, rr[i]);
+                let g = 2f32.powf(stops * bright * bright * isolated * focus);
                 for c in &mut px[..3] {
                     *c *= g;
                 }

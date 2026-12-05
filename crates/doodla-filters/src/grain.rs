@@ -82,7 +82,7 @@ pub const GRAIN: OpSpec = OpSpec {
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
             .doc("0 is monochrome grain; 1 gives each color channel its own grain, as color film does."),
-        ParamSpec::float("shadows", 0.6)
+        ParamSpec::float("shadows", 0.45)
             .range(0.0, 2.0)
             .sweep(0.0, 1.5)
             .doc("Grain in the shadows relative to the midtones."),
@@ -109,7 +109,10 @@ fn grain(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let lum = grain_plane(w, h, seed, 0, size);
     let col: Vec<Vec<f32>> =
         if chroma > 0.0 { (1..=3).map(|k| grain_plane(w, h, seed, k, size)).collect() } else { Vec::new() };
-    let (km, kc) = ((1.0 - chroma * chroma).sqrt(), chroma);
+    // Color film's dye clouds differ between layers but stay correlated: even full
+    // chroma keeps most of the grain shared.
+    let kc = 0.55 * chroma;
+    let km = (1.0 - kc * kc).sqrt();
     util::map_rgb_xy(layer, |x, y, c| {
         let i = y * w + x;
         let l = luma(c).clamp(0.0, 1.0);
