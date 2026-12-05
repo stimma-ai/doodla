@@ -6,7 +6,7 @@ use crate::shade::{self, Lighting, bilinear, over};
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
 use doodla_core::rng::{hash3, unit_f32};
-use doodla_core::{Field, Layer, Rect, Result, color, par};
+use doodla_core::{Field, Layer, Result, color, par};
 
 const fn opt_len(name: &'static str) -> ParamSpec {
     ParamSpec::new(name, ParamKind::Length, DefaultValue::None)
@@ -19,10 +19,6 @@ fn or(p: &Params, name: &str, default: f64) -> f64 {
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-fn canvas_of(ctx: &mut OpCtx) -> Result<Rect> {
-    Ok(if ctx.extent.w > 0.0 && ctx.extent.h > 0.0 { ctx.extent } else { ctx.layer()?.extent() })
 }
 
 // ---------------------------------------------------------------------------
@@ -128,7 +124,7 @@ fn occluder_from(layer: &Layer) -> Field {
 }
 
 fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let c = canvas_of(ctx)?;
+    let c = crate::canvas_of(ctx)?;
     let long = c.w.max(c.h);
     let t = p.f("t");
     let scale = or(p, "scale", long / 3.0).max(1e-6);
@@ -324,7 +320,7 @@ pub const CLOUDS: OpSpec = OpSpec {
 };
 
 fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let c = canvas_of(ctx)?;
+    let c = crate::canvas_of(ctx)?;
     let long = c.w.max(c.h);
     let t = p.f("t");
     let kind = p.s("kind").to_string();

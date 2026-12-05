@@ -121,6 +121,17 @@ fn color_or(p: &Params, name: &str, default: &str) -> Color {
     if p.is_set(name) { p.color(name) } else { Color::parse(default).unwrap_or(Color::WHITE) }
 }
 
+/// The whole document in document units: relative defaults and the wind grid come
+/// from it, so a region render matches the same part of a full render.
+pub(crate) fn canvas_of(ctx: &mut OpCtx) -> Result<doodla_core::Rect> {
+    for r in [ctx.canvas, ctx.extent] {
+        if r.w > 0.0 && r.h > 0.0 {
+            return Ok(r);
+        }
+    }
+    Ok(ctx.layer()?.extent())
+}
+
 /// A field from a Field or a Layer's alpha.
 pub(crate) fn field_arg(p: &Params, name: &str) -> Result<Option<Arc<Field>>> {
     Ok(match p.get(name) {
@@ -219,12 +230,7 @@ pub const SMOKE: OpSpec = OpSpec {
 
 fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let sources = source::parse(p.get("sources"))?;
-    let canvas = if ctx.extent.w > 0.0 && ctx.extent.h > 0.0 {
-        ctx.extent
-    } else {
-        let l = ctx.layer()?;
-        l.extent()
-    };
+    let canvas = canvas_of(ctx)?;
     let pre = preset(p.s("kind"));
     let (ch, long) = (canvas.h, canvas.w.max(canvas.h));
     let detail = or(p, "detail", pre.detail);
@@ -442,7 +448,7 @@ mod tests {
     }
 
     fn env(w: f64, h: f64) -> Env {
-        Env { density: 1.0, inch: 100.0, extent: doodla_core::Rect::new(0.0, 0.0, w, h), seed: 3 }
+        Env { density: 1.0, inch: 100.0, extent: doodla_core::Rect::new(0.0, 0.0, w, h), seed: 3, ..Env::default() }
     }
 
     fn point(x: f64, y: f64) -> Value {
