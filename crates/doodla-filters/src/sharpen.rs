@@ -492,9 +492,21 @@ mod avx2_sharpen {
                     let r = _mm256_mul_ps(pr, inv_a);
                     let g = _mm256_mul_ps(pg, inv_a);
                     let b = _mm256_mul_ps(pb, inv_a);
-                    let or = _mm256_blendv_ps(pr, _mm256_mul_ps(linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(r), d)), a), pos);
-                    let og = _mm256_blendv_ps(pg, _mm256_mul_ps(linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(g), d)), a), pos);
-                    let ob = _mm256_blendv_ps(pb, _mm256_mul_ps(linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(b), d)), a), pos);
+                    let or = _mm256_blendv_ps(
+                        pr,
+                        _mm256_mul_ps(linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(r), d)), a),
+                        pos,
+                    );
+                    let og = _mm256_blendv_ps(
+                        pg,
+                        _mm256_mul_ps(linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(g), d)), a),
+                        pos,
+                    );
+                    let ob = _mm256_blendv_ps(
+                        pb,
+                        _mm256_mul_ps(linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(b), d)), a),
+                        pos,
+                    );
                     store_rgba8(p, or, og, ob, a);
                 }
                 i += 8;

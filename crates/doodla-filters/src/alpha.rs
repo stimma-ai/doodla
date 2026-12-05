@@ -542,9 +542,12 @@ mod avx2_alpha {
                 } else {
                     let unmix = _mm256_cmp_ps(na0, eps, _CMP_GT_OQ);
                     let inv_k = _mm256_div_ps(one, _mm256_max_ps(k, eps));
-                    let ur = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_sub_ps(r, vbg), inv_k, vbg)));
-                    let ug = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_sub_ps(g, vbg), inv_k, vbg)));
-                    let ub = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_sub_ps(b, vbg), inv_k, vbg)));
+                    let ur =
+                        _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_sub_ps(r, vbg), inv_k, vbg)));
+                    let ug =
+                        _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_sub_ps(g, vbg), inv_k, vbg)));
+                    let ub =
+                        _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_sub_ps(b, vbg), inv_k, vbg)));
                     let cr = _mm256_blendv_ps(r, ur, unmix);
                     let cg = _mm256_blendv_ps(g, ug, unmix);
                     let cb = _mm256_blendv_ps(b, ub, unmix);
@@ -779,25 +782,10 @@ pub const DEFRINGE: OpSpec = OpSpec {
     run: defringe,
 };
 
-fn dial_propagate(
-    seed: &mut [u32],
-    dist: &mut [u16],
-    allowed: &[bool],
-    w: usize,
-    h: usize,
-    max_cost: u16,
-) {
+fn dial_propagate(seed: &mut [u32], dist: &mut [u16], allowed: &[bool], w: usize, h: usize, max_cost: u16) {
     let mut buckets: [Vec<u32>; 4] = Default::default();
-    const DIRS: [(isize, isize, u16); 8] = [
-        (-1, 0, 2),
-        (1, 0, 2),
-        (0, -1, 2),
-        (0, 1, 2),
-        (-1, -1, 3),
-        (1, -1, 3),
-        (-1, 1, 3),
-        (1, 1, 3),
-    ];
+    const DIRS: [(isize, isize, u16); 8] =
+        [(-1, 0, 2), (1, 0, 2), (0, -1, 2), (0, 1, 2), (-1, -1, 3), (1, -1, 3), (-1, 1, 3), (1, 1, 3)];
     let mut remaining = 0usize;
     for y in 0..h {
         let y0 = y.saturating_sub(1);
@@ -1084,11 +1072,7 @@ fn defringe(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                 if a <= 0.0 || solid[i] || q == u32::MAX || q as usize == i {
                     continue;
                 }
-                let depth = if !core_mask[i] {
-                    halo_dist[i] as f32 * 0.5 - 1.0
-                } else {
-                    d_in[i].sqrt()
-                };
+                let depth = if !core_mask[i] { halo_dist[i] as f32 * 0.5 - 1.0 } else { d_in[i].sqrt() };
                 let t = 1.0 - smoothstep(width, width + 1.0, depth.max(0.0));
                 if t <= 0.0 {
                     continue;

@@ -478,17 +478,20 @@ Also available as `invertAlpha`.
 
 ### `lens_blur`
 
-*filter*. Camera defocus: every point spreads into the shape of the lens aperture, and bright highlights bloom into crisp bokeh discs. Pass a Field of radii for depth of field.
+*filter*. Camera defocus: every point spreads into the shape of the lens aperture, and bright highlights bloom into crisp bokeh discs with a slight bright rim. Pass a Field of radii for depth of field.
 
 ```python
-layer.lens_blur(radius=8.0, blades=0, rotation=0.0, highlights=1.0, threshold=0.85, linear=True, edges='auto', *, mask=None, amount=1.0)
+layer.lens_blur(radius=8.0, blades=0, curvature=0.0, rotation=0.0, cats_eye=0.0, rim=0.25, highlights=1.0, threshold=0.85, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length or Field | `8.0` | 0 to 100000 | Radius of the aperture disc in document units, or a Field of radii. |
 | `blades` | int | `0` | 0 to 16 | Aperture blades: 0 for a round disc, or 3 to 16 for a polygon. |
+| `curvature` | float | `0.0` | 0 to 1 | Rounding of bladed apertures (0 for straight polygon sides, 1 for a circle). |
 | `rotation` | angle | `0.0` | -100 to 100 | Rotation of a bladed aperture, in radians. |
+| `cats_eye` | float | `0.0` | 0 to 1 | Optical vignetting toward the frame corners: clips bokeh discs into tangential cat's-eye ovals (0 off). |
+| `rim` | float | `0.25` | 0 to 1 | Bright outer rim on bokeh discs from spherical aberration (0 flat disc, 1 strong soap-bubble ring). |
 | `highlights` | float | `1.0` | 0 to 20 | How much brighter highlights become in their bokeh discs (0 leaves them as they are). |
 | `threshold` | float | `0.85` | 0 to 1 | Brightness above which a pixel counts as a highlight. |
 | `linear` | bool | `True` |  | Blur in linear light, like real optics. |

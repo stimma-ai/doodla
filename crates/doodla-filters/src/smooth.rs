@@ -176,13 +176,8 @@ fn median4_r2(src: &[f32], w: usize, h: usize) -> Vec<f32> {
     let use_avx2 = crate::simd::has_avx2_fma();
     par::bands_mut(&mut out, stride, 16, |y0, band| {
         let plen = (w + 4) * 4;
-        let mut pads = [
-            vec![0.0f32; plen],
-            vec![0.0f32; plen],
-            vec![0.0f32; plen],
-            vec![0.0f32; plen],
-            vec![0.0f32; plen],
-        ];
+        let mut pads =
+            [vec![0.0f32; plen], vec![0.0f32; plen], vec![0.0f32; plen], vec![0.0f32; plen], vec![0.0f32; plen]];
         let hi = h as isize - 1;
         for (dy, drow) in band.chunks_exact_mut(stride).enumerate() {
             let y = (y0 + dy) as isize;
@@ -589,7 +584,7 @@ pub(crate) fn nl_means(src: &[f32], w: usize, h: usize, h2: f32, expect: f32) ->
             wmax[..acc_len].fill(0.0);
 
             let diff_len = tw + 2 * P;
-            let valid_lo = if x0 < P { P - x0 } else { 0 };
+            let valid_lo = P.saturating_sub(x0);
             let valid_hi = (w - x0 + P).min(diff_len);
 
             #[cfg(target_arch = "x86_64")]

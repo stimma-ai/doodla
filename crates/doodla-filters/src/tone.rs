@@ -191,7 +191,8 @@ pub const CURVES: OpSpec = OpSpec {
 };
 
 fn curves(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let curve = |name: &str| -> Result<Option<Box<dyn Fn(f32) -> f32>>> {
+    type CurveFn = Box<dyn Fn(f32) -> f32>;
+    let curve = |name: &str| -> Result<Option<CurveFn>> {
         let pts = util::points("curves", name, p.get(name))?;
         if pts.is_empty() {
             return Ok(None);
@@ -209,15 +210,15 @@ fn curves(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     if per.iter().all(Option::is_none) {
         let mf = main.unwrap();
-        let lut = Lut1::new(LUT_N, |x| mf(x));
+        let lut = Lut1::new(LUT_N, mf);
         map_rgb(layer, |c| [lut.get(c[0]), lut.get(c[1]), lut.get(c[2])]);
         return Ok(Value::None);
     }
     // Compose main + per-channel into one LUT per active channel.
     let luts: [Option<Lut1>; 3] = std::array::from_fn(|k| match (&main, &per[k]) {
         (Some(m), Some(pk)) => Some(Lut1::new(LUT_N, |x| pk(m(x)))),
-        (Some(m), None) => Some(Lut1::new(LUT_N, |x| m(x))),
-        (None, Some(pk)) => Some(Lut1::new(LUT_N, |x| pk(x))),
+        (Some(m), None) => Some(Lut1::new(LUT_N, m)),
+        (None, Some(pk)) => Some(Lut1::new(LUT_N, pk)),
         (None, None) => None,
     });
     map_rgb(layer, |c| {
@@ -384,7 +385,11 @@ fn from_lab_gamut(o: Oklab) -> [f32; 3] {
         return [linear_to_srgb(c[0]), linear_to_srgb(c[1]), linear_to_srgb(c[2])];
     }
     if fits(&c) {
-        return [linear_to_srgb(c[0].clamp(0.0, 1.0)), linear_to_srgb(c[1].clamp(0.0, 1.0)), linear_to_srgb(c[2].clamp(0.0, 1.0))];
+        return [
+            linear_to_srgb(c[0].clamp(0.0, 1.0)),
+            linear_to_srgb(c[1].clamp(0.0, 1.0)),
+            linear_to_srgb(c[2].clamp(0.0, 1.0)),
+        ];
     }
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     for _ in 0..10 {
@@ -515,8 +520,8 @@ fn vibrance_pixel(c: [f32; 3], s: f32) -> [f32; 3] {
     let n = (chroma / 0.25).clamp(0.0, 1.0);
     let (sc, ss) = (57f32.to_radians().cos(), 57f32.to_radians().sin());
     let cosang = if chroma > 1e-6 { (o.a * sc + o.b * ss) / chroma } else { 0.0 };
-    let skin = smoothstep(35f32.to_radians().cos(), 12f32.to_radians().cos(), cosang)
-        * (1.0 - smoothstep(0.08, 0.16, chroma));
+    let skin =
+        smoothstep(35f32.to_radians().cos(), 12f32.to_radians().cos(), cosang) * (1.0 - smoothstep(0.08, 0.16, chroma));
     let k = if s >= 0.0 {
         1.0 + s * (1.0 - n) * (1.0 - n) * 1.6 * (1.0 - 0.6 * skin)
     } else {
@@ -936,12 +941,7 @@ impl Ramp {
         let i = (f as usize).min(n - 1);
         let fr = f - i as f32;
         let (a, b) = (self.t[i], self.t[i + 1]);
-        [
-            a[0] + (b[0] - a[0]) * fr,
-            a[1] + (b[1] - a[1]) * fr,
-            a[2] + (b[2] - a[2]) * fr,
-            a[3] + (b[3] - a[3]) * fr,
-        ]
+        [a[0] + (b[0] - a[0]) * fr, a[1] + (b[1] - a[1]) * fr, a[2] + (b[2] - a[2]) * fr, a[3] + (b[3] - a[3]) * fr]
     }
 }
 
@@ -1567,10 +1567,20 @@ mod avx2_ops {
             };
             map_rgb_slice_avx2(
                 chunk,
-                |r, g, b_| (if chans[0] { map1(r) } else { r }, if chans[1] { map1(g) } else { g }, if chans[2] { map1(b_) } else { b_ }),
+                |r, g, b_| {
+                    (
+                        if chans[0] { map1(r) } else { r },
+                        if chans[1] { map1(g) } else { g },
+                        if chans[2] { map1(b_) } else { b_ },
+                    )
+                },
                 |c| {
                     let f = |x: f32| ob + out_span * ((x - b) * inv_span).clamp(0.0, 1.0).powf(inv_g);
-                    [if chans[0] { f(c[0]) } else { c[0] }, if chans[1] { f(c[1]) } else { c[1] }, if chans[2] { f(c[2]) } else { c[2] }]
+                    [
+                        if chans[0] { f(c[0]) } else { c[0] },
+                        if chans[1] { f(c[1]) } else { c[1] },
+                        if chans[2] { f(c[2]) } else { c[2] },
+                    ]
                 },
             );
         }
@@ -1622,7 +1632,8 @@ mod avx2_ops {
                     x
                 } else {
                     let lo = _mm256_mul_ps(vpv, pow_pos8(_mm256_mul_ps(x, vinv_pv), vk));
-                    let hi = _mm256_fnmadd_ps(v1mpv, pow_pos8(_mm256_mul_ps(_mm256_sub_ps(one, x), vinv_1mpv), vk), one);
+                    let hi =
+                        _mm256_fnmadd_ps(v1mpv, pow_pos8(_mm256_mul_ps(_mm256_sub_ps(one, x), vinv_1mpv), vk), one);
                     _mm256_blendv_ps(hi, lo, _mm256_cmp_ps(x, vpv, _CMP_LT_OQ))
                 }
             };
@@ -1687,7 +1698,8 @@ mod avx2_ops {
                         HueRange::All => (vch, vsh),
                         HueRange::Band { .. } if hue == 0.0 => (one, zero),
                         HueRange::Band { .. } => {
-                            let partial = _mm256_and_ps(_mm256_cmp_ps(w, zero, _CMP_GT_OQ), _mm256_cmp_ps(w, one, _CMP_LT_OQ));
+                            let partial =
+                                _mm256_and_ps(_mm256_cmp_ps(w, zero, _CMP_GT_OQ), _mm256_cmp_ps(w, one, _CMP_LT_OQ));
                             let pm = _mm256_movemask_ps(partial);
                             if pm == 0 {
                                 let is1 = _mm256_cmp_ps(w, one, _CMP_GE_OQ);
@@ -1724,7 +1736,11 @@ mod avx2_ops {
                         (or, og, ob_)
                     } else {
                         let active = _mm256_cmp_ps(w, zero, _CMP_GT_OQ);
-                        (_mm256_blendv_ps(r, or, active), _mm256_blendv_ps(g, og, active), _mm256_blendv_ps(b, ob_, active))
+                        (
+                            _mm256_blendv_ps(r, or, active),
+                            _mm256_blendv_ps(g, og, active),
+                            _mm256_blendv_ps(b, ob_, active),
+                        )
                     }
                 },
                 |c| hue_sat_pixel(c, hue, ch, sh, sat, light, range),
@@ -1792,7 +1808,10 @@ mod avx2_ops {
             map_rgb_slice_avx2(
                 chunk,
                 |r, g, b| {
-                    let l = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(lr, r, _mm256_fmadd_ps(lg, g, _mm256_mul_ps(lb, b)))));
+                    let l = _mm256_min_ps(
+                        one,
+                        _mm256_max_ps(zero, _mm256_fmadd_ps(lr, r, _mm256_fmadd_ps(lg, g, _mm256_mul_ps(lb, b)))),
+                    );
                     let ws = _mm256_sub_ps(one, smoothstep8(zero, _mm256_set1_ps(0.55), l));
                     let wh = smoothstep8(_mm256_set1_ps(0.45), one, l);
                     let wm = _mm256_max_ps(zero, _mm256_sub_ps(_mm256_sub_ps(one, ws), wh));
@@ -1864,19 +1883,12 @@ mod avx2_ops {
             map_rgb_slice_avx2(
                 chunk,
                 |r, g, b| {
-                    let (ir, ig, ib) = if lin {
-                        (srgb_to_linear8(r), srgb_to_linear8(g), srgb_to_linear8(b))
-                    } else {
-                        (r, g, b)
-                    };
+                    let (ir, ig, ib) =
+                        if lin { (srgb_to_linear8(r), srgb_to_linear8(g), srgb_to_linear8(b)) } else { (r, g, b) };
                     let or = _mm256_fmadd_ps(r0, ir, _mm256_fmadd_ps(r1, ig, _mm256_fmadd_ps(r2, ib, r3)));
                     let og = _mm256_fmadd_ps(g0, ir, _mm256_fmadd_ps(g1, ig, _mm256_fmadd_ps(g2, ib, g3)));
                     let ob = _mm256_fmadd_ps(b0, ir, _mm256_fmadd_ps(b1, ig, _mm256_fmadd_ps(b2, ib, b3)));
-                    if lin {
-                        (linear_to_srgb8(or), linear_to_srgb8(og), linear_to_srgb8(ob))
-                    } else {
-                        (or, og, ob)
-                    }
+                    if lin { (linear_to_srgb8(or), linear_to_srgb8(og), linear_to_srgb8(ob)) } else { (or, og, ob) }
                 },
                 |c| channel_mixer_pixel(c, rw, gw, bw, lin),
             );
@@ -1915,7 +1927,10 @@ mod avx2_ops {
                         let hf = _mm256_mul_ps(h, _mm256_set1_ps(1.0 / 60.0));
                         let fl = _mm256_floor_ps(hf);
                         let t = _mm256_sub_ps(hf, fl);
-                        let st = _mm256_mul_ps(_mm256_mul_ps(t, t), _mm256_fnmadd_ps(_mm256_set1_ps(2.0), t, _mm256_set1_ps(3.0)));
+                        let st = _mm256_mul_ps(
+                            _mm256_mul_ps(t, t),
+                            _mm256_fnmadd_ps(_mm256_set1_ps(2.0), t, _mm256_set1_ps(3.0)),
+                        );
                         let idx = _mm256_cvtps_epi32(fl);
                         // Select kv[i] and kv[(i+1)%6] for i in 0..6 via branchless blends.
                         let mut k0 = kv[0];
@@ -2049,7 +2064,8 @@ mod avx2_ops {
                     let apply1 = |c: __m256, dk: __m256| -> __m256 {
                         let ink = _mm256_sub_ps(one, c);
                         let scale = if rel { _mm256_max_ps(zero, ink) } else { one };
-                        let ni = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_mul_ps(dk, w), scale, ink)));
+                        let ni =
+                            _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_fmadd_ps(_mm256_mul_ps(dk, w), scale, ink)));
                         _mm256_blendv_ps(c, _mm256_sub_ps(one, ni), active)
                     };
                     (apply1(r, d0), apply1(g, d1), apply1(b, d2))
@@ -2127,7 +2143,10 @@ mod avx2_ops {
                             let xn = exp2_8(_mm256_mul_ps(v135, log2_8(safe_y)));
                             _mm256_min_ps(
                                 one,
-                                _mm256_mul_ps(_mm256_div_ps(xn, _mm256_add_ps(xn, _mm256_set1_ps(kn))), _mm256_set1_ps(norm)),
+                                _mm256_mul_ps(
+                                    _mm256_div_ps(xn, _mm256_add_ps(xn, _mm256_set1_ps(kn))),
+                                    _mm256_set1_ps(norm),
+                                ),
                             )
                         }
                     };
@@ -2226,9 +2245,8 @@ mod tests {
             px[2] = r.f32() * a;
             px[3] = a;
         }
-        let max_err = |a: &[f32], b: &[f32]| -> f32 {
-            a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
-        };
+        let max_err =
+            |a: &[f32], b: &[f32]| -> f32 { a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max) };
         // Hue/saturation (blues band)
         let mut simd_l = base.clone();
         let mut ref_l = base.clone();

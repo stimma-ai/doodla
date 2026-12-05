@@ -139,7 +139,7 @@ fn reduce_f<const C: usize>(src: &[f32], w: usize, h: usize, f: usize, edge: Edg
     (out, rw, rh)
 }
 
-fn expand_f<const C: usize>(
+pub fn expand_f<const C: usize>(
     small: &[f32],
     rw: usize,
     rh: usize,
@@ -370,10 +370,7 @@ fn gauss_v<const C: usize>(src: &[f32], dst: &mut [f32], w: usize, h: usize, hal
                 let yi = y as isize;
                 pairs.clear();
                 for d in 1..=rad {
-                    pairs.push((
-                        edge_index(yi - d as isize, h, edge),
-                        edge_index(yi + d as isize, h, edge),
-                    ));
+                    pairs.push((edge_index(yi - d as isize, h, edge), edge_index(yi + d as isize, h, edge)));
                 }
                 let center_row = &src[y * stride + j0..y * stride + j0 + len];
                 let dslice = &mut band[dy * stride + j0..dy * stride + j0 + len];
@@ -752,14 +749,7 @@ fn guided_fast_into<const C: usize>(
     expand_apply_guided::<C>(src, &sc.buf_a[..rw * rh * C], &sc.buf_b[..rw * rh * C], rw, rh, s, dst, w, h);
 }
 
-fn guided_coeffs_into<const C: usize>(
-    src: &[f32],
-    w: usize,
-    h: usize,
-    r: usize,
-    eps: f32,
-    sc: &mut GuidedScratch,
-) {
+fn guided_coeffs_into<const C: usize>(src: &[f32], w: usize, h: usize, r: usize, eps: f32, sc: &mut GuidedScratch) {
     let stride = w * C;
     let n = h * stride;
     sc.ensure(n);
@@ -867,8 +857,16 @@ fn guided_coeffs_into<const C: usize>(
                             #[cfg(target_arch = "x86_64")]
                             if use_avx2 {
                                 unsafe {
-                                    avx2_sep::acc_add_sub_f32(&mut acc_m[..len], &ta[aoff..aoff + len], &ta[soff..soff + len]);
-                                    avx2_sep::acc_add_sub_f32(&mut acc_s[..len], &tb[aoff..aoff + len], &tb[soff..soff + len]);
+                                    avx2_sep::acc_add_sub_f32(
+                                        &mut acc_m[..len],
+                                        &ta[aoff..aoff + len],
+                                        &ta[soff..soff + len],
+                                    );
+                                    avx2_sep::acc_add_sub_f32(
+                                        &mut acc_s[..len],
+                                        &tb[aoff..aoff + len],
+                                        &tb[soff..soff + len],
+                                    );
                                 }
                                 continue;
                             }
@@ -980,8 +978,16 @@ fn guided_coeffs_into<const C: usize>(
                             #[cfg(target_arch = "x86_64")]
                             if use_avx2 {
                                 unsafe {
-                                    avx2_sep::acc_add_sub_f32(&mut acc_a[..len], &ta[aoff..aoff + len], &ta[soff..soff + len]);
-                                    avx2_sep::acc_add_sub_f32(&mut acc_b[..len], &tb[aoff..aoff + len], &tb[soff..soff + len]);
+                                    avx2_sep::acc_add_sub_f32(
+                                        &mut acc_a[..len],
+                                        &ta[aoff..aoff + len],
+                                        &ta[soff..soff + len],
+                                    );
+                                    avx2_sep::acc_add_sub_f32(
+                                        &mut acc_b[..len],
+                                        &tb[aoff..aoff + len],
+                                        &tb[soff..soff + len],
+                                    );
                                 }
                                 continue;
                             }
@@ -1166,8 +1172,16 @@ fn guided_exact_into<const C: usize>(
                             #[cfg(target_arch = "x86_64")]
                             if use_avx2 {
                                 unsafe {
-                                    avx2_sep::acc_add_sub_f32(&mut acc_m[..len], &ta[aoff..aoff + len], &ta[soff..soff + len]);
-                                    avx2_sep::acc_add_sub_f32(&mut acc_s[..len], &tb[aoff..aoff + len], &tb[soff..soff + len]);
+                                    avx2_sep::acc_add_sub_f32(
+                                        &mut acc_m[..len],
+                                        &ta[aoff..aoff + len],
+                                        &ta[soff..soff + len],
+                                    );
+                                    avx2_sep::acc_add_sub_f32(
+                                        &mut acc_s[..len],
+                                        &tb[aoff..aoff + len],
+                                        &tb[soff..soff + len],
+                                    );
                                 }
                                 continue;
                             }
@@ -1269,8 +1283,16 @@ fn guided_exact_into<const C: usize>(
                             #[cfg(target_arch = "x86_64")]
                             if use_avx2 {
                                 unsafe {
-                                    avx2_sep::acc_add_sub_f32(&mut acc_a[..len], &ta[aoff..aoff + len], &ta[soff..soff + len]);
-                                    avx2_sep::acc_add_sub_f32(&mut acc_b[..len], &tb[aoff..aoff + len], &tb[soff..soff + len]);
+                                    avx2_sep::acc_add_sub_f32(
+                                        &mut acc_a[..len],
+                                        &ta[aoff..aoff + len],
+                                        &ta[soff..soff + len],
+                                    );
+                                    avx2_sep::acc_add_sub_f32(
+                                        &mut acc_b[..len],
+                                        &tb[aoff..aoff + len],
+                                        &tb[soff..soff + len],
+                                    );
                                 }
                                 continue;
                             }
@@ -1632,7 +1654,10 @@ mod avx2_sep {
             while k + 8 <= len {
                 let a0 = _mm256_loadu_pd(ap.add(k));
                 let a1 = _mm256_loadu_pd(ap.add(k + 4));
-                let d0 = _mm256_sub_pd(_mm256_cvtps_pd(_mm_loadu_ps(addp.add(k))), _mm256_cvtps_pd(_mm_loadu_ps(subp.add(k))));
+                let d0 = _mm256_sub_pd(
+                    _mm256_cvtps_pd(_mm_loadu_ps(addp.add(k))),
+                    _mm256_cvtps_pd(_mm_loadu_ps(subp.add(k))),
+                );
                 let d1 = _mm256_sub_pd(
                     _mm256_cvtps_pd(_mm_loadu_ps(addp.add(k + 4))),
                     _mm256_cvtps_pd(_mm_loadu_ps(subp.add(k + 4))),
@@ -1643,7 +1668,10 @@ mod avx2_sep {
             }
             while k + 4 <= len {
                 let a0 = _mm256_loadu_pd(ap.add(k));
-                let d0 = _mm256_sub_pd(_mm256_cvtps_pd(_mm_loadu_ps(addp.add(k))), _mm256_cvtps_pd(_mm_loadu_ps(subp.add(k))));
+                let d0 = _mm256_sub_pd(
+                    _mm256_cvtps_pd(_mm_loadu_ps(addp.add(k))),
+                    _mm256_cvtps_pd(_mm_loadu_ps(subp.add(k))),
+                );
                 _mm256_storeu_pd(ap.add(k), _mm256_add_pd(a0, d0));
                 k += 4;
             }

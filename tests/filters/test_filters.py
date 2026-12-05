@@ -135,6 +135,27 @@ def test_lens_blur_spreads_a_point_into_a_disc():
     assert abs(out[..., 0].sum() - 1.0) < 0.02
 
 
+def test_lens_blur_rim_curvature_and_cats_eye():
+    a = np.zeros((96, 96, 4), np.float32)
+    a[..., 3] = 1
+    a[48, 48, :3] = 1
+    a[14, 14, :3] = 1
+    # Bright rim makes outer annulus brighter than center while preserving total mass.
+    rimmed = dd.Layer.from_numpy(a).lens_blur(radius=12, rim=0.6, highlights=0, linear=False).numpy()[..., 0]
+    assert rimmed[48, 48 + 11] > rimmed[48, 48] * 1.2
+    # Curved 6-blade aperture sits between straight 6-blade and round disc.
+    straight = dd.Layer.from_numpy(a).lens_blur(radius=12, blades=6, curvature=0.0, highlights=0, linear=False).numpy()
+    curved = dd.Layer.from_numpy(a).lens_blur(radius=12, blades=6, curvature=0.5, highlights=0, linear=False).numpy()
+    rnd = dd.Layer.from_numpy(a).lens_blur(radius=12, blades=6, curvature=1.0, highlights=0, linear=False).numpy()
+    assert not np.allclose(straight, curved, atol=1e-4)
+    assert not np.allclose(curved, rnd, atol=1e-4)
+    # Cat's-eye clips the corner bokeh more than the center bokeh (smaller lit area in corner).
+    cat = dd.Layer.from_numpy(a).lens_blur(radius=10, cats_eye=0.8, highlights=0, linear=False).numpy()[..., 0]
+    center_lit = (cat[32:64, 32:64] > 0.5 / 314).sum()
+    corner_lit = (cat[0:32, 0:32] > 0.5 / 314).sum()
+    assert corner_lit < center_lit * 0.85
+
+
 def test_denoise_lowers_noise_and_keeps_an_edge():
     a = np.ones((64, 64, 4), np.float32)
     a[:, :, :3] = 0.3

@@ -21,7 +21,7 @@ pub fn has_avx2_fma() -> bool {
 /// AVX2 + FMA 8-wide primitives.
 #[cfg(target_arch = "x86_64")]
 pub mod avx2 {
-    use doodla_core::color::{Oklab, linear_to_srgb, oklab_to_linear, srgb_to_linear};
+    use doodla_core::color::{linear_to_srgb, srgb_to_linear};
     use std::arch::x86_64::*;
 
     /// Deinterleaves 8 RGBA pixels (32 floats) into SoA `(r, g, b, a)` registers.
@@ -93,6 +93,9 @@ pub mod avx2 {
     }
 
     /// Cubic smoothstep `smoothstep(a, b, x)` for 8 lanes.
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn smoothstep8(a: __m256, b: __m256, x: __m256) -> __m256 {
@@ -106,6 +109,9 @@ pub mod avx2 {
 
     /// Exact sRGB decode on `[0, 1]` via degree-8 minimax polynomial (max error 2.9e-6,
     /// pinned at 0 and 1), with exact scalar fallback for any lane outside `[0, 1]`.
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn srgb_to_linear8(x: __m256) -> __m256 {
@@ -114,14 +120,14 @@ pub mod avx2 {
         let out_of_range = _mm256_or_ps(_mm256_cmp_ps(x, zero, _CMP_LT_OQ), _mm256_cmp_ps(x, one, _CMP_GT_OQ));
         let lin_lo = _mm256_mul_ps(x, _mm256_set1_ps(1.0 / 12.92));
         // Horner evaluation of degree-8 polynomial for ((x + 0.055)/1.055)^2.4 on [0.04045, 1.0].
-        let mut p = _mm256_set1_ps(-0.065_135_673);
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.324_178_388));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(-0.707_908_414));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.915_485_887));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(-0.843_380_56));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.853_493_97));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.487_294_309));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.035_110_262));
+        let mut p = _mm256_set1_ps(-0.065_135_67);
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.324_178_4));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(-0.707_908_4));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.915_485_86));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(-0.843_380_6));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.853_494));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.487_294_32));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.035_110_26));
         p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.000_861_83));
         let hi_mask = _mm256_cmp_ps(x, _mm256_set1_ps(0.04045), _CMP_GT_OQ);
         let res = _mm256_blendv_ps(lin_lo, p, hi_mask);
@@ -145,6 +151,9 @@ pub mod avx2 {
 
     /// Exact sRGB encode on `[0, 1]` via degree-8 minimax polynomial in `x^(1/4)`
     /// (max error 4.1e-7, pinned at 0 and 1), with exact scalar fallback outside `[0, 1]`.
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn linear_to_srgb8(x: __m256) -> __m256 {
@@ -155,12 +164,12 @@ pub mod avx2 {
         let lin_lo = _mm256_mul_ps(xc, _mm256_set1_ps(12.92));
         let t = _mm256_sqrt_ps(_mm256_sqrt_ps(xc));
         let mut p = _mm256_set1_ps(0.083_359_581);
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.482_140_232));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.234_933_418));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-1.861_567_312));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.876_266_539));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-1.441_122_129));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.534_890_038));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.482_140_24));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.234_933_4));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-1.861_567_3));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.876_266_5));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-1.441_122_2));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.534_89));
         p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.113_211_505));
         p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.057_831_408));
         let hi_mask = _mm256_cmp_ps(xc, _mm256_set1_ps(0.003_130_8), _CMP_GT_OQ);
@@ -184,6 +193,9 @@ pub mod avx2 {
     }
 
     /// Cube root of 8 floats via bit-level initial guess + 2 Halley steps (rel err ~1e-7).
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn cbrt8(x: __m256) -> __m256 {
@@ -211,6 +223,9 @@ pub mod avx2 {
     }
 
     /// `exp(-x)` for `x >= 0` on 8 lanes (relative error ~1e-5).
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn exp_neg8(x: __m256) -> __m256 {
@@ -222,9 +237,10 @@ pub mod avx2 {
         p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(0.009_670_77));
         p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(0.055_503_41));
         p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(0.240_222_12));
-        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(0.693_147_2));
+        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(std::f32::consts::LN_2));
         p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.0));
-        let exp_i = _mm256_max_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(i), _mm256_set1_epi32(127)), _mm256_setzero_si256());
+        let exp_i =
+            _mm256_max_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(i), _mm256_set1_epi32(127)), _mm256_setzero_si256());
         let pow2 = _mm256_castsi256_ps(_mm256_slli_epi32(exp_i, 23));
         let res = _mm256_mul_ps(p, pow2);
         let huge = _mm256_cmp_ps(x, _mm256_set1_ps(80.0), _CMP_GT_OQ);
@@ -232,6 +248,9 @@ pub mod avx2 {
     }
 
     /// `2^x` for 8 floats (relative error < 1e-6).
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn exp2_8(x: __m256) -> __m256 {
@@ -242,7 +261,7 @@ pub mod avx2 {
         p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(0.009_670_77));
         p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(0.055_503_41));
         p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(0.240_222_12));
-        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(0.693_147_2));
+        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(std::f32::consts::LN_2));
         p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.0));
         let exp_i = _mm256_add_epi32(_mm256_cvtps_epi32(i), _mm256_set1_epi32(127));
         let pow2 = _mm256_castsi256_ps(_mm256_slli_epi32(exp_i, 23));
@@ -250,24 +269,31 @@ pub mod avx2 {
     }
 
     /// `log2(x)` for positive 8 floats (max error ~5e-6).
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn log2_8(x: __m256) -> __m256 {
         let xi = _mm256_castps_si256(x);
         let exp_i = _mm256_sub_epi32(_mm256_srli_epi32(xi, 23), _mm256_set1_epi32(127));
         let e = _mm256_cvtepi32_ps(exp_i);
-        let mant_i = _mm256_or_si256(_mm256_and_si256(xi, _mm256_set1_epi32(0x007f_ffff)), _mm256_set1_epi32(0x3f80_0000));
+        let mant_i =
+            _mm256_or_si256(_mm256_and_si256(xi, _mm256_set1_epi32(0x007f_ffff)), _mm256_set1_epi32(0x3f80_0000));
         let u = _mm256_sub_ps(_mm256_castsi256_ps(mant_i), _mm256_set1_ps(1.0));
         let mut p = _mm256_set1_ps(-0.024_826_4);
         p = _mm256_fmadd_ps(p, u, _mm256_set1_ps(0.117_908_72));
         p = _mm256_fmadd_ps(p, u, _mm256_set1_ps(-0.272_358_79));
-        p = _mm256_fmadd_ps(p, u, _mm256_set1_ps(0.453_860_39));
-        p = _mm256_fmadd_ps(p, u, _mm256_set1_ps(-0.716_988_34));
-        p = _mm256_fmadd_ps(p, u, _mm256_set1_ps(1.442_395_71));
+        p = _mm256_fmadd_ps(p, u, _mm256_set1_ps(0.453_860_4));
+        p = _mm256_fmadd_ps(p, u, _mm256_set1_ps(-0.716_988_3));
+        p = _mm256_fmadd_ps(p, u, _mm256_set1_ps(1.442_395_7));
         _mm256_fmadd_ps(p, u, e)
     }
 
     /// `cos(2 * pi * u)` for `u` in `[0, 1]` on 8 lanes (max error ~2e-5).
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn cos_tau8(u: __m256) -> __m256 {
@@ -292,6 +318,9 @@ pub mod avx2 {
     }
 
     /// Vectorized Box-Muller normal transform from 8 hashes matching `grain::normal`.
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn normal8(hashes: [u64; 8]) -> __m256 {
@@ -313,6 +342,9 @@ pub mod avx2 {
     }
 
     /// Encoded straight sRGB `(r, g, b)` to OKLab `(l, a, b)` for 8 pixels.
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn to_oklab8(r: __m256, g: __m256, b: __m256) -> (__m256, __m256, __m256) {
@@ -357,12 +389,18 @@ pub mod avx2 {
     }
 
     /// OKLab `(l, a, b)` to linear sRGB `(r, g, b)` for 8 pixels.
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn oklab_to_linear8(ol: __m256, oa: __m256, ob: __m256) -> (__m256, __m256, __m256) {
-        let l = _mm256_fmadd_ps(_mm256_set1_ps(0.396_337_78), oa, _mm256_fmadd_ps(_mm256_set1_ps(0.215_803_76), ob, ol));
-        let m = _mm256_fmadd_ps(_mm256_set1_ps(-0.105_561_346), oa, _mm256_fmadd_ps(_mm256_set1_ps(-0.063_854_17), ob, ol));
-        let s = _mm256_fmadd_ps(_mm256_set1_ps(-0.089_484_18), oa, _mm256_fmadd_ps(_mm256_set1_ps(-1.291_485_5), ob, ol));
+        let l =
+            _mm256_fmadd_ps(_mm256_set1_ps(0.396_337_78), oa, _mm256_fmadd_ps(_mm256_set1_ps(0.215_803_76), ob, ol));
+        let m =
+            _mm256_fmadd_ps(_mm256_set1_ps(-0.105_561_346), oa, _mm256_fmadd_ps(_mm256_set1_ps(-0.063_854_17), ob, ol));
+        let s =
+            _mm256_fmadd_ps(_mm256_set1_ps(-0.089_484_18), oa, _mm256_fmadd_ps(_mm256_set1_ps(-1.291_485_5), ob, ol));
 
         let l3 = _mm256_mul_ps(_mm256_mul_ps(l, l), l);
         let m3 = _mm256_mul_ps(_mm256_mul_ps(m, m), m);
@@ -388,12 +426,14 @@ pub mod avx2 {
 
     /// OKLab `(l, a, b)` to encoded sRGB, pulling out-of-gamut colors along constant
     /// lightness and hue. Fast path when all 8 lanes are in gamut.
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn from_oklab_gamut8(ol: __m256, oa: __m256, ob: __m256) -> (__m256, __m256, __m256) {
         unsafe {
             let (rl, gl, bl) = oklab_to_linear8(ol, oa, ob);
-            let fits = |c: &[f32; 3]| c[0] >= -2e-3 && c[0] <= 1.002 && c[1] >= -2e-3 && c[1] <= 1.002 && c[2] >= -2e-3 && c[2] <= 1.002;
             let zero = _mm256_setzero_ps();
             let one = _mm256_set1_ps(1.0);
             let lo = _mm256_set1_ps(-2e-3);
@@ -405,45 +445,35 @@ pub mod avx2 {
             let rl_c = _mm256_blendv_ps(rl, _mm256_min_ps(one, _mm256_max_ps(zero, rl)), in_l);
             let gl_c = _mm256_blendv_ps(gl, _mm256_min_ps(one, _mm256_max_ps(zero, gl)), in_l);
             let bl_c = _mm256_blendv_ps(bl, _mm256_min_ps(one, _mm256_max_ps(zero, bl)), in_l);
-            let need_clamp = _mm256_movemask_ps(_mm256_and_ps(oob, in_l));
+            let need_clamp_mask = _mm256_and_ps(oob, in_l);
+            let need_clamp = _mm256_movemask_ps(need_clamp_mask);
             if need_clamp == 0 {
                 return (linear_to_srgb8(rl_c), linear_to_srgb8(gl_c), linear_to_srgb8(bl_c));
             }
-            let (mut rs, mut gs, mut bs) = (linear_to_srgb8(rl_c), linear_to_srgb8(gl_c), linear_to_srgb8(bl_c));
-            let mut lv = [0.0f32; 8];
-            let mut av = [0.0f32; 8];
-            let mut bv = [0.0f32; 8];
-            let mut rv = [0.0f32; 8];
-            let mut gv = [0.0f32; 8];
-            let mut bvv = [0.0f32; 8];
-            _mm256_storeu_ps(lv.as_mut_ptr(), ol);
-            _mm256_storeu_ps(av.as_mut_ptr(), oa);
-            _mm256_storeu_ps(bv.as_mut_ptr(), ob);
-            _mm256_storeu_ps(rv.as_mut_ptr(), rs);
-            _mm256_storeu_ps(gv.as_mut_ptr(), gs);
-            _mm256_storeu_ps(bvv.as_mut_ptr(), bs);
-            for i in 0..8 {
-                if (need_clamp & (1 << i)) != 0 {
-                    let (mut lo_s, mut hi_s) = (0.0f32, 1.0f32);
-                    for _ in 0..10 {
-                        let mid = 0.5 * (lo_s + hi_s);
-                        let t = oklab_to_linear(Oklab { l: lv[i], a: av[i] * mid, b: bv[i] * mid });
-                        if fits(&t) { lo_s = mid } else { hi_s = mid }
-                    }
-                    let t = oklab_to_linear(Oklab { l: lv[i], a: av[i] * lo_s, b: bv[i] * lo_s });
-                    rv[i] = linear_to_srgb(t[0].clamp(0.0, 1.0));
-                    gv[i] = linear_to_srgb(t[1].clamp(0.0, 1.0));
-                    bvv[i] = linear_to_srgb(t[2].clamp(0.0, 1.0));
-                }
+            let half = _mm256_set1_ps(0.5);
+            let mut lo_s = zero;
+            let mut hi_s = one;
+            for _ in 0..10 {
+                let mid = _mm256_mul_ps(_mm256_add_ps(lo_s, hi_s), half);
+                let (tr, tg, tb) = oklab_to_linear8(ol, _mm256_mul_ps(oa, mid), _mm256_mul_ps(ob, mid));
+                let tmn = _mm256_min_ps(tr, _mm256_min_ps(tg, tb));
+                let tmx = _mm256_max_ps(tr, _mm256_max_ps(tg, tb));
+                let ok = _mm256_and_ps(_mm256_cmp_ps(tmn, lo, _CMP_GE_OQ), _mm256_cmp_ps(tmx, hi, _CMP_LE_OQ));
+                lo_s = _mm256_blendv_ps(lo_s, mid, ok);
+                hi_s = _mm256_blendv_ps(mid, hi_s, ok);
             }
-            rs = _mm256_loadu_ps(rv.as_ptr());
-            gs = _mm256_loadu_ps(gv.as_ptr());
-            bs = _mm256_loadu_ps(bvv.as_ptr());
-            (rs, gs, bs)
+            let (tr, tg, tb) = oklab_to_linear8(ol, _mm256_mul_ps(oa, lo_s), _mm256_mul_ps(ob, lo_s));
+            let fr = _mm256_blendv_ps(rl_c, _mm256_min_ps(one, _mm256_max_ps(zero, tr)), need_clamp_mask);
+            let fg = _mm256_blendv_ps(gl_c, _mm256_min_ps(one, _mm256_max_ps(zero, tg)), need_clamp_mask);
+            let fb = _mm256_blendv_ps(bl_c, _mm256_min_ps(one, _mm256_max_ps(zero, tb)), need_clamp_mask);
+            (linear_to_srgb8(fr), linear_to_srgb8(fg), linear_to_srgb8(fb))
         }
     }
 
     /// HSV hue (degrees in `0..360`) and `max - min` saturation for 8 encoded RGB pixels.
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn hue_sat8(r: __m256, g: __m256, b: __m256) -> (__m256, __m256) {
@@ -473,6 +503,9 @@ pub mod avx2 {
 
     /// Hue band weight for 8 hues (degrees) around `center` with full weight within
     /// `inner` and zero past `outer`.
+    ///
+    /// # Safety
+    /// Caller must ensure AVX2 and FMA are enabled.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn hue_band8(h: __m256, center: f32, inner: f32, outer: f32) -> __m256 {
@@ -612,7 +645,9 @@ mod tests {
             _mm256_storeu_ps(bv.as_mut_ptr(), ob);
             for k in 0..8 {
                 let ref_o = Color::rgb(rs[k], gs[k], bs[k]).to_oklab();
-                assert!((lv[k] - ref_o.l).abs() < 1e-4 && (av[k] - ref_o.a).abs() < 1e-4 && (bv[k] - ref_o.b).abs() < 1e-4);
+                assert!(
+                    (lv[k] - ref_o.l).abs() < 1e-4 && (av[k] - ref_o.a).abs() < 1e-4 && (bv[k] - ref_o.b).abs() < 1e-4
+                );
             }
 
             // Check exp_neg8, log2_8, exp2_8.

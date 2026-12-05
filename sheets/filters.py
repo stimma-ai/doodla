@@ -76,25 +76,40 @@ ARGS["lut"] = {"cube": film_cube()}
 def night_lights(px: int, doc: float = 1000.0) -> dd.Layer:
     """Point lights on a dark street: the classic bokeh subject."""
     rng = np.random.default_rng(4)
-    y, x = np.mgrid[0:px, 0:px].astype(np.float32) / px
+    y = (np.arange(px, dtype=np.float32) / px)[:, None]
     img = np.zeros((px, px, 3), np.float32)
-    img[:] = np.array([0.04, 0.05, 0.09]) + (1 - y[..., None]) * np.array([0.03, 0.03, 0.07])
-    cols = np.array([[1.0, 0.75, 0.35], [1.0, 0.45, 0.25], [0.5, 0.8, 1.0], [1.0, 0.9, 0.7], [0.9, 0.4, 0.8]])
+    img[:] = np.array([0.04, 0.05, 0.09], np.float32) + (1.0 - y[..., None]) * np.array([0.03, 0.03, 0.07], np.float32)
+    cols = np.array([[1.0, 0.75, 0.35], [1.0, 0.45, 0.25], [0.5, 0.8, 1.0], [1.0, 0.9, 0.7], [0.9, 0.4, 0.8]], np.float32)
+
+    def add_dot(cx: float, cy: float, rad: float, c: np.ndarray) -> None:
+        r_px = max(1, int(np.ceil(rad * px)) + 1)
+        x0 = max(0, int(cx * px) - r_px)
+        x1 = min(px, int(cx * px) + r_px + 1)
+        y0 = max(0, int(cy * px) - r_px)
+        y1 = min(px, int(cy * px) + r_px + 1)
+        if x0 >= x1 or y0 >= y1:
+            return
+        yy = (np.arange(y0, y1, dtype=np.float32) / px)[:, None]
+        xx = (np.arange(x0, x1, dtype=np.float32) / px)[None, :]
+        d = np.hypot(xx - cx, yy - cy)
+        img[y0:y1, x0:x1] += c * np.clip(1.0 - d / rad, 0.0, 1.0)[..., None] ** 0.5
+
     for _ in range(70):
-        cx, cy = rng.random(), 0.15 + 0.7 * rng.random()
-        rad = (0.002 + 0.004 * rng.random())
-        c = cols[rng.integers(len(cols))] * (1.2 + 1.8 * rng.random())
-        d = np.hypot(x - cx, y - cy)
-        img += c * np.clip(1 - d / rad, 0, 1)[..., None] ** 0.5
+        cx, cy = float(rng.random()), float(0.15 + 0.7 * rng.random())
+        rad = float(0.002 + 0.004 * rng.random())
+        c = cols[rng.integers(len(cols))] * float(1.2 + 1.8 * rng.random())
+        add_dot(cx, cy, rad, c)
     # A string of fairy lights.
+    fairy = 2.0 * np.array([1.0, 0.85, 0.5], np.float32)
     for i in range(24):
         t = i / 23
-        cx, cy = 0.08 + 0.84 * t, 0.78 - 0.12 * np.sin(t * np.pi)
-        d = np.hypot(x - cx, y - cy)
-        img += 2.0 * np.array([1.0, 0.85, 0.5]) * np.clip(1 - d / 0.004, 0, 1)[..., None] ** 0.5
+        add_dot(0.08 + 0.84 * t, 0.78 - 0.12 * float(np.sin(t * np.pi)), 0.004, fairy)
     a = np.ones((px, px, 4), np.float32)
     a[..., :3] = np.clip(img, 0, 1)
     return dd.Layer.from_numpy(a, density=px / doc)
+
+
+INPUTS["lens_blur"] = night_lights
 
 
 def ink_on_paper(px: int, doc: float = 1000.0) -> dd.Layer:
@@ -235,8 +250,8 @@ def sheet():
     row("bokeh and focus", [
         ("night lights", lights),
         ("lens_blur round", run(lights, "lens_blur", radius=28)),
-        ("lens_blur 6 blades", run(lights, "lens_blur", radius=28, blades=6, rotation=0.2)),
-        ("gaussian, same size", run(lights, "blur", radius=14)),
+        ("6 blades, curved", run(lights, "lens_blur", radius=28, blades=6, curvature=0.45, rotation=0.2)),
+        ("cat's-eye", run(lights, "lens_blur", radius=28, cats_eye=0.8)),
         ("radius field (0 at 62%)", dd.Field(ramp / 50.0, extent=photo.extent)),
         ("blur(radius=field)", run(scene, "blur", radius=ramp_field)),
         ("lens_blur(radius=field)", run(scene, "lens_blur", radius=ramp_field)),

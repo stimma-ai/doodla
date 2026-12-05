@@ -181,9 +181,8 @@ pub fn blur_varying(layer: &mut Layer, radius: &Scalar, edge: Edge, linear: bool
     util::in_linear(layer, linear, |layer| {
         let levels = build_levels(&layer.data, w, h, hi, edge);
         let vars: Vec<f32> = levels.iter().map(|l| l.var).collect();
-        let inv_span: Vec<f32> = (0..levels.len())
-            .map(|k| if k == 0 { 0.0 } else { 1.0 / (vars[k] - vars[k - 1]).max(1e-12) })
-            .collect();
+        let inv_span: Vec<f32> =
+            (0..levels.len()).map(|k| if k == 0 { 0.0 } else { 1.0 / (vars[k] - vars[k - 1]).max(1e-12) }).collect();
         let last = levels.len() - 1;
         let rr = &r;
         let lv = &levels;
@@ -500,10 +499,9 @@ fn shift_pass<const N: usize>(src: &[f32], dst: &mut [f32], w: usize, h: usize, 
                 let r0 = y_rows[k].0.unwrap();
                 let r1 = y_rows[k].1.unwrap();
                 let x_off = (x_lo as isize + taps[k].ix) as usize;
-                tap_ptrs[k] = (
-                    unsafe { src.as_ptr().add((r0 * w + x_off) * 4) },
-                    unsafe { src.as_ptr().add((r1 * w + x_off) * 4) },
-                );
+                tap_ptrs[k] = (unsafe { src.as_ptr().add((r0 * w + x_off) * 4) }, unsafe {
+                    src.as_ptr().add((r1 * w + x_off) * 4)
+                });
             }
             let count = x_hi - x_lo;
             #[cfg(target_arch = "x86_64")]
@@ -592,8 +590,8 @@ fn motion_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
             let d = len / (1u32 << (j + 3)) as f32;
             let taps = [
                 ShiftTap::new(-3.0 * d * c, -3.0 * d * s),
-                ShiftTap::new(-1.0 * d * c, -1.0 * d * s),
-                ShiftTap::new(1.0 * d * c, 1.0 * d * s),
+                ShiftTap::new(-d * c, -d * s),
+                ShiftTap::new(d * c, d * s),
                 ShiftTap::new(3.0 * d * c, 3.0 * d * s),
             ];
             shift_pass(&src, &mut dst, w, h, taps, edge);

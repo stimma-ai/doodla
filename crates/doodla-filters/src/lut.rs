@@ -114,9 +114,21 @@ impl Cube {
     #[inline]
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
         let u = [
-            if self.max[0] > self.min[0] { ((rgb[0] - self.min[0]) / (self.max[0] - self.min[0])).clamp(0.0, 1.0) } else { 0.0 },
-            if self.max[1] > self.min[1] { ((rgb[1] - self.min[1]) / (self.max[1] - self.min[1])).clamp(0.0, 1.0) } else { 0.0 },
-            if self.max[2] > self.min[2] { ((rgb[2] - self.min[2]) / (self.max[2] - self.min[2])).clamp(0.0, 1.0) } else { 0.0 },
+            if self.max[0] > self.min[0] {
+                ((rgb[0] - self.min[0]) / (self.max[0] - self.min[0])).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.max[1] > self.min[1] {
+                ((rgb[1] - self.min[1]) / (self.max[1] - self.min[1])).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            if self.max[2] > self.min[2] {
+                ((rgb[2] - self.min[2]) / (self.max[2] - self.min[2])).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
         ];
         if self.size3 > 0 { self.tetra(u) } else { self.one_d(u) }
     }
@@ -178,6 +190,111 @@ impl Cube {
     }
 }
 
+struct CompiledCube {
+    cube: Cube,
+    /// Padded 4-float entries for 16-byte SIMD loads in 3D tetrahedral lookup.
+    data4: Vec<[f32; 4]>,
+}
+
+fn hash_str(s: &str) -> u64 {
+    // FNV-1a 64-bit hash for fast cache key pre-check.
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn parse_cached(text: &str) -> Result<std::sync::Arc<CompiledCube>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Entry = (u64, String, Arc<CompiledCube>);
+    static CACHE: OnceLock<Mutex<Option<Entry>>> = OnceLock::new();
+    let h = hash_str(text);
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some((eh, ref es, ref ec)) = *guard {
+            if eh == h && es == text {
+                return Ok(Arc::clone(ec));
+            }
+        }
+    }
+    let cube = parse_cube(text)?;
+    let data4: Vec<[f32; 4]> = cube.data.iter().map(|c| [c[0], c[1], c[2], 0.0]).collect();
+    let compiled = Arc::new(CompiledCube { cube, data4 });
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((h, text.to_owned(), Arc::clone(&compiled)));
+    }
+    Ok(compiled)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn lut3d_chunk_fma(chunk: &mut [f32], data4: &[[f32; 4]], n: usize, min: [f32; 3], scale: [f32; 3]) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let n2 = n * n;
+        let max_i = n - 2;
+        let m = (n - 1) as f32;
+        let dptr = data4.as_ptr();
+        let (min0, min1, min2) = (min[0], min[1], min[2]);
+        let (sc0, sc1, sc2) = (scale[0], scale[1], scale[2]);
+
+        for px in chunk.chunks_exact_mut(4) {
+            let a = px[3];
+            if a <= 0.0 {
+                continue;
+            }
+            let (cr, cg, cb) = if a == 1.0 {
+                (px[0], px[1], px[2])
+            } else {
+                let inv = 1.0 / a;
+                (px[0] * inv, px[1] * inv, px[2] * inv)
+            };
+            let fr = ((cr - min0) * sc0).clamp(0.0, m);
+            let fg = ((cg - min1) * sc1).clamp(0.0, m);
+            let fb = ((cb - min2) * sc2).clamp(0.0, m);
+            let ir = (fr as usize).min(max_i);
+            let ig = (fg as usize).min(max_i);
+            let ib = (fb as usize).min(max_i);
+            let r = fr - ir as f32;
+            let g = fg - ig as f32;
+            let b = fb - ib as f32;
+            let base = ib * n2 + ig * n + ir;
+            let (w0, i1, w1, i2, w2, w3) = if r > g {
+                if g > b {
+                    (1.0 - r, base + 1, r - g, base + n + 1, g - b, b)
+                } else if r > b {
+                    (1.0 - r, base + 1, r - b, base + n2 + 1, b - g, g)
+                } else {
+                    (1.0 - b, base + n2, b - r, base + n2 + 1, r - g, g)
+                }
+            } else if b > g {
+                (1.0 - b, base + n2, b - g, base + n2 + n, g - r, r)
+            } else if b > r {
+                (1.0 - g, base + n, g - b, base + n2 + n, b - r, r)
+            } else {
+                (1.0 - g, base + n, g - r, base + n + 1, r - b, b)
+            };
+            let v0 = _mm_loadu_ps((*dptr.add(base)).as_ptr());
+            let v1 = _mm_loadu_ps((*dptr.add(i1)).as_ptr());
+            let v2 = _mm_loadu_ps((*dptr.add(i2)).as_ptr());
+            let v3 = _mm_loadu_ps((*dptr.add(base + n2 + n + 1)).as_ptr());
+            let acc = _mm_fmadd_ps(
+                v3,
+                _mm_set1_ps(w3),
+                _mm_fmadd_ps(v2, _mm_set1_ps(w2), _mm_fmadd_ps(v1, _mm_set1_ps(w1), _mm_mul_ps(v0, _mm_set1_ps(w0)))),
+            );
+            let out = if a == 1.0 { acc } else { _mm_mul_ps(acc, _mm_set1_ps(a)) };
+            let mut tmp = [0.0f32; 4];
+            _mm_storeu_ps(tmp.as_mut_ptr(), out);
+            px[0] = tmp[0];
+            px[1] = tmp[1];
+            px[2] = tmp[2];
+        }
+    }
+}
+
 /// Apply a `.cube` lookup table.
 pub const LUT: OpSpec = OpSpec {
     name: "lut",
@@ -189,7 +306,8 @@ pub const LUT: OpSpec = OpSpec {
 };
 
 fn lut(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let cube = parse_cube(p.s("cube"))?;
+    let compiled = parse_cached(p.s("cube"))?;
+    let cube = &compiled.cube;
     let inv = [
         if cube.max[0] > cube.min[0] { 1.0 / (cube.max[0] - cube.min[0]) } else { 0.0 },
         if cube.max[1] > cube.min[1] { 1.0 / (cube.max[1] - cube.min[1]) } else { 0.0 },
@@ -197,6 +315,16 @@ fn lut(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     ];
     let min = cube.min;
     if cube.size3 > 0 {
+        #[cfg(target_arch = "x86_64")]
+        if crate::simd::has_avx2_fma() {
+            let m = (cube.size3 - 1) as f32;
+            let scale = [inv[0] * m, inv[1] * m, inv[2] * m];
+            let layer = ctx.layer()?;
+            doodla_core::par::chunks_mut(&mut layer.data, 4 * 4096, |_, ch| unsafe {
+                lut3d_chunk_fma(ch, &compiled.data4, cube.size3, min, scale);
+            });
+            return Ok(Value::None);
+        }
         map_rgb(ctx.layer()?, |c| {
             let u = [
                 ((c[0] - min[0]) * inv[0]).clamp(0.0, 1.0),

@@ -6,10 +6,10 @@
 //! from the seed and the position.
 
 use crate::util::{self, luma, smoothstep};
-use doodla_core::blur::{self as core_blur, Edge};
+use doodla_core::blur::Edge;
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
+use doodla_core::par;
 use doodla_core::rng::{self, hash2, hash3, unit_f32};
-use doodla_core::{Field, Rect, par};
 
 /// Adds the noise ops.
 pub fn register(reg: &mut Registry) {
@@ -39,41 +39,84 @@ fn normal(h: u64) -> f32 {
 /// (pixels) and unit standard deviation. Grain finer than a pixel is returned
 /// unblurred with its standard deviation scaled down as averaging would.
 fn grain_plane(w: usize, h: usize, seed: u64, stream: i64, size_px: f32) -> Vec<f32> {
-    let mut d = vec![0.0f32; w * h];
-    par::rows_mut(&mut d, w, |y, row| {
-        for (x, v) in row.iter_mut().enumerate() {
-            *v = normal(hash3(seed, x as i64, y as i64, stream));
+    let n = w * h;
+    let mut d = vec![0.0f32; n];
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = crate::simd::has_avx2_fma();
+    par::bands_mut(&mut d, w, 16, |y0, band| {
+        for (dy, row) in band.chunks_exact_mut(w).enumerate() {
+            let yi = (y0 + dy) as i64;
+            let mut x = 0usize;
+            #[cfg(target_arch = "x86_64")]
+            if use_avx2 {
+                unsafe {
+                    use std::arch::x86_64::_mm256_storeu_ps;
+                    while x + 8 <= w {
+                        let mut hs = [0u64; 8];
+                        for k in 0..8 {
+                            hs[k] = hash3(seed, (x + k) as i64, yi, stream);
+                        }
+                        let v = crate::simd::avx2::normal8(hs);
+                        _mm256_storeu_ps(row.as_mut_ptr().add(x), v);
+                        x += 8;
+                    }
+                }
+            }
+            while x < w {
+                row[x] = normal(hash3(seed, x as i64, yi, stream));
+                x += 1;
+            }
         }
     });
     if size_px <= 1.0 {
         let k = size_px.max(0.0);
-        d.iter_mut().for_each(|v| *v *= k);
+        par::bands_mut(&mut d, w, 16, |_, band| {
+            for v in band.iter_mut() {
+                *v *= k;
+            }
+        });
         return d;
     }
     // Two scales give the clumped look of real silver grain.
     let sigma = 0.5 * size_px;
-    let mut a = Field::from_data(w, h, Rect::new(0.0, 0.0, w as f64, h as f64), d.clone());
-    core_blur::gaussian_field(&mut a, sigma, sigma, Edge::Wrap);
-    let mut b = Field::from_data(w, h, Rect::new(0.0, 0.0, w as f64, h as f64), d);
-    core_blur::gaussian_field(&mut b, sigma * 2.2, sigma * 2.2, Edge::Wrap);
-    let norm = |f: &Field| {
-        let n = f.data.len() as f64;
-        let ss = par::sum_f64(f.data.len(), |i| (f.data[i] as f64).powi(2));
-        (1.0 / (ss / n).sqrt().max(1e-12)) as f32
+    let mut a = vec![0.0f32; n];
+    let mut b = vec![0.0f32; n];
+    let mut tmp = vec![0.0f32; n];
+    crate::sep::gauss_planes_into::<1>(&d, &mut a, &mut tmp, w, h, sigma, Edge::Wrap);
+    crate::sep::gauss_planes_into::<1>(&d, &mut b, &mut tmp, w, h, sigma * 2.2, Edge::Wrap);
+
+    let inv_rms = |buf: &[f32]| -> f32 {
+        let ss = par::sum_f64(buf.len(), |i| (buf[i] as f64) * (buf[i] as f64));
+        (1.0 / (ss / buf.len() as f64).sqrt().max(1e-12)) as f32
     };
-    let (ka, kb) = (norm(&a), norm(&b));
-    let mut out: Vec<f32> = a.data.iter().zip(&b.data).map(|(x, y)| 0.85 * x * ka + 0.55 * y * kb).collect();
-    let k = norm(&Field::from_data(w, h, Rect::new(0.0, 0.0, w as f64, h as f64), out.clone()));
-    // Slightly skewed like real grain: dense clumps are darker than the gaps are light.
-    out.iter_mut().for_each(|v| {
-        let u = *v * k;
-        *v = u - 0.12 * (u * u - 1.0);
+    let ka = 0.85 * inv_rms(&a);
+    let kb = 0.55 * inv_rms(&b);
+    par::bands_mut(&mut d, w, 16, |y0, band| {
+        let base = y0 * w;
+        for (i, dst) in band.iter_mut().enumerate() {
+            *dst = a[base + i] * ka + b[base + i] * kb;
+        }
     });
-    let mean = (par::sum_f64(out.len(), |i| out[i] as f64) / out.len() as f64) as f32;
-    out.iter_mut().for_each(|v| *v -= mean);
-    let k = norm(&Field::from_data(w, h, Rect::new(0.0, 0.0, w as f64, h as f64), out.clone()));
-    out.iter_mut().for_each(|v| *v *= k);
-    out
+    let k1 = inv_rms(&d);
+    // Slightly skewed like real grain: dense clumps are darker than the gaps are light.
+    par::bands_mut(&mut d, w, 16, |_, band| {
+        for v in band.iter_mut() {
+            let u = *v * k1;
+            *v = u - 0.12 * (u * u - 1.0);
+        }
+    });
+    let mean = (par::sum_f64(n, |i| d[i] as f64) / n as f64) as f32;
+    let ss = par::sum_f64(n, |i| {
+        let v = d[i] as f64 - mean as f64;
+        v * v
+    });
+    let k2 = (1.0 / (ss / n as f64).sqrt().max(1e-12)) as f32;
+    par::bands_mut(&mut d, w, 16, |_, band| {
+        for v in band.iter_mut() {
+            *v = (*v - mean) * k2;
+        }
+    });
+    d
 }
 
 /// Film grain.
@@ -110,7 +153,7 @@ fn grain(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let seed = p.seed("seed");
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    if s == 0.0 {
+    if s == 0.0 || w == 0 || h == 0 {
         return Ok(Value::None);
     }
     let lum = grain_plane(w, h, seed, 0, size);
@@ -120,23 +163,37 @@ fn grain(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     // chroma keeps most of the grain shared.
     let kc = 0.55 * chroma;
     let km = (1.0 - kc * kc).sqrt();
-    util::map_rgb_xy(layer, |x, y, c| {
-        let i = y * w + x;
-        let l = luma(c).clamp(0.0, 1.0);
-        // Bernstein blend of shadow, midtone and highlight response.
-        let t = sh * (1.0 - l) * (1.0 - l) + 2.0 * l * (1.0 - l) + hi * l * l;
-        let a = s * t * 1.4;
-        let n = lum[i];
-        let o = if col.is_empty() {
-            [c[0] + a * n, c[1] + a * n, c[2] + a * n]
-        } else {
-            [
-                c[0] + a * (km * n + kc * col[0][i]),
-                c[1] + a * (km * n + kc * col[1][i]),
-                c[2] + a * (km * n + kc * col[2][i]),
-            ]
-        };
-        in_range(c, o)
+    let s14 = s * 1.4;
+    let has_col = !col.is_empty();
+    par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
+        let base = y0 * w;
+        for (idx_px, px) in band.chunks_exact_mut(4).enumerate() {
+            let alpha = px[3];
+            if alpha <= 0.0 {
+                continue;
+            }
+            let inv_a = 1.0 / alpha;
+            let c = [px[0] * inv_a, px[1] * inv_a, px[2] * inv_a];
+            let l = luma(c).clamp(0.0, 1.0);
+            let om = 1.0 - l;
+            let t = sh * om * om + 2.0 * l * om + hi * l * l;
+            let amp = s14 * t;
+            let i = base + idx_px;
+            let n = lum[i];
+            let o = if !has_col {
+                [c[0] + amp * n, c[1] + amp * n, c[2] + amp * n]
+            } else {
+                [
+                    c[0] + amp * (km * n + kc * col[0][i]),
+                    c[1] + amp * (km * n + kc * col[1][i]),
+                    c[2] + amp * (km * n + kc * col[2][i]),
+                ]
+            };
+            let clamped = in_range(c, o);
+            px[0] = clamped[0] * alpha;
+            px[1] = clamped[1] * alpha;
+            px[2] = clamped[2] * alpha;
+        }
     });
     Ok(Value::None)
 }
@@ -192,15 +249,7 @@ fn add_noise(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn add_noise_row_avx2(
-    row: &mut [f32],
-    w: usize,
-    y: usize,
-    seed: u64,
-    s: f32,
-    uniform: bool,
-    mono: bool,
-) {
+unsafe fn add_noise_row_avx2(row: &mut [f32], w: usize, y: usize, seed: u64, s: f32, uniform: bool, mono: bool) {
     use crate::simd::avx2::{load_rgba8, normal8, store_rgba8};
     use std::arch::x86_64::*;
 
@@ -262,9 +311,8 @@ unsafe fn add_noise_row_avx2(
                     (normal8(hr), normal8(hg), normal8(hb))
                 }
             };
-            let clamp_in = |c: __m256, o: __m256| {
-                _mm256_min_ps(_mm256_max_ps(o, _mm256_min_ps(c, zero)), _mm256_max_ps(c, one))
-            };
+            let clamp_in =
+                |c: __m256, o: __m256| _mm256_min_ps(_mm256_max_ps(o, _mm256_min_ps(c, zero)), _mm256_max_ps(c, one));
             let or = clamp_in(r, _mm256_fmadd_ps(vs, nr, r));
             let og = clamp_in(g, _mm256_fmadd_ps(vs, ng, g));
             let ob = clamp_in(b, _mm256_fmadd_ps(vs, nb, b));
@@ -424,6 +472,9 @@ fn dust(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inch = ctx.inch;
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 {
+        return Ok(Value::None);
+    }
     let ext = layer.extent();
     let mut cov = Cover { w, h, c: vec![0.0; w * h] };
     let area_in2 = ext.w * ext.h / (inch * inch);
@@ -434,98 +485,158 @@ fn dust(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     for _ in 0..n {
         let (fx, fy) = (r.f32(), r.f32());
         let (cx, cy) = (fx * w as f32, fy * h as f32);
-        // Log-uniform sizes: many tiny specks, a few big ones.
-        let s = size * 0.35 * (r.f32() * 2.4).exp();
+        // Heavy tail toward tiny pinpricks with occasional larger flecks.
+        let s = size * 0.28 * (r.f32().powf(1.35) * 2.5).exp();
         let op = opacity * (0.45 + 0.55 * r.f32());
         if r.f32() < fibers {
-            // A curly fiber: a wandering polyline.
-            let len = s * (6.0 + 14.0 * r.f32());
-            let segs = 14;
-            let mut ang = r.f32() * std::f32::consts::TAU;
-            let turn = (r.f32() - 0.5) * 0.9;
-            let mut pts = vec![(cx, cy)];
-            for _ in 0..segs {
-                ang += turn + (r.f32() - 0.5) * 0.5;
-                let (lx, ly) = *pts.last().unwrap();
-                pts.push((lx + ang.cos() * len / segs as f32, ly + ang.sin() * len / segs as f32));
+            // A real hair or lint fiber: a smooth, gently curved cubic Bezier arc
+            // (C-curve or subtle S-bend, never tight spirals or jagged scribbles) with
+            // slight taper toward both tips.
+            let len = s * (5.5 + 14.5 * r.f32());
+            let ang = r.f32() * std::f32::consts::TAU;
+            let (dx, dy) = (ang.cos(), ang.sin());
+            let (nx, ny) = (-dy, dx);
+            let bend1 = len * (r.f32() - 0.5) * 0.48;
+            let bend2 = bend1 * (0.4 + 0.6 * r.f32()) + len * (r.f32() - 0.5) * 0.22;
+            let p0 = (cx, cy);
+            let p1 = (cx + dx * (len * 0.33) + nx * bend1, cy + dy * (len * 0.33) + ny * bend1);
+            let p2 = (cx + dx * (len * 0.67) + nx * bend2, cy + dy * (len * 0.67) + ny * bend2);
+            let p3 = (cx + dx * len, cy + dy * len);
+            const SEGS: usize = 12;
+            let mut pts = [(0.0f32, 0.0f32); SEGS + 1];
+            for k in 0..=SEGS {
+                let t = k as f32 / SEGS as f32;
+                let u = 1.0 - t;
+                let b0 = u * u * u;
+                let b1 = 3.0 * u * u * t;
+                let b2 = 3.0 * u * t * t;
+                let b3 = t * t * t;
+                pts[k] = (b0 * p0.0 + b1 * p1.0 + b2 * p2.0 + b3 * p3.0, b0 * p0.1 + b1 * p1.1 + b2 * p2.1 + b3 * p3.1);
             }
-            let hw = (0.18 * s).max(0.15 * size) * 0.5;
-            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-            for &(x, y) in &pts {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
+            let hw_base = (0.14 * s).max(0.14 * size).min(0.85 * size.max(0.5)) * 0.5;
+            for k in 0..SEGS {
+                let (ax, ay) = pts[k];
+                let (bx, by) = pts[k + 1];
+                let tm = (k as f32 + 0.5) / SEGS as f32;
+                let taper = 0.55 + 0.45 * (tm * std::f32::consts::PI).sin();
+                let hw = hw_base * taper;
+                let m = hw + 1.5;
+                cov.paint(ax.min(bx) - m, ay.min(by) - m, ax.max(bx) + m, ay.max(by) + m, |px, py| {
+                    let dm = seg_dist(px, py, ax, ay, bx, by);
+                    line_cov(dm, hw) * op
+                });
             }
-            let m = hw + 2.0;
-            cov.paint(x0 - m, y0 - m, x1 + m, y1 + m, |px, py| {
-                let mut dm = f32::MAX;
-                for k in 0..pts.len() - 1 {
-                    dm = dm.min(seg_dist(px, py, pts[k].0, pts[k].1, pts[k + 1].0, pts[k + 1].1));
-                }
-                line_cov(dm, hw) * op
-            });
         } else {
-            // An irregular blob: a disc whose edge wobbles with a few harmonics.
-            let rad = 0.5 * s;
+            // An irregular, slightly elongated organic dust fleck.
+            let rad = 0.48 * s;
+            let aspect = 1.0 + 0.85 * r.f32();
+            let ang = r.f32() * std::f32::consts::TAU;
+            let (ca, sa) = (ang.cos(), ang.sin());
             let ph: [f32; 3] = [r.f32() * 6.3, r.f32() * 6.3, r.f32() * 6.3];
-            let amp: [f32; 3] = [0.18 * r.f32(), 0.12 * r.f32(), 0.08 * r.f32()];
-            let m = rad * 1.5 + 2.0;
+            let amp: [f32; 3] = [0.20 * r.f32(), 0.14 * r.f32(), 0.09 * r.f32()];
+            let inv_aspect = 1.0 / aspect;
+            let m = rad * aspect * 1.45 + 2.0;
             cov.paint(cx - m, cy - m, cx + m, cy + m, |px, py| {
-                let (dx, dy) = (px - cx, py - cy);
-                let a = dy.atan2(dx);
+                let (ox, oy) = (px - cx, py - cy);
+                let lx = (ox * ca + oy * sa) * inv_aspect;
+                let ly = -ox * sa + oy * ca;
+                let a = ly.atan2(lx);
                 let rr = rad
                     * (1.0
                         + amp[0] * (2.0 * a + ph[0]).sin()
                         + amp[1] * (3.0 * a + ph[1]).sin()
                         + amp[2] * (5.0 * a + ph[2]).sin());
-                let dd = dx.hypot(dy) - rr;
-                // Small specks have a soft core like out-of-focus dust.
+                let dd = lx.hypot(ly) - rr;
                 let edge = (0.5 - dd).clamp(0.0, 1.0);
-                let core = if rr < 1.0 { rr.max(0.25) } else { 1.0 };
+                let core = if rad < 1.0 { rad.max(0.3) } else { 1.0 };
                 edge * core * op
             });
         }
     }
-    // Scratches: long, nearly vertical, thin, with wobble and breaks.
+    // Scratches: long, nearly straight vertical film-transport hairlines with smooth
+    // organic depth variation and occasional faint companion tracks.
     let mut rs = rng::rng(seed, 0x5c7a);
-    for _ in 0..scratches {
-        let x = rs.f32() * w as f32;
-        let ya = rs.f32() * 0.4 * h as f32;
-        let yb = h as f32 * (0.6 + 0.4 * rs.f32());
-        let tilt = (rs.f32() - 0.5) * 0.04;
-        let hw = size * (0.12 + 0.2 * rs.f32());
-        let op = opacity * (0.4 + 0.5 * rs.f32());
-        let (f1, f2, ph) = (rs.f32() * 3.0 + 1.0, rs.f32() * 9.0 + 4.0, rs.f32() * 6.3);
-        let wob = size * 2.0;
-        let sseed = rs.next_u64();
-        let hh = h as f32;
-        cov.paint(x - wob - 4.0 - tilt.abs() * hh, ya, x + wob + 4.0 + tilt.abs() * hh, yb, |px, py| {
+    let paint_scratch = |cov: &mut Cover,
+                         x: f32,
+                         ya: f32,
+                         yb: f32,
+                         tilt: f32,
+                         hw: f32,
+                         op: f32,
+                         f1: f32,
+                         f2: f32,
+                         ph: f32,
+                         wob: f32,
+                         sseed: u64| {
+        let hh = cov.h as f32;
+        let seg_len = (size * 14.0).max(16.0);
+        let x_lo = x.min(x + tilt * (yb - ya)) - wob - hw - 2.0;
+        let x_hi = x.max(x + tilt * (yb - ya)) + wob + hw + 2.0;
+        cov.paint(x_lo, ya, x_hi, yb, |px, py| {
             let t = py / hh;
-            let cxl = x + tilt * (py - ya) + wob * ((t * f1 + ph).sin() * 0.6 + (t * f2).sin() * 0.25);
+            let cxl = x + tilt * (py - ya) + wob * ((t * f1 + ph).sin() * 0.65 + (t * f2 + ph * 1.7).sin() * 0.35);
             let dd = (px - cxl).abs();
-            // Breaks and uneven depth along the length.
-            let seg = (py / (size * 6.0)).floor() as i64;
-            let gate = unit_f32(hash2(sseed, seg, 0));
-            let depth = smoothstep(0.15, 0.35, gate) * (0.6 + 0.4 * unit_f32(hash2(sseed, seg, 1)));
-            let fade = smoothstep(ya, ya + hh * 0.05, py) * (1.0 - smoothstep(yb - hh * 0.05, yb, py));
+            // Smooth continuous value-noise depth modulation (no chunky dashed breaks).
+            let u = py / seg_len;
+            let s0 = u.floor() as i64;
+            let frac = u - s0 as f32;
+            let sf = frac * frac * (3.0 - 2.0 * frac);
+            let g0 = unit_f32(hash2(sseed, s0, 0));
+            let g1 = unit_f32(hash2(sseed, s0 + 1, 0));
+            let gate = g0 + (g1 - g0) * sf;
+            let d0 = unit_f32(hash2(sseed, s0, 1));
+            let d1 = unit_f32(hash2(sseed, s0 + 1, 1));
+            let depth = smoothstep(0.18, 0.45, gate) * (0.45 + 0.55 * (d0 + (d1 - d0) * sf));
+            let fade = smoothstep(ya, ya + hh * 0.04, py) * (1.0 - smoothstep(yb - hh * 0.04, yb, py));
             line_cov(dd, hw) * op * depth * fade
         });
+    };
+    for _ in 0..scratches {
+        let x = rs.f32() * w as f32;
+        let ya = rs.f32() * 0.25 * h as f32;
+        let yb = h as f32 * (0.72 + 0.28 * rs.f32());
+        let tilt = (rs.f32() - 0.5) * 0.008;
+        let hw = (size * (0.09 + 0.14 * rs.f32())).clamp(0.18, 1.2);
+        let op = opacity * (0.38 + 0.52 * rs.f32());
+        let (f1, f2, ph) = (rs.f32() * 2.5 + 0.8, rs.f32() * 6.0 + 3.0, rs.f32() * 6.3);
+        let wob = (size * 0.35).min(1.5);
+        let sseed = rs.next_u64();
+        paint_scratch(&mut cov, x, ya, yb, tilt, hw, op, f1, f2, ph, wob, sseed);
+        if rs.f32() < 0.45 {
+            let offset = (if rs.f32() < 0.5 { -1.0 } else { 1.0 }) * (1.4 + 2.2 * rs.f32());
+            paint_scratch(
+                &mut cov,
+                x + offset,
+                ya + 0.05 * h as f32,
+                yb - 0.05 * h as f32,
+                tilt,
+                hw * 0.65,
+                op * 0.4,
+                f1,
+                f2,
+                ph,
+                wob,
+                sseed ^ 0x9e37_79b9_7f4a_7c15,
+            );
+        }
     }
     let cprem = [color.r, color.g, color.b];
     let ca = color.a;
     let c = &cov.c;
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let k = c[y * w + x] * ca;
-            if k <= 0.0 {
-                continue;
+    par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
+        for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
+            let y = y0 + dy;
+            for x in 0..w {
+                let k = c[y * w + x] * ca;
+                if k <= 0.0 {
+                    continue;
+                }
+                let px = &mut row[x * 4..x * 4 + 4];
+                for i in 0..3 {
+                    px[i] = cprem[i] * k + px[i] * (1.0 - k);
+                }
+                px[3] = k + px[3] * (1.0 - k);
             }
-            let px = &mut row[x * 4..x * 4 + 4];
-            for i in 0..3 {
-                px[i] = cprem[i] * k + px[i] * (1.0 - k);
-            }
-            px[3] = k + px[3] * (1.0 - k);
         }
     });
     Ok(Value::None)
