@@ -7,12 +7,14 @@
 //! bent behind the letters, and sections with a brightness of 0) are black glass;
 //! open tube ends carry dark electrode boots; supports clip the tube to the wall.
 
-use crate::beam::{FLICKER, GLOW, SEED, T, flicker_gain, frame};
+use crate::beam::{FLICKER, GLOW, LINEAR, SEED, color3, flicker_gain};
 use crate::geom::{P2, dist, fillet};
 use crate::input;
-use crate::light::{self, LightBuf, lin, scale3};
+use crate::light::{self, LightBuf, scale3};
 use doodla_core::blur::{self, Edge};
-use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Value};
+use doodla_core::op::{
+    MAX_BYTES, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value, check_alloc, check_count, check_grid,
+};
 use doodla_core::{Result, par};
 
 const BAND: usize = 16;
@@ -53,12 +55,28 @@ pub const NEON_TUBE: OpSpec = OpSpec {
     doc: "Neon tubing along paths, mounted off the wall: a hot core, colored glow, glass highlights, \
           electrode boots at the tube ends, clips holding it to the wall, and light spilled onto the wall \
           behind. Points with a brightness of 0 (a third column) are painted out black; connect=True joins \
-          successive paths with painted-out crossovers behind the sign.",
+          successive paths with painted-out crossovers behind the sign. text= bends the words in script \
+          (or block) lettering, fitted and centered on the document, joined like a sign maker would.\n\n\
+          Examples:\n\
+          p.background(26, 14, 12); p.neon_tube(text=\"Open\", color=\"hotpink\")  # a sign on a dark wall\n\
+          p.neon_tube(text=\"BAR\", font=\"block\", color=\"#3ab4ff\", supports=200)\n\
+          p.neon_tube(dd.vector_text(\"Neon\", 500, 620, size=240, align=\"center\", style=\"script\"), connect=True)",
     params: &[
-        crate::beam::POINTS,
+        ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::None).doc(
+            "The tube paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path \
+             string, or letter outlines. A third column of 0 paints a run out.",
+        ),
+        ParamSpec::str("text", "")
+            .doc("Words to bend in tube, fitted and centered on the document (instead of points)."),
+        ParamSpec::choice("font", &["script", "block"], "script")
+            .doc("Lettering for text=: flowing script or block capitals."),
         ParamSpec::color("color", "#ff3b22")
             .doc("Color of the light: neon gas burns red-orange, argon blue; coated tubes give any color."),
-        ParamSpec::length("width", 12.0).range(0.0, 1e5).sweep(4.0, 30.0).doc("Outer diameter of the tube."),
+        ParamSpec::length("width", 12.0)
+            .optional()
+            .range(0.0, 1e5)
+            .sweep(4.0, 30.0)
+            .doc("Outer diameter of the tube; default 12, or with text= a share of the letter height."),
         ParamSpec::float("brightness", 1.0)
             .range(0.0, 50.0)
             .sweep(0.0, 3.0)
@@ -67,7 +85,9 @@ pub const NEON_TUBE: OpSpec = OpSpec {
             .optional()
             .range(0.0, 1e6)
             .doc("Radius tube corners are bent to; default about the tube's width."),
-        ParamSpec::bool("connect", false).doc("Join each path to the next with a painted-out crossover."),
+        ParamSpec::bool("connect", false)
+            .optional()
+            .doc("Join each path to the next with a painted-out crossover; default on for text=."),
         ParamSpec::bool("electrodes", true).doc("Dark electrode boots where tubes end."),
         ParamSpec::length("supports", 0.0)
             .range(0.0, 1e9)
@@ -86,32 +106,112 @@ pub const NEON_TUBE: OpSpec = OpSpec {
             .sweep(0.0, 2.0)
             .doc("How fast the hot core runs to white while the glow keeps its color."),
         FLICKER,
-        T,
+        ParamSpec::float("t", 0.0).range(-1e9, 1e9).sweep(0.0, 1.0).doc("Time in seconds; drives the flicker."),
         SEED,
+        LINEAR,
     ],
     run: neon_tube,
 };
 
+/// Most tubes `connect=` may join (finding crossovers compares every pair).
+const MAX_CONNECT: usize = 20_000;
+
+/// Most points the tubes may hold once their corners are bent.
+const MAX_BENT_POINTS: usize = 16_000_000;
+
+/// Most (segment, band of rows) pairs the nearest-tube search may list.
+const MAX_BUCKET_ENTRIES: usize = 1 << 25;
+
+/// The halo and wall-spill scales of a tube with glow radius `r` pixels.
+fn spill_scales(r: f32, spill: f32) -> ([f32; 3], [f32; 3]) {
+    ([r * 0.35, r, r * 2.2], [0.5 * spill, 0.9 * spill, 0.9 * spill])
+}
+
+fn halo_scales(r: f32, g: f32) -> ([f32; 3], [f32; 3]) {
+    ([r * 0.1, r * 0.35, r], [0.2 * g, 0.3 * g, 0.22 * g])
+}
+
+/// Shadow deviation and offset (pixels) for a tube of radius `rad` pixels.
+fn shadow_geom(rad: f32) -> (f32, (f32, f32)) {
+    (rad * 0.9, (rad * 0.8, rad * 1.3))
+}
+
+/// Tube width in pixels: the argument, or for text a share of the fitted letters.
+fn tube_width(p: &Params, lines: &[input::Line], density: f64) -> f32 {
+    if p.is_set("width") || p.s("text").is_empty() {
+        return if p.is_set("width") { p.len("width") as f32 } else { (12.0 * density) as f32 };
+    }
+    // Letters drawn with tube about a fourteenth of their height read as a sign.
+    let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
+    for q in lines.iter().flat_map(|l| l.pts.iter()) {
+        y0 = y0.min(q[1]);
+        y1 = y1.max(q[1]);
+    }
+    let lines_n = p.s("text").split('\n').count().max(1) as f64;
+    (((y1 - y0).max(0.0) / lines_n / 14.0).max(1.0) * density) as f32
+}
+
+fn neon_reach(p: &Params) -> f64 {
+    let r = p.len("glow_radius") as f32;
+    let width = if p.is_set("width") { p.len("width") } else { 12.0 * p.density() };
+    let lit = p.f("brightness") > 0.0 && r > 0.0;
+    let mut reach = 0.0f64;
+    let spill = p.f("spill") as f32;
+    if lit && spill > 0.0 {
+        let (s, w) = spill_scales(r, spill);
+        reach = reach.max(light::scatter_reach(&s, &w));
+    }
+    let g = p.f("glow") as f32;
+    if lit && g > 0.0 {
+        let (s, w) = halo_scales(r, g);
+        reach = reach.max(light::scatter_reach(&s, &w));
+    }
+    if p.f("shadow") > 0.0 {
+        let (sigma, off) = shadow_geom((width as f32 * 0.5).max(0.5));
+        reach = reach.max((off.0.hypot(off.1) + (3.5 * sigma).ceil() + 3.0) as f64);
+    }
+    // Text is fitted to the document: unknown from the arguments alone.
+    if !p.s("text").is_empty() && !p.is_set("width") {
+        return f64::INFINITY;
+    }
+    reach
+}
+
+/// Declares how far `neon_tube` reads around a pixel.
+pub(crate) fn set_reach(reg: &mut doodla_core::op::Registry) {
+    reg.set_reach("neon_tube", doodla_core::op::Reach::Fn(neon_reach));
+}
+
 fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let lines = input::lines(p.get("points"), "neon_tube: points")?;
+    let lines = crate::beam::paths_or_text(ctx, p, "neon_tube: points", p.s("font"), 0.45)?;
+    let r_doc = p.len("glow_radius");
+    ctx.check_count_f64("glow_radius in pixels", r_doc, crate::beam::MAX_GLOW_PX)?;
+    let text_mode = !p.s("text").is_empty();
+    let linear = p.b("linear");
     let seed = p.seed("seed");
-    let f = frame(p.f("t"));
+    let t = p.f("t");
     let flick = p.f("flicker") as f32;
+    let width = tube_width(p, &lines, ctx.density);
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    let width = p.len("width") as f32;
     let rad = (width * 0.5).max(0.5);
     let bend = if p.is_set("bend") { p.len("bend") as f32 } else { width * 1.1 };
-    let connect = p.b("connect");
+    let connect = if p.is_set("connect") { p.b("connect") } else { text_mode };
     let electrodes = p.b("electrodes");
+    if connect {
+        check_count("neon_tube", "tubes joined by connect", lines.len(), MAX_CONNECT)?;
+    }
 
     // Runs: connectors first (underneath), then the tubes in order.
     let mut tubes: Vec<Run> = Vec::with_capacity(lines.len());
     let n = lines.len();
+    let mut bent = 0usize;
     for (i, l) in lines.iter().enumerate() {
         let px = l.to_px(layer);
         let lv: Vec<f32> = (0..l.pts.len()).map(|k| l.level_at(k)).collect();
         let (pts, lit) = fillet(&px, &lv, bend);
+        bent += pts.len();
+        check_count("neon_tube", "points after bending corners", bent, MAX_BENT_POINTS)?;
         let closed = input::is_closed(&pts);
         let boots = if !electrodes || closed {
             (false, false)
@@ -120,7 +220,7 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         } else {
             (true, true)
         };
-        let gain = flicker_gain(seed, i as i64, f, flick);
+        let gain = flicker_gain(seed, i as i64, t, flick);
         tubes.push(make_run(pts, lit, false, boots, gain));
     }
     let mut behind = if connect { route_crossovers(&tubes, width) } else { Vec::new() };
@@ -143,87 +243,98 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if !rmin_x.is_finite() || w == 0 || h == 0 {
         return Ok(Value::None);
     }
-    let tx0 = (rmin_x - reach).floor().max(0.0) as usize;
-    let ty0 = (rmin_y - reach).floor().max(0.0) as usize;
-    let tx1 = ((rmax_x + reach).ceil().max(0.0) as usize).min(w);
-    let ty1 = ((rmax_y + reach).ceil().max(0.0) as usize).min(h);
-    if tx0 >= tx1 || ty0 >= ty1 {
-        return Ok(Value::None);
-    }
-    let (tw, th) = (tx1 - tx0, ty1 - ty0);
+    let tx0 = (rmin_x - reach).floor().clamp(0.0, w as f32) as usize;
+    let ty0 = (rmin_y - reach).floor().clamp(0.0, h as f32) as usize;
+    let tx1 = (rmax_x + reach).ceil().clamp(0.0, w as f32) as usize;
+    let ty1 = (rmax_y + reach).ceil().clamp(0.0, h as f32) as usize;
+    let (tw, th) = (tx1.saturating_sub(tx0), ty1.saturating_sub(ty0));
 
-    // Nearest tube per pixel inside the tube bounding box, topmost run wins on overlap.
-    let hits = nearest(&runs, tx0, ty0, tw, th, reach, cover_r);
-
-    let color = lin(p.color("color"));
+    let color = color3(p.color("color"), linear);
     let brightness = p.f("brightness") as f32;
     let glass = p.f("glass") as f32;
     let boot_len = width * 1.6;
     let spacing = p.len("supports") as f32;
-
-    // Single fused shading pass inside [tx0..tx1, ty0..ty1] filling paint, cover and emit.
-    let mut emit = LightBuf::new(w, h);
-    emit.expand_bounds(tx0, ty0, tx1, ty1);
-    let mut paint = vec![0.0f32; tw * th * 4]; // linear rgb + coverage (cropped to tube bbox)
     let shadow = p.f("shadow") as f32;
-    let mut cover = if shadow > 0.0 { vec![0.0f32; tw * th] } else { Vec::new() };
-    {
+
+    // Shading inside [tx0..tx1, ty0..ty1]: tube paint (linear rgb + coverage), its
+    // coverage for the shadow, and gas emission. The nearest tube is found band by band.
+    let mut emit = LightBuf::try_like(layer, "neon_tube")?;
+    let crop = check_grid("neon_tube", "tube area", tw, th, usize::MAX)?;
+    check_alloc("neon_tube", "tube paint", crop, 4 * std::mem::size_of::<f32>(), MAX_BYTES)?;
+    let mut paint = vec![0.0f32; crop * 4];
+    let mut cover = if shadow > 0.0 { vec![0.0f32; crop] } else { Vec::new() };
+    if crop > 0 {
+        emit.expand_bounds(tx0, ty0, tx1, ty1);
+        let buckets = bucket(&runs, ty0, th, reach)?;
         let shade_ctx = Shade { runs: &runs, color, brightness, glass, rad, boot_len, spacing };
         let emit_ptr = emit.data.as_mut_ptr() as usize;
         let cov_ptr = cover.as_mut_ptr() as usize;
         let has_cov = shadow > 0.0;
-        par::rows_mut(&mut paint, tw * 4, |ly, prow| {
-            let y = ty0 + ly;
-            // SAFETY: Each row `ly` maps to a unique full-image row `y` and unique `ly` in `cover`.
-            let erow = unsafe { std::slice::from_raw_parts_mut((emit_ptr as *mut f32).add((y * w + tx0) * 4), tw * 4) };
-            let crow = if has_cov {
-                Some(unsafe { std::slice::from_raw_parts_mut((cov_ptr as *mut f32).add(ly * tw), tw) })
-            } else {
-                None
-            };
-            let hrow = &hits[ly * tw..(ly + 1) * tw];
-            for lx in 0..tw {
-                let hit = hrow[lx];
-                if hit.run == u32::MAX {
-                    continue;
-                }
-                let (pc, cov, e) = shade_ctx.shade(&hit);
-                let o = lx * 4;
-                prow[o] = pc[0];
-                prow[o + 1] = pc[1];
-                prow[o + 2] = pc[2];
-                prow[o + 3] = cov;
-                erow[o] = e[0];
-                erow[o + 1] = e[1];
-                erow[o + 2] = e[2];
-            }
-            if let Some(cr) = crow {
+        par::bands_mut(&mut paint, tw * 4, BAND, |ly0, pband| {
+            let rows = pband.len() / (tw * 4);
+            let hits = band_hits(&runs, &buckets[ly0 / BAND], tx0, ty0, tw, ly0, rows, reach, cover_r);
+            for j in 0..rows {
+                let ly = ly0 + j;
+                let y = ty0 + ly;
+                // SAFETY: each band covers its own rows `ly`, which map to distinct rows `y`
+                // of `emit` and distinct rows of `cover`.
+                let erow =
+                    unsafe { std::slice::from_raw_parts_mut((emit_ptr as *mut f32).add((y * w + tx0) * 4), tw * 4) };
+                let prow = &mut pband[j * tw * 4..(j + 1) * tw * 4];
+                let hrow = &hits[j * tw..(j + 1) * tw];
                 for lx in 0..tw {
-                    cr[lx] = prow[lx * 4 + 3];
+                    let hit = hrow[lx];
+                    if hit.run == u32::MAX {
+                        continue;
+                    }
+                    let (pc, cov, e) = shade_ctx.shade(&hit);
+                    let o = lx * 4;
+                    prow[o..o + 3].copy_from_slice(&pc);
+                    prow[o + 3] = cov;
+                    erow[o..o + 3].copy_from_slice(&e);
+                }
+                if has_cov {
+                    let crow = unsafe { std::slice::from_raw_parts_mut((cov_ptr as *mut f32).add(ly * tw), tw) };
+                    for lx in 0..tw {
+                        crow[lx] = prow[lx * 4 + 3];
+                    }
                 }
             }
         });
     }
 
-    // Shadow of the tubes on the wall in room light, blurred only inside a padded tube box.
-    let shadow_sigma = rad * 0.9;
-    let off = (rad * 0.8, rad * 1.3);
-    let shade_map = (shadow > 0.0).then(|| {
-        let pad = (shadow_sigma * 3.5).ceil() as usize + 2;
-        let (sw, sh) = (tw + 2 * pad, th + 2 * pad);
-        let mut c = vec![0.0f32; sw * sh];
+    // Shadow of the tubes on the wall in room light, blurred inside a padded tube box
+    // whose corner sits on the document grid the blur reduces on, so a region render
+    // blurs exactly as the full one does.
+    let (shadow_sigma, off) = shadow_geom(rad);
+    let org = input::origin_px(layer);
+    let shade_map = (shadow > 0.0 && crop > 0).then(|| -> Result<_> {
+        let pad = (shadow_sigma * 3.5).ceil() as i64 + 2;
+        let mut align = 1i64;
+        while shadow_sigma / align as f32 >= 8.0 {
+            align *= 2;
+        }
+        let (ox, oy) = (org[0] as i64, org[1] as i64);
+        let gx0 = (ox + tx0 as i64 - pad).div_euclid(align) * align - ox;
+        let gy0 = (oy + ty0 as i64 - pad).div_euclid(align) * align - oy;
+        let (sw, sh) = ((tx1 as i64 + pad - gx0) as usize, (ty1 as i64 + pad - gy0) as usize);
+        let n = check_grid("neon_tube", "shadow", sw, sh, usize::MAX)?;
+        check_alloc("neon_tube", "shadow", n, std::mem::size_of::<f32>(), MAX_BYTES)?;
+        let mut c = vec![0.0f32; n];
+        let (dx, dy) = ((tx0 as i64 - gx0) as usize, (ty0 as i64 - gy0) as usize);
         for ly in 0..th {
-            c[(ly + pad) * sw + pad..(ly + pad) * sw + pad + tw].copy_from_slice(&cover[ly * tw..(ly + 1) * tw]);
+            c[(ly + dy) * sw + dx..(ly + dy) * sw + dx + tw].copy_from_slice(&cover[ly * tw..(ly + 1) * tw]);
         }
         blur::gaussian_planes::<1>(&mut c, sw, sh, shadow_sigma, shadow_sigma, Edge::Transparent);
-        (tx0 as isize - pad as isize, ty0 as isize - pad as isize, sw, sh, c)
+        Ok((gx0 as isize, gy0 as isize, sw, sh, c))
     });
+    let shade_map = shade_map.transpose()?;
     drop(cover);
 
     // One shared Gaussian pyramid of `emit` serves both wall spill and tube halo.
     let spill = p.f("spill") as f32;
     let g = p.f("glow") as f32;
-    let glow_r = p.len("glow_radius") as f32;
+    let glow_r = r_doc as f32;
     let need_wall = spill > 0.0 && brightness > 0.0 && glow_r > 0.0;
     let need_halo = g > 0.0 && brightness > 0.0 && glow_r > 0.0;
     let max_sigma = if need_wall {
@@ -234,50 +345,37 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         0.0
     };
     let pyr = if max_sigma > 0.0 { light::Pyramid::build(&emit, max_sigma) } else { None };
-    let (wall_tight, wall_half) = if need_wall {
-        pyr.as_ref()
-            .map(|py| {
-                py.eval(&emit, &[glow_r * 0.35, glow_r * 1.0, glow_r * 2.2], &[0.5 * spill, 0.9 * spill, 0.9 * spill])
-            })
-            .unwrap_or((None, None))
-    } else {
-        (None, None)
+    let (wall_tight, wall_half) = match (&pyr, need_wall) {
+        (Some(py), true) => {
+            let (s, wt) = spill_scales(glow_r, spill);
+            py.eval(&emit, &s, &wt)
+        }
+        _ => (None, None),
     };
-    let (halo_tight, halo_half) = if need_halo {
-        pyr.as_ref()
-            .map(|py| py.eval(&emit, &[glow_r * 0.1, glow_r * 0.35, glow_r], &[0.2 * g, 0.3 * g, 0.22 * g]))
-            .unwrap_or((None, None))
-    } else {
-        (None, None)
+    let (halo_tight, halo_half) = match (&pyr, need_halo) {
+        (Some(py), true) => {
+            let (s, wt) = halo_scales(glow_r, g);
+            py.eval(&emit, &s, &wt)
+        }
+        _ => (None, None),
     };
     let whiten = p.f("whiten") as f32;
     let off_ix = off.0.round() as isize;
     let off_iy = off.1.round() as isize;
 
-    // Single fused linear-light pass: wall shadow + wall spill + tube glass + gas emission + halo + expose.
+    // Single fused pass: wall shadow + wall spill + tube glass + gas emission + halo + expose.
     par::rows_mut_init(
         &mut layer.data,
         w * 4,
         || (vec![0.0f32; w * 4], vec![0.0f32; w * 4]),
         |(wrow, hrow), y, row| {
-            let has_wall_half = if let Some(ref wb) = wall_half {
-                let (iy0, iy1, wy0, wy1) = light::half_row_taps(y, wb.h);
-                let r0 = &wb.data[iy0 * wb.w * 4..(iy0 + 1) * wb.w * 4];
-                let r1 = &wb.data[iy1 * wb.w * 4..(iy1 + 1) * wb.w * 4];
-                light::upsample_row_into(r0, r1, wb.w, wy0, wy1, w, wrow);
-                true
-            } else {
-                false
-            };
-            let has_halo_half = if let Some(ref hb) = halo_half {
-                let (iy0, iy1, wy0, wy1) = light::half_row_taps(y, hb.h);
-                let r0 = &hb.data[iy0 * hb.w * 4..(iy0 + 1) * hb.w * 4];
-                let r1 = &hb.data[iy1 * hb.w * 4..(iy1 + 1) * hb.w * 4];
-                light::upsample_row_into(r0, r1, hb.w, wy0, wy1, w, hrow);
-                true
-            } else {
-                false
-            };
+            if let Some(wb) = &wall_half {
+                wb.upsample_row(y, w, wrow);
+            }
+            if let Some(hb) = &halo_half {
+                hb.upsample_row(y, w, hrow);
+            }
+            let (has_wall_half, has_halo_half) = (wall_half.is_some(), halo_half.is_some());
             let in_tube_y = y >= ty0 && y < ty1;
             let in_shadow_y = shade_map.as_ref().is_some_and(|&(_, sy0, _, sh, _)| {
                 let sy = y as isize - off_iy - sy0;
@@ -288,19 +386,22 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             if !in_tube_y && !in_shadow_y && !has_wall_half && !has_halo_half && !in_wt_y && !in_ht_y {
                 return;
             }
-            doodla_core::color::to_linear_premul(row);
+            if linear {
+                doodla_core::color::to_linear_premul(row);
+            }
             let erow = &emit.data[y * w * 4..(y + 1) * w * 4];
             let prow = if in_tube_y { Some(&paint[(y - ty0) * tw * 4..(y - ty0 + 1) * tw * 4]) } else { None };
             for x in 0..w {
                 let o = x * 4;
                 let a = row[o + 3].clamp(0.0, 1.0);
-                // Convert premultiplied linear `row` to straight linear wall reflectance `c`.
-                let mut c = if a > 0.0 {
+                // Convert premultiplied `row` to straight wall reflectance `c`.
+                let wall = if a > 0.0 {
                     let inv_a = 1.0 / a;
                     [row[o] * inv_a, row[o + 1] * inv_a, row[o + 2] * inv_a]
                 } else {
                     [0.0; 3]
                 };
+                let mut c = wall;
                 if let Some(&(sx0, sy0, sw, sh, ref sm)) = shade_map.as_ref() {
                     let sx = x as isize - off_ix - sx0;
                     let sy = y as isize - off_iy - sy0;
@@ -321,33 +422,23 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                             wl[2] += wt[to + 2];
                         }
                     }
-                    c[0] += c[0] * wl[0];
-                    c[1] += c[1] * wl[1];
-                    c[2] += c[2] * wl[2];
+                    // The wall reflects the spill up to white, never dimming a brighter wall.
+                    for k in 0..3 {
+                        c[k] = (c[k] + c[k] * wl[k]).min(wall[k].max(1.0));
+                    }
                 }
-                // Composite tube over wall (clamped to [0, 1] straight, matching original pass).
-                let (mut under, mut na) = if let Some(pr) = prow {
-                    if x >= tx0 && x < tx1 {
+                // Composite tube over wall.
+                let (mut under, mut na) = match prow {
+                    Some(pr) if x >= tx0 && x < tx1 => {
                         let po = (x - tx0) * 4;
                         let cov = pr[po + 3];
                         let na = cov + a * (1.0 - cov);
-                        if na > 0.0 {
-                            let inv_na = 1.0 / na;
-                            let inv_c = a * (1.0 - cov);
-                            let u0 = ((pr[po] + c[0] * inv_c) * inv_na).clamp(0.0, 1.0) * na;
-                            let u1 = ((pr[po + 1] + c[1] * inv_c) * inv_na).clamp(0.0, 1.0) * na;
-                            let u2 = ((pr[po + 2] + c[2] * inv_c) * inv_na).clamp(0.0, 1.0) * na;
-                            ([u0, u1, u2], na)
-                        } else {
-                            ([0.0; 3], 0.0)
-                        }
-                    } else {
-                        ([c[0].clamp(0.0, 1.0) * a, c[1].clamp(0.0, 1.0) * a, c[2].clamp(0.0, 1.0) * a], a)
+                        let inv_c = a * (1.0 - cov);
+                        ([pr[po] + c[0] * inv_c, pr[po + 1] + c[1] * inv_c, pr[po + 2] + c[2] * inv_c], na)
                     }
-                } else {
-                    ([c[0].clamp(0.0, 1.0) * a, c[1].clamp(0.0, 1.0) * a, c[2].clamp(0.0, 1.0) * a], a)
+                    _ => ([c[0] * a, c[1] * a, c[2] * a], a),
                 };
-                // Add emission + halo and expose directly in linear light.
+                // Add emission + halo and expose.
                 let mut l = [erow[o], erow[o + 1], erow[o + 2]];
                 if has_halo_half {
                     l[0] += hrow[o];
@@ -362,30 +453,18 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                         l[2] += ht[to + 2];
                     }
                 }
-                let m = l[0].max(l[1]).max(l[2]);
-                if m > 1e-6 {
-                    if whiten > 0.0 && m > 0.6 {
-                        let hot = (m - 0.6) * whiten;
-                        l[0] += hot * 0.85;
-                        l[1] += hot;
-                        l[2] += hot * 0.7;
-                    }
-                    let e0 = (-l[0]).exp();
-                    let e1 = (-l[1]).exp();
-                    let e2 = (-l[2]).exp();
-                    under[0] = 1.0 - (1.0 - under[0]) * e0;
-                    under[1] = 1.0 - (1.0 - under[1]) * e1;
-                    under[2] = 1.0 - (1.0 - under[2]) * e2;
-                    if na < 1.0 {
-                        na = 1.0 - (1.0 - na) * e0.min(e1).min(e2);
-                    }
-                }
+                let mut px = [under[0], under[1], under[2], na];
+                light::expose_pixel(&mut px, l, whiten);
+                under = [px[0], px[1], px[2]];
+                na = px[3];
                 row[o] = under[0];
                 row[o + 1] = under[1];
                 row[o + 2] = under[2];
                 row[o + 3] = na;
             }
-            doodla_core::color::to_srgb_premul(row);
+            if linear {
+                doodla_core::color::to_srgb_premul(row);
+            }
         },
     );
     Ok(Value::None)
@@ -542,17 +621,16 @@ fn seg_seg_closest(a0: P2, a1: P2, b0: P2, b1: P2, tie_eps: f32) -> (P2, P2, f32
     best
 }
 
-/// For every pixel inside `[tx0..tx0+tw, ty0..ty0+th]`, the nearest point of the topmost
-/// run within `reach` pixels. A later run takes a pixel where it covers it (within `cover_r`).
-fn nearest(runs: &[Run], tx0: usize, ty0: usize, tw: usize, th: usize, reach: f32, cover_r: f32) -> Vec<Hit> {
-    let mut hits = vec![NONE; tw * th];
-    if tw == 0 || th == 0 {
-        return hits;
-    }
-    let reach2 = reach * reach;
+/// For each band of `BAND` rows of the tube box (from row `ty0`, `th` rows), the
+/// segments `(run, segment)` that come within `reach` of it, in drawing order.
+fn bucket(runs: &[Run], ty0: usize, th: usize, reach: f32) -> Result<Vec<Vec<(u32, u32)>>> {
     let nb = th.div_ceil(BAND);
     let mut buckets: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nb];
+    if nb == 0 {
+        return Ok(buckets);
+    }
     let (fy0, fy1) = (ty0 as f32, (ty0 + th) as f32);
+    let mut entries = 0usize;
     for (ri, r) in runs.iter().enumerate() {
         for si in 0..r.pts.len().saturating_sub(1) {
             let (a, b) = (r.pts[si], r.pts[si + 1]);
@@ -562,64 +640,83 @@ fn nearest(runs: &[Run], tx0: usize, ty0: usize, tw: usize, th: usize, reach: f3
             }
             let b0 = ((y0 - fy0).max(0.0) as usize) / BAND;
             let b1 = (((y1 - fy0).min(th as f32 - 1.0).max(0.0) as usize) / BAND).min(nb - 1);
+            entries += b1 + 1 - b0;
+            check_count("neon_tube", "tube segments per band", entries, MAX_BUCKET_ENTRIES)?;
             for bk in buckets.iter_mut().take(b1 + 1).skip(b0) {
                 bk.push((ri as u32, si as u32));
             }
         }
     }
-    par::bands_mut(&mut hits, tw, BAND, |ly0, band| {
-        let rows = band.len() / tw;
-        for &(ri, si) in &buckets[ly0 / BAND] {
-            let r = &runs[ri as usize];
-            let (a, b) = (r.pts[si as usize], r.pts[si as usize + 1]);
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let l2 = (dx * dx + dy * dy).max(1e-12);
-            let inv_l2 = 1.0 / l2;
-            let len = l2.sqrt();
-            let xs_f = (a[0].min(b[0]) - reach - tx0 as f32).floor().max(0.0) as usize;
-            let xe_f = ((a[0].max(b[0]) + reach - tx0 as f32).ceil().max(0.0) as usize).min(tw);
-            if xs_f >= xe_f {
+    Ok(buckets)
+}
+
+/// For `rows` rows of the tube box starting at box row `ly0`, the nearest point of the
+/// topmost run within `reach` pixels of every pixel. A later run takes a pixel where it
+/// covers it (within `cover_r`).
+#[allow(clippy::too_many_arguments)]
+fn band_hits(
+    runs: &[Run],
+    segs: &[(u32, u32)],
+    tx0: usize,
+    ty0: usize,
+    tw: usize,
+    ly0: usize,
+    rows: usize,
+    reach: f32,
+    cover_r: f32,
+) -> Vec<Hit> {
+    let mut band = vec![NONE; tw * rows];
+    let reach2 = reach * reach;
+    for &(ri, si) in segs {
+        let r = &runs[ri as usize];
+        let (a, b) = (r.pts[si as usize], r.pts[si as usize + 1]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = (dx * dx + dy * dy).max(1e-12);
+        let inv_l2 = 1.0 / l2;
+        let len = l2.sqrt();
+        let xs_f = (a[0].min(b[0]) - reach - tx0 as f32).floor().max(0.0) as usize;
+        let xe_f = ((a[0].max(b[0]) + reach - tx0 as f32).ceil().max(0.0) as usize).min(tw);
+        if xs_f >= xe_f {
+            continue;
+        }
+        let min_y = a[1].min(b[1]) - reach;
+        let max_y = a[1].max(b[1]) + reach;
+        let li = si as usize;
+        let lit0 = r.lit[li];
+        let dlit = r.lit[li + 1] - lit0;
+        let acc0 = r.acc[li];
+        for j in 0..rows {
+            let py = (ty0 + ly0 + j) as f32 + 0.5;
+            if py < min_y || py > max_y {
                 continue;
             }
-            let min_y = a[1].min(b[1]) - reach;
-            let max_y = a[1].max(b[1]) + reach;
-            let li = si as usize;
-            let lit0 = r.lit[li];
-            let dlit = r.lit[li + 1] - lit0;
-            let acc0 = r.acc[li];
-            for j in 0..rows {
-                let py = (ty0 + ly0 + j) as f32 + 0.5;
-                if py < min_y || py > max_y {
+            let ry = py - a[1];
+            let ry_dy = ry * dy;
+            let row = &mut band[j * tw..(j + 1) * tw];
+            for lx in xs_f..xe_f {
+                let px = (tx0 + lx) as f32 + 0.5;
+                let t = (((px - a[0]) * dx + ry_dy) * inv_l2).clamp(0.0, 1.0);
+                let vx = px - (a[0] + dx * t);
+                let vy = py - (a[1] + dy * t);
+                let d2 = vx * vx + vy * vy;
+                if d2 > reach2 {
                     continue;
                 }
-                let ry = py - a[1];
-                let ry_dy = ry * dy;
-                let row = &mut band[j * tw..(j + 1) * tw];
-                for lx in xs_f..xe_f {
-                    let px = (tx0 + lx) as f32 + 0.5;
-                    let t = (((px - a[0]) * dx + ry_dy) * inv_l2).clamp(0.0, 1.0);
-                    let vx = px - (a[0] + dx * t);
-                    let vy = py - (a[1] + dy * t);
-                    let d2 = vx * vx + vy * vy;
-                    if d2 > reach2 {
-                        continue;
-                    }
-                    let d = d2.sqrt();
-                    let cur = &mut row[lx];
-                    let take = if cur.run == ri || cur.run == u32::MAX {
-                        d < cur.d
-                    } else {
-                        d <= cover_r || (cur.d > cover_r && d < cur.d)
-                    };
-                    if take {
-                        let inv = if d > 1e-6 { 1.0 / d } else { 0.0 };
-                        *cur = Hit { d, nx: vx * inv, ny: vy * inv, lit: lit0 + dlit * t, s: acc0 + t * len, run: ri };
-                    }
+                let d = d2.sqrt();
+                let cur = &mut row[lx];
+                let take = if cur.run == ri || cur.run == u32::MAX {
+                    d < cur.d
+                } else {
+                    d <= cover_r || (cur.d > cover_r && d < cur.d)
+                };
+                if take {
+                    let inv = if d > 1e-6 { 1.0 / d } else { 0.0 };
+                    *cur = Hit { d, nx: vx * inv, ny: vy * inv, lit: lit0 + dlit * t, s: acc0 + t * len, run: ri };
                 }
             }
         }
-    });
-    hits
+    }
+    band
 }
 
 #[inline]

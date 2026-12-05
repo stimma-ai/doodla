@@ -1,7 +1,16 @@
 //! Reading polylines from op arguments.
 
-use doodla_core::op::{Array, Value};
+use doodla_core::op::{Array, Value, check_count};
 use doodla_core::{Error, Layer, Result};
+
+/// Most points all the paths of one call may hold.
+pub const MAX_POINTS: usize = 4_000_000;
+
+/// Most separate paths one call may hold.
+pub const MAX_LINES: usize = 1_000_000;
+
+/// Largest brightness a point may ask for (a third column); more cannot be told apart.
+const MAX_LEVEL: f64 = 1e6;
 
 /// One polyline in document units, with an optional brightness per point.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,12 +46,12 @@ fn from_rows(rows: &[Vec<f64>], who: &str) -> Result<Line> {
     }
     Ok(Line {
         pts: rows.iter().map(|r| [r[0], r[1]]).collect(),
-        level: (cols == 3).then(|| rows.iter().map(|r| r[2].max(0.0) as f32).collect()),
+        level: (cols == 3).then(|| rows.iter().map(|r| r[2].clamp(0.0, MAX_LEVEL) as f32).collect()),
     })
 }
 
 fn array_rows(a: &Array) -> Option<Vec<Vec<f64>>> {
-    if a.shape.len() != 2 || a.shape[1] == 0 {
+    if a.shape.len() != 2 || a.shape[1] == 0 || a.shape[0] > MAX_POINTS {
         return None;
     }
     Some(a.data.chunks_exact(a.shape[1]).map(|r| r.iter().map(|&v| v as f64).collect()).collect())
@@ -81,6 +90,28 @@ fn dict_get<'a>(items: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
 /// them, an `(M, N, 2)` array, or letter outlines from `text_paths()` (each contour
 /// closed). Lines with fewer than two points are dropped.
 pub fn lines(v: &Value, who: &str) -> Result<Vec<Line>> {
+    let out = lines_inner(v, who, 0)?;
+    let total: usize = out.iter().map(|l| l.pts.len()).sum();
+    check_count(who, "points", total, MAX_POINTS)?;
+    Ok(out)
+}
+
+/// Rough count of the points `v` holds, before anything is read from it.
+fn size_of(v: &Value) -> usize {
+    match v {
+        Value::Points(p) => p.len(),
+        Value::Array(a) => a.shape.iter().take(a.shape.len().saturating_sub(1)).product::<usize>().max(1),
+        Value::List(items) => items.iter().map(size_of).fold(0usize, usize::saturating_add).max(items.len()),
+        Value::Dict(items) => items.iter().map(|(_, v)| size_of(v)).fold(0usize, usize::saturating_add),
+        _ => 1,
+    }
+}
+
+fn lines_inner(v: &Value, who: &str, depth: usize) -> Result<Vec<Line>> {
+    check_count(who, "points", size_of(v), MAX_POINTS)?;
+    if depth > 16 {
+        return Err(Error::type_(format!("{who}: paths are nested too deeply")));
+    }
     let bad = || {
         Error::type_(format!(
             "{who} expects an (N, 2) array of x, y points (a third column sets brightness per point), \
@@ -110,6 +141,10 @@ pub fn lines(v: &Value, who: &str) -> Result<Vec<Line>> {
         match v {
             Value::Array(a) if a.shape.len() == 3 => {
                 let (m, n, c) = (a.shape[0], a.shape[1], a.shape[2]);
+                if n < 2 {
+                    return Ok(Vec::new());
+                }
+                check_count(who, "paths", m, MAX_LINES)?;
                 for k in 0..m {
                     let chunk = &a.data[k * n * c..(k + 1) * n * c];
                     let rows: Vec<Vec<f64>> =
@@ -122,7 +157,7 @@ pub fn lines(v: &Value, who: &str) -> Result<Vec<Line>> {
                     if let Value::List(_) | Value::Dict(_) = it {
                         // Nested lists of lines, and outlines among lines.
                         if single(it, who)?.is_none() {
-                            out.extend(lines(it, who)?);
+                            out.extend(lines_inner(it, who, depth + 1)?);
                             continue;
                         }
                     }
@@ -133,6 +168,7 @@ pub fn lines(v: &Value, who: &str) -> Result<Vec<Line>> {
         }
     }
     out.retain(|l| l.pts.len() >= 2);
+    check_count(who, "paths", out.len(), MAX_LINES)?;
     Ok(out)
 }
 
@@ -183,15 +219,17 @@ pub fn rect(v: &Value, who: &str) -> Result<Option<[f64; 4]>> {
     }
 }
 
-/// A rectangle in pixels of `layer`: the given one, or the whole layer.
-pub fn rect_px(r: Option<[f64; 4]>, layer: &Layer) -> [f32; 4] {
-    match r {
-        Some([x, y, w, h]) => {
-            let d = layer.density;
-            [((x - layer.origin.0) * d) as f32, ((y - layer.origin.1) * d) as f32, (w * d) as f32, (h * d) as f32]
-        }
-        None => [0.0, 0.0, layer.width as f32, layer.height as f32],
-    }
+/// A rectangle in pixels of `layer`: the given one, or the whole document `canvas`
+/// (never the layer itself, which in a region render is only part of the document).
+pub fn rect_px(r: Option<[f64; 4]>, canvas: doodla_core::Rect, layer: &Layer) -> [f64; 4] {
+    let [x, y, w, h] = r.unwrap_or([canvas.x, canvas.y, canvas.w, canvas.h]);
+    let d = layer.density;
+    [(x - layer.origin.0) * d, (y - layer.origin.1) * d, w * d, h * d]
+}
+
+/// The document pixel index of `layer`'s first pixel, per axis.
+pub fn origin_px(layer: &Layer) -> [f64; 2] {
+    [(layer.origin.0 * layer.density).round(), (layer.origin.1 * layer.density).round()]
 }
 
 #[cfg(test)]

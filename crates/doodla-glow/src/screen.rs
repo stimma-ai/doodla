@@ -1,7 +1,7 @@
 //! The glass face of a display tube, laid over what is drawn on it.
 
+use crate::beam::color3;
 use crate::input;
-use crate::light::lin;
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
 use doodla_core::{Result, par};
 
@@ -15,7 +15,7 @@ pub const TUBE_FACE: OpSpec = OpSpec {
           optional scanlines, shadow mask or aperture grille, an oscilloscope graticule, and a bezel.",
     params: &[
         ParamSpec::new("region", ParamKind::Any, doodla_core::op::DefaultValue::None)
-            .doc("(x, y, width, height) of the tube, bezel included; default the whole layer."),
+            .doc("(x, y, width, height) of the tube, bezel included; default the whole document."),
         ParamSpec::length("bezel", 0.0).range(0.0, 1e6).sweep(0.0, 80.0).doc("Width of the frame around the glass."),
         ParamSpec::color("bezel_color", "#161616").doc("Color of the frame (and of the corners outside the glass)."),
         ParamSpec::length("corner", 0.0)
@@ -46,6 +46,7 @@ pub const TUBE_FACE: OpSpec = OpSpec {
             .sweep(0.0, 12.0)
             .doc("Divisions across an oscilloscope grid; 0 for none."),
         ParamSpec::color("graticule_color", "#8fc9ab").doc("Color of the lit graticule lines."),
+        crate::beam::LINEAR,
     ],
     run: tube_face,
 };
@@ -74,34 +75,39 @@ fn soft(v: f32) -> f32 {
 
 fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let region = input::rect(p.get("region"), "tube_face: region")?;
+    let canvas = ctx.canvas;
+    let linear = p.b("linear");
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    let [rx, ry, rw, rh] = input::rect_px(region, layer);
+    let r = input::rect_px(region, canvas, layer);
+    let [rx, ry, rw, rh] = r.map(|v| v as f32);
+    // The raster is laid on the document's pixel grid, so it lines up across regions.
+    let [org_x, org_y] = input::origin_px(layer);
     let bez = (p.len("bezel") as f32).min(0.45 * rw.min(rh));
     let (fx, fy, fw, fh) = (rx + bez, ry + bez, rw - 2.0 * bez, rh - 2.0 * bez);
     let (cx, cy) = (fx + 0.5 * fw, fy + 0.5 * fh);
     let corner = if p.is_set("corner") { p.len("corner") as f32 } else { 0.07 * fw.min(fh) };
     let corner = corner.min(0.5 * fw.min(fh));
     let curv = p.f("curvature") as f32;
-    let phos = lin(p.color("phosphor"));
+    let phos = color3(p.color("phosphor"), linear);
     let refl = p.f("reflection") as f32;
-    let bezel_c = lin(p.color("bezel_color"));
+    let bezel_c = color3(p.color("bezel_color"), linear);
     let raster = p.s("raster");
     let pitch = p.len("pitch") as f32;
     // Structure finer than a couple of pixels cannot be shown; fade it out instead of aliasing.
     let rs = p.f("raster_strength") as f32 * smooth(1.6, 3.0, pitch);
     let grat = p.i("graticule").max(0) as usize;
-    let gcol = lin(p.color("graticule_color"));
+    let gcol = color3(p.color("graticule_color"), linear);
     let gcell = if grat > 0 { fw * 0.86 / grat as f32 } else { 0.0 };
     let gcols = grat as f32;
     let grows = if grat > 0 { (fh * 0.86 / gcell).floor().max(1.0) } else { 0.0 };
     let (gx0, gy0) = (cx - 0.5 * gcols * gcell, cy - 0.5 * grows * gcell);
     let gline = (0.0016 * fw).max(0.9);
     let outer_r = corner + bez;
-    let x0 = rx.floor().max(0.0) as usize;
-    let x1 = ((rx + rw).ceil().max(0.0) as usize).min(w);
-    let y0 = ry.floor().max(0.0) as usize;
-    let y1 = ((ry + rh).ceil().max(0.0) as usize).min(h);
+    let x0 = r[0].floor().clamp(0.0, w as f64) as usize;
+    let x1 = (r[0] + r[2]).ceil().clamp(0.0, w as f64) as usize;
+    let y0 = r[1].floor().clamp(0.0, h as f64) as usize;
+    let y1 = (r[1] + r[3]).ceil().clamp(0.0, h as f64) as usize;
 
     let inv_hfw = 2.0 / fw.max(1e-6);
     let inv_hfh = 2.0 / fh.max(1e-6);
@@ -141,8 +147,9 @@ fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let win_y = 0.4 + 0.6 * smooth(0.8, -1.0, wy);
             let glint_y = smooth(0.05 * fh, 0.0, (py - (fy + 0.03 * fh)).abs());
             let sheen_y = 0.25 * (1.0 - v);
+            let pyd = ((y as f64 + org_y) + 0.5) as f32;
             let scan_m = if raster_mode == 1 {
-                let s = (py * inv_pitch).fract() - 0.5;
+                let s = (pyd * inv_pitch).rem_euclid(1.0) - 0.5;
                 let prof = (-(s * s) * (1.0 / (2.0 * 0.2 * 0.2))).exp() * (1.0 / 0.501);
                 1.0 - rs + rs * prof
             } else {
@@ -150,8 +157,8 @@ fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             };
             let (sm_off, sm_sy2) = if raster_mode == 3 {
                 let rhgt = pitch * 0.5;
-                let j = (py / rhgt).floor();
-                let sy = (py / rhgt - j - 0.5) * 0.5;
+                let j = (pyd / rhgt).floor();
+                let sy = (pyd / rhgt - j - 0.5) * 0.5;
                 let off = if (j as i64).rem_euclid(2) == 1 { 0.5 } else { 0.0 };
                 (off, sy * sy)
             } else {
@@ -171,7 +178,9 @@ fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             };
             let _ = gy;
             let active = &mut row[x0 * 4..x1 * 4];
-            doodla_core::color::to_linear_premul(active);
+            if linear {
+                doodla_core::color::to_linear_premul(active);
+            }
             for (idx, pix) in active.chunks_exact_mut(4).enumerate() {
                 let x = x0 + idx;
                 let px = x as f32 + 0.5;
@@ -198,7 +207,7 @@ fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                             c[2] *= scan_m;
                         }
                         2 => {
-                            let base = px * inv_pitch;
+                            let base = ((x as f64 + org_x + 0.5) as f32) * inv_pitch;
                             for (k, ch) in c.iter_mut().enumerate() {
                                 let s = (base - k as f32 * (1.0 / 3.0)).rem_euclid(1.0) - (1.0 / 6.0);
                                 let prof = (-(s * s) * (1.0 / (2.0 * 0.07 * 0.07))).exp() * (1.0 / 0.1755);
@@ -206,7 +215,7 @@ fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                             }
                         }
                         3 => {
-                            let base = px * inv_pitch - sm_off;
+                            let base = ((x as f64 + org_x + 0.5) as f32) * inv_pitch - sm_off;
                             for (k, ch) in c.iter_mut().enumerate() {
                                 let s = (base - k as f32 * (1.0 / 3.0)).rem_euclid(1.0) - (1.0 / 6.0);
                                 let r2 = s * s + sm_sy2;
@@ -269,7 +278,9 @@ fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 }
                 pix[3] = na;
             }
-            doodla_core::color::to_srgb_premul(active);
+            if linear {
+                doodla_core::color::to_srgb_premul(active);
+            }
         });
     }
     Ok(Value::None)

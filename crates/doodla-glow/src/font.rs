@@ -140,6 +140,36 @@ pub fn layout(
     out
 }
 
+/// Longest text the lettering ops lay out, in characters.
+pub const MAX_TEXT: usize = 100_000;
+
+/// `text` in `style` lettering ("block" or "script"), scaled to fill at most `fit_w` of
+/// the width and `fit_h` of the height of `area` (document units) and centered in it.
+pub fn fitted(text: &str, style: &str, area: doodla_core::Rect, fit_w: f64, fit_h: f64) -> Result<Vec<Vec<[f64; 2]>>> {
+    if text.chars().count() > MAX_TEXT {
+        return Err(Error::value("text is too long"));
+    }
+    let raw = if style == "script" {
+        crate::script_font::layout(text, 0.0, 0.0, 1.0, 0.0, 1.6, "center", 0.16)
+    } else {
+        layout(text, 0.0, 0.0, 1.0, 0.25, 1.6, "center", 0.0)
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for q in raw.iter().flatten() {
+        x0 = x0.min(q[0]);
+        y0 = y0.min(q[1]);
+        x1 = x1.max(q[0]);
+        y1 = y1.max(q[1]);
+    }
+    if !(x1 > x0 || y1 > y0) {
+        return Ok(Vec::new());
+    }
+    let k = (fit_w * area.w / (x1 - x0).max(1e-9)).min(fit_h * area.h / (y1 - y0).max(1e-9));
+    let (cx, cy) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+    let (ax, ay) = (area.x + 0.5 * area.w, area.y + 0.5 * area.h);
+    Ok(raw.into_iter().map(|l| l.into_iter().map(|q| [ax + (q[0] - cx) * k, ay + (q[1] - cy) * k]).collect()).collect())
+}
+
 /// Single-stroke lettering as polylines.
 pub const VECTOR_TEXT: OpSpec = OpSpec {
     name: "vector_text",
@@ -174,7 +204,7 @@ pub const VECTOR_TEXT: OpSpec = OpSpec {
 
 fn vector_text(_: &mut OpCtx, p: &Params) -> Result<Value> {
     let text = p.s("text");
-    if text.chars().count() > 100_000 {
+    if text.chars().count() > MAX_TEXT {
         return Err(Error::value("vector_text: text is too long"));
     }
     let script = p.s("style") == "script";

@@ -487,6 +487,35 @@ def paint_word():
     return lay
 
 
+def one_call_neon():
+    """neon_tube(text=...): script lettering fitted, joined and bent in one call."""
+    lay = bricks()
+    lay.neon_tube(text="Open late", color="#ff4fb8")
+    return lay
+
+
+def one_call_ticker():
+    """led_matrix(text=...) in the dot font, scrolled to t = 1.5 s."""
+    lay = ground((0.015, 0.015, 0.015))
+    lay.led_matrix(text="NEXT TRAIN 4 MIN", region=(30, 400, 940, 200), scroll=12, t=4.0, color="#ffb000")
+    lay.led_matrix(text="PLATFORM 2", region=(30, 640, 940, 120), color="#ff3a1c")
+    return lay
+
+
+def one_call_scope():
+    """oscilloscope(f): a damped wave on a scope screen."""
+    lay = ground()
+    lay.oscilloscope(lambda x: np.sin(4 * x) * np.exp(-0.18 * x), x_range=(0, 14))
+    return lay
+
+
+def one_call_clock():
+    """seven_segment and nixie fitted to the document without placement."""
+    lay = ground((0.02, 0.015, 0.015))
+    lay.seven_segment("12:45", color="#ff2d1a")
+    return lay
+
+
 def sheet():
     rows = [
         ("vector displays", [
@@ -524,6 +553,12 @@ def sheet():
             (nixie_digits(), "Nixie wire-cathode digits"),
             (flip_dot_departures(), "flip-dot transit departures board"),
             (flip_dot_wave(), "flip-dot continuous mid-flip wave"),
+        ]),
+        ("one call each", [
+            (one_call_neon(), "neon_tube(text='Open late')"),
+            (one_call_ticker(), "led_matrix(text=..., scroll=12, t=4)"),
+            (one_call_scope(), "oscilloscope(f)"),
+            (one_call_clock(), "seven_segment('12:45')"),
         ]),
         ("lasers, light painting", [
             (lasers_fan(), "laser fan with sheets in haze"),

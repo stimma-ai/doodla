@@ -27,7 +27,7 @@ pub mod neon;
 pub mod screen;
 mod script_font;
 
-use doodla_core::op::Registry;
+use doodla_core::op::{Reach, Registry};
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
@@ -45,4 +45,12 @@ pub fn register(reg: &mut Registry) {
     ] {
         reg.add(op);
     }
+    // How far each op reads around a pixel, so region renders draw just enough margin.
+    beam::set_reach(reg);
+    neon::set_reach(reg);
+    led::set_reach(reg);
+    display::set_reach(reg);
+    laser::set_reach(reg);
+    reg.set_reach("tube_face", Reach::Local);
+    reg.set_reach("vector_text", Reach::Local);
 }

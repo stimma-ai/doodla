@@ -1,15 +1,15 @@
 //! Specialty displays: vintage Nixie cold-cathode tubes and electromagnetic flip-dot boards.
 
-use crate::beam::{GLOW, SEED, WHITEN, finish};
+use crate::beam::{GLOW, LINEAR, SEED, WHITEN, color3, finish, finish_args, glow_reach};
 use crate::input;
 use crate::light::{self, LightBuf, Prim, lin, scale3};
 use crate::script_font::parse_stroke;
 use doodla_core::color::{linear_to_srgb_fast, srgb_to_linear_fast};
-use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Value};
+use doodla_core::op::{MAX_PIXELS, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Value};
 use doodla_core::{Error, Layer, Result, par, rng};
 
 const REGION: ParamSpec = ParamSpec::new("region", ParamKind::Any, doodla_core::op::DefaultValue::None)
-    .doc("(x, y, width, height) the board fills; default the whole layer.");
+    .doc("(x, y, width, height) the board fills; default the whole document.");
 
 // ---------------------------------------------------------------------------
 // nixie
@@ -60,17 +60,22 @@ pub const NIXIE: OpSpec = OpSpec {
     family: "glow",
     kind: OpKind::Material,
     doc: "Vintage Nixie cold-cathode tubes in glass envelopes: warm orange wire digits behind a fine \
-          honeycomb anode mesh, with stacked unlit cathodes, glass rim reflections and dark pin sockets.",
+          honeycomb anode mesh, with stacked unlit cathodes, glass rim reflections and dark pin sockets. \
+          Without x, y and size the row of tubes is fitted to the document and centered.\n\n\
+          Examples:\n\
+          p.background(8, 6, 5); p.nixie(\"23:59\")  # a clock filling the document\n\
+          p.nixie(\"042\", x=500, y=200, size=300, align=\"center\")",
     params: &[
         ParamSpec::str("text", "").required().doc("Characters to display: 0-9, ':', '.', '-', and spaces."),
-        ParamSpec::length("x", 0.0)
-            .range(-1e9, 1e9)
-            .doc("Horizontal anchor: left edge, center or right edge according to align."),
-        ParamSpec::length("y", 0.0).range(-1e9, 1e9).doc("Top edge of the glass tubes."),
+        ParamSpec::length("x", 0.0).optional().range(-1e9, 1e9).doc(
+            "Horizontal anchor: left edge, center or right edge according to align; default the document's center.",
+        ),
+        ParamSpec::length("y", 0.0).optional().range(-1e9, 1e9).doc("Top edge of the glass tubes; default centered."),
         ParamSpec::length("size", 220.0)
+            .optional()
             .range(1e-3, 1e9)
             .sweep(60.0, 400.0)
-            .doc("Height of a tube from exhaust tip to socket base."),
+            .doc("Height of a tube from exhaust tip to socket base; default as large as fits the document."),
         ParamSpec::choice("align", &["left", "center", "right"], "left").doc("Horizontal alignment around x."),
         ParamSpec::float("spacing", 0.12).range(0.0, 2.0).doc("Gap between tubes, as a fraction of the tube height."),
         ParamSpec::color("color", "#ff5a14").doc("Warm cathode discharge color."),
@@ -93,6 +98,7 @@ pub const NIXIE: OpSpec = OpSpec {
         GLOW,
         ParamSpec::length("glow_radius", 34.0).range(0.0, 1e6).sweep(4.0, 100.0).doc("Reach of the halo."),
         WHITEN,
+        LINEAR,
     ],
     run: nixie,
 };
@@ -208,25 +214,11 @@ fn digit_pixel_segs(c: char, dx0: f32, dy0: f32, dw: f32, dh: f32) -> Vec<([f32;
 /// Blends straight linear `src` with opacity `op` over an sRGB premultiplied layer pixel.
 #[inline]
 fn composite_over(px: &mut [f32], src: [f32; 3], op: f32) {
-    if op <= 0.0 {
-        return;
-    }
-    let op = op.clamp(0.0, 1.0);
-    let a = px[3].clamp(0.0, 1.0);
-    let na = op + a * (1.0 - op);
-    if na <= 1e-6 {
-        return;
-    }
-    let inv_na = 1.0 / na;
-    for k in 0..3 {
-        let under = if a > 0.0 { srgb_to_linear_fast((px[k] / a).clamp(0.0, 1.0)) * a } else { 0.0 };
-        let out = (src[k] * op + under * (1.0 - op)) * inv_na;
-        px[k] = linear_to_srgb_fast(out.clamp(0.0, 1.0)) * na;
-    }
-    px[3] = na;
+    crate::led::paint(px, src, op);
 }
 
 fn nixie(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let fin = finish_args(ctx, p, 0.0)?;
     let text = p.s("text");
     let cells: Vec<NixieCell> = text
         .chars()
@@ -239,32 +231,36 @@ fn nixie(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if cells.len() > 2_000 {
         return Err(Error::value("nixie: text is too long"));
     }
+    // Widths in tube heights: a digit tube, a colon tube, a gap.
+    let unit = |c: NixieCell| match c {
+        NixieCell::Digit(_) => 0.56,
+        NixieCell::Colon => 0.28,
+        NixieCell::Space => 0.34,
+    };
+    let spacing_f = p.f("spacing");
+    let units: f64 = cells.iter().map(|&c| unit(c)).sum::<f64>() + spacing_f * cells.len().saturating_sub(1) as f64;
+    let canvas = ctx.canvas;
+    let size_doc =
+        if p.is_set("size") { p.f("size") } else { (0.86 * canvas.w / units.max(0.1)).min(0.8 * canvas.h).max(1e-3) };
+    let placed = p.is_set("x");
+    let x_doc = if placed { p.f("x") } else { canvas.x + 0.5 * canvas.w };
+    let y_doc = if p.is_set("y") { p.f("y") } else { canvas.y + 0.5 * (canvas.h - size_doc) };
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    let size = p.len("size") as f32;
-    if size < 4.0 {
-        return Err(Error::value("nixie: size is too small to draw"));
-    }
-    let spacing = p.f("spacing") as f32 * size;
-    let digit_w = 0.56 * size;
-    let colon_w = 0.28 * size;
-    let space_w = 0.34 * size;
-    let cell_w = |c: NixieCell| match c {
-        NixieCell::Digit(_) => digit_w,
-        NixieCell::Colon => colon_w,
-        NixieCell::Space => space_w,
-    };
+    let size = (size_doc * layer.density) as f32;
+    let spacing = spacing_f as f32 * size;
+    let cell_w = |c: NixieCell| unit(c) as f32 * size;
     let total_w: f32 = cells.iter().map(|&c| cell_w(c)).sum::<f32>() + spacing * cells.len().saturating_sub(1) as f32;
     let d = layer.density as f32;
-    let ax = (p.f("x") - layer.origin.0) as f32 * d;
-    let y0_doc = (p.f("y") - layer.origin.1) as f32 * d;
-    let x_start = match p.s("align") {
+    let ax = (x_doc - layer.origin.0) as f32 * d;
+    let y0_doc = (y_doc - layer.origin.1) as f32 * d;
+    let x_start = match if placed { p.s("align") } else { "center" } {
         "center" => ax - 0.5 * total_w,
         "right" => ax - total_w,
         _ => ax,
     };
 
-    let color = lin(p.color("color"));
+    let color = color3(p.color("color"), fin.linear);
     // Deep red-orange discharge sheath hugging the cathode wire.
     let sheath_color = [color[0] * 1.05, color[1] * 0.42, color[2] * 0.25];
     let bright = p.f("brightness") as f32;
@@ -272,7 +268,7 @@ fn nixie(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ghosts_str = p.f("ghosts") as f32;
     let glass_str = p.f("glass") as f32;
 
-    let mut buf = LightBuf::new(w, h);
+    let mut buf = LightBuf::try_like(layer, "nixie")?;
     let mut prims: Vec<Prim> = Vec::new();
     let mut cur_x = x_start;
 
@@ -603,7 +599,7 @@ fn nixie(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
     }
 
-    finish(layer, buf, p.f("glow") as f32, p.len("glow_radius") as f32, 0.0, p.f("whiten") as f32);
+    finish(layer, buf, &fin);
     Ok(Value::None)
 }
 
@@ -620,16 +616,28 @@ impl FlipSource {
     /// Returns `(flip_amount 0..1, linear front RGB)` at document point `(x, y)`.
     fn sample(&self, x: f64, y: f64, front: [f32; 3]) -> (f32, [f32; 3]) {
         match self {
-            FlipSource::Field(f) => (f.sample(x, y).clamp(0.0, 1.0), front),
+            FlipSource::Field(f) => {
+                if f.width == 0 || f.height == 0 {
+                    return (0.0, front);
+                }
+                let v = f.sample(x, y);
+                (if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }, front)
+            }
             FlipSource::Layer(l) => {
+                if l.width == 0 || l.height == 0 {
+                    return (0.0, front);
+                }
                 let gx = ((x - l.origin.0) * l.density - 0.5).clamp(0.0, (l.width - 1) as f64);
                 let gy = ((y - l.origin.1) * l.density - 0.5).clamp(0.0, (l.height - 1) as f64);
                 let p = l.pixel(gx.round() as usize, gy.round() as usize);
-                let a = p[3].clamp(0.0, 1.0);
+                let a = if p[3].is_finite() { p[3].clamp(0.0, 1.0) } else { 0.0 };
                 if a <= 0.0 {
                     return (0.0, front);
                 }
-                let rgb = [0, 1, 2].map(|k| srgb_to_linear_fast((p[k] / a).clamp(0.0, 1.0)));
+                let rgb = [0, 1, 2].map(|k| {
+                    let c = p[k] / a;
+                    srgb_to_linear_fast(if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 })
+                });
                 let peak = rgb[0].max(rgb[1]).max(rgb[2]).clamp(0.0, 1.0) * a;
                 (peak, rgb)
             }
@@ -644,7 +652,10 @@ pub const FLIP_DOT: OpSpec = OpSpec {
     kind: OpKind::Material,
     doc: "An electromagnetic flip-dot display board: matte two-sided circular discs pivoting on diagonal \
           hinges inside recessed pockets. A Field flips discs between back_color and color; a Layer shows \
-          its colors on the flipped faces. Use levels=0 for smooth mid-flip motion.",
+          its colors on the flipped faces. Use levels=0 for smooth mid-flip motion.\n\n\
+          Examples:\n\
+          p.background(0); p.flip_dot(dd.text_field(\"DEPARTURES\", 500, 560, size=160, align=\"center\"), pitch=16)\n\
+          p.flip_dot(source_layer, pitch=20, levels=0)  # colors on the faces, discs part-way through flips",
     params: &[
         ParamSpec::new("source", ParamKind::Any, doodla_core::op::DefaultValue::Required)
             .doc("What to show: a Field of 0..1 flip state, or a Layer of colors."),
@@ -680,23 +691,34 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         v => return Err(Error::type_(format!("flip_dot: source expects a Field or a Layer, got {}", v.type_name()))),
     };
     let region = input::rect(p.get("region"), "flip_dot: region")?;
+    let canvas = ctx.canvas;
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    let [rx, ry, rw, rh] = input::rect_px(region, layer);
-    let pitch = p.len("pitch") as f32;
-    if pitch < 1.5 {
-        return Err(Error::value("flip_dot: pitch is smaller than 1.5 pixels; render larger or raise pitch"));
-    }
-    let nx = (rw / pitch).floor().max(1.0) as usize;
-    let ny = (rh / pitch).floor().max(1.0) as usize;
-    if nx * ny > 2_000_000 {
-        return Err(Error::value("flip_dot: too many dots; raise pitch"));
-    }
-    let ox = rx + (rw - nx as f32 * pitch) * 0.5;
-    let oy = ry + (rh - ny as f32 * pitch) * 0.5;
+    let [rx, ry, rw, rh] = input::rect_px(region, canvas, layer);
+    let pitch_d = p.len("pitch");
+    let nxf = (rw / pitch_d).floor().max(1.0);
+    let nyf = (rh / pitch_d).floor().max(1.0);
+    // Discs finer than a few pixels cannot be drawn one by one: each pixel shows the
+    // mean of its cell instead.
+    let fine = pitch_d < 3.0;
+    let (nx, ny) = if fine {
+        (
+            doodla_core::op::check_count_f64("flip_dot", "dots across", nxf, usize::MAX >> 16)?,
+            doodla_core::op::check_count_f64("flip_dot", "dots down", nyf, usize::MAX >> 16)?,
+        )
+    } else {
+        let nx = doodla_core::op::check_count_f64("flip_dot", "dots across", nxf, MAX_PIXELS)?;
+        let ny = doodla_core::op::check_count_f64("flip_dot", "dots down", nyf, MAX_PIXELS)?;
+        doodla_core::op::check_grid("flip_dot", "dots", nx, ny, MAX_PIXELS)?;
+        (nx, ny)
+    };
+    let pitch = pitch_d as f32;
+    let ox = (rx + (rw - nxf * pitch_d) * 0.5) as f32;
+    let oy = (ry + (rh - nyf * pitch_d) * 0.5) as f32;
     let front_col = lin(p.color("color"));
     let back_col = lin(p.color("back_color"));
-    let board = if p.is_set("board") { Some(lin(p.color("board"))) } else { None };
+    let board_a = if p.is_set("board") { p.color("board").a.clamp(0.0, 1.0) } else { 0.0 };
+    let board = p.is_set("board").then(|| lin(doodla_core::Color { a: 1.0, ..p.color("board") }));
     let levels = p.i("levels").max(0) as f32;
     let jitter = p.f("jitter") as f32;
     let seed = p.seed("seed");
@@ -712,45 +734,41 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         rgb: [f32; 3],
     }
 
-    let dots: Vec<DotState> = {
-        let src = &source;
-        par::map(ny, |j| {
-            (0..nx)
-                .map(|i| {
-                    let mut amt = 0.0f32;
-                    let mut rgb = [0.0f32; 3];
-                    for (sx, sy) in [(0.3, 0.3), (0.7, 0.3), (0.3, 0.7), (0.7, 0.7)] {
-                        let x = org.0 + ((ox + (i as f32 + sx) * pitch) as f64) / d;
-                        let y = org.1 + ((oy + (j as f32 + sy) * pitch) as f64) / d;
-                        let (a, c) = src.sample(x, y, front_col);
-                        amt += 0.25 * a;
-                        rgb[0] += 0.25 * c[0];
-                        rgb[1] += 0.25 * c[1];
-                        rgb[2] += 0.25 * c[2];
-                    }
-                    if levels >= 2.0 {
-                        let steps = levels - 1.0;
-                        amt = (amt * steps).round() / steps;
-                    }
-                    let u1 = rng::unit_f32(rng::hash3(seed ^ 0xF11D, i as i64, j as i64, 1));
-                    let u2 = rng::unit_f32(rng::hash3(seed ^ 0xF11D, i as i64, j as i64, 2));
-                    // Real flip-dots rest slightly cocked (~10 deg + jitter) against their mechanical stops.
-                    let stop_tilt = 0.14 + jitter * 0.24 * u1;
-                    let theta = stop_tilt + amt * (std::f32::consts::PI - 2.0 * stop_tilt);
-                    let wear = 1.0 + (u2 - 0.5) * 0.14 * jitter;
-                    DotState { theta, wear, rgb }
-                })
-                .collect::<Vec<_>>()
-        })
-        .into_iter()
-        .flatten()
-        .collect()
+    let src = &source;
+    let dot_state = |i: usize, j: usize| -> DotState {
+        let mut amt = 0.0f32;
+        let mut rgb = [0.0f32; 3];
+        for (sx, sy) in [(0.3, 0.3), (0.7, 0.3), (0.3, 0.7), (0.7, 0.7)] {
+            let x = org.0 + ((ox + (i as f32 + sx) * pitch) as f64) / d;
+            let y = org.1 + ((oy + (j as f32 + sy) * pitch) as f64) / d;
+            let (a, c) = src.sample(x, y, front_col);
+            amt += 0.25 * a;
+            rgb[0] += 0.25 * c[0];
+            rgb[1] += 0.25 * c[1];
+            rgb[2] += 0.25 * c[2];
+        }
+        if levels >= 2.0 {
+            let steps = levels - 1.0;
+            amt = (amt * steps).round() / steps;
+        }
+        let u1 = rng::unit_f32(rng::hash3(seed ^ 0xF11D, i as i64, j as i64, 1));
+        let u2 = rng::unit_f32(rng::hash3(seed ^ 0xF11D, i as i64, j as i64, 2));
+        // Real flip-dots rest slightly cocked (~10 deg + jitter) against their mechanical stops.
+        let stop_tilt = 0.14 + jitter * 0.24 * u1;
+        let theta = stop_tilt + amt * (std::f32::consts::PI - 2.0 * stop_tilt);
+        let wear = 1.0 + (u2 - 0.5) * 0.14 * jitter;
+        DotState { theta, wear, rgb }
+    };
+    let dots: Vec<DotState> = if fine {
+        Vec::new()
+    } else {
+        par::map(ny, |j| (0..nx).map(|i| dot_state(i, j)).collect::<Vec<_>>()).into_iter().flatten().collect()
     };
 
-    let x0 = rx.floor().max(0.0) as usize;
-    let x1 = ((rx + rw).ceil().max(0.0) as usize).min(w);
-    let y0 = ry.floor().max(0.0) as usize;
-    let y1 = ((ry + rh).ceil().max(0.0) as usize).min(h);
+    let x0 = rx.floor().clamp(0.0, w as f64) as usize;
+    let x1 = (rx + rw).ceil().clamp(0.0, w as f64) as usize;
+    let y0 = ry.floor().clamp(0.0, h as f64) as usize;
+    let y1 = (ry + rh).ceil().clamp(0.0, h as f64) as usize;
     if x0 >= x1 || y0 >= y1 {
         return Ok(Value::None);
     }
@@ -772,6 +790,80 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let stride = w * 4;
     let lay_slice = &mut layer.data[y0 * stride..y1 * stride];
     let dots_ref = &dots;
+    // Writes the board (or what shows through it) into a pixel.
+    let put = |px: &mut [f32], c: [f32; 3], cov: f32| {
+        if board.is_some() && board_a >= 1.0 {
+            for k in 0..3 {
+                px[k] = linear_to_srgb_fast(c[k].clamp(0.0, 1.0));
+            }
+            px[3] = 1.0;
+        } else {
+            let a = if board.is_some() { cov + board_a * (1.0 - cov) } else { cov };
+            composite_over(px, c, a);
+        }
+    };
+    // How much of the front face shows (0 back, 1 front), blending through edge-on so a
+    // flipping disc never jumps, and the matching rest offset along the hinge normal.
+    let face = |st: &DotState| -> (f32, f32) {
+        let ct = st.theta.cos();
+        let e = (0.5 - 0.5 * (ct / 0.12)).clamp(0.0, 1.0);
+        (e * e * (3.0 - 2.0 * e), -0.035 * (ct / 0.12).clamp(-1.0, 1.0))
+    };
+    // The lit color of a disc's visible faces at normalized disc point (un, vn).
+    let disc_rgb = |st: &DotState, wf: f32, un: f32, vn: f32, er: f32| -> [f32; 3] {
+        let ct = st.theta.cos();
+        let st_sin = st.theta.sin();
+        let edge_t = ((er - 0.86) / 0.14).clamp(0.0, 1.0);
+        let edge_lit = ((-un * L[0] - vn * L[1]).max(0.0)) * edge_t * 0.06;
+        let edge_dark = 1.0 - 0.14 * edge_t * edge_t;
+        // When near 90 deg (edge-on mid-flip), the metal rim glints.
+        let edge_on = (1.0 - (ct.abs() / 0.18).min(1.0)).max(0.0);
+        let mut out = [0.0f32; 3];
+        for (side, wgt) in [(1.0f32, wf), (-1.0f32, 1.0 - wf)] {
+            if wgt <= 0.0 {
+                continue;
+            }
+            let face_rgb = if side > 0.0 { st.rgb } else { back_col };
+            // Front face normal tilts along +P when resting at theta ~ pi - stop_tilt,
+            // back face tilts along -P when theta ~ stop_tilt.
+            let n_p = side * st_sin;
+            let ndl = (n_p * (-sa) * L[0] + n_p * ca * L[1] + ct.abs() * L[2]).max(0.0);
+            let shade = (0.24 + 0.88 * ndl) * st.wear * edge_dark;
+            for k in 0..3 {
+                out[k] += wgt * face_rgb[k] * shade;
+            }
+        }
+        [out[0] + edge_lit + edge_on * 0.14, out[1] + edge_lit + edge_on * 0.14, out[2] + edge_lit + edge_on * 0.13]
+    };
+
+    if fine {
+        let area = |r: f32| (std::f32::consts::PI * r * r / (pitch * pitch)).min(1.0);
+        let pocket = area(r_pocket);
+        par::rows_mut(lay_slice, stride, |ry_rel, lrow| {
+            let py = (y0 + ry_rel) as f32 + 0.5;
+            let fj = ((py - oy) * inv_pitch).floor();
+            for x in x0..x1 {
+                let fi = ((x as f32 + 0.5 - ox) * inv_pitch).floor();
+                let o = x * 4;
+                if fj < 0.0 || fi < 0.0 || fj >= nyf as f32 || fi >= nxf as f32 {
+                    if let Some(b) = board {
+                        put(&mut lrow[o..o + 4], b, 0.0);
+                    }
+                    continue;
+                }
+                let st = dot_state(fi as usize, fj as usize);
+                let (wf, _) = face(&st);
+                let fill = area(r_disc) * st.theta.cos().abs().max(0.09);
+                let dc = disc_rgb(&st, wf, 0.0, 0.0, 0.0);
+                let c = [0, 1, 2].map(|k| {
+                    let bg = board_base[k] * (1.0 - pocket) + cavity_col[k] * pocket;
+                    bg * (1.0 - fill) + dc[k] * fill
+                });
+                put(&mut lrow[o..o + 4], c, if board.is_some() { 1.0 } else { pocket });
+            }
+        });
+        return Ok(Value::None);
+    }
 
     par::rows_mut(lay_slice, stride, |ry_rel, lrow| {
         let y = y0 + ry_rel;
@@ -788,10 +880,7 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let fi = (px - ox) * inv_pitch;
             if !in_grid_y || fi < 0.0 || (fi as usize) >= nx {
                 if let Some(b) = board {
-                    lrow[o] = linear_to_srgb_fast(b[0]);
-                    lrow[o + 1] = linear_to_srgb_fast(b[1]);
-                    lrow[o + 2] = linear_to_srgb_fast(b[2]);
-                    lrow[o + 3] = 1.0;
+                    put(&mut lrow[o..o + 4], b, 0.0);
                 }
                 continue;
             }
@@ -803,10 +892,7 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             // Outer flat board outside the pocket bevel.
             if r > r_bevel + 0.5 {
                 if let Some(b) = board {
-                    lrow[o] = linear_to_srgb_fast(b[0]);
-                    lrow[o + 1] = linear_to_srgb_fast(b[1]);
-                    lrow[o + 2] = linear_to_srgb_fast(b[2]);
-                    lrow[o + 3] = 1.0;
+                    put(&mut lrow[o..o + 4], b, 0.0);
                 }
                 continue;
             }
@@ -820,16 +906,15 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 let inv_r = if r > 1e-5 { 1.0 / r } else { 0.0 };
                 let ndl_bev = ((-dx * inv_r) * L[0] + (-dy * inv_r) * L[1] + 0.5 * L[2]).max(0.0);
                 let rim_l = 0.006 + 0.026 * ndl_bev;
-                let bev_col = [board_base[0] + rim_l, board_base[1] + rim_l, board_base[2] + rim_l];
                 let t = bevel_cov * (1.0 - pocket_cov);
-                bg[0] = board_base[0] * (1.0 - t) + bev_col[0] * t;
-                bg[1] = board_base[1] * (1.0 - t) + bev_col[1] * t;
-                bg[2] = board_base[2] * (1.0 - t) + bev_col[2] * t;
+                for k in 0..3 {
+                    bg[k] = board_base[k] * (1.0 - t) + (board_base[k] + rim_l) * t;
+                }
             }
             if pocket_cov > 0.0 {
-                bg[0] = bg[0] * (1.0 - pocket_cov) + cavity_col[0] * pocket_cov;
-                bg[1] = bg[1] * (1.0 - pocket_cov) + cavity_col[1] * pocket_cov;
-                bg[2] = bg[2] * (1.0 - pocket_cov) + cavity_col[2] * pocket_cov;
+                for k in 0..3 {
+                    bg[k] = bg[k] * (1.0 - pocket_cov) + cavity_col[k] * pocket_cov;
+                }
             }
 
             // Project pixel into hinge coordinates (u along hinge, v perpendicular to hinge).
@@ -853,10 +938,10 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let st = dots_ref[j * nx + i];
             let ct = st.theta.cos();
             let st_sin = st.theta.sin();
-            let is_front = st.theta >= std::f32::consts::FRAC_PI_2;
+            let (wf, shift) = face(&st);
             let cos_eff = ct.abs().max(0.09);
             // Slight mechanical offset along hinge perpendicular as the disc rests against one stop.
-            let v_shift = if is_front { 0.035 * r_disc } else { -0.035 * r_disc };
+            let v_shift = shift * r_disc;
             let vn = (v - v_shift) / (r_disc * cos_eff);
             let un = u * inv_rd;
             let er = (un * un + vn * vn).sqrt();
@@ -878,49 +963,25 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
             let mut final_c = bg;
             if disc_cov > 0.0 {
-                let face_rgb = if is_front { st.rgb } else { back_col };
-                // Front face normal tilts along +P when resting at theta ~ pi - stop_tilt,
-                // back face tilts along -P when theta ~ stop_tilt.
-                let n_p = if is_front { st_sin } else { -st_sin };
-                let nx_w = n_p * (-sa);
-                let ny_w = n_p * ca;
-                let nz_w = ct.abs();
-                let ndl = (nx_w * L[0] + ny_w * L[1] + nz_w * L[2]).max(0.0);
-                // Matte painted aluminum response: strong diffuse + gentle ambient + tiny bevel glint.
-                let edge_t = ((er - 0.86) / 0.14).clamp(0.0, 1.0);
-                let edge_lit = ((-un * L[0] - vn * L[1]).max(0.0)) * edge_t * 0.06;
-                let edge_dark = 1.0 - 0.14 * edge_t * edge_t;
-                // When near 90 deg (edge-on mid-flip), glint metallic rim!
-                let edge_on = (1.0 - (ct.abs() / 0.18).min(1.0)).max(0.0);
-                let shade = (0.24 + 0.88 * ndl) * st.wear * edge_dark;
-                let mut dc = [
-                    face_rgb[0] * shade + edge_lit + edge_on * 0.14,
-                    face_rgb[1] * shade + edge_lit + edge_on * 0.14,
-                    face_rgb[2] * shade + edge_lit + edge_on * 0.13,
-                ];
+                let mut dc = disc_rgb(&st, wf, un, vn, er);
                 // Subtle matte top-left gradient across the slightly cupped disc surface.
                 let cup = 1.0 - 0.05 * (dx * inv_rd * 0.6 + dy * inv_rd * 0.8);
-                dc[0] *= cup;
-                dc[1] *= cup;
-                dc[2] *= cup;
                 for k in 0..3 {
+                    dc[k] *= cup;
                     final_c[k] = bg[k] * (1.0 - disc_cov) + dc[k] * disc_cov;
                 }
             }
-
-            if board.is_some() {
-                lrow[o] = linear_to_srgb_fast(final_c[0].clamp(0.0, 1.0));
-                lrow[o + 1] = linear_to_srgb_fast(final_c[1].clamp(0.0, 1.0));
-                lrow[o + 2] = linear_to_srgb_fast(final_c[2].clamp(0.0, 1.0));
-                lrow[o + 3] = 1.0;
-            } else {
-                let cov = bevel_cov.max(disc_cov);
-                composite_over(&mut lrow[o..o + 4], final_c, cov);
-            }
+            put(&mut lrow[o..o + 4], final_c, bevel_cov.max(disc_cov));
         }
     });
 
     Ok(Value::None)
+}
+
+/// Declares how far each op of this module reads around a pixel.
+pub(crate) fn set_reach(reg: &mut Registry) {
+    reg.set_reach("nixie", Reach::Fn(glow_reach));
+    reg.set_reach("flip_dot", Reach::Local);
 }
 
 #[cfg(test)]

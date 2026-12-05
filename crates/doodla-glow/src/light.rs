@@ -8,8 +8,9 @@
 //! and very bright light runs toward white while its halo keeps its color.
 
 use doodla_core::blur::{self, Edge};
-use doodla_core::color::{linear_to_srgb_fast, srgb_to_linear_fast, to_linear_premul, to_srgb_premul};
-use doodla_core::{Color, Layer, par};
+use doodla_core::color::{to_linear_premul, to_srgb_premul};
+use doodla_core::op::{MAX_BYTES, check_alloc, check_grid};
+use doodla_core::{Color, Layer, Result, par};
 
 const BAND: usize = 16;
 const INV_SQRT_2PI: f32 = 0.398_942_3;
@@ -32,17 +33,30 @@ pub struct LightBuf {
     /// Inclusive-exclusive `[x0, y0, x1, y1]` bounding box of potentially nonzero pixels,
     /// or `None` if unknown (or empty if `x0 >= x1 || y0 >= y1`).
     pub bounds: Option<[usize; 4]>,
+    /// Document pixel index of the buffer's first pixel, so scatter lines up with the
+    /// document's pixel grid whatever part of the document the buffer covers.
+    pub org: [i64; 2],
 }
 
 impl LightBuf {
     /// A dark buffer of `w` by `h` pixels.
     pub fn new(w: usize, h: usize) -> Self {
-        Self { w, h, data: vec![0.0; w * h * 4], bounds: Some([w, h, 0, 0]) }
+        Self { w, h, data: vec![0.0; w * h * 4], bounds: Some([w, h, 0, 0]), org: [0, 0] }
     }
 
     /// A dark buffer on `layer`'s grid.
     pub fn like(layer: &Layer) -> Self {
-        Self::new(layer.width, layer.height)
+        let mut b = Self::new(layer.width, layer.height);
+        b.org = [(layer.origin.0 * layer.density).round() as i64, (layer.origin.1 * layer.density).round() as i64];
+        b
+    }
+
+    /// A dark buffer on `layer`'s grid, or an error naming `op` when it would exceed the
+    /// shared allocation cap.
+    pub fn try_like(layer: &Layer, op: &str) -> Result<Self> {
+        let n = check_grid(op, "light buffer", layer.width, layer.height, usize::MAX)?;
+        check_alloc(op, "light buffer", n, 4 * std::mem::size_of::<f32>(), MAX_BYTES)?;
+        Ok(Self::like(layer))
     }
 
     /// Expands the tracked active bounding box to include `[x0..x1, y0..y1]`.
@@ -158,60 +172,79 @@ pub fn phi(x: f32) -> f32 {
     0.5 * (1.0 + y.copysign(z))
 }
 
+/// Most band entries (primitive x band of rows it touches) bucketed at once; longer
+/// lists are splatted in consecutive batches, which bounds memory for any input.
+const BUCKET_BUDGET: usize = 1 << 23;
+
 /// Adds every primitive to `buf`. Rows are split into bands that run in parallel;
 /// within a band primitives are added in order, so the result never depends on the
-/// thread count.
+/// thread count (or on how the list is batched).
 pub fn splat(buf: &mut LightBuf, prims: &[Prim]) {
     let (w, h) = (buf.w, buf.h);
     if w == 0 || h == 0 || prims.is_empty() {
         return;
     }
     let nb = h.div_ceil(BAND);
-    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); nb];
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0usize, 0usize);
-    for (i, p) in prims.iter().enumerate() {
-        if p.energy() <= 0.0 {
-            continue;
-        }
-        let (x0, y0, x1, y1) = p.bounds();
-        if x1 < 0.0 || y1 < 0.0 || x0 > w as f32 || y0 > h as f32 || !(x0.is_finite() && y1.is_finite()) {
-            continue;
-        }
-        let ix0 = x0.floor().max(0.0) as usize;
-        let iy0 = y0.floor().max(0.0) as usize;
-        let ix1 = (x1.ceil().max(0.0) as usize).min(w);
-        let iy1 = (y1.ceil().max(0.0) as usize).min(h);
-        if ix0 < ix1 && iy0 < iy1 {
+    let mut start = 0usize;
+    while start < prims.len() {
+        let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); nb];
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0usize, 0usize);
+        let mut entries = 0usize;
+        let mut end = start;
+        while end < prims.len() && entries < BUCKET_BUDGET {
+            let i = end;
+            end += 1;
+            let p = &prims[i];
+            if !(p.energy() > 0.0) {
+                continue;
+            }
+            let (x0, y0, x1, y1) = p.bounds();
+            if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+                continue;
+            }
+            if x1 < 0.0 || y1 < 0.0 || x0 > w as f32 || y0 > h as f32 {
+                continue;
+            }
+            let ix0 = x0.floor().max(0.0) as usize;
+            let iy0 = y0.floor().max(0.0) as usize;
+            let ix1 = (x1.ceil().max(0.0) as usize).min(w);
+            let iy1 = (y1.ceil().max(0.0) as usize).min(h);
+            if ix0 >= ix1 || iy0 >= iy1 {
+                continue;
+            }
             min_x = min_x.min(ix0);
             min_y = min_y.min(iy0);
             max_x = max_x.max(ix1);
             max_y = max_y.max(iy1);
-        }
-        let b0 = iy0 / BAND;
-        let b1 = (iy1.saturating_sub(1) / BAND).min(nb - 1);
-        for b in buckets.iter_mut().take(b1 + 1).skip(b0) {
-            b.push(i as u32);
-        }
-    }
-    if min_x >= max_x || min_y >= max_y {
-        return;
-    }
-    buf.expand_bounds(min_x, min_y, max_x, max_y);
-    let b_start = min_y / BAND;
-    let b_end = (max_y - 1) / BAND;
-    let row_start = b_start * BAND;
-    let row_end = ((b_end + 1) * BAND).min(h);
-    let active_slice = &mut buf.data[row_start * w * 4..row_end * w * 4];
-    par::bands_mut(active_slice, w * 4, BAND, |rel_y0, band| {
-        let y0 = row_start + rel_y0;
-        let rows = band.len() / (w * 4);
-        for &i in &buckets[y0 / BAND] {
-            match prims[i as usize] {
-                Prim::Seg { a, b, ca, cb, sigma } => seg_band(band, w, y0, rows, a, b, ca, cb, sigma),
-                Prim::Dot { c, e, sigma } => dot_band(band, w, y0, rows, c, e, sigma),
+            let b0 = iy0 / BAND;
+            let b1 = ((iy1 - 1) / BAND).min(nb - 1);
+            for b in buckets.iter_mut().take(b1 + 1).skip(b0) {
+                b.push((i - start) as u32);
             }
+            entries += b1 + 1 - b0;
         }
-    });
+        let batch = &prims[start..end];
+        start = end;
+        if min_x >= max_x || min_y >= max_y {
+            continue;
+        }
+        buf.expand_bounds(min_x, min_y, max_x, max_y);
+        let b_start = min_y / BAND;
+        let b_end = (max_y - 1) / BAND;
+        let row_start = b_start * BAND;
+        let row_end = ((b_end + 1) * BAND).min(h);
+        let active_slice = &mut buf.data[row_start * w * 4..row_end * w * 4];
+        par::bands_mut(active_slice, w * 4, BAND, |rel_y0, band| {
+            let y0 = row_start + rel_y0;
+            let rows = band.len() / (w * 4);
+            for &i in &buckets[y0 / BAND] {
+                match batch[i as usize] {
+                    Prim::Seg { a, b, ca, cb, sigma } => seg_band(band, w, y0, rows, a, b, ca, cb, sigma),
+                    Prim::Dot { c, e, sigma } => dot_band(band, w, y0, rows, c, e, sigma),
+                }
+            }
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -317,8 +350,17 @@ fn dot_band(band: &mut [f32], w: usize, y0: usize, rows: usize, c: [f32; 2], e: 
 
 // ---------------------------------------------------------------------------
 // Multi-resolution Gaussian pyramid for fast multi-scale scatter & glow
+//
+// Every level is anchored to the document's pixel grid, not to the buffer's corner:
+// level `k` pixel `i` covers document pixels `2^k * (off_k + i) ..` where `off_k` is the
+// document index of the level's first pixel. A region render (whose buffer starts at
+// some document pixel) therefore averages, blurs and expands exactly the same document
+// pixels as the full render, and its glow matches the full render pixel for pixel.
 
-/// One level of a 4-channel linear-light pyramid.
+/// Most pyramid levels a scale can use (a deviation of about 4.2 * 2^24 pixels).
+const MAX_LEVELS: usize = 24;
+
+/// One level of a 4-channel linear-light pyramid, expanded to half resolution.
 #[derive(Clone)]
 pub struct HalfBuf {
     /// Width in pixels.
@@ -327,39 +369,27 @@ pub struct HalfBuf {
     pub h: usize,
     /// `r, g, b, 0.0` per pixel, row-major.
     pub data: Vec<f32>,
+    /// Parity of the full-resolution buffer's document origin (`org mod 2`) per axis:
+    /// full pixel `x` sits at half-resolution position `(x + par) / 2`.
+    pub par: [usize; 2],
 }
 
 impl HalfBuf {
-    /// Samples this half-resolution buffer bilinearly at full-resolution pixel `(x, y)`
-    /// with `Edge::Transparent` boundary weights.
+    /// Upsamples the half-resolution row that full-resolution row `y` reads into `out`
+    /// (`dw` pixels, 4 floats each) with `Edge::Transparent` weights.
     #[inline]
-    pub fn sample_at_full(&self, x: usize, y: usize) -> [f32; 3] {
-        let (hw, hh) = (self.w, self.h);
-        if hw == 0 || hh == 0 {
-            return [0.0; 3];
-        }
-        let (ix0, ix1, wx0, wx1) = half_taps(x, hw);
-        let (iy0, iy1, wy0, wy1) = half_taps(y, hh);
-        let w00 = wx0 * wy0;
-        let w10 = wx1 * wy0;
-        let w01 = wx0 * wy1;
-        let w11 = wx1 * wy1;
-        let p00 = (iy0 * hw + ix0) * 4;
-        let p10 = (iy0 * hw + ix1) * 4;
-        let p01 = (iy1 * hw + ix0) * 4;
-        let p11 = (iy1 * hw + ix1) * 4;
-        let d = &self.data;
-        [
-            w00 * d[p00] + w10 * d[p10] + w01 * d[p01] + w11 * d[p11],
-            w00 * d[p00 + 1] + w10 * d[p10 + 1] + w01 * d[p01 + 1] + w11 * d[p11 + 1],
-            w00 * d[p00 + 2] + w10 * d[p10 + 2] + w01 * d[p01 + 2] + w11 * d[p11 + 2],
-        ]
+    pub fn upsample_row(&self, y: usize, dw: usize, out: &mut [f32]) {
+        let (iy0, iy1, wy0, wy1) = half_taps(y + self.par[1], self.h);
+        let r0 = &self.data[iy0 * self.w * 4..(iy0 + 1) * self.w * 4];
+        let r1 = &self.data[iy1 * self.w * 4..(iy1 + 1) * self.w * 4];
+        upsample_row_into(r0, r1, self.w, wy0, wy1, dw, self.par[0], out);
     }
 }
 
 /// Returns `(i0, i1, w0, w1)` for bilinear upsampling at full coordinate `x` from a
 /// half-resolution axis of length `n` with `Edge::Transparent` (indices are always in bounds;
-/// out-of-bounds taps carry weight 0).
+/// out-of-bounds taps carry weight 0). `x` counts from the half grid's first pixel pair,
+/// so callers add the buffer's parity.
 #[inline]
 fn half_taps(x: usize, n: usize) -> (usize, usize, f32, f32) {
     let last = n - 1;
@@ -374,78 +404,168 @@ fn half_taps(x: usize, n: usize) -> (usize, usize, f32, f32) {
         }
     } else if i + 1 < n {
         (i, i + 1, 0.75, 0.25)
-    } else {
+    } else if i < n {
         (last, last, 0.75, 0.0)
+    } else {
+        (last, last, 0.0, 0.0)
     }
+}
+
+/// One pyramid level: its size, the document index of its first pixel, its parity
+/// relative to the level above, the bounding box of possibly nonzero pixels, and data.
+struct Level {
+    w: usize,
+    h: usize,
+    off: [i64; 2],
+    par: [usize; 2],
+    bounds: [usize; 4],
+    data: Vec<f32>,
 }
 
 /// Precomputed downward mipmap pyramid of a `LightBuf`, built once and reusable for
 /// multiple scatter combinations (such as `neon_tube`'s wall spill + tube halo).
 pub struct Pyramid {
-    /// Level `k` has size `(w.div_ceil(2^k), h.div_ceil(2^k))`; `levels[0]` is empty
-    /// (level 0 lives in the caller's `LightBuf`).
-    levels: Vec<(usize, usize, Vec<f32>)>,
-    /// Active bounds at level 0 (`[x0, y0, x1, y1]`).
-    bounds0: [usize; 4],
-    /// Full width & height.
-    w: usize,
-    h: usize,
+    /// Level `k >= 1`; `levels[0]` describes the caller's `LightBuf` and holds no data.
+    levels: Vec<Level>,
+}
+
+/// The pyramid level a Gaussian of deviation `sigma` pixels is blurred at: one level
+/// per doubling above `PYRAMID_MIN_SIGMA`, so the residual blur stays small. It does
+/// not depend on the buffer size, so a region and the full render choose alike.
+fn level_for(sigma: f32) -> usize {
+    let mut lvl = 0usize;
+    let mut s = sigma;
+    while s >= PYRAMID_MIN_SIGMA && lvl < MAX_LEVELS {
+        s *= 0.5;
+        lvl += 1;
+    }
+    lvl
+}
+
+/// Residual standard deviation in pixels of level `lvl` after subtracting the exact
+/// variance added by `2^lvl` box downsampling `(f^2 - 1) / 12`, bilinear expansion
+/// from `lvl` to level 1 (`(f/2)^2 / 6` when `lvl >= 2`), and final 2x expansion (`2/3`).
+#[inline]
+fn residual_sigma(sigma: f32, lvl: usize) -> f32 {
+    if lvl == 0 {
+        return sigma;
+    }
+    let f = (1u64 << lvl) as f32;
+    let f2 = f * f;
+    let var_added = if lvl == 1 { (f2 - 1.0) / 12.0 + 2.0 / 3.0 } else { (f2 - 1.0) / 12.0 + f2 / 24.0 + 2.0 / 3.0 };
+    (sigma * sigma - var_added).max(0.0).sqrt() / f
+}
+
+/// Groups scatter scales by pyramid level: per level, `(residual deviation, weight)`
+/// sorted by deviation. Scales with no deviation or weight are left out.
+fn by_level(sigmas: &[f32], weights: &[f32], max_level: usize) -> Vec<Vec<(f32, f32)>> {
+    let mut out: Vec<Vec<(f32, f32)>> = vec![Vec::new(); max_level + 1];
+    for (&s, &wt) in sigmas.iter().zip(weights) {
+        if !(s > 0.0) || !(wt > 0.0) {
+            continue;
+        }
+        let lvl = level_for(s).min(max_level);
+        out[lvl].push((residual_sigma(s, lvl), wt));
+    }
+    for l in &mut out {
+        l.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    out
+}
+
+/// Pixels (at its own level) that a level's cumulative blurs spread light: the sum of
+/// the kernel radii of the increments, since each blur builds on the previous one.
+fn group_radius(list: &[(f32, f32)]) -> usize {
+    let mut done = 0.0f32;
+    let mut r = 0usize;
+    for &(s, _) in list {
+        let extra = (s * s - done * done).max(0.0).sqrt();
+        if extra > 0.0 {
+            r += ((extra as f64) * 3.5).ceil().max(1.0) as usize;
+        }
+        done = s;
+    }
+    r
+}
+
+/// How far, in pixels, the scatter scales `sigmas` (with `weights`) read around a
+/// pixel through the pyramid: the blur kernels at each level, plus the box reduction
+/// and bilinear expansions on the way down and up. Used to declare the glow ops' reach.
+pub fn scatter_reach(sigmas: &[f32], weights: &[f32]) -> f64 {
+    let groups = by_level(sigmas, weights, MAX_LEVELS);
+    let mut reach = 0.0f64;
+    for (lvl, list) in groups.iter().enumerate() {
+        if list.is_empty() {
+            continue;
+        }
+        let k = group_radius(list) as f64;
+        let r = if lvl == 0 { k + 1.0 } else { (k + 3.0) * (1u64 << lvl) as f64 + 3.0 };
+        reach = reach.max(r);
+    }
+    reach
 }
 
 impl Pyramid {
-    /// Chooses the coarsest pyramid level `L` for `sigma` (keeping `sigma_L >= ~2.5`
-    /// so upsampling is smooth and blur kernels stay small).
-    fn level_for(sigma: f32, w: usize, h: usize) -> usize {
-        let mut lvl = 0usize;
-        let mut s = sigma;
-        let (mut cw, mut ch) = (w, h);
-        while s >= PYRAMID_MIN_SIGMA && cw >= 64 && ch >= 64 && lvl < 6 {
-            s *= 0.5;
-            cw = cw.div_ceil(2);
-            ch = ch.div_ceil(2);
-            lvl += 1;
-        }
-        lvl
-    }
-
-    /// Residual standard deviation in pixels of level `lvl` after subtracting the exact
-    /// variance added by `2^lvl` box downsampling `(f^2 - 1) / 12`, bilinear expansion
-    /// from `lvl` to level 1 (`(f/2)^2 / 6` when `lvl >= 2`), and final 2x expansion (`2/3`).
-    #[inline]
-    fn residual_sigma(sigma: f32, lvl: usize) -> f32 {
-        if lvl == 0 {
-            return sigma;
-        }
-        let f = (1u32 << lvl) as f32;
-        let f2 = f * f;
-        let var_added =
-            if lvl == 1 { (f2 - 1.0) / 12.0 + 2.0 / 3.0 } else { (f2 - 1.0) / 12.0 + f2 / 24.0 + 2.0 / 3.0 };
-        (sigma * sigma - var_added).max(0.0).sqrt() / f
-    }
-
-    /// Builds pyramid levels `1..=max_level` from `buf`.
+    /// Builds pyramid levels `1..=level_for(max_sigma)` from `buf`.
     pub fn build(buf: &LightBuf, max_sigma: f32) -> Option<Self> {
         let bounds0 = buf.active_bounds()?;
-        let max_lvl = Self::level_for(max_sigma, buf.w, buf.h);
-        let mut levels: Vec<(usize, usize, Vec<f32>)> = Vec::with_capacity(max_lvl + 1);
-        levels.push((buf.w, buf.h, Vec::new()));
-        if max_lvl >= 1 {
-            let (w1, h1) = (buf.w.div_ceil(2), buf.h.div_ceil(2));
-            let d1 = downsample2_cropped(&buf.data, buf.w, buf.h, bounds0);
-            levels.push((w1, h1, d1));
-            for lvl in 2..=max_lvl {
-                let (pw, ph, ref prev) = levels[lvl - 1];
-                let (nw, nh) = (pw.div_ceil(2), ph.div_ceil(2));
-                let nd = downsample2(prev, pw, ph);
-                levels.push((nw, nh, nd));
-            }
+        let max_lvl = level_for(max_sigma);
+        let mut levels: Vec<Level> = Vec::with_capacity(max_lvl + 1);
+        levels.push(Level { w: buf.w, h: buf.h, off: buf.org, par: [0, 0], bounds: bounds0, data: Vec::new() });
+        for k in 1..=max_lvl {
+            let prev = &levels[k - 1];
+            let off = [prev.off[0].div_euclid(2), prev.off[1].div_euclid(2)];
+            let par = [(prev.off[0] - 2 * off[0]) as usize, (prev.off[1] - 2 * off[1]) as usize];
+            let (nw, nh) = ((prev.w + par[0]).div_ceil(2), (prev.h + par[1]).div_ceil(2));
+            let src = if k == 1 { &buf.data } else { &prev.data };
+            let data = downsample2(src, prev.w, prev.h, prev.bounds, par);
+            let b = prev.bounds;
+            let bounds = [
+                (b[0] + par[0]) / 2,
+                (b[1] + par[1]) / 2,
+                (b[2] + par[0]).div_ceil(2).min(nw),
+                (b[3] + par[1]).div_ceil(2).min(nh),
+            ];
+            levels.push(Level { w: nw, h: nh, off, par, bounds, data });
         }
-        Some(Self { levels, bounds0, w: buf.w, h: buf.h })
+        Some(Self { levels })
     }
 }
 
 /// A cropped full-resolution glow contribution: `([x0, y0, x1, y1], rgba_data)`.
 pub type TightCrop = ([usize; 4], Vec<f32>);
+
+/// Blurs `list` (residual deviation, weight; sorted by deviation) cumulatively inside the
+/// crop of `lv` padded by the widest kernel, and returns the crop with the weighted sum.
+fn blur_cropped(src: &[f32], lv: &Level, list: &[(f32, f32)]) -> ([usize; 4], Vec<f32>) {
+    let pad = group_radius(list) + 1;
+    let [bx0, by0, bx1, by1] = lv.bounds;
+    let cx0 = bx0.saturating_sub(pad);
+    let cy0 = by0.saturating_sub(pad);
+    let cx1 = (bx1 + pad).min(lv.w);
+    let cy1 = (by1 + pad).min(lv.h);
+    let (cw, ch) = (cx1 - cx0, cy1 - cy0);
+    let mut cur = extract_rect(src, lv.w, cx0, cy0, cw, ch);
+    if list.len() == 1 {
+        let (s, wt) = list[0];
+        if s > 0.0 {
+            blur::gaussian_planes::<4>(&mut cur, cw, ch, s, s, Edge::Transparent);
+        }
+        scale_in_place(&mut cur, wt);
+        return ([cx0, cy0, cx1, cy1], cur);
+    }
+    let mut acc = vec![0.0f32; cw * ch * 4];
+    let mut done = 0.0f32;
+    for &(s, wt) in list {
+        let extra = (s * s - done * done).max(0.0).sqrt();
+        if extra > 0.0 {
+            blur::gaussian_planes::<4>(&mut cur, cw, ch, extra, extra, Edge::Transparent);
+        }
+        done = s;
+        add_scaled(&mut acc, &cur, wt);
+    }
+    ([cx0, cy0, cx1, cy1], acc)
+}
 
 impl Pyramid {
     /// Evaluates `sum_i weights[i] * G(sigmas[i]) * buf` without modifying `buf`:
@@ -453,110 +573,35 @@ impl Pyramid {
     /// tight scales (`L == 0`) and an optional half-resolution buffer for all wider scales
     /// (`L >= 1`).
     pub fn eval(&self, buf: &LightBuf, sigmas: &[f32], weights: &[f32]) -> (Option<TightCrop>, Option<HalfBuf>) {
-        let mut by_lvl: Vec<Vec<(f32, f32)>> = vec![Vec::new(); self.levels.len()];
-        for (&s, &wt) in sigmas.iter().zip(weights) {
-            if s <= 0.0 || wt <= 0.0 {
-                continue;
-            }
-            let lvl = Self::level_for(s, self.w, self.h).min(self.levels.len() - 1);
-            by_lvl[lvl].push((Self::residual_sigma(s, lvl), wt));
-        }
+        let by_lvl = by_level(sigmas, weights, self.levels.len() - 1);
 
         // Tight scales (level 0): blur only inside the padded active bounding box.
-        let tight = if !by_lvl[0].is_empty() {
-            let mut l0 = std::mem::take(&mut by_lvl[0]);
-            l0.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let max_s0 = l0.last().map_or(0.0, |v| v.0);
-            let pad = (max_s0 * 3.5).ceil() as usize + 1;
-            let [bx0, by0, bx1, by1] = self.bounds0;
-            let cx0 = bx0.saturating_sub(pad);
-            let cy0 = by0.saturating_sub(pad);
-            let cx1 = (bx1 + pad).min(self.w);
-            let cy1 = (by1 + pad).min(self.h);
-            let (cw, ch) = (cx1 - cx0, cy1 - cy0);
-            let mut cur = extract_rect(&buf.data, self.w, cx0, cy0, cw, ch);
-            if l0.len() == 1 {
-                let (s, wt) = l0[0];
-                if s > 0.0 {
-                    blur::gaussian_planes::<4>(&mut cur, cw, ch, s, s, Edge::Transparent);
-                }
-                scale_in_place(&mut cur, wt);
-                Some(([cx0, cy0, cx1, cy1], cur))
-            } else {
-                let mut acc = vec![0.0f32; cw * ch * 4];
-                let mut done = 0.0f32;
-                for (s, wt) in l0 {
-                    let extra = (s * s - done * done).max(0.0).sqrt();
-                    if extra > 0.0 {
-                        blur::gaussian_planes::<4>(&mut cur, cw, ch, extra, extra, Edge::Transparent);
-                    }
-                    done = s;
-                    add_scaled(&mut acc, &cur, wt);
-                }
-                Some(([cx0, cy0, cx1, cy1], acc))
-            }
-        } else {
-            None
-        };
+        let tight = (!by_lvl[0].is_empty()).then(|| blur_cropped(&buf.data, &self.levels[0], &by_lvl[0]));
 
         // Wide scales (levels 1..=max): blur at reduced resolution and expand each active
         // coarse level directly into level 1 with Edge::Transparent so edges match exact blur.
         let has_wide = (1..by_lvl.len()).any(|l| !by_lvl[l].is_empty());
         let half = has_wide.then(|| {
-            let (hw, hh, ref src1) = self.levels[1];
+            let l1 = &self.levels[1];
+            let (hw, hh) = (l1.w, l1.h);
             let mut hdata = vec![0.0f32; hw * hh * 4];
             if !by_lvl[1].is_empty() {
-                let mut list = std::mem::take(&mut by_lvl[1]);
-                list.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let max_s = list.last().map_or(0.0, |v| v.0);
-                let pad = (max_s * 3.5).ceil() as usize + 1;
-                let [bx0, by0, bx1, by1] = self.bounds0;
-                let cx0 = (bx0 / 2).saturating_sub(pad);
-                let cy0 = (by0 / 2).saturating_sub(pad);
-                let cx1 = (bx1.div_ceil(2) + pad).min(hw);
-                let cy1 = (by1.div_ceil(2) + pad).min(hh);
-                let (cw, ch) = (cx1 - cx0, cy1 - cy0);
-                let mut cur = extract_rect(src1, hw, cx0, cy0, cw, ch);
-                let mut done = 0.0f32;
-                for (s, wt) in list {
-                    let extra = (s * s - done * done).max(0.0).sqrt();
-                    if extra > 0.0 {
-                        blur::gaussian_planes::<4>(&mut cur, cw, ch, extra, extra, Edge::Transparent);
-                    }
-                    done = s;
-                    add_scaled_rect(&mut hdata, hw, &cur, cx0, cy0, cw, ch, wt);
-                }
+                let ([cx0, cy0, cx1, cy1], cur) = blur_cropped(&l1.data, l1, &by_lvl[1]);
+                add_scaled_rect(&mut hdata, hw, &cur, cx0, cy0, cx1 - cx0, cy1 - cy0, 1.0);
             }
             for lvl in 2..by_lvl.len() {
                 if by_lvl[lvl].is_empty() {
                     continue;
                 }
-                let (lw, lh, ref src) = self.levels[lvl];
-                let mut list = std::mem::take(&mut by_lvl[lvl]);
-                list.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut cur = src.clone();
-                let factor = 1usize << (lvl - 1);
-                if list.len() == 1 {
-                    let (s, wt) = list[0];
-                    if s > 0.0 {
-                        blur::gaussian_planes::<4>(&mut cur, lw, lh, s, s, Edge::Transparent);
-                    }
-                    expand_transparent_add(&cur, lw, lh, factor, wt, &mut hdata, hw, hh);
-                } else {
-                    let mut acc = vec![0.0f32; lw * lh * 4];
-                    let mut done = 0.0f32;
-                    for (s, wt) in list {
-                        let extra = (s * s - done * done).max(0.0).sqrt();
-                        if extra > 0.0 {
-                            blur::gaussian_planes::<4>(&mut cur, lw, lh, extra, extra, Edge::Transparent);
-                        }
-                        done = s;
-                        add_scaled(&mut acc, &cur, wt);
-                    }
-                    expand_transparent_add(&acc, lw, lh, factor, 1.0, &mut hdata, hw, hh);
-                }
+                let lv = &self.levels[lvl];
+                let ([cx0, cy0, cx1, cy1], acc) = blur_cropped(&lv.data, lv, &by_lvl[lvl]);
+                let factor = 1i64 << (lvl - 1);
+                // Where level `lvl`'s crop starts, in level-1 pixels from level 1's first pixel.
+                let start =
+                    [(lv.off[0] + cx0 as i64) * factor - l1.off[0], (lv.off[1] + cy0 as i64) * factor - l1.off[1]];
+                expand_transparent_add(&acc, cx1 - cx0, cy1 - cy0, factor as usize, start, 1.0, &mut hdata, hw, hh);
             }
-            HalfBuf { w: hw, h: hh, data: hdata }
+            HalfBuf { w: hw, h: hh, data: hdata, par: self.levels[1].par }
         });
 
         (tight, half)
@@ -564,13 +609,15 @@ impl Pyramid {
 }
 
 /// Bilinearly expands a coarse 4-channel buffer by `factor` (a power of two) with
-/// `Edge::Transparent`, scales by `gain`, and adds into `(dw, dh)`.
+/// `Edge::Transparent`, scales by `gain`, and adds into `(dw, dh)`. Coarse pixel `i`
+/// covers fine pixels `start + factor * i ..`, where `start` may be negative.
 #[allow(clippy::too_many_arguments)]
 fn expand_transparent_add(
     src: &[f32],
     sw: usize,
     sh: usize,
     factor: usize,
+    start: [i64; 2],
     gain: f32,
     dst: &mut [f32],
     dw: usize,
@@ -579,15 +626,16 @@ fn expand_transparent_add(
     if sw == 0 || sh == 0 || dw == 0 || dh == 0 || gain == 0.0 {
         return;
     }
-    let f = factor as f32;
-    let taps = |n: usize, sn: usize| -> Vec<(usize, usize, f32, f32)> {
+    let f = factor as f64;
+    // Taps for fine pixel `x`: coarse position `(x - start + 0.5) / f - 0.5`.
+    let taps = |n: usize, sn: usize, st: i64| -> Vec<(usize, usize, f32, f32)> {
         let last = sn - 1;
         (0..n)
             .map(|x| {
-                let u = (x as f32 + 0.5) / f - 0.5;
+                let u = ((x as i64 - st) as f64 + 0.5) / f - 0.5;
                 let i0 = u.floor();
-                let t = u - i0;
-                let k0 = i0 as isize;
+                let t = (u - i0) as f32;
+                let k0 = i0 as i64;
                 let k1 = k0 + 1;
                 let (c0, w0) = if k0 >= 0 && (k0 as usize) < sn { (k0 as usize, 1.0 - t) } else { (0, 0.0) };
                 let (c1, w1) = if k1 >= 0 && (k1 as usize) < sn { (k1 as usize, t) } else { (last, 0.0) };
@@ -595,8 +643,19 @@ fn expand_transparent_add(
             })
             .collect()
     };
-    let tx = taps(dw, sw);
-    let ty = taps(dh, sh);
+    let tx = taps(dw, sw, start[0]);
+    let ty = taps(dh, sh, start[1]);
+    // Only fine pixels with a nonzero tap need visiting.
+    let span = |t: &[(usize, usize, f32, f32)]| -> (usize, usize) {
+        let lo = t.iter().position(|v| v.2 != 0.0 || v.3 != 0.0).unwrap_or(t.len());
+        let hi = t.iter().rposition(|v| v.2 != 0.0 || v.3 != 0.0).map_or(lo, |i| i + 1);
+        (lo, hi)
+    };
+    let (x_lo, x_hi) = span(&tx);
+    let (y_lo, y_hi) = span(&ty);
+    if x_lo >= x_hi || y_lo >= y_hi {
+        return;
+    }
     let row_fn = |y: usize, row: &mut [f32]| {
         let (r0_off, r1_off, wy0, wy1) = ty[y];
         let r0 = r0_off / 4;
@@ -605,7 +664,8 @@ fn expand_transparent_add(
         let rb = &src[r1 * sw * 4..(r1 + 1) * sw * 4];
         let gy0 = wy0 * gain;
         let gy1 = wy1 * gain;
-        for (x, &(c0, c1, wx0, wx1)) in tx.iter().enumerate() {
+        for x in x_lo..x_hi {
+            let (c0, c1, wx0, wx1) = tx[x];
             let o = x * 4;
             for c in 0..3 {
                 let top = ra[c0 + c] * wx0 + ra[c1 + c] * wx1;
@@ -614,11 +674,12 @@ fn expand_transparent_add(
             }
         }
     };
-    if dw * dh >= 16384 {
-        par::rows_mut(dst, dw * 4, row_fn);
+    let rows = &mut dst[y_lo * dw * 4..y_hi * dw * 4];
+    if (x_hi - x_lo) * (y_hi - y_lo) >= 16384 {
+        par::rows_mut(rows, dw * 4, |j, row| row_fn(y_lo + j, row));
     } else {
-        for y in 0..dh {
-            row_fn(y, &mut dst[y * dw * 4..(y + 1) * dw * 4]);
+        for (j, row) in rows.chunks_exact_mut(dw * 4).enumerate() {
+            row_fn(y_lo + j, row);
         }
     }
 }
@@ -642,6 +703,9 @@ fn scale_in_place(dst: &mut [f32], wt: f32) {
 
 fn extract_rect(src: &[f32], sw: usize, x0: usize, y0: usize, cw: usize, ch: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; cw * ch * 4];
+    if cw == 0 || ch == 0 {
+        return out;
+    }
     par::rows_mut(&mut out, cw * 4, |j, row| {
         let srow = &src[((y0 + j) * sw + x0) * 4..((y0 + j) * sw + x0 + cw) * 4];
         row.copy_from_slice(srow);
@@ -667,6 +731,9 @@ fn add_scaled(dst: &mut [f32], src: &[f32], wt: f32) {
 
 #[allow(clippy::too_many_arguments)]
 fn add_scaled_rect(dst: &mut [f32], dw: usize, src: &[f32], x0: usize, y0: usize, cw: usize, ch: usize, wt: f32) {
+    if cw == 0 || ch == 0 {
+        return;
+    }
     let start = y0 * dw * 4;
     let end = (y0 + ch) * dw * 4;
     par::rows_mut(&mut dst[start..end], dw * 4, |j, row| {
@@ -678,85 +745,77 @@ fn add_scaled_rect(dst: &mut [f32], dw: usize, src: &[f32], x0: usize, y0: usize
     });
 }
 
-/// 2x2 box downsample (zero-padded outside image bounds), touching only the active bbox.
-fn downsample2_cropped(src: &[f32], w: usize, h: usize, bounds: [usize; 4]) -> Vec<f32> {
-    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+/// 2x2 box average onto the next level (zero outside the source), touching only the
+/// active `bounds`. With parity `par`, output pixel `i` averages source pixels
+/// `2 i - par` and `2 i + 1 - par` on each axis.
+fn downsample2(src: &[f32], w: usize, h: usize, bounds: [usize; 4], par: [usize; 2]) -> Vec<f32> {
+    let (nw, nh) = ((w + par[0]).div_ceil(2), (h + par[1]).div_ceil(2));
     let mut out = vec![0.0f32; nw * nh * 4];
-    let x0 = bounds[0] / 2;
-    let y0 = bounds[1] / 2;
-    let x1 = bounds[2].div_ceil(2).min(nw);
-    let y1 = bounds[3].div_ceil(2).min(nh);
+    let x0 = (bounds[0] + par[0]) / 2;
+    let y0 = (bounds[1] + par[1]) / 2;
+    let x1 = (bounds[2] + par[0]).div_ceil(2).min(nw);
+    let y1 = (bounds[3] + par[1]).div_ceil(2).min(nh);
     if x0 >= x1 || y0 >= y1 {
         return out;
     }
+    // Output columns whose two source columns are both inside the source.
+    let in_lo = par[0].div_ceil(2).max(x0);
+    let in_hi = ((w + par[0]) / 2).min(x1).max(in_lo);
     let slice = &mut out[y0 * nw * 4..y1 * nw * 4];
     par::rows_mut(slice, nw * 4, |rj, row| {
         let j = y0 + rj;
-        let sy0 = j * 2;
-        let sy1 = sy0 + 1;
-        let r0 = &src[sy0 * w * 4..(sy0 + 1) * w * 4];
-        let r1 = (sy1 < h).then(|| &src[sy1 * w * 4..(sy1 + 1) * w * 4]);
-        let full_x1 = x1.min(w / 2);
-        if let Some(r1) = r1 {
-            for i in x0..full_x1 {
-                let p = i * 8;
-                let o = i * 4;
-                for c in 0..3 {
-                    row[o + c] = 0.25 * (r0[p + c] + r0[p + 4 + c] + r1[p + c] + r1[p + 4 + c]);
-                }
-            }
-            for i in full_x1..x1 {
-                let sx0 = i * 2;
-                let o = i * 4;
-                for c in 0..3 {
-                    let mut sum = r0[sx0 * 4 + c] + r1[sx0 * 4 + c];
-                    if sx0 + 1 < w {
-                        sum += r0[(sx0 + 1) * 4 + c] + r1[(sx0 + 1) * 4 + c];
+        let rows: [Option<&[f32]>; 2] = [0, 1].map(|k| {
+            let sy = (2 * j + k) as isize - par[1] as isize;
+            (sy >= 0 && (sy as usize) < h).then(|| &src[sy as usize * w * 4..(sy as usize + 1) * w * 4])
+        });
+        let edge = |i: usize, row: &mut [f32]| {
+            let o = i * 4;
+            for c in 0..3 {
+                let mut sum = 0.0;
+                for k in 0..2 {
+                    let sx = (2 * i + k) as isize - par[0] as isize;
+                    if sx >= 0 && (sx as usize) < w {
+                        for r in rows.iter().flatten() {
+                            sum += r[sx as usize * 4 + c];
+                        }
                     }
-                    row[o + c] = 0.25 * sum;
                 }
+                row[o + c] = 0.25 * sum;
             }
-        } else {
-            for i in x0..x1 {
-                let sx0 = i * 2;
-                let o = i * 4;
-                for c in 0..3 {
-                    let mut sum = r0[sx0 * 4 + c];
-                    if sx0 + 1 < w {
-                        sum += r0[(sx0 + 1) * 4 + c];
+        };
+        for i in x0..in_lo.min(x1) {
+            edge(i, row);
+        }
+        match rows {
+            [Some(r0), Some(r1)] => {
+                for i in in_lo..in_hi {
+                    let p = (2 * i - par[0]) * 4;
+                    let o = i * 4;
+                    for c in 0..3 {
+                        row[o + c] = 0.25 * (r0[p + c] + r0[p + 4 + c] + r1[p + c] + r1[p + 4 + c]);
                     }
-                    row[o + c] = 0.25 * sum;
                 }
             }
+            _ => {
+                for i in in_lo..in_hi {
+                    edge(i, row);
+                }
+            }
+        }
+        for i in in_hi.max(in_lo)..x1 {
+            edge(i, row);
         }
     });
     out
 }
 
-/// 2x2 box downsample over the full buffer (used for small levels `>= 2`).
-fn downsample2(src: &[f32], w: usize, h: usize) -> Vec<f32> {
-    downsample2_cropped(src, w, h, [0, 0, w, h])
-}
-
-/// Exact 2x bilinear upsample from `(sw, sh)` to `(dw, dh)` with `Edge::Transparent`.
-fn upsample2_new(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
+/// Exact 2x bilinear upsample of `hb` onto a `(dw, dh)` grid with `Edge::Transparent`.
+fn upsample2_new(hb: &HalfBuf, dw: usize, dh: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; dw * dh * 4];
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+    if hb.w == 0 || hb.h == 0 || dw == 0 || dh == 0 {
         return out;
     }
-    let row_fn = |y: usize, row: &mut [f32]| {
-        let (iy0, iy1, wy0, wy1) = half_taps(y, sh);
-        let a = &src[iy0 * sw * 4..(iy0 + 1) * sw * 4];
-        let b = &src[iy1 * sw * 4..(iy1 + 1) * sw * 4];
-        upsample_row_into(a, b, sw, wy0, wy1, dw, row);
-    };
-    if dw * dh >= 16384 {
-        par::rows_mut(&mut out, dw * 4, row_fn);
-    } else {
-        for y in 0..dh {
-            row_fn(y, &mut out[y * dw * 4..(y + 1) * dw * 4]);
-        }
-    }
+    par::rows_mut(&mut out, dw * 4, |y, row| hb.upsample_row(y, dw, row));
     out
 }
 
@@ -772,14 +831,11 @@ pub fn scatter(buf: &mut LightBuf, sigmas: &[f32], weights: &[f32]) {
     let Some(pyr) = Pyramid::build(buf, max_s) else { return };
     let (tight, half) = pyr.eval(buf, sigmas, weights);
     if let Some(([cx0, cy0, cx1, cy1], tdata)) = tight {
-        let cw = cx1 - cx0;
-        let ch = cy1 - cy0;
-        add_scaled_rect(&mut buf.data, buf.w, &tdata, cx0, cy0, cw, ch, 1.0);
+        add_scaled_rect(&mut buf.data, buf.w, &tdata, cx0, cy0, cx1 - cx0, cy1 - cy0, 1.0);
         buf.expand_bounds(cx0, cy0, cx1, cy1);
     }
     if let Some(hb) = half {
-        let (w, h) = (buf.w, buf.h);
-        let up = upsample2_new(&hb.data, hb.w, hb.h, w, h);
+        let up = upsample2_new(&hb, buf.w, buf.h);
         add_scaled(&mut buf.data, &up, 1.0);
         buf.mark_full();
     }
@@ -799,37 +855,68 @@ pub fn glow(buf: &mut LightBuf, radius: f32, strength: f32) {
     );
 }
 
+/// How the light of an emitter spreads and is exposed: glow strength and reach,
+/// a very wide faint haze, how fast hot cores whiten, and whether the work happens in
+/// linear light.
+#[derive(Clone, Copy, Debug)]
+pub struct Finish {
+    /// Strength of the halo.
+    pub glow: f32,
+    /// Reach of the halo in pixels.
+    pub radius: f32,
+    /// Strength of the wide haze.
+    pub haze: f32,
+    /// Largest haze deviation in pixels (a fraction of the document size).
+    pub haze_cap: f32,
+    /// How fast very bright light runs to white.
+    pub whiten: f32,
+    /// Light adds in linear light (true), or directly on the encoded values.
+    pub linear: bool,
+}
+
+impl Finish {
+    /// The deviations and weights of every scatter scale this finish applies.
+    fn scales(&self) -> ([f32; 5], [f32; 5], usize) {
+        let mut sigmas = [0.0f32; 5];
+        let mut weights = [0.0f32; 5];
+        let mut count = 0usize;
+        let mut energy_gain = 1.0f32;
+        if self.glow > 0.0 && self.radius > 0.0 {
+            let r = self.radius.max(1.0);
+            sigmas[..4].copy_from_slice(&[r * 0.06, r * 0.18, r * 0.45, r]);
+            let g = self.glow;
+            weights[..4].copy_from_slice(&[0.55 * g, 0.35 * g, 0.22 * g, 0.12 * g]);
+            energy_gain += 1.24 * g;
+            count = 4;
+        }
+        if self.haze > 0.0 {
+            let s = (self.radius * 5.0).min(self.haze_cap);
+            if s > 0.0 {
+                sigmas[count] = s;
+                // Haze scatters the post-glow energy (1 + 1.24 * glow).
+                weights[count] = self.haze * 0.6 * energy_gain;
+                count += 1;
+            }
+        }
+        (sigmas, weights, count)
+    }
+
+    /// How far this finish reads around a pixel, in pixels. `haze_cap` is not known
+    /// when only the arguments are (reach functions), so the uncapped haze is used:
+    /// never less than the true reach.
+    pub fn reach(glow: f32, radius: f32, haze: f32) -> f64 {
+        let f = Finish { glow, radius, haze, haze_cap: f32::INFINITY, whiten: 0.0, linear: true };
+        let (s, w, n) = f.scales();
+        scatter_reach(&s[..n], &w[..n])
+    }
+}
+
 /// Applies the standard multi-scale glow plus optional wide haze and exposes directly
 /// onto `layer` in one fused pass (wide tails stay at half resolution until exposure).
-pub fn finish_glow(layer: &mut Layer, mut buf: LightBuf, glow_str: f32, radius: f32, haze: f32, whiten: f32) {
-    let mut sigmas = [0.0f32; 5];
-    let mut weights = [0.0f32; 5];
-    let mut count = 0usize;
-    let mut energy_gain = 1.0f32;
-    if glow_str > 0.0 && radius > 0.0 {
-        let r = radius.max(1.0);
-        sigmas[0] = r * 0.06;
-        sigmas[1] = r * 0.18;
-        sigmas[2] = r * 0.45;
-        sigmas[3] = r;
-        weights[0] = 0.55 * glow_str;
-        weights[1] = 0.35 * glow_str;
-        weights[2] = 0.22 * glow_str;
-        weights[3] = 0.12 * glow_str;
-        energy_gain += 1.24 * glow_str;
-        count = 4;
-    }
-    if haze > 0.0 {
-        let s = (radius * 5.0).min(layer.width.max(layer.height) as f32 * 0.35);
-        if s > 0.0 {
-            sigmas[count] = s;
-            // Haze scatters the post-glow energy (1 + 1.24 * glow_str).
-            weights[count] = haze * 0.6 * energy_gain;
-            count += 1;
-        }
-    }
+pub fn finish_glow(layer: &mut Layer, mut buf: LightBuf, f: &Finish) {
+    let (sigmas, weights, count) = f.scales();
     if count == 0 {
-        expose(layer, &buf, 1.0, whiten);
+        expose_with_half(layer, &buf, None, 1.0, f.whiten, f.linear);
         return;
     }
     let max_s = sigmas[..count].iter().copied().fold(0.0f32, f32::max);
@@ -839,25 +926,56 @@ pub fn finish_glow(layer: &mut Layer, mut buf: LightBuf, glow_str: f32, radius: 
         add_scaled_rect(&mut buf.data, buf.w, &tdata, cx0, cy0, cx1 - cx0, cy1 - cy0, 1.0);
         buf.expand_bounds(cx0, cy0, cx1, cy1);
     }
-    expose_with_half(layer, &buf, half.as_ref(), 1.0, whiten);
+    expose_with_half(layer, &buf, half.as_ref(), 1.0, f.whiten, f.linear);
 }
 
 /// Exposes the light onto the layer in linear light. Each channel adds as exposure
 /// does (`1 - (1 - under) * exp(-light)`), so light never clips hard; light above
 /// a threshold in any channel also spills into the others by `whiten`, so hot cores turn
 /// white while dim halos keep their color. Transparent pixels gain alpha where the
-/// light is.
+/// light is. Channels already above one are left as they are: light never dims them.
 pub fn expose(layer: &mut Layer, buf: &LightBuf, exposure: f32, whiten: f32) {
-    expose_with_half(layer, buf, None, exposure, whiten);
+    expose_with_half(layer, buf, None, exposure, whiten, true);
+}
+
+/// Adds light `c` (linear energy per channel) onto premultiplied pixel `p` as exposure
+/// does; see [`expose`].
+#[inline]
+pub fn expose_pixel(p: &mut [f32], mut c: [f32; 3], whiten: f32) {
+    let m = c[0].max(c[1]).max(c[2]);
+    if !(m > 1e-6) {
+        return;
+    }
+    if whiten > 0.0 && m > 0.6 {
+        let hot = (m - 0.6) * whiten;
+        c[0] += hot * 0.85;
+        c[1] += hot;
+        c[2] += hot * 0.7;
+    }
+    let a = p[3].clamp(0.0, 1.0);
+    let e = [(-c[0]).exp(), (-c[1]).exp(), (-c[2]).exp()];
+    for k in 0..3 {
+        p[k] = p[k].max(1.0 - (1.0 - p[k]) * e[k]);
+    }
+    if a < 1.0 {
+        p[3] = 1.0 - (1.0 - a) * e[0].min(e[1]).min(e[2]);
+    }
 }
 
 /// Exposes `buf` plus an optional half-resolution wide-glow buffer `half` onto `layer`
-/// in a single linear-light pass.
-pub fn expose_with_half(layer: &mut Layer, buf: &LightBuf, half: Option<&HalfBuf>, exposure: f32, whiten: f32) {
+/// in a single pass, in linear light (or on the encoded values when `linear` is false).
+pub fn expose_with_half(
+    layer: &mut Layer,
+    buf: &LightBuf,
+    half: Option<&HalfBuf>,
+    exposure: f32,
+    whiten: f32,
+    linear: bool,
+) {
     let w = layer.width;
     let h = layer.height;
     debug_assert_eq!(w, buf.w);
-    if w == 0 || h == 0 || exposure <= 0.0 {
+    if w == 0 || h == 0 || !(exposure > 0.0) {
         return;
     }
     let [bx0, by0, bx1, by1] = if half.is_some() {
@@ -878,174 +996,89 @@ pub fn expose_with_half(layer: &mut Layer, buf: &LightBuf, half: Option<&HalfBuf
             let src = &buf.data[y * w * 4..(y + 1) * w * 4];
             if let Some(hb) = half {
                 // Upsample one row of the half-res wide glow into L1-resident scratch.
-                let (iy0, iy1, wy0, wy1) = half_taps(y, hb.h);
-                let r0 = &hb.data[iy0 * hb.w * 4..(iy0 + 1) * hb.w * 4];
-                let r1 = &hb.data[iy1 * hb.w * 4..(iy1 + 1) * hb.w * 4];
-                upsample_row_into(r0, r1, hb.w, wy0, wy1, w, hrow);
+                hb.upsample_row(y, w, hrow);
+            } else {
+                hrow.iter_mut().for_each(|v| *v = 0.0);
             }
             // Find the active x span on this row so dark regions skip conversion completely.
             let mut x_lo = bx1;
             let mut x_hi = bx0;
-            if half.is_some() {
-                for x in bx0..bx1 {
-                    let o = x * 4;
-                    let m = (src[o] + hrow[o]).max(src[o + 1] + hrow[o + 1]).max(src[o + 2] + hrow[o + 2]);
-                    if m * exposure > 1e-6 {
-                        if x_lo == bx1 {
-                            x_lo = x;
-                        }
-                        x_hi = x + 1;
+            for x in bx0..bx1 {
+                let o = x * 4;
+                let m = (src[o] + hrow[o]).max(src[o + 1] + hrow[o + 1]).max(src[o + 2] + hrow[o + 2]);
+                if m * exposure > 1e-6 {
+                    if x_lo == bx1 {
+                        x_lo = x;
                     }
-                }
-            } else {
-                for x in bx0..bx1 {
-                    let o = x * 4;
-                    let m = src[o].max(src[o + 1]).max(src[o + 2]);
-                    if m * exposure > 1e-6 {
-                        if x_lo == bx1 {
-                            x_lo = x;
-                        }
-                        x_hi = x + 1;
-                    }
+                    x_hi = x + 1;
                 }
             }
             if x_lo >= x_hi {
                 return;
             }
             let active = &mut row[x_lo * 4..x_hi * 4];
-            let span = x_hi - x_lo;
-            // Batch AVX2 conversion when the active span is wide enough to amortize it.
-            if span >= 32 {
+            if linear {
                 to_linear_premul(active);
-                for i in 0..span {
-                    let x = x_lo + i;
-                    let o = x * 4;
-                    let mut c = if half.is_some() {
-                        [
-                            (src[o] + hrow[o]) * exposure,
-                            (src[o + 1] + hrow[o + 1]) * exposure,
-                            (src[o + 2] + hrow[o + 2]) * exposure,
-                        ]
-                    } else {
-                        [src[o] * exposure, src[o + 1] * exposure, src[o + 2] * exposure]
-                    };
-                    let m = c[0].max(c[1]).max(c[2]);
-                    if m <= 1e-6 {
-                        continue;
-                    }
-                    if whiten > 0.0 && m > 0.6 {
-                        let hot = (m - 0.6) * whiten;
-                        c[0] += hot * 0.85;
-                        c[1] += hot;
-                        c[2] += hot * 0.7;
-                    }
-                    let p = &mut active[i * 4..i * 4 + 4];
-                    let a = p[3].clamp(0.0, 1.0);
-                    let e0 = (-c[0]).exp();
-                    let e1 = (-c[1]).exp();
-                    let e2 = (-c[2]).exp();
-                    p[0] = 1.0 - (1.0 - p[0]) * e0;
-                    p[1] = 1.0 - (1.0 - p[1]) * e1;
-                    p[2] = 1.0 - (1.0 - p[2]) * e2;
-                    if a < 1.0 {
-                        let em = e0.min(e1).min(e2);
-                        p[3] = 1.0 - (1.0 - a) * em;
-                    } else {
-                        p[3] = 1.0;
-                    }
-                }
+            }
+            for (i, p) in active.chunks_exact_mut(4).enumerate() {
+                let o = (x_lo + i) * 4;
+                let c = [
+                    (src[o] + hrow[o]) * exposure,
+                    (src[o + 1] + hrow[o + 1]) * exposure,
+                    (src[o + 2] + hrow[o + 2]) * exposure,
+                ];
+                expose_pixel(p, c, whiten);
+            }
+            if linear {
                 to_srgb_premul(active);
-            } else {
-                for i in 0..span {
-                    let x = x_lo + i;
-                    let o = x * 4;
-                    let mut c = if half.is_some() {
-                        [
-                            (src[o] + hrow[o]) * exposure,
-                            (src[o + 1] + hrow[o + 1]) * exposure,
-                            (src[o + 2] + hrow[o + 2]) * exposure,
-                        ]
-                    } else {
-                        [src[o] * exposure, src[o + 1] * exposure, src[o + 2] * exposure]
-                    };
-                    let m = c[0].max(c[1]).max(c[2]);
-                    if m <= 1e-6 {
-                        continue;
-                    }
-                    if whiten > 0.0 && m > 0.6 {
-                        let hot = (m - 0.6) * whiten;
-                        c[0] += hot * 0.85;
-                        c[1] += hot;
-                        c[2] += hot * 0.7;
-                    }
-                    let p = &mut active[i * 4..i * 4 + 4];
-                    let a = p[3].clamp(0.0, 1.0);
-                    let mut under = [0.0f32; 3];
-                    if a > 0.0 {
-                        let inv_a = 1.0 / a;
-                        for k in 0..3 {
-                            under[k] = srgb_to_linear_fast((p[k] * inv_a).clamp(0.0, 1.0)) * a;
-                        }
-                    }
-                    let e0 = (-c[0]).exp();
-                    let e1 = (-c[1]).exp();
-                    let e2 = (-c[2]).exp();
-                    let na = if a < 1.0 { 1.0 - (1.0 - a) * e0.min(e1).min(e2) } else { 1.0 };
-                    let es = [e0, e1, e2];
-                    let inv_na = if na > 0.0 { 1.0 / na } else { 0.0 };
-                    for k in 0..3 {
-                        let v = 1.0 - (1.0 - under[k]) * es[k];
-                        let s = if na > 0.0 { linear_to_srgb_fast((v * inv_na).clamp(0.0, 1.0)) } else { 0.0 };
-                        p[k] = s * na;
-                    }
-                    p[3] = na;
-                }
             }
         },
     );
 }
 
 /// Bilinearly upsamples one horizontal row from a half-res 4-channel buffer into `out`
-/// with `Edge::Transparent` boundary weights.
-pub fn upsample_row_into(a: &[f32], b: &[f32], sw: usize, wy0: f32, wy1: f32, dw: usize, out: &mut [f32]) {
+/// with `Edge::Transparent` boundary weights. Full pixel `x` sits at half position
+/// `(x + par) / 2`.
+#[allow(clippy::too_many_arguments)]
+pub fn upsample_row_into(a: &[f32], b: &[f32], sw: usize, wy0: f32, wy1: f32, dw: usize, par: usize, out: &mut [f32]) {
     if dw == 0 || sw == 0 {
         return;
     }
-    // Edge x = 0 has 0.75 weight on source pixel 0 and 0.25 on transparent zero.
-    for c in 0..3 {
-        out[c] = 0.75 * (wy0 * a[c] + wy1 * b[c]);
+    let end = dw + par;
+    let mut xv = par;
+    let single = |xv: usize, out: &mut [f32]| {
+        let (ix0, ix1, wx0, wx1) = half_taps(xv, sw);
+        let o = (xv - par) * 4;
+        for c in 0..3 {
+            let v0 = wy0 * a[ix0 * 4 + c] + wy1 * b[ix0 * 4 + c];
+            let v1 = wy0 * a[ix1 * 4 + c] + wy1 * b[ix1 * 4 + c];
+            out[o + c] = wx0 * v0 + wx1 * v1;
+        }
+    };
+    if xv & 1 == 0 {
+        single(xv, out);
+        xv += 1;
     }
-    let pairs_end = dw.min(sw * 2 - 1);
-    let mut x = 1usize;
-    while x + 1 < pairs_end {
-        let i = x >> 1;
+    // Pairs (odd, even) share the same two source pixels.
+    let pairs_end = end.min(sw * 2 - 1);
+    while xv + 1 < pairs_end {
+        let i = xv >> 1;
         let p0 = i * 4;
         let p1 = (i + 1) * 4;
-        let o0 = x * 4;
-        let o1 = (x + 1) * 4;
+        let o0 = (xv - par) * 4;
+        let o1 = o0 + 4;
         for c in 0..3 {
             let v0 = wy0 * a[p0 + c] + wy1 * b[p0 + c];
             let v1 = wy0 * a[p1 + c] + wy1 * b[p1 + c];
             out[o0 + c] = 0.75 * v0 + 0.25 * v1;
             out[o1 + c] = 0.25 * v0 + 0.75 * v1;
         }
-        x += 2;
+        xv += 2;
     }
-    for rx in x..dw {
-        let (ix0, ix1, wx0, wx1) = half_taps(rx, sw);
-        let o = rx * 4;
-        for c in 0..3 {
-            let v0 = wy0 * a[ix0 * 4 + c] + wy1 * b[ix0 * 4 + c];
-            let v1 = wy0 * a[ix1 * 4 + c] + wy1 * b[ix1 * 4 + c];
-            out[o + c] = wx0 * v0 + wx1 * v1;
-        }
+    while xv < end {
+        single(xv, out);
+        xv += 1;
     }
-}
-
-/// Row taps for half-res upsampling, exposed for callers fusing their own row loops.
-#[inline]
-pub fn half_row_taps(y: usize, sh: usize) -> (usize, usize, f32, f32) {
-    half_taps(y, sh)
 }
 
 /// A color in linear light, scaled by its alpha.

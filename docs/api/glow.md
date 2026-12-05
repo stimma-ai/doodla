@@ -2,19 +2,25 @@
 
 # glow
 
-[`beam`](#beam) [`laser_beams`](#laser_beams) [`led_matrix`](#led_matrix) [`light_trail`](#light_trail) [`neon_tube`](#neon_tube) [`seven_segment`](#seven_segment) [`tube_face`](#tube_face) [`vector_text`](#vector_text)
+[`beam`](#beam) [`flip_dot`](#flip_dot) [`laser_beams`](#laser_beams) [`led_matrix`](#led_matrix) [`light_trail`](#light_trail) [`neon_tube`](#neon_tube) [`nixie`](#nixie) [`seven_segment`](#seven_segment) [`tube_face`](#tube_face) [`vector_text`](#vector_text)
 
 ### `beam`
 
-*material*. Traces paths with a glowing spot, as on a vector display, an oscilloscope or a laser projector. Slow corners and ends glow brighter, overlaps add up and burn to white, and with period= the trace is drawn over time and fades with the phosphor's persistence.
+*material*. Traces paths with a glowing spot, as on a vector display, an oscilloscope or a laser projector. Slow corners and ends glow brighter, overlaps add up and burn to white, and with period= the trace is drawn over time and fades with the phosphor's persistence. text= writes in single-stroke lettering centered on the document.
+
+Examples:
+p.background(0); p.beam(text="READY")  # green vector-display text
+p.beam(dd.vector_text("HI", 100, 300, size=120), color="#ffb000")  # amber, placed
+p.beam(wireframe_lines, color="white", width=2)  # a wireframe: a list of (N, 2) arrays
 
 ```python
-layer.beam(points, color='#46ff7e', afterglow=None, width=2.5, intensity=1.0, focus=1.0, dwell=1.0, pacing='even', jitter=0.0, flicker=0.0, period=0.0, persistence=0.3, repeat=True, t=0.0, glow=1.0, glow_radius=40.0, haze=0.2, whiten=0.6, seed=None, *, mask=None, amount=1.0)
+layer.beam(points=None, text='', color='#46ff7e', afterglow=None, width=2.5, intensity=1.0, focus=1.0, dwell=1.0, pacing='even', jitter=0.0, flicker=0.0, period=0.0, persistence=0.3, repeat=True, t=0.0, glow=1.0, glow_radius=40.0, haze=0.2, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The paths in document units: an (N, 2) array of x, y, a list of them, a Path, or letter outlines from text_paths() or vector_text(). A third column sets brightness per point. |
+| `points` | any | `None` |  | The paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, or letter outlines from text_paths() or vector_text(). A third column sets brightness per point. |
+| `text` | str | `''` |  | Text to write in vector lettering, fitted and centered on the document (instead of points). |
 | `color` | color | `'#46ff7e'` |  | Color of the fresh light (green, amber and white phosphors are typical). |
 | `afterglow` | color | `None` |  | Color the light fades to as it persists; default the beam color. |
 | `width` | length | `2.5` | 0 to 100000 | Width of the spot. |
@@ -33,20 +39,51 @@ layer.beam(points, color='#46ff7e', afterglow=None, width=2.5, intensity=1.0, fo
 | `haze` | float | `0.2` | 0 to 10 | Faint wide glow of light scattered in the glass. |
 | `whiten` | float | `0.6` | 0 to 8 | How fast very bright cores run to white while their halo keeps its color. |
 | `seed` | seed | `None` |  | Seed for jitter and flicker. |
+| `linear` | bool | `True` |  | Add the light in linear light, as light adds (true); false adds it to the stored colors directly. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `flip_dot`
+
+*material*. An electromagnetic flip-dot display board: matte two-sided circular discs pivoting on diagonal hinges inside recessed pockets. A Field flips discs between back_color and color; a Layer shows its colors on the flipped faces. Use levels=0 for smooth mid-flip motion.
+
+Examples:
+p.background(0); p.flip_dot(dd.text_field("DEPARTURES", 500, 560, size=160, align="center"), pitch=16)
+p.flip_dot(source_layer, pitch=20, levels=0)  # colors on the faces, discs part-way through flips
+
+```python
+layer.flip_dot(source, pitch=18.0, color='#d8ff2a', back_color='#1a1c20', board='#0b0c0e', size=0.8, levels=2, angle=45.0, jitter=0.25, seed=None, region=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `source` | any | required |  | What to show: a Field of 0..1 flip state, or a Layer of colors. |
+| `pitch` | length | `18.0` | 0.001 to 1e+06 | Distance between dot centers. |
+| `color` | color | `'#d8ff2a'` |  | Matte front-face color for a Field source. |
+| `back_color` | color | `'#1a1c20'` |  | Matte back-face color when a disc is flipped off. |
+| `board` | color | `'#0b0c0e'` |  | Chassis frame color between pockets; none to leave the layer. |
+| `size` | float | `0.8` | 0.2 to 0.96 | Disc diameter as a fraction of the pitch. |
+| `levels` | int | `2` | 0 to 256 | Quantization levels (2 snaps discs fully on or off; 0 allows smooth mid-flip angles). |
+| `angle` | float | `45.0` | -180 to 180 | Hinge axis angle in degrees (45 for classic diagonal transit flip-dots). |
+| `jitter` | float | `0.25` | 0 to 1 | Mechanical variation in rest angle and wear from disc to disc. |
+| `seed` | seed | `None` |  | Seed for jitter and flicker. |
+| `region` | any | `None` |  | (x, y, width, height) the board fills; default the whole document. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `flipDot`.
 
 ### `laser_beams`
 
 *material*. Laser beams fanning from a projector through haze: each beam shows only where haze scatters it, so it is uneven and drifts with t. sheet= sweeps the fan into planes of light; targets= aims beams at points, where they leave bright spots.
 
 ```python
-layer.laser_beams(x=None, y=None, targets=None, count=9, angle=-1.5707963267948966, spread=1.0, length=None, color='#28ff4a', width=1.5, divergence=0.004, intensity=1.0, haze=0.6, haze_scale=150.0, sheet=0.0, hit=1.0, flicker=0.0, t=0.0, glow=1.0, glow_radius=25.0, whiten=0.6, seed=None, *, mask=None, amount=1.0)
+layer.laser_beams(x=None, y=None, targets=None, count=9, angle=-1.5707963267948966, spread=1.0, length=None, color='#28ff4a', width=1.5, divergence=0.004, intensity=1.0, haze=0.6, haze_scale=150.0, sheet=0.0, hit=1.0, flicker=0.0, t=0.0, glow=1.0, glow_radius=25.0, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | `None` | -1e+09 to 1e+09 | Projector x; default the layer's center. |
+| `x` | length | `None` | -1e+09 to 1e+09 | Projector x; default the document's center. |
 | `y` | length | `None` | -1e+09 to 1e+09 | Projector y; default the bottom edge. |
 | `targets` | points | `None` |  | Points to aim at, one beam each; overrides the fan. |
 | `count` | int | `9` | 1 to 2000 | Beams in the fan. |
@@ -62,11 +99,12 @@ layer.laser_beams(x=None, y=None, targets=None, count=9, angle=-1.57079632679489
 | `sheet` | float | `0.0` | 0 to 10 | Planes of light swept between neighboring beams. |
 | `hit` | float | `1.0` | 0 to 50 | Brightness of the spots where aimed beams land. |
 | `flicker` | float | `0.0` | 0 to 1 | Beams blinking as the projector scans. |
-| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; drives persistence, flicker and jitter. |
+| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; the haze drifts and the beams flicker with it. |
 | `glow` | float | `1.0` | 0 to 20 | Strength of the halo around bright light. |
 | `glow_radius` | length | `25.0` | 0 to 1e+06 | Reach of the halo. |
 | `whiten` | float | `0.6` | 0 to 8 | How fast very bright cores run to white while their halo keeps its color. |
 | `seed` | seed | `None` |  | Seed for jitter and flicker. |
+| `linear` | bool | `True` |  | Add the light in linear light, as light adds (true); false adds it to the stored colors directly. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -74,27 +112,36 @@ Also available as `laserBeams`.
 
 ### `led_matrix`
 
-*material*. An LED dot-matrix display showing a source: a Field of brightness (such as text_field()) lights the LEDs in one color; a Layer shows its own colors, as a full-color panel. Unlit LEDs show as dark lenses on a black board.
+*material*. An LED dot-matrix display showing a source: a Field of brightness (such as text_field()) lights the LEDs in one color; a Layer shows its own colors, as a full-color panel; text= writes in a classic 5 x 7 dot font, sized to the display's height, and scroll= runs it past as a ticker. Unlit LEDs show as dark lenses on a black board.
+
+Examples:
+p.background(0); p.led_matrix(text="OPEN 24 HOURS", region=(0, 400, 1000, 160))
+p.led_matrix(text="NEXT TRAIN 4 MIN", region=(0, 400, 1000, 120), scroll=12, t=t, color="#ffb000")
+p.led_matrix(dd.text_field("LED", 500, 600, size=400, align="center"), pitch=12)
 
 ```python
-layer.led_matrix(source, pitch=10.0, color='#ff3a1c', size=0.7, shape='round', levels=0, brightness=1.0, unlit=0.05, board='#0b0b0c', region=None, glow=1.0, glow_radius=25.0, whiten=0.6, *, mask=None, amount=1.0)
+layer.led_matrix(source=None, text='', scroll=0.0, t=0.0, pitch=None, color='#ff3a1c', size=0.7, shape='round', levels=0, brightness=1.0, unlit=0.05, board='#0b0b0c', region=None, glow=1.0, glow_radius=25.0, whiten=0.6, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `source` | any | required |  | What to show: a Field of brightness 0..1, or a Layer of colors. |
-| `pitch` | length | `10.0` | 0.001 to 1e+06 | Distance between LED centers. |
-| `color` | color | `'#ff3a1c'` |  | LED color for a Field source. |
+| `source` | any | `None` |  | What to show: a Field of brightness 0..1, or a Layer of colors (or text= instead). |
+| `text` | str | `''` |  | Text to show in the dot font instead of a source. |
+| `scroll` | float | `0.0` | -1e+06 to 1e+06 | With text=: LEDs per second the text moves left, entering from the right; 0 holds it centered. |
+| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; moves scrolling text. |
+| `pitch` | length | `None` | 0.001 to 1e+06 | Distance between LED centers; default 10, or with text= the height of the display over 9. |
+| `color` | color | `'#ff3a1c'` |  | LED color for a Field source or text. |
 | `size` | float | `0.7` | 0.05 to 1 | LED diameter as a fraction of the pitch. |
 | `shape` | `'round'` \| `'square'` | `'round'` |  | Shape of each LED. |
 | `levels` | int | `0` | 0 to 256 | Brightness steps (2 is plain on and off); 0 is smooth. |
 | `brightness` | float | `1.0` | 0 to 50 | How bright lit LEDs are. |
 | `unlit` | float | `0.05` | 0 to 1 | Faint glow of LEDs that are off. |
 | `board` | color | `'#0b0b0c'` |  | Color of the board between LEDs; none to leave the layer. |
-| `region` | any | `None` |  | (x, y, width, height) the display fills; default the whole layer. |
+| `region` | any | `None` |  | (x, y, width, height) the display fills; default the whole document. |
 | `glow` | float | `1.0` | 0 to 20 | Strength of the halo around bright light. |
 | `glow_radius` | length | `25.0` | 0 to 1e+06 | Reach of the halo. |
 | `whiten` | float | `0.6` | 0 to 8 | How fast very bright cores run to white while their halo keeps its color. |
+| `linear` | bool | `True` |  | Add the light in linear light, as light adds (true); false adds it to the stored colors directly. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -102,15 +149,15 @@ Also available as `ledMatrix`.
 
 ### `light_trail`
 
-*material*. A streak of light from a lamp moved through a long-exposure photograph. Points are where the light was at equal moments, so where they bunch up the light lingered and the streak is brighter. Colors can cycle along it, a blinking light leaves dashes, a wavering hand wobbles it, and burning steel wool throws sparks.
+*material*. A streak of light from a lamp moved through a long-exposure photograph. Points are where the light was at equal moments, so where they bunch up the light lingered and the streak is brighter. Colors can cycle along it, a blinking light leaves dashes, a wavering hand wobbles it, and burning steel wool throws sparks. With period= the streak is drawn over time: at t the lamp has reached t / period of the way along.
 
 ```python
-layer.light_trail(points, colors='#ffb347', cycle=300.0, width=6.0, intensity=1.0, strobe=0.0, duty=0.5, wobble=0.0, sparks=0, spark_color='#ffa040', t=0.0, glow=1.0, glow_radius=40.0, whiten=0.6, seed=None, *, mask=None, amount=1.0)
+layer.light_trail(points, colors='#ffb347', cycle=300.0, width=6.0, intensity=1.0, strobe=0.0, duty=0.5, wobble=0.0, sparks=0, spark_color='#ffa040', period=0.0, t=0.0, glow=1.0, glow_radius=40.0, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The paths in document units: an (N, 2) array of x, y, a list of them, a Path, or letter outlines from text_paths() or vector_text(). A third column sets brightness per point. |
+| `points` | any | required |  | The paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, or letter outlines from text_paths() or vector_text(). A third column sets brightness per point. |
 | `colors` | any | `'#ffb347'` |  | One color, or a list the light cycles through along its path. |
 | `cycle` | length | `300.0` | 0.001 to 1e+09 | Distance over which the colors run once. |
 | `width` | length | `6.0` | 0 to 100000 | Width of the streak. |
@@ -120,11 +167,13 @@ layer.light_trail(points, colors='#ffb347', cycle=300.0, width=6.0, intensity=1.
 | `wobble` | length | `0.0` | 0 to 100000 | Sideways waver of the hand holding the light. |
 | `sparks` | int | `0` | 0 to 100000 | Sparks thrown off along the path (burning steel wool). |
 | `spark_color` | color | `'#ffa040'` |  | Color of the sparks. |
-| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; drives persistence, flicker and jitter. |
+| `period` | float | `0.0` | 0 to 1e+06 | Seconds the lamp takes along the whole path; 0 shows the finished exposure. |
+| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds since the exposure began (with period=). |
 | `glow` | float | `1.0` | 0 to 20 | Strength of the halo around bright light. |
 | `glow_radius` | length | `40.0` | 0 to 1e+06 | Reach of the halo. |
 | `whiten` | float | `0.6` | 0 to 8 | How fast very bright cores run to white while their halo keeps its color. |
 | `seed` | seed | `None` |  | Seed for jitter and flicker. |
+| `linear` | bool | `True` |  | Add the light in linear light, as light adds (true); false adds it to the stored colors directly. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -132,20 +181,27 @@ Also available as `lightTrail`.
 
 ### `neon_tube`
 
-*material*. Neon tubing along paths, mounted off the wall: a hot core, colored glow, glass highlights, electrode boots at the tube ends, clips holding it to the wall, and light spilled onto the wall behind. Points with a brightness of 0 (a third column) are painted out black; connect=True joins successive paths with painted-out crossovers behind the sign.
+*material*. Neon tubing along paths, mounted off the wall: a hot core, colored glow, glass highlights, electrode boots at the tube ends, clips holding it to the wall, and light spilled onto the wall behind. Points with a brightness of 0 (a third column) are painted out black; connect=True joins successive paths with painted-out crossovers behind the sign. text= bends the words in script (or block) lettering, fitted and centered on the document, joined like a sign maker would.
+
+Examples:
+p.background(26, 14, 12); p.neon_tube(text="Open", color="hotpink")  # a sign on a dark wall
+p.neon_tube(text="BAR", font="block", color="#3ab4ff", supports=200)
+p.neon_tube(dd.vector_text("Neon", 500, 620, size=240, align="center", style="script"), connect=True)
 
 ```python
-layer.neon_tube(points, color='#ff3b22', width=12.0, brightness=1.0, bend=None, connect=False, electrodes=True, supports=0.0, glass=1.0, spill=1.0, shadow=0.5, glow=1.0, glow_radius=50.0, whiten=0.3, flicker=0.0, t=0.0, seed=None, *, mask=None, amount=1.0)
+layer.neon_tube(points=None, text='', font='script', color='#ff3b22', width=None, brightness=1.0, bend=None, connect=None, electrodes=True, supports=0.0, glass=1.0, spill=1.0, shadow=0.5, glow=1.0, glow_radius=50.0, whiten=0.3, flicker=0.0, t=0.0, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | required |  | The paths in document units: an (N, 2) array of x, y, a list of them, a Path, or letter outlines from text_paths() or vector_text(). A third column sets brightness per point. |
+| `points` | any | `None` |  | The tube paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, or letter outlines. A third column of 0 paints a run out. |
+| `text` | str | `''` |  | Words to bend in tube, fitted and centered on the document (instead of points). |
+| `font` | `'script'` \| `'block'` | `'script'` |  | Lettering for text=: flowing script or block capitals. |
 | `color` | color | `'#ff3b22'` |  | Color of the light: neon gas burns red-orange, argon blue; coated tubes give any color. |
-| `width` | length | `12.0` | 0 to 100000 | Outer diameter of the tube. |
+| `width` | length | `None` | 0 to 100000 | Outer diameter of the tube; default 12, or with text= a share of the letter height. |
 | `brightness` | float | `1.0` | 0 to 50 | How bright the gas burns; 0 is switched off. |
 | `bend` | length | `None` | 0 to 1e+06 | Radius tube corners are bent to; default about the tube's width. |
-| `connect` | bool | `False` |  | Join each path to the next with a painted-out crossover. |
+| `connect` | bool | `None` |  | Join each path to the next with a painted-out crossover; default on for text=. |
 | `electrodes` | bool | `True` |  | Dark electrode boots where tubes end. |
 | `supports` | length | `0.0` | 0 to 1e+09 | Spacing of the clips holding the tube; 0 for none. |
 | `glass` | float | `1.0` | 0 to 4 | Strength of the reflections on the glass. |
@@ -155,27 +211,64 @@ layer.neon_tube(points, color='#ff3b22', width=12.0, brightness=1.0, bend=None, 
 | `glow_radius` | length | `50.0` | 0 to 1e+06 | Reach of the halo. |
 | `whiten` | float | `0.3` | 0 to 8 | How fast the hot core runs to white while the glow keeps its color. |
 | `flicker` | float | `0.0` | 0 to 1 | Unsteadiness of the light from frame to frame. |
-| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; drives persistence, flicker and jitter. |
+| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; drives the flicker. |
 | `seed` | seed | `None` |  | Seed for jitter and flicker. |
+| `linear` | bool | `True` |  | Add the light in linear light, as light adds (true); false adds it to the stored colors directly. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 Also available as `neonTube`.
 
-### `seven_segment`
+### `nixie`
 
-*material*. Seven-segment LED digits, as on a clock, a meter or a scoreboard: 0-9, A-F and the letters the segments can form, '-', '.', ':'. Unlit segments stay faintly visible.
+*material*. Vintage Nixie cold-cathode tubes in glass envelopes: warm orange wire digits behind a fine honeycomb anode mesh, with stacked unlit cathodes, glass rim reflections and dark pin sockets. Without x, y and size the row of tubes is fitted to the document and centered.
+
+Examples:
+p.background(8, 6, 5); p.nixie("23:59")  # a clock filling the document
+p.nixie("042", x=500, y=200, size=300, align="center")
 
 ```python
-layer.seven_segment(text, x=0.0, y=0.0, size=100.0, color='#ff2d1a', thickness=0.13, slant=0.1, spacing=0.22, brightness=1.0, unlit=0.06, glow=1.0, glow_radius=30.0, whiten=0.6, *, mask=None, amount=1.0)
+layer.nixie(text, x=None, y=None, size=None, align='left', spacing=0.12, color='#ff5a14', brightness=1.35, mesh=0.5, ghosts=0.55, glass=0.85, glow=1.0, glow_radius=34.0, whiten=0.6, linear=True, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `text` | str | required |  | Characters to display: 0-9, ':', '.', '-', and spaces. |
+| `x` | length | `None` | -1e+09 to 1e+09 | Horizontal anchor: left edge, center or right edge according to align; default the document's center. |
+| `y` | length | `None` | -1e+09 to 1e+09 | Top edge of the glass tubes; default centered. |
+| `size` | length | `None` | 0.001 to 1e+09 | Height of a tube from exhaust tip to socket base; default as large as fits the document. |
+| `align` | `'left'` \| `'center'` \| `'right'` | `'left'` |  | Horizontal alignment around x. |
+| `spacing` | float | `0.12` | 0 to 2 | Gap between tubes, as a fraction of the tube height. |
+| `color` | color | `'#ff5a14'` |  | Warm cathode discharge color. |
+| `brightness` | float | `1.35` | 0 to 50 | Brightness of the glowing wire cathode. |
+| `mesh` | float | `0.5` | 0 to 1 | Visibility of the fine honeycomb anode mesh in front of the digits. |
+| `ghosts` | float | `0.55` | 0 to 1 | Visibility of stacked unlit wire cathodes inside each tube. |
+| `glass` | float | `0.85` | 0 to 2 | Strength of the glass cylinder, dome highlights and ceramic socket. |
+| `glow` | float | `1.0` | 0 to 20 | Strength of the halo around bright light. |
+| `glow_radius` | length | `34.0` | 0 to 1e+06 | Reach of the halo. |
+| `whiten` | float | `0.6` | 0 to 8 | How fast very bright cores run to white while their halo keeps its color. |
+| `linear` | bool | `True` |  | Add the light in linear light, as light adds (true); false adds it to the stored colors directly. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `seven_segment`
+
+*material*. Seven-segment LED digits, as on a clock, a meter or a scoreboard: 0-9, A-F and the letters the segments can form, '-', '.', ':'. Unlit segments stay faintly visible. Without x, y and size the digits are fitted to the document and centered.
+
+Examples:
+p.background(0); p.seven_segment("12:45")  # a clock filling the document
+p.seven_segment("88.8", x=40, y=300, size=200, color="#3cff6a")
+
+```python
+layer.seven_segment(text, x=None, y=None, size=None, color='#ff2d1a', thickness=0.13, slant=0.1, spacing=0.22, brightness=1.0, unlit=0.06, glow=1.0, glow_radius=30.0, whiten=0.6, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | What to show; '.' lights the previous digit's point. |
-| `x` | length | `0.0` | -1e+09 to 1e+09 | Left edge of the first digit. |
-| `y` | length | `0.0` | -1e+09 to 1e+09 | Top edge of the digits. |
-| `size` | length | `100.0` | 0.001 to 1e+09 | Height of a digit. |
+| `x` | length | `None` | -1e+09 to 1e+09 | Left edge of the first digit; default centered on the document. |
+| `y` | length | `None` | -1e+09 to 1e+09 | Top edge of the digits; default centered. |
+| `size` | length | `None` | 0.001 to 1e+09 | Height of a digit; default as large as fits the document. |
 | `color` | color | `'#ff2d1a'` |  | Color of the lit segments. |
 | `thickness` | float | `0.13` | 0.03 to 0.3 | Segment thickness as a fraction of the height. |
 | `slant` | float | `0.1` | -1 to 1 | Forward lean of the digits. |
@@ -185,6 +278,7 @@ layer.seven_segment(text, x=0.0, y=0.0, size=100.0, color='#ff2d1a', thickness=0
 | `glow` | float | `1.0` | 0 to 20 | Strength of the halo around bright light. |
 | `glow_radius` | length | `30.0` | 0 to 1e+06 | Reach of the halo. |
 | `whiten` | float | `0.6` | 0 to 8 | How fast very bright cores run to white while their halo keeps its color. |
+| `linear` | bool | `True` |  | Add the light in linear light, as light adds (true); false adds it to the stored colors directly. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -195,12 +289,12 @@ Also available as `sevenSegment`.
 *filter*. Turns what is drawn into the picture on a display tube: a rounded, slightly curved glass face darkening toward its edges, the faint glow of its phosphor, a window reflected in the glass, optional scanlines, shadow mask or aperture grille, an oscilloscope graticule, and a bezel.
 
 ```python
-layer.tube_face(region=None, bezel=0.0, bezel_color='#161616', corner=None, curvature=0.5, phosphor='#0c1611', reflection=0.25, raster='none', pitch=4.0, raster_strength=0.6, graticule=0, graticule_color='#8fc9ab', *, mask=None, amount=1.0)
+layer.tube_face(region=None, bezel=0.0, bezel_color='#161616', corner=None, curvature=0.5, phosphor='#0c1611', reflection=0.25, raster='none', pitch=4.0, raster_strength=0.6, graticule=0, graticule_color='#8fc9ab', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `region` | any | `None` |  | (x, y, width, height) of the tube, bezel included; default the whole layer. |
+| `region` | any | `None` |  | (x, y, width, height) of the tube, bezel included; default the whole document. |
 | `bezel` | length | `0.0` | 0 to 1e+06 | Width of the frame around the glass. |
 | `bezel_color` | color | `'#161616'` |  | Color of the frame (and of the corners outside the glass). |
 | `corner` | length | `None` | 0 to 1e+06 | Corner radius of the glass; default a gentle rounding. |
@@ -212,6 +306,7 @@ layer.tube_face(region=None, bezel=0.0, bezel_color='#161616', corner=None, curv
 | `raster_strength` | float | `0.6` | 0 to 1 | How visible the raster structure is. |
 | `graticule` | int | `0` | 0 to 100 | Divisions across an oscilloscope grid; 0 for none. |
 | `graticule_color` | color | `'#8fc9ab'` |  | Color of the lit graticule lines. |
+| `linear` | bool | `True` |  | Add the light in linear light, as light adds (true); false adds it to the stored colors directly. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -219,10 +314,10 @@ Also available as `tubeFace`.
 
 ### `vector_text`
 
-*constructor*. Lettering as single center-line strokes, the way a vector display or a neon sign draws letters (capitals, digits and common punctuation; lowercase is drawn as capitals). Returns a list of (N, 2) point arrays to pass to beam(), neon_tube() or light_trail().
+*constructor*. Lettering as single center-line strokes, the way a vector display or a neon sign draws letters. style='block' draws angular capitals (classic vector displays); style='script' draws flowing connected neon script with upper, lower, digits and punctuation. Returns a list of (N, 2) point arrays to pass to beam(), neon_tube() or light_trail().
 
 ```python
-dd.vector_text(text, x=0.0, y=0.0, size=40.0, spacing=0.25, leading=1.6, align='left', slant=0.0)
+dd.vector_text(text, x=0.0, y=0.0, size=40.0, style='block', spacing=None, leading=1.6, align='left', slant=None)
 ```
 
 | parameter | type | default | range | |
@@ -231,9 +326,10 @@ dd.vector_text(text, x=0.0, y=0.0, size=40.0, spacing=0.25, leading=1.6, align='
 | `x` | length | `0.0` | -1e+09 to 1e+09 | Left edge (or center or right edge, by align). |
 | `y` | length | `0.0` | -1e+09 to 1e+09 | Baseline of the first line. |
 | `size` | length | `40.0` | 1e-06 to 1e+09 | Height of the capitals. |
-| `spacing` | float | `0.25` | -1 to 10 | Space between letters, as a fraction of the size. |
+| `style` | `'block'` \| `'script'` | `'block'` |  | Lettering style: 'block' angular capitals or 'script' flowing connected neon script. |
+| `spacing` | float | `None` | -1 to 10 | Space between letters, as a fraction of size; default 0.25 for block, 0.0 for script. |
 | `leading` | float | `1.6` | 0 to 20 | Distance between baselines, as a multiple of the size. |
 | `align` | `'left'` \| `'center'` \| `'right'` | `'left'` |  | Which point of each line x marks. |
-| `slant` | float | `0.0` | -2 to 2 | Lean of the letters (0.2 is a gentle italic). |
+| `slant` | float | `None` | -2 to 2 | Lean of the letters; default 0.0 for block, 0.16 for script. |
 
 Also available as `vectorText`.
