@@ -6,7 +6,7 @@
 
 ### `collage`
 
-*constructor*. Lays pictures out on a new layer: scatter (loose overlapping pile), stack (squared-up pile), grid (jittered contact sheet), fan (spread like a hand of cards) or scrapbook (prints, instant photos and torn scraps, taped, cornered and pinned). Seeded rotation, offsets and sizes. The page is centered on like= when given, on the document inside a program, and otherwise sized to fit the pictures and their shadows. Example: `p.paper('kraft'); p.paste(dd.collage(photos, layout='scrapbook'))`.
+*constructor*. Lays pictures out on a new layer: scatter (loose overlapping pile), stack (squared-up pile), grid (jittered contact sheet), fan (spread like a hand of cards) or scrapbook (prints, instant photos and torn scraps, taped, cornered and pinned). Seeded rotation, offsets and sizes. The page is centered on like= when given, on the document inside a program, and otherwise sized to fit the pictures and their shadows. Example: `p.paper('kraft'); p.paste(dd.collage([photo, photo, photo], layout='scrapbook'))`.
 
 ```python
 dd.collage(images, layout='scatter', size=None, gap=None, columns=0, rotation=None, jitter=0.3, overlap=0.25, shadow='auto', background='transparent', like=None, linear=True, seed=None)
@@ -87,7 +87,7 @@ Also available as `paperClip`.
 *filter*. Draws another picture onto this layer, centered at (x, y) or where it already sits in the document, rotated and scaled, with an optional shadow. The layer keeps its size.
 
 ```python
-layer.paste(image, x=None, y=None, width=None, scale=1.0, angle=0.0, shadow='none', shadow_color='black', linear=True, *, mask=None, amount=1.0)
+layer.paste(image, x=None, y=None, width=None, scale=1.0, angle=0.0, shadow='none', shadow_color='black', linear=True, blend='normal', opacity=1.0, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -101,6 +101,8 @@ layer.paste(image, x=None, y=None, width=None, scale=1.0, angle=0.0, shadow='non
 | `shadow` | `'none'` \| `'drop'` \| `'contact'` \| `'lifted'` | `'none'` |  | none, drop, contact or lifted. |
 | `shadow_color` | color | `'black'` |  | Shadow color. |
 | `linear` | bool | `True` |  | Resample in linear light (true), so fine detail keeps its brightness. |
+| `blend` | `'normal'` \| `'multiply'` \| `'screen'` \| `'overlay'` \| `'darken'` \| `'lighten'` \| `'color_dodge'` \| `'color_burn'` \| `'hard_light'` \| `'soft_light'` \| `'difference'` \| `'exclusion'` \| `'add'` \| `'hue'` \| `'saturation'` \| `'color'` \| `'luminosity'` | `'normal'` |  | How the picture combines with the layer: normal, multiply (grime, shadows, ink), screen (light), overlay, and the other standard modes. |
+| `opacity` | float | `1.0` | 0 to 1 | Opacity of the pasted picture, 0..1. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -204,7 +206,7 @@ layer.sticker(border=None, color='white', smooth=None, shadow=0.6, gloss=0.0, pe
 | `smooth` | length | `None` | 0 to 100000 | How far notches in the outline are filled in, in document units. Default: 1.5 times the border. |
 | `shadow` | float | `0.6` | 0 to 1 | Shadow strength; 0 for none. |
 | `gloss` | float | `0.0` | 0 to 1 | Strength of a glossy sheen. |
-| `peel` | float | `0.0` | 0 to 0.6 | How much of a corner peels up, as a fraction of the sticker's diagonal. |
+| `peel` | float | `0.0` | 0 to 0.6 | How much of a corner peels up, as a fraction of the sticker's diagonal: 0.08 to 0.12 on a small sticker with text, 0.2 on a large plain one. |
 | `corner` | `'top_left'` \| `'top_right'` \| `'bottom_left'` \| `'bottom_right'` | `'bottom_right'` |  | Which corner peels. |
 | `seed` | seed | `None` |  |  |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |

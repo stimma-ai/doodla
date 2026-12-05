@@ -238,10 +238,10 @@ dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base
 
 ### `reaction_diffusion`
 
-*field*. A pattern grown by two reacting, diffusing chemicals: spots, stripes, maze, coral, cells (spots that divide), fingerprint, worms or holes. Returns a Field, 1 on the pattern and 0 between, with a crisp antialiased edge at any resolution. The pattern can change across the canvas (mix toward pattern2 by a Field, or vary scale, feed and kill by Fields), follow a flow, grow out from a shape or text, stay inside a mask, and be shown part-grown with t. Example: `p.image(dd.colorize(dd.reaction_diffusion( pattern='coral', inside=letters), ['#0d3540', '#ff8a6e']), 0, 0)` grows coral inside text_field() letters.
+*field*. A pattern grown by two reacting, diffusing chemicals: spots, stripes, maze, coral, cells (spots that divide), fingerprint, worms or holes. Returns a Field, 1 on the pattern and 0 between, with a crisp antialiased edge at any resolution. The pattern can change across the canvas (mix toward pattern2 by a Field, or vary scale, feed and kill by Fields), follow a flow, grow out from a shape or text, stay inside a mask, and be shown part-grown with t. Example: `letters = p.text_field('RD', 500, 650, size=500, align='center'); p.image(dd.colorize(dd.reaction_diffusion(pattern='coral', inside=letters), ['#0d3540', '#ff8a6e']), 0, 0)` grows coral inside the letters.
 
 ```python
-dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=None, kill=None, flow=None, angle=None, anisotropy=0.9, grow_from=None, inside=None, t=1.0, threshold=0.5, output='mask', tile=False, steps=0, seed=None, *, like=None, size=None, density=None)
+dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=None, kill=None, flow=None, angle=None, anisotropy=0.9, grow_from=None, inside=None, t=1.0, threshold=0.5, output='mask', tile=False, steps=0, seed=None, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -381,7 +381,7 @@ dd.vine(path=None, closed=False, spacing=None, wave=None, tendrils=0.25, shoots=
 
 ### `wreath`
 
-*constructor*. A botanical wreath of interwoven climbing vines around a circle or oval, built on the same vine growth with alternating leaf stalks, shoots and tendrils. Draw with draw_branches(leaves=..., leaf_shape='olive'|'eucalyptus'|'ivy'|'fern', blossoms=..., blossom_shape='rose'|'daisy'|'berry'). Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.wreath(around=title), leaves=0.9, leaf_shape='olive')` frames a text_field() title.
+*constructor*. A botanical wreath of interwoven climbing vines around a circle or oval, built on the same vine growth with alternating leaf stalks, shoots and tendrils. Draw with draw_branches(leaves=..., leaf_shape='olive'|'eucalyptus'|'ivy'|'fern', blossoms=..., blossom_shape='rose'|'daisy'|'berry'). Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `title = p.text_field('Ada & Lin', 500, 520, size=90, align='center'); p.draw_branches(dd.wreath(around=title), leaves=0.9, leaf_shape='olive')` frames the title.
 
 ```python
 dd.wreath(center=None, around=None, radius=None, aspect=None, strands=2, spacing=None, wave=None, tendrils=0.22, shoots=0.25, width=None, t=1.0, smooth=2, seed=None)

@@ -116,7 +116,7 @@ Also available as `glassShape`.
 *field*. Heights (document units) of a patterned glass surface, for glass(height=...), relief() or field math.
 
 ```python
-dd.glass_surface(surface='reeded', scale=None, angle=0.0, depth=None, irregularity=0.15, seed=None, *, like=None, size=None, density=None)
+dd.glass_surface(surface='reeded', scale=None, angle=0.0, depth=None, irregularity=0.15, seed=None, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |

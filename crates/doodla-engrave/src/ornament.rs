@@ -167,6 +167,9 @@ fn frame_rect(p: &Params, canvas: Rect, size: f64) -> Result<Rect> {
     )))
 }
 
+/// A rosette drawn over a certificate's corner: center, outer and inner radius.
+type Rosette = (Pt, f64, f64);
+
 /// `guilloche`.
 pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (inch, canvas) = (ctx.inch, ctx.canvas);
@@ -185,7 +188,7 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // Width of the strip the lines weave across (their pitch is this over the count).
     let mut strip = size;
     // Where a certificate's corner rosettes landed: center, outer and inner radius.
-    let mut placed: Option<(Rect, Vec<(Pt, f64, f64)>)> = None;
+    let mut placed: Option<(Rect, Vec<Rosette>)> = None;
     match shape {
         "rosette" => {
             let c = point_arg(p.get("center"), middle(canvas), "guilloche: center")?;

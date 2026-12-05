@@ -519,7 +519,7 @@ mod tests {
                 l.set_pixel(x, y, Color::rgba(x as f32 / 16.0, y as f32 / 8.0, 0.3, 0.75).premultiplied());
             }
         }
-        let b16 = encode_png(&l, PngOptions { bits: 16, dither: false }).unwrap();
+        let b16 = encode_png(&l, PngOptions { bits: 16, dither: false, dpi: None }).unwrap();
         let d = decode(&b16, 1.0).unwrap();
         for (a, b) in d.data.iter().zip(&l.data) {
             assert!((a - b).abs() < 1e-4);
@@ -611,7 +611,7 @@ mod tests {
                 l.set_pixel(x, y, [v, v, v, 1.0]);
             }
         }
-        let plain = decode(&encode_png(&l, PngOptions { bits: 8, dither: false }).unwrap(), 1.0).unwrap();
+        let plain = decode(&encode_png(&l, PngOptions { bits: 8, dither: false, dpi: None }).unwrap(), 1.0).unwrap();
         let dith = decode(&encode_png(&l, PngOptions::default()).unwrap(), 1.0).unwrap();
         let runs = |d: &Layer| (1..256).filter(|&x| d.pixel(x, 1)[0] != d.pixel(x - 1, 1)[0]).count();
         assert!(runs(&dith) > 4 * runs(&plain));

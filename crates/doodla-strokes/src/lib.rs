@@ -565,7 +565,9 @@ pub const MARKER: OpSpec = OpSpec {
         ParamSpec::color("color", "#2a6fdb").doc("Ink color."),
         size("Tip width (a chisel's broad edge), in document units. Default 2 mm bullet, 5 mm chisel."),
         ParamSpec::choice("tip", &["bullet", "chisel"], "bullet").doc("bullet (round) or chisel (flat edge)."),
-        ParamSpec::angle("angle", -0.7).geo(Geo::Angle).doc("Angle of a chisel's edge, radians clockwise from the x axis."),
+        ParamSpec::angle("angle", -0.7)
+            .geo(Geo::Angle)
+            .doc("Angle of a chisel's edge, radians clockwise from the x axis."),
         load(0.9, "Ink in the marker: 1 fresh, lower streaks and fades like a marker running dry."),
         ABSORBENCY,
         PRESSURE,
@@ -598,7 +600,9 @@ pub const HIGHLIGHTER: OpSpec = OpSpec {
         POINTS,
         ParamSpec::color("color", "#fff13a").doc("Ink color."),
         size("Width of the chisel edge, in document units. Default about 5 mm."),
-        ParamSpec::angle("angle", -1.35).geo(Geo::Angle).doc("Angle of the chisel's edge, radians clockwise from the x axis."),
+        ParamSpec::angle("angle", -1.35)
+            .geo(Geo::Angle)
+            .doc("Angle of the chisel's edge, radians clockwise from the x axis."),
         load(1.0, "Ink in the highlighter: lower streaks like one running dry."),
         PRESSURE,
         PROFILE,
@@ -667,13 +671,12 @@ const GRANULATION: ParamSpec = ParamSpec::float("granulation", 0.4)
     .doc("How much pigment settles into the paper's valleys.");
 const EDGE: ParamSpec =
     ParamSpec::float("edge", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkening along the edge where the wash dried.");
-const WET: ParamSpec =
-    ParamSpec::bool("wet", false).doc(
-        "Paint into wet paper: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to \
+const WET: ParamSpec = ParamSpec::bool("wet", false).doc(
+    "Paint into wet paper: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to \
          4 mm (0.15 inch) past the shape whatever its size, so a petal under 1 cm is mostly bloom and shapes \
          closer than about 8 mm run together. For crisp small shapes over a soft ground, lay a wet underpainting \
          first and the shapes dry on top: p.wash(ground, wet=True); p.wash(petal).",
-    );
+);
 
 /// Watercolor strokes.
 pub const WATERCOLOR: OpSpec = OpSpec {

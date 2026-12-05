@@ -107,7 +107,7 @@ layer.paper(stock='cold_press', tone=None, scale=1.0, tooth=1.0, fibers=1.0, fle
 | `fibers` | float | `1.0` | 0 to 10 | Amount of visible fibers, 1 as in the real stock. |
 | `flecks` | float | `1.0` | 0 to 20 | Amount of flecks and inclusions, 1 as in the real stock. |
 | `mottle` | float | `1.0` | 0 to 5 | Strength of natural variation in tone and formation, 1 as in the real stock. |
-| `light` | float | `0.6` | 0 to 3 | Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light. |
+| `light` | float | `0.6` | 0 to 3 | Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light. Textured stocks (cold_press, watercolor) read strongly across a whole card: 0.3 to 0.4 there. |
 | `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from (0 = from the right, '-90deg' = from the top); default upper left. |
 | `tile` | bool | `False` |  | Make the sheet repeat seamlessly across the layer. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -116,7 +116,7 @@ layer.paper(stock='cold_press', tone=None, scale=1.0, tooth=1.0, fibers=1.0, fle
 
 ### `paper_edge`
 
-*filter*. Cuts the layer to a sheet with real edges: 'deckle' (the soft, wavy, feathered edge of handmade paper), 'torn' (ragged, with loose fibers and a pale torn core) or 'cut' (clean, with a hint of the sheet's thickness). Corners can be rounded. Everything outside the sheet becomes transparent.
+*filter*. Cuts the layer to a sheet with real edges: 'deckle' (the soft, wavy, feathered edge of handmade paper), 'torn' (ragged, with loose fibers and a pale torn core) or 'cut' (clean, with a hint of the sheet's thickness). Corners can be rounded. Everything outside the sheet becomes transparent, so draw the sheet on its own layer (p.layer('card')) over a background or table color: a viewer shows bare transparency as black or a checkerboard.
 
 ```python
 layer.paper_edge(style='deckle', sides='all', margin=0.0, radius=0.0, roughness=1.0, fringe=1.0, light_angle=3.9269908169872414, seed=None, *, mask=None, amount=1.0)

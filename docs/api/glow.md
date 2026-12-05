@@ -11,7 +11,7 @@
 Examples:
 p.background(0); p.beam(text="READY")  # green vector-display text
 p.beam(dd.vector_text("HI", 100, 300, size=120), color="#ffb000")  # amber, placed
-p.beam(wireframe_lines, color="white", width=2)  # a wireframe: a list of (N, 2) arrays
+p.beam([[(300, 300), (700, 300), (700, 700), (300, 700), (300, 300)], [(300, 300), (700, 700)]], color="white", width=2)  # a wireframe: a list of (N, 2) point lists
 
 ```python
 layer.beam(points=None, text='', color='#46ff7e', afterglow=None, width=2.5, intensity=1.0, focus=1.0, dwell=1.0, pacing='even', jitter=0.0, flicker=0.0, period=0.0, persistence=0.3, repeat=True, t=0.0, glow=1.0, glow_radius=40.0, haze=0.2, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
@@ -49,10 +49,10 @@ layer.beam(points=None, text='', color='#46ff7e', afterglow=None, width=2.5, int
 
 Examples:
 p.background(0); p.flip_dot(dd.text_field("DEPARTURES", 500, 560, size=160, align="center"), pitch=16)
-p.flip_dot(source_layer, pitch=20, levels=0)  # colors on the faces, discs part-way through flips
+p.flip_dot(photo, pitch=20, levels=0)  # a picture's colors on the faces, discs part-way through flips
 
 ```python
-layer.flip_dot(source, pitch=18.0, color='#d8ff2a', back_color='#1a1c20', board='#0b0c0e', size=0.8, levels=2, angle=45.0, jitter=0.25, seed=None, region=None, *, mask=None, amount=1.0)
+layer.flip_dot(source, pitch=18.0, color='#d8ff2a', back_color='#1a1c20', board='#0b0c0e', size=0.8, levels=2, angle=0.7853981633974483, jitter=0.25, seed=None, region=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -64,7 +64,7 @@ layer.flip_dot(source, pitch=18.0, color='#d8ff2a', back_color='#1a1c20', board=
 | `board` | color | `'#0b0c0e'` |  | Chassis frame color between pockets; none to leave the layer. |
 | `size` | float | `0.8` | 0.2 to 0.96 | Disc diameter as a fraction of the pitch. |
 | `levels` | int | `2` | 0 to 256 | Quantization levels (2 snaps discs fully on or off; 0 allows smooth mid-flip angles). |
-| `angle` | float | `45.0` | -180 to 180 | Hinge axis angle in degrees (45 for classic diagonal transit flip-dots). |
+| `angle` | angle | `0.7853981633974483` |  | Hinge axis angle in radians (or e.g. '45deg' for classic diagonal transit flip-dots). |
 | `jitter` | float | `0.25` | 0 to 1 | Mechanical variation in rest angle and wear from disc to disc. |
 | `seed` | seed | `None` |  | Seed for jitter and flicker. |
 | `region` | any | `None` |  | (x, y, width, height) the board fills; default the whole document. |
@@ -194,7 +194,7 @@ layer.neon_tube(points=None, text='', font='script', color='#ff3b22', width=None
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `points` | any | `None` |  | The tube paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, or letter outlines. A third column of 0 paints a run out. |
+| `points` | any | `None` |  | The tube paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, or letter outlines. A third column of 0 paints a run out. Curves are easiest as Paths: dd.Path().move_to(x, y).arc_to(...), dd.Path.circle(x, y, r), and boolean shapes such as a crescent, dd.Path.circle(500, 400, 120) - dd.Path.circle(550, 370, 110). |
 | `text` | str | `''` |  | Words to bend in tube, fitted and centered on the document (instead of points). |
 | `font` | `'script'` \| `'block'` | `'script'` |  | Lettering for text=: flowing script or block capitals. |
 | `color` | color | `'#ff3b22'` |  | Color of the light: neon gas burns red-orange, argon blue; coated tubes give any color. |
@@ -314,7 +314,7 @@ Also available as `tubeFace`.
 
 ### `vector_text`
 
-*constructor*. Lettering as single center-line strokes, the way a vector display or a neon sign draws letters. style='block' draws angular capitals (classic vector displays); style='script' draws flowing connected neon script with upper, lower, digits and punctuation. Returns a list of (N, 2) point arrays to pass to beam(), neon_tube() or light_trail().
+*constructor*. Lettering as single center-line strokes, the way a vector display or a neon sign draws letters. style='block' draws angular capitals (classic vector displays); style='script' draws flowing connected neon script with upper, lower, digits and punctuation. Returns a list of (N, 2) point arrays to pass to beam(), neon_tube() or light_trail(), and to the stroke ops for handwriting and brush lettering: pen(), brush(), marker(), watercolor() (or call p.handwrite('Dear Ada,', 40, 120), which does this in one step). size is the height of the capitals, about 0.7 of a text() size for the same letters. Characters it has no stroke for (accents, dashes other than '-', symbols) draw as '?'; a render lists them in its warnings.
 
 ```python
 dd.vector_text(text, x=0.0, y=0.0, size=40.0, style='block', spacing=None, leading=1.6, align='left', slant=None)

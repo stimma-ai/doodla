@@ -37,7 +37,7 @@ Also available as `alongPath`.
 *field*. Cellular (Voronoi) field: random cells about scale across. Measure picks what each point gets: distance to the cell edge, distance to the cell center, a random id per cell, or crackle (thin dark seams).
 
 ```python
-dd.cells(scale=60.0, measure='edge', jitter=1.0, tile=False, seed=None, *, like=None, size=None, density=None)
+dd.cells(scale=60.0, measure='edge', jitter=1.0, tile=False, seed=None, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -64,7 +64,7 @@ dd.colorize(field, colors, space='oklab')
 
 ### `contrast`
 
-*constructor*. WCAG contrast ratio (1 to 21; 4.5 is readable body text, 3 large text). Either a layer's ink against the layer behind it, or one region of a layer against another.
+*constructor*. WCAG contrast ratio (1 to 21; 4.5 is readable body text, 3 large text). Either a layer's ink against the layer behind it, or one region of a layer against another. Against a layer behind, every part of the ink is judged: worst is the lowest ratio anywhere (at worst_at), and passes follows it; ratio compares the average colors. Returns a dict: 'ratio', 'worst', 'worst_at' [x, y], 'color' and 'behind' (the average colors) and 'passes' (worst at least 4.5). A render's img.facts['text'] gives the contrast of every text run without this call.
 
 ```python
 dd.contrast(layer=None, behind=None, region=None, against=None)
@@ -82,7 +82,7 @@ dd.contrast(layer=None, behind=None, region=None, against=None)
 *field*. A swirling Flow made from noise (curl noise): smooth eddies that never converge, the classic flow-field look. Vectors have typical length 1.
 
 ```python
-dd.curl_flow(scale=200.0, octaves=2, z=None, tile=False, seed=None, *, like=None, size=None, density=None)
+dd.curl_flow(scale=200.0, octaves=2, z=None, tile=False, seed=None, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -112,7 +112,7 @@ dd.delaunay(points)
 *field*. A Flow pointing the same way everywhere. Add it to another flow to give that flow a drift.
 
 ```python
-dd.direction_flow(angle=0.0, speed=1.0, *, like=None, size=None, density=None)
+dd.direction_flow(angle=0.0, speed=1.0, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -127,7 +127,7 @@ Also available as `directionFlow`.
 *field*. Exact distance field in document units: how far each point is from a shape. The shape is a Layer (its alpha; transparent beyond the layer), a Field (above threshold), or polylines. Signed makes it negative inside. The basis of outlines, glows, offsets and bevels.
 
 ```python
-dd.distance(source, signed=False, closed=None, threshold=0.5, *, like=None, size=None, density=None)
+dd.distance(source, signed=False, closed=None, threshold=0.5, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -139,7 +139,7 @@ dd.distance(source, signed=False, closed=None, threshold=0.5, *, like=None, size
 
 ### `facts`
 
-*constructor*. Measures a layer: ink box, coverage, mean and dominant colors, which canvas edges the ink touches, margins, and the largest clear rectangle. Lengths are in document units, colors are hex strings.
+*constructor*. Measures a layer and returns a dict: 'size' [w, h], 'coverage' (0..1), 'ink_box' [x, y, w, h] (None when empty), 'leaves_canvas' and 'touches' (the edges ink reaches), 'margins' (left, top, right, bottom from the ink to each edge), 'mean_color', 'dominant_colors' (each {'color', 'share'}), 'clear_rect' (the largest empty rectangle) and 'background' (the paper color subtracted, or None), plus 'seam_error' with tile=True. Lengths are in document units, colors are hex strings. A render's img.facts has these for every named layer.
 
 ```python
 dd.facts(layer=None, background='transparent', threshold=0.04, colors=5, tile=False)
@@ -187,7 +187,7 @@ Also available as `fieldClamp`.
 
 ### `field_combine`
 
-*constructor*. Combines a field with a number or another field, sample by sample: add, subtract, multiply, divide, min, max, pow, screen, overlay, difference or average. Python operators (+ - * / **) use this.
+*constructor*. Combines a field with a number or another field, sample by sample: add, subtract, multiply, divide, min, max, pow, screen, overlay, difference or average. Python operators (+ - * / **) use this. pow raises negative values to whole powers as usual and keeps their sign for fractional ones; like divide by zero, a result that would be infinite is 0.
 
 ```python
 dd.field_combine(field, other=0.0, mode='add')
@@ -449,8 +449,6 @@ flow.add(other, weight=1.0)
 | `other` | object | required |  | The Flow to add. |
 | `weight` | number or Field | `1.0` |  | Multiplier for the other flow; a number or a Field. |
 
-Also available as `flowAdd`.
-
 ### `flow.angle`
 
 *method*. The direction of each vector in radians (-pi..pi), as a Field.
@@ -458,8 +456,6 @@ Also available as `flowAdd`.
 ```python
 flow.angle()
 ```
-
-Also available as `flowAngle`.
 
 ### `flow.fields`
 
@@ -469,8 +465,6 @@ Also available as `flowAngle`.
 flow.fields()
 ```
 
-Also available as `flowFields`.
-
 ### `flow.magnitude`
 
 *method*. The length of each vector, as a Field.
@@ -479,8 +473,6 @@ Also available as `flowFields`.
 flow.magnitude()
 ```
 
-Also available as `flowMagnitude`.
-
 ### `flow.normalize`
 
 *method*. A new Flow with every vector set to length 1 (still where the flow is zero).
@@ -488,8 +480,6 @@ Also available as `flowMagnitude`.
 ```python
 flow.normalize()
 ```
-
-Also available as `flowNormalize`.
 
 ### `flow.rotate`
 
@@ -503,8 +493,6 @@ flow.rotate(angle=1.5707963267948966)
 |---|---|---|---|---|
 | `angle` | angle or Field | `1.5707963267948966` |  | Turn in radians (or '90deg'); a number or a Field. |
 
-Also available as `flowRotate`.
-
 ### `flow.scale`
 
 *method*. A new Flow with every vector multiplied by a number or a Field (to slow it in places).
@@ -516,8 +504,6 @@ flow.scale(by=1.0)
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `by` | number or Field | `1.0` |  | Multiplier; a number or a Field. |
-
-Also available as `flowScale`.
 
 ### `flow.streamlines`
 
@@ -538,8 +524,6 @@ flow.streamlines(spacing=12.0, separation=0.5, step=None, min_length=None, max_l
 | `region` | any | `None` |  | (x, y, w, h) to fill; default the flow's extent. |
 | `seed` | seed | `None` |  | Random seed for where the first lines start. |
 
-Also available as `flowStreamlines`.
-
 ### `flow.trace`
 
 *method*. Follows the flow from each given start point, like dropping particles; returns one polyline per point. Lines may cross.
@@ -554,8 +538,6 @@ flow.trace(points, length=100.0, step=2.0, both_ways=False)
 | `length` | length | `100.0` | 0 to 1e+09 | Length of each line, in document units. |
 | `step` | length | `2.0` | 1e-06 to 1e+09 | Distance between points along a line. |
 | `both_ways` | bool | `False` |  | Also trace backward from each point, so it sits mid-line. |
-
-Also available as `flowTrace`.
 
 ### `flow_from_fields`
 
@@ -577,7 +559,7 @@ Also available as `flowFromFields`.
 *field*. Fractal noise field with values in 0..1. Scale sets the size of the largest features; finer octaves are added down to the pixel size. Style shapes it (fbm clouds, ridged mountains, billow puffs, turbulence), warp swirls it, stretch and angle make grain.
 
 ```python
-dd.noise(scale=100.0, octaves=5, roughness=0.5, kind='gradient', style='fbm', warp=0.0, stretch=1.0, angle=0.0, z=None, tile=False, seed=None, *, like=None, size=None, density=None)
+dd.noise(scale=100.0, octaves=5, roughness=0.5, kind='gradient', style='fbm', warp=0.0, stretch=1.0, angle=0.0, z=None, tile=False, seed=None, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -599,7 +581,7 @@ dd.noise(scale=100.0, octaves=5, roughness=0.5, kind='gradient', style='fbm', wa
 *field*. Packs non-overlapping circles into the canvas, largest first, as an (n, 3) array of x, y, r. A size Field picks each circle's target radius (0 smallest, 1 largest); a mask keeps circles inside a shape.
 
 ```python
-dd.pack_circles(min_radius=3.0, max_radius=40.0, size=None, mask=None, padding=1.0, inside=True, attempts=None, region=None, seed=None, *, like=None, size=None, density=None)
+dd.pack_circles(min_radius=3.0, max_radius=40.0, size=None, mask=None, padding=1.0, inside=True, attempts=None, region=None, seed=None, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -621,7 +603,7 @@ Also available as `packCircles`.
 *field*. A crisp, antialiased 0..1 pattern: stripes, dots, grid, checkers, waves, rings or spiral. 1 on the marks, 0 between.
 
 ```python
-dd.pattern(kind='stripes', spacing=40.0, thickness=None, angle=0.0, x=None, y=None, amplitude=0.5, wavelength=None, arms=1, softness=0.0, *, like=None, size=None, density=None)
+dd.pattern(kind='stripes', spacing=40.0, thickness=None, angle=0.0, x=None, y=None, amplitude=0.5, wavelength=None, arms=1, softness=0.0, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -657,7 +639,7 @@ dd.place(motif, transforms, corner=None, alt=None)
 *field*. A 0..1 ramp: linear (along angle), radial (out from a center), angular (around a center), square or diamond (out from a center). Repeat makes bands.
 
 ```python
-dd.ramp(kind='linear', angle=0.0, x=None, y=None, radius=None, repeat='none', *, like=None, size=None, density=None)
+dd.ramp(kind='linear', angle=0.0, x=None, y=None, radius=None, repeat='none', *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -674,7 +656,7 @@ dd.ramp(kind='linear', angle=0.0, x=None, y=None, radius=None, repeat='none', *,
 *field*. Points spread over the canvas, as an (n, 3) array of x, y and r (half the local spacing). poisson: random but evenly spaced (blue noise); jitter: a grid nudged randomly; grid; hex; sunflower: a golden-angle spiral disc; random: uniform.
 
 ```python
-dd.scatter(kind='poisson', spacing=20.0, density=None, jitter=0.7, count=None, margin=0.0, region=None, seed=None, *, like=None, size=None, density=None)
+dd.scatter(kind='poisson', spacing=20.0, density=None, jitter=0.7, count=None, margin=0.0, region=None, seed=None, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -727,7 +709,7 @@ dd.symmetry(group='kaleidoscope', n=6, x=0.0, y=0.0, cell=100.0, ratio=1.0, skew
 *field*. Voronoi cells of points, clipped to the canvas: a list of polygons ((n, 2) arrays), one per point, in the points' order. relax evens out the cells (Lloyd's method).
 
 ```python
-dd.voronoi(points, relax=0, region=None, *, like=None, size=None, density=None)
+dd.voronoi(points, relax=0, region=None, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |

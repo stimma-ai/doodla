@@ -70,7 +70,11 @@ pub const NIXIE: OpSpec = OpSpec {
         ParamSpec::length("x", 0.0).optional().range(-1e9, 1e9).geo(doodla_core::op::Geo::X).doc(
             "Horizontal anchor: left edge, center or right edge according to align; default the document's center.",
         ),
-        ParamSpec::length("y", 0.0).optional().range(-1e9, 1e9).geo(doodla_core::op::Geo::Y).doc("Top edge of the glass tubes; default centered."),
+        ParamSpec::length("y", 0.0)
+            .optional()
+            .range(-1e9, 1e9)
+            .geo(doodla_core::op::Geo::Y)
+            .doc("Top edge of the glass tubes; default centered."),
         ParamSpec::length("size", 220.0)
             .optional()
             .range(1e-3, 1e9)
@@ -670,10 +674,9 @@ pub const FLIP_DOT: OpSpec = OpSpec {
         ParamSpec::int("levels", 2)
             .range(0.0, 256.0)
             .doc("Quantization levels (2 snaps discs fully on or off; 0 allows smooth mid-flip angles)."),
-        ParamSpec::float("angle", 45.0)
-            .range(-180.0, 180.0)
-            .sweep(0.0, 90.0)
-            .doc("Hinge axis angle in degrees (45 for classic diagonal transit flip-dots)."),
+        ParamSpec::angle("angle", std::f64::consts::FRAC_PI_4)
+            .sweep(0.0, std::f64::consts::FRAC_PI_2)
+            .doc("Hinge axis angle in radians (or e.g. '45deg' for classic diagonal transit flip-dots)."),
         ParamSpec::float("jitter", 0.25)
             .range(0.0, 1.0)
             .sweep(0.0, 0.6)
@@ -779,7 +782,7 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let inv_pitch = 1.0 / pitch;
     let inv_rd = 1.0 / r_disc.max(1e-6);
 
-    let ang = (p.f("angle") as f32).to_radians();
+    let ang = p.angle("angle") as f32;
     let (ca, sa) = (ang.cos(), ang.sin());
     // Hinge axis H = (ca, sa); perpendicular axis P = (-sa, ca).
     // Overhead-left directional light (normalized).

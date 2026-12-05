@@ -14,7 +14,7 @@ layer.add_noise(strength=0.08, distribution='gaussian', monochrome=False, seed=N
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `strength` | float | `0.08` | 0 to 2 | Standard deviation of the noise (0..1 of full range). |
+| `strength` | float or Field | `0.08` | 0 to 2 | Standard deviation of the noise (0..1 of full range), or a Field of them. |
 | `distribution` | `'gaussian'` \| `'uniform'` | `'gaussian'` |  | gaussian or uniform. |
 | `monochrome` | bool | `False` |  | The same noise in every channel (gray noise) instead of colored. |
 | `seed` | seed | `None` |  | Noise pattern; defaults to the program seed. |
@@ -73,7 +73,7 @@ layer.blur(radius=4.0, linear=True, edges='auto', *, mask=None, amount=1.0)
 |---|---|---|---|---|
 | `radius` | length or Field | `4.0` | 0 to 100000 | Blur radius (Gaussian standard deviation) in document units, or a Field of radii. |
 | `linear` | bool | `True` |  | Blur in linear light, like real defocus. False blurs the encoded values. |
-| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -90,7 +90,7 @@ layer.box_blur(radius=4.0, passes=1, linear=True, edges='auto', *, mask=None, am
 | `radius` | length | `4.0` | 0 to 100000 | Half the box width, in document units. |
 | `passes` | int | `1` | 1 to 6 | How many times to apply the box. |
 | `linear` | bool | `True` |  | Blur in linear light. |
-| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -151,7 +151,7 @@ layer.clarity(strength=0.5, radius=25.0, *, mask=None, amount=1.0)
 
 ### `closing`
 
-*filter*. Closing (dilate, then erode): fills dark specks, small holes and thin gaps narrower than the radius, keeping larger shapes as they were.
+*filter*. Closing (dilate, then erode): fills dark specks, small holes and thin gaps narrower than the radius, keeping larger shapes as they were. A fractional radius blends the closings at the whole radii around it.
 
 ```python
 layer.closing(radius=2.0, shape='disc', *, mask=None, amount=1.0)
@@ -185,7 +185,7 @@ Also available as `colorBalance`.
 
 ### `convolve`
 
-*filter*. Convolves with a custom kernel, a 2D list of weights such as [[0, -1, 0], [-1, 5, -1], [0, -1, 0]] (sharpen) or [[-1, -1, 0], [-1, 0, 1], [0, 1, 1]] (emboss, with bias=0.5). The sum is divided by divisor and bias is added.
+*filter*. Convolves with a custom kernel, a 2D list of weights such as [[0, -1, 0], [-1, 5, -1], [0, -1, 0]] (sharpen) or [[-1, -1, 0], [-1, 0, 1], [0, 1, 1]] (emboss, with bias=0.5). A true convolution: the kernel is turned half a turn before it is applied, so [[1, 0, 0]] moves the image left. The sum is divided by divisor and bias is added.
 
 ```python
 layer.convolve(kernel, divisor=0.0, bias=0.0, alpha=False, edges='auto', *, mask=None, amount=1.0)
@@ -197,7 +197,7 @@ layer.convolve(kernel, divisor=0.0, bias=0.0, alpha=False, edges='auto', *, mask
 | `divisor` | float | `0.0` | -1e+06 to 1e+06 | Divides the weighted sum; 0 means the kernel's own sum (or 1 when that is 0). |
 | `bias` | float | `0.0` | -1 to 1 | Added after dividing (0.5 centers zero-sum kernels on gray). |
 | `alpha` | bool | `False` |  | Convolve alpha too (right for blurring shapes); False changes color only and keeps alpha. |
-| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -323,7 +323,7 @@ layer.exposure(stops=0.0, offset=0.0, gamma=1.0, *, mask=None, amount=1.0)
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `stops` | float | `0.0` | -20 to 20 | Exposure change in stops; +1 doubles the light. |
+| `stops` | float or Field | `0.0` | -20 to 20 | Exposure change in stops; +1 doubles the light. A Field exposes each place differently (dodge and burn). |
 | `offset` | float | `0.0` | -1 to 1 | Added to linear light after the multiply (lifts or crushes blacks). |
 | `gamma` | float | `1.0` | 0.05 to 20 | Gamma on the result; above 1 lifts midtones. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -387,7 +387,7 @@ layer.grain(strength=0.35, size=1.2, chroma=0.0, shadows=0.45, highlights=0.3, s
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `strength` | float | `0.35` | 0 to 2 | How visible the grain is. |
+| `strength` | float | `0.35` | 0 to 2 | How visible the grain is. On a near-black surface (a night wall, a dark sign) small steps show strongly: 0.03 to 0.06 with shadows=0.3 is a fine texture; 0.12 and up reads rough. |
 | `size` | length | `1.2` | 0 to 1000 | Grain size in document units. |
 | `chroma` | float | `0.0` | 0 to 1 | 0 is monochrome grain; 1 gives each color channel its own grain, as color film does. |
 | `shadows` | float | `0.45` | 0 to 2 | Grain in the shadows relative to the midtones. |
@@ -452,7 +452,7 @@ Also available as `hueSaturation`.
 *filter*. Inverts colors (a photographic negative). Alpha is kept; see invert_alpha for the alpha channel.
 
 ```python
-layer.invert(, *, mask=None, amount=1.0)
+layer.invert(*, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -495,7 +495,7 @@ layer.lens_blur(radius=8.0, blades=0, curvature=0.0, rotation=0.0, cats_eye=0.0,
 | `highlights` | float | `1.0` | 0 to 20 | How much brighter highlights become in their bokeh discs (0 leaves them as they are). |
 | `threshold` | float | `0.85` | 0 to 1 | Brightness above which a pixel counts as a highlight. |
 | `linear` | bool | `True` |  | Blur in linear light, like real optics. |
-| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -522,15 +522,16 @@ layer.levels(black=0.0, white=1.0, gamma=1.0, out_black=0.0, out_white=1.0, chan
 
 ### `lut`
 
-*filter*. Applies a color lookup table in the .cube format (a film look, a grade): pass the file's path or its text. 3D tables use tetrahedral interpolation.
+*filter*. Applies a color grade: a lookup table in the .cube format (a path or the file's text; 3D tables use tetrahedral interpolation), or a built-in look by name: warm_film, cool, faded, bleach_bypass, cross_process or teal_orange. With both, the table runs first. amount= dials the grade back.
 
 ```python
-layer.lut(cube, *, mask=None, amount=1.0)
+layer.lut(cube=None, look='none', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `cube` | str | required |  | Path to a .cube file, or the text of one. |
+| `cube` | str | `None` |  | Path to a .cube file, or the text of one. |
+| `look` | `'none'` \| `'warm_film'` \| `'cool'` \| `'faded'` \| `'bleach_bypass'` \| `'cross_process'` \| `'teal_orange'` | `'none'` |  | A built-in grade to apply (after the table, if any). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -545,7 +546,7 @@ layer.match_color(reference=None, palette=None, lightness=True, *, mask=None, am
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `reference` | layer | `None` |  | An image whose color to take. |
-| `palette` | any | `None` |  | A list of colors whose mix to take, when there is no reference image. |
+| `palette` | any | `None` |  | A list of colors whose mix to take when there is no reference image, or the dict palette(image) returns. |
 | `lightness` | bool | `True` |  | Also match lightness and contrast; False matches color only. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -579,7 +580,7 @@ layer.motion_blur(distance=20.0, angle=0.0, linear=True, edges='auto', *, mask=N
 | `distance` | length | `20.0` | 0 to 100000 | Length of the streak in document units. |
 | `angle` | angle | `0.0` | -100 to 100 | Direction of motion in radians (0 is horizontal). |
 | `linear` | bool | `True` |  | Blur in linear light. |
-| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -587,7 +588,7 @@ Also available as `motionBlur`.
 
 ### `opening`
 
-*filter*. Opening (erode, then dilate): removes bright specks and thin bright lines smaller than the radius, keeping larger shapes as they were.
+*filter*. Opening (erode, then dilate): removes bright specks and thin bright lines smaller than the radius, keeping larger shapes as they were. A fractional radius blends the openings at the whole radii around it.
 
 ```python
 layer.opening(radius=2.0, shape='disc', *, mask=None, amount=1.0)
@@ -694,7 +695,7 @@ layer.sharpen(strength=1.0, radius=1.0, threshold=0.0, luminance=True, *, mask=N
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `strength` | float | `1.0` | 0 to 20 | How much to boost detail; 1 doubles it. |
+| `strength` | float or Field | `1.0` | 0 to 20 | How much to boost detail; 1 doubles it. A Field sharpens some places more than others. |
 | `radius` | length | `1.0` | 0 to 10000 | Scale of the detail to sharpen, in document units. |
 | `threshold` | float | `0.0` | 0 to 1 | Differences smaller than this (0..1) are not sharpened. |
 | `luminance` | bool | `True` |  | Sharpen brightness only (no color fringes); False sharpens each channel. |
@@ -747,7 +748,7 @@ layer.spin_blur(angle=0.2, x=None, y=None, linear=True, edges='auto', *, mask=No
 | `x` | length | `None` |  | Center x in document units (default: layer center). |
 | `y` | length | `None` |  | Center y in document units (default: layer center). |
 | `linear` | bool | `True` |  | Blur in linear light. |
-| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -772,7 +773,7 @@ Also available as `surfaceBlur`.
 
 ### `temperature`
 
-*filter*. White balance in linear light: warmth tints toward candlelight (positive) or blue sky (negative) along the blackbody colors; tint moves between green (negative) and magenta (positive). Brightness is kept.
+*filter*. White balance in linear light: warmth tints toward candlelight (positive) or blue sky (negative) along the blackbody colors; tint moves between green (negative) and magenta (positive). Every color keeps its own brightness.
 
 ```python
 layer.temperature(warmth=0.3, tint=0.0, *, mask=None, amount=1.0)
@@ -879,7 +880,7 @@ layer.zoom_blur(strength=0.15, x=None, y=None, linear=True, edges='auto', *, mas
 | `x` | length | `None` |  | Center x in document units (default: layer center). |
 | `y` | length | `None` |  | Center y in document units (default: layer center). |
 | `linear` | bool | `True` |  | Blur in linear light. |
-| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles). |
+| `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 

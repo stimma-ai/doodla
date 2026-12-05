@@ -124,3 +124,20 @@ def test_readme_facts_example_is_true():
     halo = img.facts["layers"]["halo"]
     assert halo["ink_box"] and halo["clear_rect"] and halo["coverage"] > 0
     assert img.height == 1024
+
+
+def test_inherited_thick_stroke_on_text_is_flagged():
+    @dd.program(size=(200, 200))
+    def sticker(p):
+        p.background(255)
+        g = p.layer("badge")
+        g.stroke("#f7e8c8")
+        g.stroke_weight(2.2)
+        g.no_fill()
+        g.circle(100, 100, 150)
+        g.fill("#f7e8c8")
+        g.text_size(14)
+        g.text_on_circle("GO OUTSIDE", 100, 100, 60)
+
+    w = dd.render(sticker, width=200).facts["warnings"]
+    assert _has(w, "'GO OUTSIDE'", "outlined by the canvas stroke", "no_stroke()")

@@ -113,9 +113,8 @@ const LAYOUT: [ParamSpec; 11] = [
 
 /// Parameters painting glyphs.
 const PAINT: [ParamSpec; 7] = [
-    ParamSpec::color("fill", "black").doc(
-        "Letter color; None for outlines only. On a canvas (p.text) the default is the canvas fill().",
-    ),
+    ParamSpec::color("fill", "black")
+        .doc("Letter color; None for outlines only. On a canvas (p.text) the default is the canvas fill()."),
     ParamSpec::color("stroke", "black").optional().doc(
         "Outline color; None for no outline. On a plain layer the default is no outline. On a canvas (p.text) \
          the default is the canvas stroke, but only once the program has called stroke(): unlike p5, the \
@@ -324,9 +323,9 @@ fn read_leading(p: &Params, size: f64) -> Result<Option<f64>> {
                 doodla_core::op::parse_length(t, &env).map_err(bad)?
             }
         }
-        v => v.as_f64().ok_or_else(|| {
-            Error::type_(format!("leading expects a length or '1.2em', got {}", v.type_name()))
-        })?,
+        v => v
+            .as_f64()
+            .ok_or_else(|| Error::type_(format!("leading expects a length or '1.2em', got {}", v.type_name())))?,
     };
     if !v.is_finite() || !(0.0..=1e6).contains(&v) {
         return Err(bad(format!("must be between 0 and 1000000, got {v}")));
@@ -730,8 +729,9 @@ const CIRCLE_HEAD: [ParamSpec; 18] = [
     ParamSpec::bool("stretch", false).doc("Space the letters to go all the way around."),
     ParamSpec::length("shift", 0.0).doc("Lift the baseline off the circle toward the letter tops."),
     ParamSpec::bool("warp", false).doc("Bend each letter along the circle instead of turning it rigidly."),
-    ParamSpec::new("leading", ParamKind::Any, DefaultValue::None)
-        .doc("Distance between the rings of further lines: a length, or '1.1em' / '110%' of the size (default 1.25 x size)."),
+    ParamSpec::new("leading", ParamKind::Any, DefaultValue::None).doc(
+        "Distance between the rings of further lines: a length, or '1.1em' / '110%' of the size (default 1.25 x size).",
+    ),
     // Shaping parameters (direction here is the circle's, so text direction is fixed to auto).
     ParamSpec::new("font", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::Str("sans"))
         .doc("Font family name, generic name, or a Font."),

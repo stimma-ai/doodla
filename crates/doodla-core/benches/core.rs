@@ -357,7 +357,9 @@ fn main() {
             3,
             || (),
             |_| {
-                std::hint::black_box(image::encode_png(base, PngOptions { bits: 8, dither: false, dpi: None }).unwrap());
+                std::hint::black_box(
+                    image::encode_png(base, PngOptions { bits: 8, dither: false, dpi: None }).unwrap(),
+                );
             },
         )
     });
@@ -367,7 +369,9 @@ fn main() {
             3,
             || (),
             |_| {
-                std::hint::black_box(image::encode_png(base, PngOptions { bits: 16, dither: false, dpi: None }).unwrap());
+                std::hint::black_box(
+                    image::encode_png(base, PngOptions { bits: 16, dither: false, dpi: None }).unwrap(),
+                );
             },
         )
     });
@@ -398,8 +402,11 @@ fn main() {
             || (),
             |_| {
                 std::hint::black_box(
-                    image::encode_jpeg(base, JpegOptions { quality: 92, background: Color::WHITE, dither: true, dpi: None })
-                        .unwrap(),
+                    image::encode_jpeg(
+                        base,
+                        JpegOptions { quality: 92, background: Color::WHITE, dither: true, dpi: None },
+                    )
+                    .unwrap(),
                 );
             },
         )
@@ -411,8 +418,11 @@ fn main() {
             || (),
             |_| {
                 std::hint::black_box(
-                    image::encode_jpeg(base, JpegOptions { quality: 80, background: Color::WHITE, dither: true, dpi: None })
-                        .unwrap(),
+                    image::encode_jpeg(
+                        base,
+                        JpegOptions { quality: 80, background: Color::WHITE, dither: true, dpi: None },
+                    )
+                    .unwrap(),
                 );
             },
         )

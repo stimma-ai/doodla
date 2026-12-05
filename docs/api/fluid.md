@@ -29,7 +29,7 @@ Also available as `drawFluid`.
 
 ### `fluid`
 
-*constructor*. A sheet to put liquid on: drop, splatter, pour, brush and fill liquids onto it, run() it for a time under a tilt, then draw it with layer.draw_fluid(f). Liquid flows by gravity, levels by surface tension, pins at its edges, soaks into absorbent paper and dries with stain and edge rings. The simulation grid is in document units, so previews match finals.
+*constructor*. A sheet to put liquid on: drop, splatter, pour, brush and fill liquids onto it, run() it for a time under a tilt, then draw it with layer.draw_fluid(sheet). Example: `sheet = dd.fluid(); sheet.drop(500, 400, 120, color='#c0392b'); sheet.run(2.0, tilt='20deg'); p.draw_fluid(sheet)`. Liquid flows by gravity, levels by surface tension, pins at its edges, soaks into absorbent paper and dries with stain and edge rings. The simulation grid is in document units, so previews match finals.
 
 ```python
 dd.fluid(canvas=None, paper=None, absorbency=None, roughness=None, wet=0.0, tilt=0.0, direction=1.5707963267948966, cell=None, seed=None)
@@ -75,8 +75,6 @@ fluid.bloom(x, y, size=None, wet=1.0, spread=5.0, time=4.0, liquid='ink', color=
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
 | `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 
-Also available as `fluidBloom`.
-
 ### `fluid.brush`
 
 *method*. Paints a stroke with a loaded brush along a path: ridged by the bristles, thinning as the brush unloads and breaking into dry-brush streaks at the end. Thin paint then levels and pools; thick paint keeps its ridges.
@@ -103,8 +101,6 @@ fluid.brush(points, size=None, load=0.7, liquid='acrylic', color=None, viscosity
 | `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 
-Also available as `fluidBrush`.
-
 ### `fluid.cover`
 
 *method*. A poured-paint background: pours a cup layered with the colors in a spiral over the sheet, then tilts the sheet three ways so the paint runs out toward the edges in marbled cells and lacing. Example: `f = dd.fluid(absorbency=0); f.cover(color=["#13315c", "#f2c14e", "#f78154", "#faf3dd"]); p.draw_fluid(f)`.
@@ -130,8 +126,6 @@ fluid.cover(color=None, amount=None, cycles=6, tilt=0.45, liquid='acrylic', visc
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
 | `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
-
-Also available as `fluidCover`.
 
 ### `fluid.drip`
 
@@ -162,8 +156,6 @@ fluid.drip(points, size=None, load=0.8, time=15.0, tilt=None, direction=None, li
 | `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 
-Also available as `fluidDrip`.
-
 ### `fluid.drop`
 
 *method*. Drops liquid at (x, y): numbers, or equal lists for many drops. Each lands as a rounded drop that spreads, pins, soaks in and dries with a darker rim. Example: `f = dd.fluid(); f.drop(100, 100, size="8mm"); p.draw_fluid(f)` is one ink drop.
@@ -189,8 +181,6 @@ fluid.drop(x, y, size=None, liquid='ink', color=None, viscosity=None, tension=No
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
 | `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 
-Also available as `fluidDrop`.
-
 ### `fluid.field`
 
 *method*. The state as a Field on the simulation grid: thickness (mm of liquid), wet (paper water 0..1), stain (pigment soaked into the paper) or pigment (pigment carried by the liquid), at the time the last run reached.
@@ -202,8 +192,6 @@ fluid.field(quantity='thickness')
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `quantity` | `'thickness'` \| `'wet'` \| `'stain'` \| `'pigment'` | `'thickness'` |  | Which quantity. |
-
-Also available as `fluidField`.
 
 ### `fluid.fill`
 
@@ -228,8 +216,6 @@ fluid.fill(shape, depth=None, liquid='watercolor', color=None, viscosity=None, t
 | `gloss` | float | `None` | 0 to 1 | Shine of the dried film: 0 matte (watercolor), 1 glassy (enamel, resin). |
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
 | `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
-
-Also available as `fluidFill`.
 
 ### `fluid.pour`
 
@@ -260,8 +246,6 @@ fluid.pour(points, amount=5.0, duration=3.0, width=None, cycles=3, wait=True, li
 | `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 
-Also available as `fluidPour`.
-
 ### `fluid.run`
 
 *method*. Lets the liquid flow for `time` seconds: it levels, runs downhill on a tilted sheet (drips), soaks in and starts to dry. Tilt and direction, when given, stay for later runs and pours. Deterministic: the same calls give the same state, so a program can run(t) for frames of motion.
@@ -275,8 +259,6 @@ fluid.run(time=2.0, tilt=None, direction=None)
 | `time` | float | `2.0` | 0 to 3600 | Seconds. Watery liquids settle within a second or two; thick paint keeps moving for tens of seconds. |
 | `tilt` | angle | `None` | 0 to 1.5708 | Tilt the sheet first: radians from flat, or '30deg'; '90deg' is upright. |
 | `direction` | angle | `None` |  | Which way is downhill on the canvas ('90deg' down the page, 0 to the right). |
-
-Also available as `fluidRun`.
 
 ### `fluid.splatter`
 
@@ -307,5 +289,3 @@ fluid.splatter(x, y, size=None, energy=0.5, angle=None, spread=0.5, amount=1.0, 
 | `solids` | float | `None` | 0 to 1 | Share of the wet thickness left as a film when dry: ink 0.03, acrylic 0.45, resin 0.95. Gives the dried relief. |
 | `granulation` | float | `None` | 0 to 1 | How much pigment settles into the surface's hollows as it dries: watercolor 0.5, inks and paints 0. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
-
-Also available as `fluidSplatter`.

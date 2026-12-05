@@ -2,6 +2,8 @@
 
 # relief
 
+**Transforms.** A shape given as a Layer or canvas is drawn through the canvas transform first, as `image()` would draw it; a Field shape is used as it is.
+
 [`chrome`](#chrome) [`clay`](#clay) [`deboss`](#deboss) [`emboss`](#emboss) [`enamel`](#enamel) [`foil`](#foil) [`gel`](#gel) [`holo_foil`](#holo_foil) [`inflate`](#inflate) [`plastic`](#plastic) [`relief`](#relief) [`relief_height`](#relief_height) [`spot_gloss`](#spot_gloss) [`wax_seal`](#wax_seal)
 
 ### `chrome`

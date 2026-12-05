@@ -223,7 +223,18 @@ fn sample_art(art: &Field, x: f64, y: f64) -> f32 {
 /// `thin` and `full` (pixels) are the widths where the rim starts and is complete.
 fn rim_strength(cov: &[f32], w: usize, h: usize, thin: f32, full: f32) -> Vec<f32> {
     let sd = doodla_core::distance::signed_distance(cov, w, h, doodla_core::distance::Edge::Coverage);
-    let depth: Vec<f32> = sd.iter().map(|&d| if d.is_finite() { (-d).max(0.0) } else if d < 0.0 { 1e6 } else { 0.0 }).collect();
+    let depth: Vec<f32> = sd
+        .iter()
+        .map(|&d| {
+            if d.is_finite() {
+                (-d).max(0.0)
+            } else if d < 0.0 {
+                1e6
+            } else {
+                0.0
+            }
+        })
+        .collect();
     // The deepest point within half the full width: a stroke's middle, seen from its edges.
     let r = (0.5 * full).ceil().max(1.0) as usize;
     let mut rows = vec![0.0f32; w * h];

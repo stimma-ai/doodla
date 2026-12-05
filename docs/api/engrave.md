@@ -35,31 +35,31 @@ layer.carve(source=None, color='#14110e', style='woodcut', spacing=None, lines='
 
 ### `engrave`
 
-*material*. Line engraving: lines that swell with darkness, parallel, in rings or following the form of the picture (banknote and certificate portraiture), with crossing layers in the shadows, dot-and-lozenge, and wavy lines. Flat backgrounds get one calm, even system of lines. Examples: `layer.engrave(photo, style="banknote")` engraves a portrait like a banknote; `layer.engrave(photo, lines="parallel", dots=1)` is dot-and-lozenge.
+*material*. Line engraving: lines that swell with darkness, parallel, in rings or following the form of the picture (banknote and certificate portraiture), with crossing layers in the shadows, dot-and-lozenge, and wavy lines. Flat backgrounds get one calm, even system of lines. Examples: `layer.engrave(photo, style="banknote")` engraves a portrait like a banknote; `layer.engrave(photo, lines="parallel", dots=1)` is dot-and-lozenge. A small portrait (a 1 to 2 inch vignette) needs fine lines, spacing about 1/64 inch, and a dark photo lifted first (photo.levels(gamma=1.5)); at a 1024 px preview such lines are finer than a pixel and read as a soft gray, so judge them with a full-density crop (dd.render(..., dpi=300, region=...)).
 
 ```python
-layer.engrave(source=None, color='#14110e', style='line', spacing=None, lines=None, angle=-0.5235987755982989, layers=2, cross=None, weight=1.0, dots=None, wave=0.0, wavelength=None, center=None, flow=None, smooth=None, gamma=None, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
+layer.engrave(source=None, color='#14110e', style='line', spacing=None, lines=None, angle=None, layers=2, cross=None, weight=1.0, dots=None, wave=0.0, wavelength=None, center=None, flow=None, smooth=None, gamma=None, contrast=None, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `source` | any | `None` |  | What to draw: a Layer (a picture, read by its tone) or a Field of ink coverage 0..1. Default: the layer's own picture, which the line work replaces. |
 | `color` | color | `'#14110e'` |  | Ink color. |
-| `style` | `'line'` \| `'banknote'` | `'line'` |  | line: lines following the form; banknote: banknote portraiture (fine lines, 1/48 inch apart, running across the broad form, crossed at 55 degrees in the shadows, dots in the midtones, a lighter tone curve). Arguments you give override the style's. |
+| `style` | `'line'` \| `'banknote'` | `'line'` |  | line: lines following the form; banknote: banknote portraiture (fine lines, 1/48 inch apart, curving calmly across the broad form with a separate even background, crossed at 55 degrees in the shadows, fine dashes and dots in the light skin tones, and crisp contrast). Arguments you give override the style's. |
 | `spacing` | length | `None` | 0.001 to 1e+07 | Distance between lines, in document units (default 1/24 inch; 1/48 for style="banknote"). |
-| `lines` | `'form'` \| `'across'` \| `'parallel'` \| `'concentric'` | `None` |  | form (the default; across for style="banknote"): lines run along the picture's light and dark contours, wrapping around shapes; across: lines cross those contours, like rings around a cylinder (reads well on faces); parallel: straight rules at angle; concentric: rings around center. |
-| `angle` | angle | `-0.5235987755982989` |  | Direction of parallel lines, and of form lines where the picture is flat, radians clockwise from the x axis. |
+| `lines` | `'form'` \| `'across'` \| `'parallel'` \| `'concentric'` | `None` |  | form (the default; across for style="banknote"): lines run along the picture's light and dark contours, wrapping around shapes; across: lines wrap across the form like latitude lines on a globe (reads well on faces); parallel: straight rules at angle; concentric: rings around center. |
+| `angle` | angle | `None` |  | Direction of parallel lines, and of form/background lines, radians clockwise from the x axis (default -30 degrees; 0 degrees for style="banknote"). |
 | `layers` | int | `2` | 1 to 4 | Sets of lines: each extra set crosses the first and comes in as the tone deepens (cross-hatching). |
 | `cross` | angle | `None` |  | Angle between the first set of lines and the crossing sets (default 45 degrees; 55 for style="banknote"). |
 | `weight` | float | `1.0` | 0.05 to 2 | Widest a line gets, as a fraction of the spacing; at 1 the darkest lines merge into solid ink. |
-| `dots` | float | `None` | 0 to 1 | Dots set between the lines in the midtones (dot-and-lozenge), 0 none to 1 full (default 0; 0.3 for style="banknote"). |
+| `dots` | float | `None` | 0 to 1 | Dots (or fine light-tone dashes/dots in style="banknote") carrying tone, 0 none to 1 full (default 0; 0.35 for style="banknote"). |
 | `wave` | float | `0.0` | 0 to 4 | Wavy lines: amplitude of the wave as a fraction of the spacing. |
 | `wavelength` | length | `None` | 0.001 to 1e+07 | Length of one wave along the line (default 8 times the spacing). |
 | `center` | any | `None` |  | (x, y) the rings or spiral turn around, in document units; default the middle of the layer. |
 | `flow` | any | `None` |  | A Flow (curl_flow, direction_flow, ...) or a Field of angles for the lines to follow instead of the picture's own form. |
 | `smooth` | length | `None` | 0 to 1e+07 | For form lines: how broadly they follow the picture's shapes, in document units (default 8 times the spacing). |
 | `gamma` | float | `None` | 0.1 to 5 | Tone curve: above 1 leaves more white, below 1 more ink. |
-| `contrast` | float | `0.0` | -0.3 to 3 | Steepens the midtones toward solid ink and bare paper (0 leaves the tone as it is). |
+| `contrast` | float | `None` | -0.3 to 3 | Steepens the midtones toward solid ink and bare paper (0 leaves the tone as it is). |
 | `background` | color | `'white'` |  | Paper color the layer is filled with first, when there is no source (the picture is replaced). |
 | `paths` | bool | `False` |  | Return the lines instead of drawing them: a list of (n, 3) arrays of x, y and ink width in document units (a single row is a dot). |
 | `seed` | seed | `None` |  | Random seed for where form lines start. |
@@ -68,7 +68,7 @@ layer.engrave(source=None, color='#14110e', style='line', spacing=None, lines=No
 
 ### `guilloche`
 
-*material*. Guilloche ornament, the interlaced line patterns of banknotes and certificates: a rosette, a straight band, a frame running around a rectangle, or a certificate border (a frame with corner rosettes). Examples: `layer.guilloche(shape="certificate")` borders the whole layer; `layer.guilloche(center=(300, 200), radius="1in")` is one rosette.
+*material*. Guilloche ornament, the interlaced line patterns of banknotes and certificates: a rosette, a straight band, a frame running around a rectangle, or a certificate border (a frame with corner rosettes). A certificate returns where its rosettes are, so medallions or numerals can go in them: a dict {'rosettes': [{'x', 'y', 'radius', 'inner'}, ...] (top left, top right, bottom left, bottom right), 'rect': [x, y, w, h] of the outer edge, 'strip': its width} (other shapes return the layer). Examples: `layer.guilloche(shape="certificate")` borders the whole layer; `layer.guilloche(center=(300, 200), radius="1in")` is one rosette.
 
 ```python
 layer.guilloche(shape='rosette', center=None, radius=None, inner=0.45, rect=None, size=None, count=24, waves=16, twist=0.35, width=None, color='#14110e', paths=False, *, mask=None, amount=1.0)

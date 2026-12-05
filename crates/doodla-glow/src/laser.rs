@@ -22,8 +22,16 @@ pub const LASER_BEAMS: OpSpec = OpSpec {
           so it is uneven and drifts with t. sheet= sweeps the fan into planes of light; targets= aims beams \
           at points, where they leave bright spots.",
     params: &[
-        ParamSpec::length("x", 0.0).optional().range(-1e9, 1e9).geo(doodla_core::op::Geo::X).doc("Projector x; default the document's center."),
-        ParamSpec::length("y", 0.0).optional().range(-1e9, 1e9).geo(doodla_core::op::Geo::Y).doc("Projector y; default the bottom edge."),
+        ParamSpec::length("x", 0.0)
+            .optional()
+            .range(-1e9, 1e9)
+            .geo(doodla_core::op::Geo::X)
+            .doc("Projector x; default the document's center."),
+        ParamSpec::length("y", 0.0)
+            .optional()
+            .range(-1e9, 1e9)
+            .geo(doodla_core::op::Geo::Y)
+            .doc("Projector y; default the bottom edge."),
         ParamSpec::new("targets", ParamKind::Points, doodla_core::op::DefaultValue::None)
             .placed()
             .doc("Points to aim at, one beam each; overrides the fan."),

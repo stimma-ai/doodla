@@ -48,15 +48,18 @@ def _call(spec: dict) -> str:
     args = []
     for p in spec["params"]:
         args.append(p["name"] if p["required"] else f"{p['name']}={p['default']!r}")
+    head = ", ".join(args)
     if spec["kind"] in ("filter", "material"):
-        return f"layer.{spec['name']}({', '.join(args)}, *, mask=None, amount=1.0)"
+        return f"layer.{spec['name']}({head + ', ' if head else ''}*, mask=None, amount=1.0)"
     if spec["kind"] == "method":
         obj, _, meth = spec["name"].partition(".")
-        return f"{obj}.{meth}({', '.join(args)})"
+        return f"{obj}.{meth}({head})"
     own = {p["name"] for p in spec["params"]}
     grid = [g for g, _, _ in _GRID_PARAMS if g not in own and g not in ("size", "density")]
-    extra = ", *, " + ", ".join(f"{g}=None" for g in grid) if spec["kind"] == "field" else ""
-    return f"dd.{spec['name']}({', '.join(args)}{extra})"
+    if spec["kind"] == "field" and grid:
+        tail = ", ".join(f"{g}=None" for g in grid)
+        return f"dd.{spec['name']}({head + ', ' if head else ''}*, {tail})"
+    return f"dd.{spec['name']}({head})"
 
 
 #: Names the op-doc examples may use without defining them: the canvas ``p`` (also
@@ -185,9 +188,15 @@ def op_markdown(spec: dict) -> str:
             doc = p["doc"].replace("|", "\\|")
             lines.append(f"| `{p['name']}` | {_kind(p)} | {_default(p)} | {_range(p)} | {doc} |")
         lines.append("")
-    alias = camel(spec["name"].replace(".", "_"))
-    if alias != spec["name"].replace(".", "_"):
-        lines += [f"Also available as `{alias}`.", ""]
+    if "." in spec["name"]:
+        obj, _, meth = spec["name"].partition(".")
+        alias = f"{obj}.{camel(meth)}"
+        if alias != spec["name"]:
+            lines += [f"Also available as `{alias}`.", ""]
+    else:
+        alias = camel(spec["name"])
+        if alias != spec["name"]:
+            lines += [f"Also available as `{alias}`.", ""]
     return "\n".join(lines)
 
 

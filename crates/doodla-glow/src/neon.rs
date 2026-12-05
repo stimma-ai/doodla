@@ -64,7 +64,9 @@ pub const NEON_TUBE: OpSpec = OpSpec {
     params: &[
         ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::None).placed().doc(
             "The tube paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path \
-             string, or letter outlines. A third column of 0 paints a run out.",
+             string, or letter outlines. A third column of 0 paints a run out. Curves are easiest as Paths: \
+             dd.Path().move_to(x, y).arc_to(...), dd.Path.circle(x, y, r), and boolean shapes such as a \
+             crescent, dd.Path.circle(500, 400, 120) - dd.Path.circle(550, 370, 110).",
         ),
         ParamSpec::str("text", "")
             .doc("Words to bend in tube, fitted and centered on the document (instead of points)."),

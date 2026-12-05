@@ -1149,8 +1149,16 @@ pub const MAGNIFIER: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Holds a round lens over the layer: what is beneath is magnified in the middle and bends away toward the rim, with color fringes and highlights. power below 1 makes a reducing lens. Example: `layer.magnifier(x=600, y=400, radius=150, rim=8)`.",
     params: &[
-        ParamSpec::length("x", 0.0).optional().sweep(0.0, 1000.0).geo(doodla_core::op::Geo::X).doc("Center; default the middle of the canvas."),
-        ParamSpec::length("y", 0.0).optional().sweep(0.0, 1000.0).geo(doodla_core::op::Geo::Y).doc("Center; default the middle of the canvas."),
+        ParamSpec::length("x", 0.0)
+            .optional()
+            .sweep(0.0, 1000.0)
+            .geo(doodla_core::op::Geo::X)
+            .doc("Center; default the middle of the canvas."),
+        ParamSpec::length("y", 0.0)
+            .optional()
+            .sweep(0.0, 1000.0)
+            .geo(doodla_core::op::Geo::Y)
+            .doc("Center; default the middle of the canvas."),
         ParamSpec::length("radius", 0.0)
             .optional()
             .range(0.0, 1.0e6)

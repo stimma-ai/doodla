@@ -15,9 +15,8 @@ use doodla_core::{Color, Layer, Result, rng};
 // ---------------------------------------------------------------------------
 // Shared parameters
 
-pub(crate) const POINTS: ParamSpec = ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::Required)
-    .placed()
-    .doc(
+pub(crate) const POINTS: ParamSpec =
+    ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::Required).placed().doc(
         "The paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, \
          or letter outlines from text_paths() or vector_text(). A third column sets brightness per point.",
     );

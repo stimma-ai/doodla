@@ -132,3 +132,20 @@ def test_ops_that_return_dicts_name_their_keys():
     for name, result in _dict_results().items():
         missing = [k for k in result if f"'{k}'" not in specs[name]["doc"]]
         assert not missing, f"{name}() doc does not name {missing}"
+
+
+def test_generated_signatures_parse_as_python():
+    import ast
+
+    for spec in _ops.ops():
+        sig = docs._call(spec)
+        # Convert call-like display (layer.op(...)) into a def signature to check syntax and duplicate args.
+        params = sig[sig.index("("):]
+        ast.parse(f"def _f{params}: pass")
+
+
+def test_flip_dot_uses_standard_angle_units():
+    f = dd.Field(np.eye(4, dtype=np.float32), extent=(0, 0, 64, 64))
+    a = dd.Layer(64, 64, background="black").flip_dot(f, pitch=16, angle="45deg", seed=1)
+    b = dd.Layer(64, 64, background="black").flip_dot(f, pitch=16, angle=np.pi / 4, seed=1)
+    np.testing.assert_array_equal(a.to_numpy(), b.to_numpy())

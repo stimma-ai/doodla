@@ -81,6 +81,15 @@ def note(canvas: Any, runs: list, s: str, kw: dict, options: dict, draw_mask: An
             chars = ", ".join(repr(c) for c in missing)
             _ops.warn(f"text {_short(s)}: no loaded font has {chars}, so it draws as an empty box; register a font "
                       f"that has it (dd.register_font) or change the text")
+    # A stroke set for shapes outlines later text too (as in p5); thick enough, it
+    # bloats the letters.
+    if "stroke" not in options and getattr(canvas, "_text_stroke", lambda: False)():
+        size = float(kw.get("size") or 12.0)
+        weight = float(canvas._paint_state().get("stroke_weight") or 0.0)
+        if size > 0 and weight >= 0.05 * size:
+            _ops.warn(f"text {_short(s)} is outlined by the canvas stroke (weight {weight:g} at size {size:g}), "
+                      f"which thickens the letters; call no_stroke() before the text if it should not be "
+                      f"outlined")
     key = canvas.__dict__.get("_key")
     if key is None or key == "(offscreen)":
         return  # an offscreen surface is not in the document until image() draws it

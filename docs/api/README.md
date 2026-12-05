@@ -23,13 +23,16 @@ doc="Space at the edges.")``. ``choices`` restricts the value to a list.
 A program's props as plain data: name, type, default, required, min, max,
 choices and doc for each, including ``seed`` and ``t``.
 
-### `dd.render(program, props=None, *, width=None, height=None, dpi=None, density=None, seed=None, t=None, region=None, only=None, expand=False, facts=True)`
+### `dd.render(program, props=None, *, width=None, height=None, dpi=None, density=None, long_edge=None, seed=None, t=None, region=None, only=None, expand=False, facts=True)`
 
 Renders a program (or a path ``"card.py"`` / ``"card.py:name"``) and returns
 an ``Image``.
 
-Size: ``width=`` and/or ``height=`` in pixels, ``dpi=``, or ``density=``
-(pixels per document unit); by default the long edge is 1024 pixels.
+Size: ``long_edge=`` (pixels on the longer side, whatever the orientation),
+``width=`` and/or ``height=`` in pixels, ``dpi=``, or ``density=`` (pixels per
+document unit); by default the long edge is 1024 pixels. A render with a
+physical size (``dpi=``, or a document sized in inches, mm or points) records
+its resolution as ``image.dpi``, and ``save()`` writes it into the file.
 ``seed`` and ``t``, when given, override the props of those names.
 ``region=(x, y, w, h)`` in document units renders only that rectangle, with
 exactly the pixels the same area of a full render has: ops that spread (blur,
@@ -82,7 +85,7 @@ A rendered picture. ``.save(path)`` writes PNG (8 or 16 bit) or JPEG;
 ``.numpy()`` gives float RGBA; ``.facts``, ``.layers`` and ``.timings`` describe
 what was drawn. Also usable as a ``dd.Image`` prop value.
 
-- `save(path, bits=8, dither=True, quality=92, background='white')`: Writes ``.png`` (``bits`` 8 or 16; 8-bit is dithered unless ``dither`` is false) or ``.jpg`` (``quality`` 1..100, transparency flattened onto ``background``). Returns the path.
+- `save(path, bits=8, dither=True, quality=92, background='white', dpi=None)`: Writes ``.png`` (``bits`` 8 or 16; 8-bit is dithered unless ``dither`` is false) or ``.jpg`` (``quality`` 1..100, transparency flattened onto ``background``). The file records the print resolution (``dpi``, default the render's own ``image.dpi``) so layout and print software open it at its real size. Returns the path.
 - `numpy(premultiplied=False)`: Float32 RGBA pixels, shape ``(h, w, 4)``, sRGB, straight alpha unless ``premultiplied``.
 - `look(**kwargs)`: Inspection view; see ``doodla.look``.
 
@@ -94,12 +97,12 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 | [engrave](engrave.md) | `carve`, `engrave`, `guilloche`, `ink_lines`, `line_screen`, `pen_ink`, `stipple` |
 | [fields](fields.md) | `along_path`, `cells`, `colorize`, `contrast`, `curl_flow`, `delaunay`, `direction_flow`, `distance`, `facts`, `field_blur`, `field_clamp`, `field_combine`, `field_contours`, `field_curve`, `field_from_layer`, `field_gradient`, `field_invert`, `field_levels`, `field_mix`, `field_normalize`, `field_remap`, `field_seamless`, `field_sharpen`, `field_slope`, `field_smoothstep`, `field_threshold`, `field_warp`, `flow.add`, `flow.angle`, `flow.fields`, `flow.magnitude`, `flow.normalize`, `flow.rotate`, `flow.scale`, `flow.streamlines`, `flow.trace`, `flow_from_fields`, `noise`, `pack_circles`, `pattern`, `place`, `ramp`, `scatter`, `seam_error`, `symmetry`, `voronoi` |
 | [filters](filters.md) | `add_noise`, `alpha_from_luminance`, `black_and_white`, `blur`, `box_blur`, `brightness_contrast`, `channel_mixer`, `clarity`, `closing`, `color_balance`, `convolve`, `curves`, `defringe`, `denoise`, `dilate`, `duotone`, `dust`, `erode`, `exposure`, `feather`, `fill_transparent`, `gradient_map`, `grain`, `grow`, `high_pass`, `hue_saturation`, `invert`, `invert_alpha`, `lens_blur`, `levels`, `lut`, `match_color`, `median`, `motion_blur`, `opening`, `posterize`, `remove_dust`, `salt_and_pepper`, `selective_color`, `sepia`, `sharpen`, `shrink`, `smart_sharpen`, `spin_blur`, `surface_blur`, `temperature`, `threshold`, `threshold_alpha`, `tone_map`, `tritone`, `vibrance`, `zoom_blur` |
-| [fluid](fluid.md) | `draw_fluid`, `fluid`, `fluid.brush`, `fluid.drop`, `fluid.field`, `fluid.fill`, `fluid.pour`, `fluid.run`, `fluid.splatter` |
+| [fluid](fluid.md) | `draw_fluid`, `fluid`, `fluid.bloom`, `fluid.brush`, `fluid.cover`, `fluid.drip`, `fluid.drop`, `fluid.field`, `fluid.fill`, `fluid.pour`, `fluid.run`, `fluid.splatter` |
 | [glass](glass.md) | `glass`, `glass_panel`, `glass_shape`, `glass_surface`, `heat_haze`, `magnifier`, `water`, `wet_glass` |
 | [glow](glow.md) | `beam`, `flip_dot`, `laser_beams`, `led_matrix`, `light_trail`, `neon_tube`, `nixie`, `seven_segment`, `tube_face`, `vector_text` |
-| [growth](growth.md) | `aggregate`, `colonize`, `cracks`, `differential_growth`, `draw_branches`, `frost`, `leaf_outline`, `lightning`, `lsystem`, `reaction_diffusion`, `rivers`, `roots`, `tree`, `veins`, `vine` |
+| [growth](growth.md) | `aggregate`, `colonize`, `cracks`, `differential_growth`, `draw_branches`, `frost`, `garland`, `leaf_outline`, `lightning`, `lsystem`, `reaction_diffusion`, `rivers`, `roots`, `tree`, `veins`, `vine`, `wreath` |
 | [imagekit](imagekit.md) | `collage`, `frame`, `palette`, `paper_clip`, `paste`, `photo_corners`, `place_photo`, `push_pin`, `shadow`, `sticker`, `tape`, `trim` |
-| [marble](marble.md) | `bath.blow`, `bath.comb`, `bath.drop`, `bath.info`, `bath.pattern`, `bath.rings`, `bath.rock`, `bath.spiral`, `bath.sprinkle`, `bath.stir`, `bath.stylus`, `bath.tine`, `bath.vortex`, `marble`, `marble_bath` |
+| [marble](marble.md) | `bath.blow`, `bath.bouquet_comb`, `bath.comb`, `bath.drop`, `bath.info`, `bath.pattern`, `bath.rings`, `bath.rock`, `bath.spiral`, `bath.sprinkle`, `bath.stir`, `bath.stylus`, `bath.tine`, `bath.vortex`, `marble`, `marble_bath` |
 | [paper](paper.md) | `age`, `crumple`, `curl`, `fold`, `paper`, `paper_edge`, `perforate`, `punch`, `ruling`, `watermark`, `wrinkle` |
 | [print](print.md) | `halftone`, `letterpress`, `linocut`, `newsprint`, `offset_print`, `photocopy`, `riso`, `screenprint`, `separate`, `stamp`, `woodblock` |
 | [relief](relief.md) | `chrome`, `clay`, `deboss`, `emboss`, `enamel`, `foil`, `gel`, `holo_foil`, `inflate`, `plastic`, `relief`, `relief_height`, `spot_gloss`, `wax_seal` |
