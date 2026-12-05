@@ -72,6 +72,15 @@ impl Environment {
     /// `rot` is the sine and cosine of an extra rotation of the studio.
     #[inline]
     pub fn radiance(&self, r: [f32; 3], roughness: f32, rot: (f32, f32)) -> [f32; 3] {
+        let (room, lights) = self.radiance_parts(r, roughness, rot);
+        [room[0] + lights, room[1] + lights, room[2] + lights]
+    }
+
+    /// [`Environment::radiance`] split into the room (the sky-to-floor gradient) and
+    /// the light sources (the soft boxes, white). A clear coat reflects only a few
+    /// percent, so in it the room all but disappears while the lights still show.
+    #[inline]
+    pub fn radiance_parts(&self, r: [f32; 3], roughness: f32, rot: (f32, f32)) -> ([f32; 3], f32) {
         let inv = 1.0 / (1.0 + r[2].max(-0.95));
         let (qx, qy) = (r[0] * inv, r[1] * inv);
         let (s, c) = rot;
@@ -79,14 +88,17 @@ impl Environment {
         let py = qx * s + qy * c;
         let q = (px * px + py * py).sqrt();
         let blur = roughness * 0.6;
-        let t_sky = smooth((q - blur * 0.5) / (1.0 + blur));
+        // The sky gradient runs on the square root of the distance from the zenith, so
+        // the narrow range of directions a flat stamp reflects still spans part of it.
+        let t_sky = smooth((q.sqrt() - blur * 0.5) / (1.0 + blur));
         let t_gnd = smooth((q - 1.0) / (0.25 + blur));
-        let mut out = [0.0f32; 3];
+        let mut room = [0.0f32; 3];
         for k in 0..3 {
             let sky = self.zenith[k] + (self.horizon[k] - self.zenith[k]) * t_sky;
-            out[k] = sky + (self.ground[k] - sky) * t_gnd;
+            room[k] = sky + (self.ground[k] - sky) * t_gnd;
         }
         let rb = roughness * 0.45;
+        let mut lights = 0.0;
         for st in &self.strips {
             if st.intensity <= 0.0 {
                 continue;
@@ -99,12 +111,9 @@ impl Environment {
             let soft = 0.06 + rb * 1.5;
             let win =
                 smooth((v + st.length + soft) / (2.0 * soft)) * (1.0 - smooth((v - st.length + soft) / (2.0 * soft)));
-            let add = st.intensity * g * win;
-            out[0] += add;
-            out[1] += add;
-            out[2] += add;
+            lights += st.intensity * g * win;
         }
-        out
+        (room, lights)
     }
 }
 
@@ -114,50 +123,51 @@ fn smooth(x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// A photo studio: a broad soft box across the middle, a thin rim strip, a dim fill.
+/// A photo studio: a key soft box across the middle, a thin rim strip, a far fill,
+/// in a dark room.
 pub const STUDIO: Environment = Environment {
-    zenith: [0.09, 0.09, 0.095],
-    horizon: [0.04, 0.04, 0.045],
-    ground: [0.02, 0.02, 0.02],
+    zenith: [0.035, 0.035, 0.038],
+    horizon: [0.02, 0.02, 0.022],
+    ground: [0.012, 0.012, 0.012],
     strips: [
         Strip { angle: 0.5, offset: 0.07, width: 0.028, length: 0.9, intensity: 2.0 },
         Strip { angle: 0.5, offset: -0.17, width: 0.022, length: 1.0, intensity: 1.0 },
         Strip { angle: 0.5, offset: 0.55, width: 0.05, length: 0.8, intensity: 1.3 },
-        Strip { angle: 0.5, offset: -0.06, width: 0.14, length: 1.0, intensity: 0.15 },
+        Strip { angle: 0.5, offset: -0.06, width: 0.16, length: 1.0, intensity: 0.05 },
     ],
 };
 
-/// One large, very soft source: a satin, even look.
+/// One large, very soft source to one side: a broad, even falloff.
 pub const SOFTBOX: Environment = Environment {
-    zenith: [0.14, 0.14, 0.14],
-    horizon: [0.05, 0.05, 0.05],
-    ground: [0.02, 0.02, 0.02],
+    zenith: [0.03, 0.03, 0.03],
+    horizon: [0.015, 0.015, 0.015],
+    ground: [0.008, 0.008, 0.008],
     strips: [
-        Strip { angle: 0.7, offset: 0.03, width: 0.09, length: 1.2, intensity: 1.0 },
-        NO_STRIP,
+        Strip { angle: 0.7, offset: 0.12, width: 0.07, length: 1.2, intensity: 1.5 },
+        Strip { angle: 0.7, offset: -0.3, width: 0.08, length: 1.2, intensity: 0.12 },
         NO_STRIP,
         NO_STRIP,
     ],
 };
 
-/// Daylight from a window to one side: two bright panes and a dim room.
+/// Daylight from a window to one side: two bright panes, a dim room.
 pub const WINDOW: Environment = Environment {
-    zenith: [0.09, 0.095, 0.105],
-    horizon: [0.06, 0.06, 0.065],
-    ground: [0.03, 0.028, 0.025],
+    zenith: [0.04, 0.042, 0.048],
+    horizon: [0.03, 0.03, 0.032],
+    ground: [0.02, 0.018, 0.016],
     strips: [
         Strip { angle: 0.0, offset: -0.1, width: 0.025, length: 0.1, intensity: 2.4 },
         Strip { angle: 0.0, offset: 0.03, width: 0.025, length: 0.1, intensity: 2.2 },
-        Strip { angle: 0.0, offset: -0.03, width: 0.15, length: 0.3, intensity: 0.2 },
+        Strip { angle: 0.0, offset: -0.03, width: 0.15, length: 0.3, intensity: 0.08 },
         NO_STRIP,
     ],
 };
 
 /// A dark room with one thin strip light: dramatic contrast.
 pub const DARK: Environment = Environment {
-    zenith: [0.04, 0.04, 0.045],
-    horizon: [0.012, 0.012, 0.012],
-    ground: [0.006, 0.006, 0.006],
+    zenith: [0.015, 0.015, 0.017],
+    horizon: [0.008, 0.008, 0.008],
+    ground: [0.004, 0.004, 0.004],
     strips: [
         Strip { angle: 0.6, offset: 0.04, width: 0.02, length: 1.0, intensity: 2.6 },
         Strip { angle: 0.6, offset: 0.45, width: 0.04, length: 0.8, intensity: 0.8 },
@@ -166,12 +176,18 @@ pub const DARK: Environment = Environment {
     ],
 };
 
-/// Open sky over warm ground: blue above, a bright horizon line.
+/// Open sky over warm ground: deep blue overhead paling to a bright horizon, with a
+/// band of bright cloud.
 pub const SKY: Environment = Environment {
-    zenith: [0.18, 0.30, 0.62],
-    horizon: [0.95, 0.96, 1.0],
+    zenith: [0.10, 0.20, 0.55],
+    horizon: [0.85, 0.88, 0.95],
     ground: [0.16, 0.12, 0.08],
-    strips: [NO_STRIP; 4],
+    strips: [
+        Strip { angle: 1.2, offset: 0.16, width: 0.05, length: 1.0, intensity: 0.7 },
+        NO_STRIP,
+        NO_STRIP,
+        NO_STRIP,
+    ],
 };
 
 /// A material, as numbers. Colors are linear RGB.
@@ -237,13 +253,13 @@ pub const METAL_NAMES: [&str; 6] = ["gold", "silver", "rose_gold", "copper", "br
 
 /// Built-in finishes: name, roughness, diffuse share, texture multiplier.
 pub const FINISHES: [(&str, f32, f32, f32); 4] =
-    [("mirror", 0.02, 0.0, 0.5), ("bright", 0.07, 0.0, 1.0), ("satin", 0.15, 0.04, 1.3), ("matte", 0.3, 0.1, 1.8)];
+    [("mirror", 0.015, 0.0, 0.4), ("bright", 0.07, 0.0, 1.0), ("satin", 0.2, 0.05, 1.3), ("matte", 0.38, 0.15, 1.8)];
 
 /// Names of [`FINISHES`].
 pub const FINISH_NAMES: [&str; 4] = ["mirror", "bright", "satin", "matte"];
 
-/// Brightness of the studio as seen in a clear coat, relative to metals.
-const COAT_GAIN: f32 = 6.0;
+/// Brightness of the studio's lights as seen in a clear coat, relative to metals.
+const COAT_GAIN: f32 = 4.0;
 
 /// Soft shoulder for highlights above 0.7 (per channel, so hot highlights whiten).
 #[inline]
@@ -358,7 +374,8 @@ pub fn shade_surface(
             // Soft boxes are far brighter than paper white: a 4 % clear reflection
             // of one still reads close to white, so the coat sees the studio boosted.
             let coat_env = if surface.clearcoat > 0.0 {
-                surface.env.radiance(r, surface.coat_roughness.clamp(0.0, 1.0), rot).map(|c| c * COAT_GAIN)
+                let (room, lights) = surface.env.radiance_parts(r, surface.coat_roughness.clamp(0.0, 1.0), rot);
+                room.map(|c| c + lights * COAT_GAIN)
             } else {
                 [0.0; 3]
             };
@@ -425,8 +442,16 @@ fn noise_field(layer: &Layer, seed: u64, cell: f64, max_oct: f32) -> (Vec<f32>, 
     (out, fade)
 }
 
+/// How deep the tooth of a sheet shows through foil stamped on it, in millimeters
+/// for a sheet height of 0 to 1. The die irons most of it flat; what is left is
+/// what makes foil on rough stock glitter.
+const PAPER_TOOTH_MM: f32 = 0.012;
+
 /// Stamps foil onto `layer` in the shape of `coverage` (0..1, any grid).
-pub fn stamp_foil(layer: &mut Layer, coverage: &Field, foil: &Foil, light: &Light) {
+///
+/// `paper` is the sheet's surface height (0 valleys to 1 peaks, as the paper
+/// material returns it); when given, the foil follows the sheet's own tooth.
+pub fn stamp_foil(layer: &mut Layer, coverage: &Field, foil: &Foil, light: &Light, paper: Option<&Field>) {
     let (w, h) = (layer.width, layer.height);
     let density = layer.density;
     let cov = coverage.on_grid_of(layer);
@@ -463,6 +488,8 @@ pub fn stamp_foil(layer: &mut Layer, coverage: &Field, foil: &Foil, light: &Ligh
     let depth = foil.deboss as f32;
     let a1 = tex * g1 * 0.008 * 0.9 * foil.mm as f32;
     let a2 = tex * g2 * 0.007 * 0.16 * foil.mm as f32;
+    let under = paper.map(|f| f.on_grid_of(layer));
+    let a3 = tex * PAPER_TOOTH_MM * foil.mm as f32;
     let mut hf = Field::new(w, h, layer.extent());
     par::rows_mut(&mut hf.data, w, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
@@ -470,6 +497,9 @@ pub fn stamp_foil(layer: &mut Layer, coverage: &Field, foil: &Foil, light: &Ligh
             let mut v = -depth * Profile::Flat.eval((sd[i] + spread) / die_w);
             if tex > 0.0 {
                 v += held[i] * (a1 * t1[i] + a2 * t2[i]);
+                if let Some(u) = &under {
+                    v += a3 * (u.data[i] - 0.5);
+                }
             }
             *o = v;
         }

@@ -134,3 +134,20 @@ def test_distance_fields_raise_the_inside():
     a, b = from_alpha.numpy(), from_sd.numpy()
     assert b[48, 48] > 1.9 and abs(b[2, 2]) < 1e-3
     assert np.abs(a - b).mean() < 0.05
+
+
+def test_foil_follows_the_paper_tooth():
+    shape = disc_layer(128)
+    yy, xx = np.mgrid[0:128, 0:128].astype(np.float32)
+    bumps = dd.Field(0.5 + 0.5 * np.sin(xx * 0.9) * np.sin(yy * 0.7), extent=(0, 0, 128, 128))
+    flat = paper(128).foil(shape, seed=2).numpy()
+    rough = paper(128).foil(shape, seed=2, paper=bumps).numpy()
+    inside = np.s_[52:76, 52:76]
+    assert np.abs(rough[inside] - flat[inside]).mean() > 0.02
+    assert np.allclose(rough[2, 2], flat[2, 2], atol=1e-3)
+
+
+def test_colored_light_keeps_flat_color():
+    h = dd.relief_height(disc_layer(), profile="round", width=6, depth=3)
+    layer = paper().relief(h, light_color="#ffb070", ambient_color="#6080d0")
+    assert np.allclose(layer.numpy()[2, 2, :3], (0.93, 0.91, 0.86), atol=3e-3)

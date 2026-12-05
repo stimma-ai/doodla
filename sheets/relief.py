@@ -1,330 +1,415 @@
-"""Showcase contact sheet for the relief family.
-
-    python sheets/relief.py [out/sheets/relief.png]
-
-Lighting sweeps on one relief, every profile, blind emboss and deboss of type and an
-ornament on several grounds, every foil on dark and light stock with a close-up, and
-spot gloss. Shapes are drawn here with numpy and Pillow so the sheet stands alone.
-"""
-
-from __future__ import annotations
+"""Relief: one relief under a sweep of lights, every profile, blind emboss and
+deboss of type and ornaments on real papers, every foil on light and dark stock
+with close-ups, and spot gloss over print."""
 
 import math
-import sys
-import time
-from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from _common import dd, grid, inputs
+from PIL import Image
 
-import doodla as dd
+from doodla.sheets import INCH, call
 
-INCH = 200.0  # document units per inch; one unit is one pixel at density 1
-CELL = 300
-GAP = 14
-LABEL_H = 22
-SHEET_W = 2200
-
+TITLE = "relief"
 
 # ---------------------------------------------------------------------------
-# Shapes
+# Benchmark and sweep inputs: type over the standard 1000-unit document.
 
+_DOC = dd.Layer(1000.0, 1000.0, density=1.024)
+_WORD = dd.text_field("Relief", x=500, y=600, size=300, align="center", font="display", like=_DOC)
+_HEIGHT = call("relief_height", None, like=_DOC, shape=_WORD, profile="round")
 
-def font(size: int, serif: bool = True) -> ImageFont.ImageFont:
-    names = ["DejaVuSerif-Bold.ttf", "LiberationSerif-Bold.ttf"] if serif else ["DejaVuSans-Bold.ttf"]
-    for n in names:
-        try:
-            return ImageFont.truetype(n, size)
-        except OSError:
-            pass
-    return ImageFont.load_default(size)
-
-
-def text_alpha(text: str, w: int, h: int, size: int, serif: bool = True, ss: int = 4) -> np.ndarray:
-    """Antialiased coverage of centered text, supersampled `ss` times."""
-    img = Image.new("L", (w * ss, h * ss), 0)
-    d = ImageDraw.Draw(img)
-    f = font(size * ss, serif)
-    box = d.textbbox((0, 0), text, font=f)
-    x = (w * ss - (box[2] - box[0])) / 2 - box[0]
-    y = (h * ss - (box[3] - box[1])) / 2 - box[1]
-    d.text((x, y), text, fill=255, font=f)
-    a = np.asarray(img, np.float32) / 255.0
-    return a.reshape(h, ss, w, ss).mean((1, 3))
-
-
-def supersample(fn, w: int, h: int, ss: int = 4) -> np.ndarray:
-    """Coverage of the region where fn(x, y) is True, box-filtered."""
-    yy, xx = np.mgrid[0 : h * ss, 0 : w * ss].astype(np.float32)
-    inside = fn((xx + 0.5) / ss, (yy + 0.5) / ss)
-    return inside.astype(np.float32).reshape(h, ss, w, ss).mean((1, 3))
-
-
-def rosette(w: int, h: int, scale: float = 1.0) -> np.ndarray:
-    """An eight-petal ornament with a ring and a center boss."""
-    cx, cy = w / 2, h / 2
-    rr = min(w, h) * 0.42 * scale
-
-    def fn(x, y):
-        dx, dy = x - cx, y - cy
-        r = np.hypot(dx, dy)
-        t = np.arctan2(dy, dx)
-        petals = r < rr * (0.62 + 0.38 * np.abs(np.cos(4 * t)) ** 0.7)
-        hole = (r > rr * 0.30) & (r < rr * 0.40)
-        ring = (r > rr * 0.88) & (r < rr * 0.98)
-        return (petals & ~hole) | ring
-
-    return supersample(fn, w, h)
-
-
-def star(w: int, h: int, points: int = 5) -> np.ndarray:
-    cx, cy = w / 2, h / 2
-    rr = min(w, h) * 0.42
-
-    def fn(x, y):
-        dx, dy = x - cx, y - cy
-        r = np.hypot(dx, dy)
-        t = np.arctan2(dy, dx) + math.pi / 2
-        k = np.cos(math.pi / points) / np.cos((t % (2 * math.pi / points)) - math.pi / points)
-        return r < rr * (0.45 + 0.55 * (k - np.cos(math.pi / points)) / (1 - np.cos(math.pi / points)))
-
-    return supersample(fn, w, h)
-
-
-def monogram(w: int, h: int, letters: str = "R") -> np.ndarray:
-    """A letter in a ring, the classic stationery seal."""
-    cx, cy = w / 2, h / 2
-    rr = min(w, h) * 0.44
-    ring = supersample(lambda x, y: (np.hypot(x - cx, y - cy) > rr * 0.86) & (np.hypot(x - cx, y - cy) < rr), w, h)
-    return np.maximum(ring, text_alpha(letters, w, h, int(min(w, h) * 0.5)))
-
-
-def shape_layer(alpha: np.ndarray, density: float = 1.0) -> dd.Layer:
-    h, w = alpha.shape
-    rgba = np.ones((h, w, 4), np.float32)
-    rgba[..., 3] = alpha
-    return dd.Layer.from_numpy(rgba, density=density)
-
-
-# ---------------------------------------------------------------------------
-# Grounds
-
-
-def ground(w: int, h: int, color, grain: float = 0.02, seed: int = 1, density: float = 1.0) -> dd.Layer:
-    """A plain toned sheet with a faint, soft grain."""
-    rng = np.random.default_rng(seed)
-    c = np.asarray(color, np.float32)
-    if c.max() > 1:
-        c = c / 255.0
-    n = rng.standard_normal((h, w)).astype(np.float32)
-    g = dd.Layer.from_numpy(np.dstack([n * 0.5 + 0.5] * 3 + [np.ones_like(n)]), density=density)
-    g.blur(0.7 / density, linear=False, edges="wrap")
-    n = (g.numpy()[..., 0] - 0.5) * 2
-    rgba = np.ones((h, w, 4), np.float32)
-    rgba[..., :3] = np.clip(c[None, None, :] * (1 + grain * n[..., None]), 0, 1)
-    return dd.Layer.from_numpy(rgba, density=density)
-
-
-PAPERS = {
-    "cream": (0.95, 0.93, 0.87),
-    "bright white": (0.97, 0.97, 0.96),
-    "gray blue": (0.62, 0.68, 0.74),
-    "kraft": (0.68, 0.54, 0.39),
-    "black": (0.10, 0.10, 0.11),
+ARGS = {
+    "relief": {"height": _HEIGHT},
+    "relief_height": {"shape": _WORD},
+    "emboss": {"shape": _WORD},
+    "deboss": {"shape": _WORD},
+    "foil": {"shape": _WORD},
+    "spot_gloss": {"shape": _WORD},
+}
+TARGETS = {
+    "relief": 40.0,
+    "relief_height": 40.0,
+    "emboss": 80.0,
+    "deboss": 80.0,
+    "foil": 100.0,
+    "spot_gloss": 100.0,
 }
 
 
-def to_image(layer: dd.Layer) -> Image.Image:
-    a = layer.numpy()
-    rgb = a[..., :3] * a[..., 3:4] + (1 - a[..., 3:4])
-    return Image.fromarray((np.clip(rgb, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB")
+@dd.program(size=("3.5in", "2in"))
+def card(p, name: str = "Ada Lin", metal: str = "gold"):
+    """A business card: the name foil stamped, a blind embossed rule and seal."""
+    sheet = p.paper("cotton_rag", tone="#f3efe6")
+    w, h = p.width, p.height
+    name_f = p.text_field(name, w / 2, h * 0.52, size=h * 0.2, align="center", font="serif")
+    p.foil(name_f, metal=metal, paper=sheet["height"])
+    seal = p.text_field("A", w / 2, h * 0.3, size=h * 0.2, align="center", font="display", weight=800)
+    p.emboss(seal)
 
 
-def kw(**k):
-    """Keyword arguments for every op call: the sheet's physical scale."""
-    k["_inch"] = INCH
-    return k
+PROGRAMS = {"card": card}
+
+# ---------------------------------------------------------------------------
+# Helpers
+
+
+def sheet_of(stock: str, w_in: float, h_in: float, px: int, tone=None, seed: int = 3) -> dd.Layer:
+    """A sheet of real paper w_in x h_in inches, px pixels on its long edge."""
+    lay = dd.Layer(w_in * INCH, h_in * INCH, density=px / (max(w_in, h_in) * INCH))
+    kw = {"tone": tone} if tone is not None else {}
+    fields = call("paper", lay, stock=stock, seed=seed, **kw)
+    HEIGHTS[id(lay)] = fields["height"]
+    return lay
+
+
+#: The surface height of each sheet made by sheet_of, for foil to follow.
+HEIGHTS: dict[int, dd.Field] = {}
+
+
+def tooth(lay: dd.Layer) -> dict:
+    """The paper= argument for foil on a sheet made by sheet_of."""
+    h = HEIGHTS.get(id(lay))
+    return {"paper": h} if h is not None else {}
+
+
+def plain(w_in: float, h_in: float, px: int, color) -> dd.Layer:
+    """A plain, flat ground (for lighting studies where paper texture would distract)."""
+    lay = dd.Layer(w_in * INCH, h_in * INCH, density=px / (max(w_in, h_in) * INCH))
+    a = np.ones((lay.size[1], lay.size[0], 4), np.float32)
+    a[..., :3] = color
+    return dd.Layer.from_numpy(a, density=lay.density)
+
+
+def words(lay: dd.Layer, text: str, size_in: float, font: str = "serif", dy: float = 0.0, **kw) -> dd.Field:
+    """Coverage of centered type on the layer's grid; size in inches."""
+    x0, y0, w, h = lay.extent
+    return dd.text_field(
+        text, x=x0 + w / 2, y=y0 + h / 2 + dy * INCH, size=size_in * INCH, align="center", valign="center",
+        font=font, like=lay, **kw,
+    )
+
+
+def _supersample(fn, lay: dd.Layer, ss: int = 4) -> dd.Field:
+    """Coverage of the region where fn(u, v) is true, u and v in -1..1 across the
+    layer's shorter side, box-filtered."""
+    w, h = lay.size
+    s = min(w, h)
+    yy, xx = np.mgrid[0 : h * ss, 0 : w * ss].astype(np.float32)
+    u = ((xx + 0.5) / ss - w / 2) / (s / 2)
+    v = ((yy + 0.5) / ss - h / 2) / (s / 2)
+    cov = fn(u, v).astype(np.float32).reshape(h, ss, w, ss).mean((1, 3))
+    return dd.Field(cov, extent=lay.extent)
+
+
+def rosette(lay: dd.Layer, scale: float = 0.85) -> dd.Field:
+    """A rosette: eight pointed petals around a boss, inside a beaded ring."""
+
+    def fn(u, v):
+        r = np.hypot(u, v) / scale
+        t = np.arctan2(v, u)
+        # Petals: lens shapes that taper to points, with gaps between them.
+        c = np.abs(np.cos(4 * t))
+        petals = (r > 0.2) & (r < 0.2 + 0.52 * c**1.6)
+        inner = (r > 0.33) & (r < 0.2 + 0.52 * c**1.6 - 0.08)
+        boss = r < 0.14
+        ring = (r > 0.86) & (r < 0.92)
+        k = np.round(t / (2 * np.pi / 32)) * (2 * np.pi / 32)
+        beads = np.hypot(u / scale - 0.79 * np.cos(k), v / scale - 0.79 * np.sin(k)) < 0.035
+        return (petals & ~inner) | boss | ring | beads
+
+    return _supersample(fn, lay)
+
+
+def laurel(lay: dd.Layer, scale: float = 0.8) -> dd.Field:
+    """Two sprays of leaves curving round into a wreath."""
+
+    def fn(u, v):
+        out = np.zeros(u.shape, bool)
+        for side in (-1, 1):
+            for i in range(8):
+                a = math.radians(78 - i * 20) if side > 0 else math.radians(102 + i * 20)
+                cx, cy = scale * 0.8 * math.cos(a), scale * 0.8 * math.sin(a)
+                ang = a + side * math.pi / 2 + side * 0.5
+                du, dv = u - cx, v - cy
+                ca, sa = math.cos(ang), math.sin(ang)
+                p, q = du * ca + dv * sa, -du * sa + dv * ca
+                for off in (1, -1):
+                    pp, qq = p, q - off * 0.07 * scale
+                    out |= (pp / (0.13 * scale)) ** 2 + (qq / (0.05 * scale)) ** 2 < 1
+        r = np.hypot(u, v)
+        stem = (np.abs(r - 0.8 * scale) < 0.012 * scale) & (v > -0.45 * scale)
+        return out | stem
+
+    return _supersample(fn, lay)
+
+
+def seal(lay: dd.Layer, letter: str = "M", font: str = "display") -> dd.Field:
+    """A monogram in a double ring, the classic stationery seal."""
+
+    def ring(u, v):
+        r = np.hypot(u, v)
+        return ((r > 0.84) & (r < 0.92)) | ((r > 0.76) & (r < 0.78))
+
+    a = _supersample(ring, lay).numpy()
+    x0, y0, w, h = lay.extent
+    t = dd.text_field(
+        letter, x=x0 + w / 2, y=y0 + h / 2, size=min(w, h) * 0.62, align="center", valign="center", font=font,
+        like=lay,
+    ).numpy()
+    return dd.Field(np.maximum(a, t), extent=lay.extent)
+
+
+def star(lay: dd.Layer, points: int = 5, scale: float = 0.85) -> dd.Field:
+    def fn(u, v):
+        r = np.hypot(u, v) / scale
+        t = np.arctan2(v, u) + math.pi / 2
+        c = math.cos(math.pi / points)
+        k = c / np.cos((t % (2 * math.pi / points)) - math.pi / points)
+        return r < 0.45 + 0.55 * (k - c) / (1 - c)
+
+    return _supersample(fn, lay)
+
+
+def ink(lay: dd.Layer, cov: dd.Field, color) -> dd.Layer:
+    """Prints flat ink (multiplied into the sheet) in the shape of `cov`."""
+    a = lay.numpy()
+    c = cov.numpy()[..., None]
+    a[..., :3] = a[..., :3] * (1 - c) + a[..., :3] * np.asarray(color, np.float32) * c
+    return dd.Layer.from_numpy(a, density=lay.density)
+
+
+def crop(lay: dd.Layer, x: float, y: float, w: float, h: float) -> np.ndarray:
+    """A fractional crop of a layer (for close-ups)."""
+    a = lay.numpy()
+    H, W = a.shape[:2]
+    return a[int(y * H) : int((y + h) * H), int(x * W) : int((x + w) * W)]
 
 
 # ---------------------------------------------------------------------------
-# Sheet layout
+# Sections
 
 
-class Sheet:
-    def __init__(self, title: str):
-        self.title = title
-        self.sections: list[tuple[str, list[tuple[str, Image.Image]]]] = []
-
-    def section(self, name: str):
-        self.sections.append((name, []))
-
-    def add(self, label: str, img: Image.Image):
-        self.sections[-1][1].append((label, img))
-
-    def render(self) -> Image.Image:
-        lab = font(15, serif=False)
-        head = font(22, serif=False)
-        y = 60
-        layout = []
-        for name, cells in self.sections:
-            layout.append(("head", name, y))
-            y += 34
-            x = GAP
-            row_h = 0
-            for label, img in cells:
-                if x + img.width > SHEET_W - GAP:
-                    x = GAP
-                    y += row_h + LABEL_H + GAP
-                    row_h = 0
-                layout.append(("cell", (label, img), (x, y)))
-                x += img.width + GAP
-                row_h = max(row_h, img.height)
-            y += row_h + LABEL_H + GAP * 2
-        out = Image.new("RGB", (SHEET_W, y), (236, 236, 234))
-        d = ImageDraw.Draw(out)
-        d.text((GAP, 16), self.title, fill=(30, 30, 30), font=font(28, serif=False))
-        for kind, item, pos in layout:
-            if kind == "head":
-                d.text((GAP, pos), item, fill=(40, 40, 40), font=head)
-            else:
-                label, img = item
-                x, yy = pos
-                out.paste(img, (x, yy))
-                d.text((x + 2, yy + img.height + 3), label, fill=(60, 60, 60), font=lab)
-
-        return out
-
-
-# ---------------------------------------------------------------------------
-# Content
-
-
-def lighting(sheet: Sheet):
-    sheet.section("Relief lighting: one relief, light angle sweep (elevation 35 deg)")
-    s = 220
-    shape = shape_layer(rosette(s, s))
-    h = dd.relief_height(shape, profile="round", width="1.6mm", depth="0.6mm", _inch=INCH)
+def lighting(px):
+    """One relief under different lights."""
+    cells, labels = [], []
+    base = plain(2.4, 2.4, px, (0.80, 0.78, 0.74))
+    orn = rosette(base)
+    h = call("relief_height", None, like=base, shape=orn, profile="pillow", width="1.6mm", depth="0.7mm", inch=INCH)
     for deg in range(-180, 180, 45):
-        layer = ground(s, s, PAPERS["cream"]).relief(h, **kw(light_angle=f"{deg}deg"))
-        sheet.add(f"angle {deg}", to_image(layer))
-    sheet.section("Elevation sweep, then colored and positioned light, gloss, shadow and occlusion")
-    for deg in (10, 25, 45, 70):
-        layer = ground(s, s, PAPERS["cream"]).relief(h, **kw(light_elevation=f"{deg}deg"))
-        sheet.add(f"elevation {deg}", to_image(layer))
-    layer = ground(s, s, (0.8, 0.8, 0.8)).relief(
-        h, **kw(light_color="#ffb070", ambient_color="#5070c0", ambient=0.45, light_elevation="25deg")
-    )
-    sheet.add("warm key, cool ambient", to_image(layer))
-    layer = ground(s, s, PAPERS["cream"]).relief(h, **kw(light_position=(30, 30, 90)))
-    sheet.add("positioned light", to_image(layer))
-    layer = ground(s, s, (0.55, 0.15, 0.12)).relief(h, **kw(specular=1.0, gloss=0.75, strength=1.5))
-    sheet.add("glossy, strength 1.5", to_image(layer))
-    layer = ground(s, s, PAPERS["cream"]).relief(h, **kw(shadow=0.0, occlusion=0.0))
-    sheet.add("no shadow, no occlusion", to_image(layer))
-    layer = ground(s, s, PAPERS["cream"]).relief(h, **kw(shadow=1.0, occlusion=0.8, light_elevation="18deg"))
-    sheet.add("deep shadow + occlusion", to_image(layer))
+        lay = base.copy()
+        call("relief", lay, height=h, light_angle=f"{deg}deg", inch=INCH)
+        cells.append(lay)
+        labels.append(f"light from {deg}°")
+    for deg in (8, 20, 35, 55, 80):
+        lay = base.copy()
+        call("relief", lay, height=h, light_elevation=f"{deg}deg", inch=INCH)
+        cells.append(lay)
+        labels.append(f"elevation {deg}°")
+    extras = [
+        ("warm key, blue ambient", dict(light_color="#ffc080", ambient_color="#7090e0", ambient=0.45,
+                                        light_elevation="25deg")),
+        ("positioned light, top left", dict(light_position=(0.1 * INCH, 0.1 * INCH, 1.2 * INCH))),
+        ("no shadow, no occlusion", dict(shadow=0.0, occlusion=0.0)),
+        ("deep shadow and occlusion", dict(shadow=1.0, occlusion=0.9, light_elevation="15deg")),
+        ("strength 2.5", dict(strength=2.5)),
+    ]
+    for lab, kw in extras:
+        lay = base.copy()
+        call("relief", lay, height=h, inch=INCH, **kw)
+        cells.append(lay)
+        labels.append(lab)
+    red = plain(2.4, 2.4, px, (0.55, 0.08, 0.07))
+    call("relief", red, height=h, specular=1.2, gloss=0.8, inch=INCH)
+    cells.append(red)
+    labels.append("glossy lacquer")
+    grn = plain(2.4, 2.4, px, (0.12, 0.30, 0.22))
+    call("relief", grn, height=h, specular=0.5, gloss=0.5, keep_flat=False, light_elevation="50deg", inch=INCH)
+    cells.append(grn)
+    labels.append("keep_flat off")
+    return grid(cells, labels, cols=6, cell=px, title="Relief lighting: one rosette, light angle, elevation, color")
 
 
-def profiles(sheet: Sheet):
-    sheet.section("Profiles: heights from a shape (relief_height), lit with relief()")
-    s = 240
-    alpha = np.maximum(text_alpha("Rg", s, s, 150), 0)
-    shape = shape_layer(alpha)
+def profiles(px):
+    cells, labels = [], []
+    base = plain(2.4, 2.4, px, (0.78, 0.76, 0.72))
+    shape = words(base, "Rg", 1.4, font="display", dy=-0.05, weight=800)
+    widths = {"chisel": "2mm", "pillow": "2mm", "ridge": "0.7mm"}
     for prof in ("flat", "round", "chisel", "pillow", "ridge", "cove"):
-        width = {"chisel": "2.5mm", "pillow": "1.6mm"}.get(prof, "1.0mm")
-        h = dd.relief_height(shape, profile=prof, width=width, depth="0.5mm", _inch=INCH)
-        layer = ground(s, s, (0.78, 0.76, 0.72)).relief(h, **kw(light_elevation="30deg"))
-        sheet.add(prof, to_image(layer))
-    h = dd.relief_height(shape, profile="chisel", width="2.5mm", depth="-0.5mm", _inch=INCH)
-    layer = ground(s, s, (0.78, 0.76, 0.72)).relief(h, **kw(light_elevation="30deg"))
-    sheet.add("chisel, carved in", to_image(layer))
-    hf = dd.relief_height(shape, profile="flat", width="1mm", depth="0.4mm", _inch=INCH)
-    img = Image.fromarray((np.clip(hf.numpy() / hf.min_max()[1], 0, 1) * 255).astype(np.uint8), "L").convert("RGB")
-    sheet.add("the height field itself", img)
+        h = call("relief_height", None, like=base, shape=shape, profile=prof, width=widths.get(prof, "1.2mm"),
+                 depth="0.6mm", inch=INCH)
+        lay = base.copy()
+        call("relief", lay, height=h, light_elevation="30deg", inch=INCH)
+        cells.append(lay)
+        labels.append(prof)
+    h = call("relief_height", None, like=base, shape=shape, profile="chisel", width="2mm", depth="-0.6mm", inch=INCH)
+    lay = base.copy()
+    call("relief", lay, height=h, light_elevation="30deg", inch=INCH)
+    cells.append(lay)
+    labels.append("chisel, carved in (negative depth)")
+    h = call("relief_height", None, like=base, shape=shape, profile="pillow", width="2mm", depth="0.6mm", inch=INCH)
+    cells.append(h)
+    labels.append("the pillow height field")
+    return grid(cells, labels, cols=4, cell=px, title="Profiles: relief_height(shape, profile=...) lit by relief()")
 
 
-def blind(sheet: Sheet):
-    sheet.section("Blind emboss and deboss of type and an ornament on several grounds")
-    w, h = CELL, CELL
-    word = shape_layer(text_alpha("Ivy", w, h, 120))
-    orn = shape_layer(rosette(w, h, 0.9))
-    seal = shape_layer(monogram(w, h, "A"))
-    for name, col in PAPERS.items():
-        sheet.add(f"emboss, {name}", to_image(ground(w, h, col).emboss(word, **kw())))
-        sheet.add(f"deboss, {name}", to_image(ground(w, h, col).deboss(orn, **kw())))
-    sheet.add("emboss seal, round", to_image(ground(w, h, PAPERS["cream"]).emboss(seal, **kw(profile="round"))))
-    sheet.add(
-        "deep deboss, low light",
-        to_image(ground(w, h, PAPERS["bright white"]).deboss(seal, **kw(depth="0.5mm", light_elevation="20deg"))),
-    )
+PAPERS = [
+    ("cotton rag", "cotton_rag", None),
+    ("bright card", "cardstock", "#f6f5f1"),
+    ("laid", "laid", None),
+    ("kraft", "kraft", None),
+    ("handmade", "handmade", None),
+    ("gray blue card", "cardstock", "#7d8fa3"),
+    ("black card", "cardstock", "#1d1d20"),
+    ("linen", "linen", None),
+]
 
 
-def foils(sheet: Sheet):
-    sheet.section("Foil on light and dark stock")
-    w, h = CELL, CELL
-    word = shape_layer(np.maximum(text_alpha("Gilt", w, h, 110), 0))
-    seal = shape_layer(monogram(w, h, "M"))
-    metals = ["gold", "silver", "rose_gold", "copper", "bronze", "pewter"]
-    for m in metals:
-        sheet.add(f"{m}, cream", to_image(ground(w, h, PAPERS["cream"]).foil(word, **kw(metal=m))))
-        sheet.add(f"{m}, black", to_image(ground(w, h, (0.08, 0.09, 0.12)).foil(seal, **kw(metal=m))))
-    sheet.section("Colored and matte foils, finishes, environments, wear")
-    for col, name in (("#1f4fb8", "blue"), ("#b81f2e", "red"), ("#1f8a4c", "green"), ("#111111", "black")):
-        base = PAPERS["cream"] if name != "black" else (0.86, 0.84, 0.80)
-        sheet.add(f"{name} foil", to_image(ground(w, h, base).foil(seal, **kw(color=col))))
-    for fin in ("mirror", "bright", "satin", "matte"):
-        sheet.add(f"gold, {fin}", to_image(ground(w, h, (0.13, 0.2, 0.18)).foil(seal, **kw(finish=fin))))
-    for env in ("softbox", "window", "dark", "sky"):
-        sheet.add(f"silver, {env}", to_image(ground(w, h, (0.15, 0.15, 0.18)).foil(word, **kw(metal="silver", environment=env))))
-    for wear in (0.4, 1.0):
-        sheet.add(f"gold, wear {wear}", to_image(ground(w, h, PAPERS["kraft"]).foil(seal, **kw(wear=wear, seed=4))))
-    sheet.add("copper, sheen turned", to_image(ground(w, h, (0.1, 0.1, 0.1)).foil(seal, **kw(metal="copper", sheen_angle="90deg"))))
-    sheet.add("gold, no texture", to_image(ground(w, h, PAPERS["cream"]).foil(seal, **kw(texture=0))))
-
-    sheet.section("Close-up: gold foil at 4x density (crop)")
-    d = 4.0
-    cw, ch = 220, 110
-    big = shape_layer(text_alpha("Gold", int(cw * d), int(ch * d), int(80 * d)), density=d)
-    g = ground(int(cw * d), int(ch * d), PAPERS["cream"], density=d).foil(big, **kw(wear=0.3))
-    img = to_image(g)
-    sheet.add("gold, crop at 4x", img.crop((60, 60, 60 + 760, 60 + 380)))
-    s2 = shape_layer(text_alpha("Gold", int(cw * d), int(ch * d), int(80 * d)), density=d)
-    g = ground(int(cw * d), int(ch * d), (0.08, 0.09, 0.12), density=d).foil(s2, **kw(metal="silver", finish="satin"))
-    sheet.add("silver satin, crop at 4x", to_image(g).crop((60, 60, 60 + 760, 60 + 380)))
+def blind(px):
+    cells, labels = [], []
+    for i, (lab, stock, tone) in enumerate(PAPERS):
+        lay = sheet_of(stock, 2.4, 2.4, px, tone, seed=10 + i)
+        call("emboss", lay, shape=words(lay, "Ivy", 0.95, font="serif", weight=600), inch=INCH)
+        cells.append(lay)
+        labels.append(f"emboss, {lab}")
+        lay = sheet_of(stock, 2.4, 2.4, px, tone, seed=20 + i)
+        orn = laurel(lay) if i % 2 else rosette(lay)
+        call("deboss", lay, shape=orn, inch=INCH)
+        cells.append(lay)
+        labels.append(f"deboss, {lab}")
+    lay = sheet_of("cotton_rag", 2.4, 2.4, px, seed=31)
+    call("emboss", lay, shape=seal(lay, "A"), profile="round", inch=INCH)
+    cells.append(lay)
+    labels.append("seal, round profile")
+    lay = sheet_of("cardstock", 2.4, 2.4, px, "#f6f5f1", seed=32)
+    call("deboss", lay, shape=seal(lay, "B"), depth="0.5mm", light_elevation="20deg", inch=INCH)
+    cells.append(lay)
+    labels.append("deep deboss, low light")
+    big = sheet_of("cotton_rag", 0.8, 0.8, px, seed=33)
+    call("emboss", big, shape=words(big, "Ivy", 0.34, font="serif", weight=600), inch=INCH)
+    cells.append(big)
+    labels.append("close-up, 0.8 inch")
+    big = sheet_of("cotton_rag", 0.8, 0.8, px, seed=34)
+    call("deboss", big, shape=words(big, "Ivy", 0.34, font="serif", weight=600), inch=INCH)
+    cells.append(big)
+    labels.append("deboss close-up")
+    return grid(cells, labels, cols=6, cell=px, title="Blind emboss and deboss on real papers")
 
 
-def gloss(sheet: Sheet):
-    sheet.section("Spot gloss over print")
-    w, h = CELL, CELL
-    for name, col, shp in (
-        ("on red", (0.72, 0.12, 0.12), shape_layer(monogram(w, h, "G"))),
-        ("on navy", (0.08, 0.13, 0.28), shape_layer(rosette(w, h, 0.9))),
-        ("on black", (0.06, 0.06, 0.06), shape_layer(text_alpha("Gloss", w, h, 90))),
+METALS = ["gold", "silver", "rose_gold", "copper", "bronze", "pewter"]
+
+
+def foils(px):
+    sections = []
+    cells, labels = [], []
+    for i, m in enumerate(METALS):
+        lay = sheet_of("cotton_rag", 2.4, 2.4, px, "#f3efe6", seed=40 + i)
+        call("foil", lay, shape=words(lay, "Gilt", 0.85, font="display"), metal=m, inch=INCH, **tooth(lay))
+        cells.append(lay)
+        labels.append(f"{m}, cream rag")
+        lay = sheet_of("cardstock", 2.4, 2.4, px, "#18191d", seed=50 + i)
+        call("foil", lay, shape=seal(lay, "M"), metal=m, inch=INCH, **tooth(lay))
+        cells.append(lay)
+        labels.append(f"{m}, black card")
+    sections.append(grid(cells, labels, cols=6, cell=px, title="Foil: every metal on light and dark stock"))
+
+    cells, labels = [], []
+    for col, name, stock, tone in (
+        ("#1f4fb8", "blue", "cotton_rag", "#f3efe6"),
+        ("#b81f2e", "red", "cardstock", "#f6f5f1"),
+        ("#1f7a4c", "green", "kraft", None),
+        ("#121212", "black", "cotton_rag", "#f3efe6"),
+        ("#f4f2ee", "white", "cardstock", "#1f3554"),
+        ("#7a2a8a", "violet", "cardstock", "#e8e2d4"),
     ):
-        sheet.add(f"spot gloss {name}", to_image(ground(w, h, col).spot_gloss(shp, **kw())))
-    stripes = ground(w, h, PAPERS["bright white"])
-    a = stripes.numpy()
-    yy, xx = np.mgrid[0:h, 0:w]
-    band = ((xx + yy) // 24) % 2 == 0
-    a[band, :3] = (0.95, 0.55, 0.15)
-    stripes = dd.Layer.from_numpy(a)
-    sheet.add("spot gloss on pattern", to_image(stripes.spot_gloss(shape_layer(star(w, h)), **kw())))
-    sheet.add("satin varnish", to_image(ground(w, h, (0.72, 0.12, 0.12)).spot_gloss(shape_layer(monogram(w, h, "S")), **kw(roughness=0.25))))
+        lay = sheet_of(stock, 2.4, 2.4, px, tone, seed=60)
+        call("foil", lay, shape=seal(lay, "C"), color=col, inch=INCH, **tooth(lay))
+        cells.append(lay)
+        labels.append(f"{name} foil")
+    for fin in ("mirror", "bright", "satin", "matte"):
+        lay = sheet_of("cardstock", 2.4, 2.4, px, "#20302b", seed=61)
+        call("foil", lay, shape=seal(lay, "F"), finish=fin, inch=INCH, **tooth(lay))
+        cells.append(lay)
+        labels.append(f"gold, {fin}")
+    for env in ("studio", "softbox", "window", "dark", "sky"):
+        lay = sheet_of("cardstock", 2.4, 2.4, px, "#232326", seed=62)
+        call("foil", lay, shape=star(lay), metal="silver", environment=env, inch=INCH, **tooth(lay))
+        cells.append(lay)
+        labels.append(f"silver, {env}")
+    for wear in (0.4, 1.0):
+        lay = sheet_of("kraft", 2.4, 2.4, px, seed=63)
+        call("foil", lay, shape=seal(lay, "W"), wear=wear, seed=4, inch=INCH, **tooth(lay))
+        cells.append(lay)
+        labels.append(f"gold on kraft, wear {wear}")
+    lay = sheet_of("cardstock", 2.4, 2.4, px, "#141414", seed=64)
+    call("foil", lay, shape=rosette(lay), metal="copper", sheen_angle="90deg", inch=INCH, **tooth(lay))
+    cells.append(lay)
+    labels.append("copper, studio turned 90°")
+    sections.append(grid(cells, labels, cols=6, cell=px, title="Colored foils, finishes, environments, wear"))
+
+    cells, labels = [], []
+    lay = sheet_of("cotton_rag", 1.2, 0.6, 2 * px, "#f3efe6", seed=70)
+    call("foil", lay, shape=words(lay, "Gold", 0.42, font="display"), wear=0.25, inch=INCH, **tooth(lay))
+    cells.append(lay)
+    labels.append("gold on cotton rag, 1.2 inch wide")
+    lay = sheet_of("cardstock", 1.2, 0.6, 2 * px, "#18191d", seed=71)
+    call("foil", lay, shape=words(lay, "Silver", 0.34, font="display"), metal="silver", finish="satin", inch=INCH, **tooth(lay))
+    cells.append(lay)
+    labels.append("satin silver on black card")
+    sections.append(grid(cells, labels, cols=2, cell=(2 * px, px), title="Close-ups"))
+    return sections
 
 
-def main():
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "out/sheets/relief.png")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    t = time.perf_counter()
-    sheet = Sheet("doodla relief: lighting, profiles, emboss, deboss, foil, spot gloss")
-    lighting(sheet)
-    profiles(sheet)
-    blind(sheet)
-    foils(sheet)
-    gloss(sheet)
-    sheet.render().save(out)
-    print(f"wrote {out} in {time.perf_counter() - t:.1f}s")
+def gloss(px):
+    cells, labels = [], []
+    photo = inputs.photo("pearl-earring", px, 2.4 * INCH)
+    sg = photo.copy()
+    call("spot_gloss", sg, shape=_supersample(lambda u, v: np.hypot(u + 0.05, v + 0.1) < 0.55, sg), inch=INCH)
+    cells.append(sg)
+    labels.append("spot gloss over a photo")
+    lay = sheet_of("cardstock", 2.4, 2.4, px, "#111214", seed=80)
+    call("spot_gloss", lay, shape=words(lay, "Gloss", 0.62, font="display"), inch=INCH)
+    cells.append(lay)
+    labels.append("gloss black on matte black")
+    lay = sheet_of("cardstock", 2.4, 2.4, px, "#f6f5f1", seed=81)
+    lay = ink(lay, _supersample(lambda u, v: np.abs(u) < 2, lay), (0.12, 0.18, 0.40))
+    call("spot_gloss", lay, shape=rosette(lay), inch=INCH)
+    cells.append(lay)
+    labels.append("over navy ink")
+    lay = sheet_of("cardstock", 2.4, 2.4, px, "#f6f5f1", seed=82)
+    stripes = _supersample(lambda u, v: ((u + v) * 6) % 2 < 1, lay)
+    lay = ink(lay, stripes, (0.95, 0.50, 0.12))
+    call("spot_gloss", lay, shape=star(lay), inch=INCH)
+    cells.append(lay)
+    labels.append("over a printed pattern")
+    lay = sheet_of("cardstock", 2.4, 2.4, px, "#f6f5f1", seed=83)
+    lay = ink(lay, _supersample(lambda u, v: np.abs(u) < 2, lay), (0.62, 0.08, 0.10))
+    call("spot_gloss", lay, shape=seal(lay, "S"), roughness=0.25, inch=INCH)
+    cells.append(lay)
+    labels.append("satin varnish, roughness 0.25")
+    lay = sheet_of("cardstock", 2.4, 2.4, px, "#f6f5f1", seed=84)
+    lay = ink(lay, _supersample(lambda u, v: np.abs(u) < 2, lay), (0.62, 0.08, 0.10))
+    call("spot_gloss", lay, shape=seal(lay, "S"), thickness="0.15mm", environment="window", inch=INCH)
+    cells.append(lay)
+    labels.append("thick coat, window light")
+    return grid(cells, labels, cols=6, cell=px, title="Spot gloss over print")
 
 
-if __name__ == "__main__":
-    main()
+SECTIONS = {"lighting": lighting, "profiles": profiles, "blind": blind, "foils": foils, "gloss": gloss}
+
+
+def sheet(only=None, px=400):
+    parts = []
+    for name, fn in SECTIONS.items():
+        if only and name not in only:
+            continue
+        r = fn(px)
+        parts += r if isinstance(r, list) else [r]
+    w = max(s.width for s in parts)
+    h = sum(s.height for s in parts)
+    out = Image.new("RGB", (w, h), (244, 242, 238))
+    y = 0
+    for s in parts:
+        out.paste(s, (0, y))
+        y += s.height
+    return out

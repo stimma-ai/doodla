@@ -75,11 +75,11 @@ impl Profile {
         }
     }
 
-    /// Extra softening, as a fraction of the width, that the profile's look needs
-    /// (the pillow's dome rounds over its middle).
-    fn self_soften(self) -> f32 {
+    /// How much the crease along the middle of a stroke is rounded over, as a
+    /// fraction of the width (the pillow is domed, not ridged). Zero keeps it sharp.
+    fn crest_round(self) -> f32 {
         match self {
-            Profile::Pillow => 0.15,
+            Profile::Pillow => 0.35,
             _ => 0.0,
         }
     }
@@ -146,14 +146,31 @@ pub(crate) fn heights_from_px(sd_px: &[f32], grid: &Field, density: f32, spec: &
     let depth = spec.depth as f32;
     let profile = spec.profile;
     let inv = 1.0 / width_px;
+    // Rounding the crest: inside the shape, blend toward a blurred distance, whose
+    // ridges along stroke centers are rounded; at the edge keep the exact distance so
+    // the silhouette stays crisp.
+    let crest = profile.crest_round() * width_px;
+    let smooth_sd = (crest > 0.5).then(|| {
+        let mut f = Field::from_data(w, h, grid.extent, sd_px.to_vec());
+        blur::gaussian_field(&mut f, crest, crest, Edge::Extend);
+        f.data
+    });
     let mut out = Field::new(w, h, grid.extent);
     par::rows_mut(&mut out.data, w, |y, row| {
         let src = &sd_px[y * w..(y + 1) * w];
-        for (o, &d) in row.iter_mut().zip(src) {
+        for (x, (o, &d)) in row.iter_mut().zip(src).enumerate() {
+            let d = match &smooth_sd {
+                Some(sm) => {
+                    let t = (d / (2.0 * crest)).clamp(0.0, 1.0);
+                    let t = t * t * (3.0 - 2.0 * t);
+                    d + (sm[y * w + x].min(d) - d) * t
+                }
+                None => d,
+            };
             *o = depth * profile.eval((d + offset_px) * inv);
         }
     });
-    let soft = (spec.soften as f32 * density).hypot(profile.self_soften() * width_px).max(0.5);
+    let soft = (spec.soften as f32 * density).max(0.5);
     blur::gaussian_field(&mut out, soft, soft, Edge::Extend);
     out
 }

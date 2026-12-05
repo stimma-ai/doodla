@@ -319,9 +319,15 @@ pub fn apply_terms_linear(layer: &mut Layer, hf: &Field, t: &ReliefTerms, light:
     let acol = s.ambient_color;
     let exp = gloss_exponent(s.gloss);
     let flat = [0.0, 0.0, 1.0];
-    let ref_l = (amb * luminance(acol) + dif * luminance(lcol) * lref[2].max(0.0)).max(1e-3);
-    let spec_ref = s.specular * blinn(flat, lref, exp);
-    let (norm, spec_off) = if s.keep_flat { (1.0 / ref_l, spec_ref) } else { (1.0, 0.0) };
+    // With keep_flat, each channel is divided by what a flat pixel receives, so flat
+    // areas keep their exact color even under colored light; slopes facing the key
+    // take on its color and slopes facing away the ambient's.
+    let norm: [f32; 3] = if s.keep_flat {
+        std::array::from_fn(|c| 1.0 / (amb * acol[c] + dif * lcol[c] * lref[2].max(0.0)).max(1e-3))
+    } else {
+        [1.0; 3]
+    };
+    let spec_off = if s.keep_flat { s.specular * blinn(flat, lref, exp) } else { 0.0 };
     let positioned = light.position.is_some();
     let density = layer.density;
     let origin = layer.origin;
@@ -343,8 +349,36 @@ pub fn apply_terms_linear(layer: &mut Layer, hf: &Field, t: &ReliefTerms, light:
             let p = &mut row[x * 4..x * 4 + 4];
             let a = p[3];
             for c in 0..3 {
-                let light_c = (amb * acol[c] * open + dif * lcol[c] * nl * lit) * norm;
+                let light_c = (amb * acol[c] * open + dif * lcol[c] * nl * lit) * norm[c];
                 p[c] = (p[c] * light_c + spec * lcol[c] * a).max(0.0);
+            }
+        }
+    });
+}
+
+/// Irons a surface's own texture flat where it is pressed: mixes `layer` toward a
+/// blurred copy (`radius` pixels) by `amount` times how far each pixel has moved,
+/// `height / depth` (0 untouched, 1 fully pressed). This is what a die does to the
+/// tooth of a sheet on the face it presses.
+pub fn burnish(layer: &mut Layer, height: &Field, depth: f32, amount: f32, radius: f32) {
+    if amount <= 0.0 || depth == 0.0 || radius < 0.3 {
+        return;
+    }
+    let hf = height.on_grid_of(layer);
+    let mut soft = layer.clone();
+    blur::gaussian_layer(&mut soft, radius, radius, Edge::Extend, false);
+    let w = layer.width;
+    let k = amount.clamp(0.0, 1.0) / depth;
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        let src = &soft.data[y * w * 4..(y + 1) * w * 4];
+        for x in 0..w {
+            let t = (hf.data[y * w + x] * k).clamp(0.0, 1.0);
+            if t <= 0.0 {
+                continue;
+            }
+            for c in 0..4 {
+                let i = x * 4 + c;
+                row[i] += (src[i] - row[i]) * t;
             }
         }
     });

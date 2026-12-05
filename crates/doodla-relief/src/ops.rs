@@ -235,18 +235,22 @@ macro_rules! press_params {
             ParamSpec::length("width", 0.0)
                 .optional()
                 .range(0.0, 1.0e5)
-                .doc("Width of the sloped shoulder; default about 0.8 mm."),
+                .doc("Width of the sloped shoulder; default about 0.6 mm."),
             ParamSpec::choice("profile", &Profile::NAMES, "flat").doc("Shoulder cross-section (see relief_height)."),
             ParamSpec::length("soften", 0.0)
                 .optional()
                 .range(0.0, 1.0e5)
                 .doc("Softening of the die edge; default about 0.12 mm."),
-            ParamSpec::float("shadow", 0.35).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkness of the faint cast shadow."),
+            ParamSpec::float("shadow", 0.45).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkness of the faint cast shadow."),
             ParamSpec::float("occlusion", 0.25).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkening in the creases."),
             ParamSpec::float("sheen", 0.06)
                 .range(0.0, 2.0)
                 .sweep(0.0, 0.5)
                 .doc("Highlight where pressed paper is burnished."),
+            ParamSpec::float("burnish", 0.8)
+                .range(0.0, 1.0)
+                .sweep(0.0, 1.0)
+                .doc("How much the die irons the paper's texture flat where it presses."),
             ParamSpec::float("strength", 1.0).range(0.0, 20.0).sweep(0.25, 3.0).doc("Exaggerates the relief."),
             P_SOURCE,
         ]
@@ -259,7 +263,7 @@ pub const EMBOSS: OpSpec = OpSpec {
     family: "relief",
     kind: OpKind::Material,
     doc: "Blind emboss: pushes the sheet up in the shape, with no ink, as a die would; soft shoulders and a faint shadow.",
-    params: press_params!("How far the sheet is raised; default about 0.3 mm."),
+    params: press_params!("How far the sheet is raised; default about 0.35 mm."),
     run: emboss_op,
 };
 
@@ -269,7 +273,7 @@ pub const DEBOSS: OpSpec = OpSpec {
     family: "relief",
     kind: OpKind::Material,
     doc: "Blind deboss: presses the shape down into the sheet, with no ink; soft shoulders and a faint shadow inside the far wall.",
-    params: press_params!("How far the sheet is pressed in; default about 0.3 mm."),
+    params: press_params!("How far the sheet is pressed in; default about 0.35 mm."),
     run: deboss_op,
 };
 
@@ -286,14 +290,14 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
     let light = read_light(p, ctx)?;
     let spec = HeightSpec {
         profile: Profile::from_name(p.s("profile")).unwrap_or_default(),
-        width: len_or(p, "width", 0.8 * mm),
-        depth: sign * len_or(p, "depth", 0.3 * mm),
+        width: len_or(p, "width", 0.6 * mm),
+        depth: sign * len_or(p, "depth", 0.35 * mm),
         soften: len_or(p, "soften", 0.12 * mm),
         offset: 0.0,
     };
     let s = ReliefShading {
         strength: p.f("strength") as f32,
-        ambient: 0.4,
+        ambient: 0.25,
         specular: p.f("sheen") as f32,
         gloss: 0.25,
         shadow: p.f("shadow") as f32,
@@ -302,11 +306,15 @@ fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
         occlusion_radius: 0.6 * mm,
         ..Default::default()
     };
+    let burnish = p.f("burnish") as f32;
     let shape = p.get("shape").clone();
     let source = p.s("source").to_string();
     let layer = ctx.layer()?;
     let cov = coverage_on(&shape, layer, &source)?;
     let hf = height::height_from_coverage(&cov, &spec);
+    if burnish > 0.0 {
+        crate::light::burnish(layer, &hf, spec.depth as f32, burnish, (0.5 * mm * layer.density) as f32);
+    }
     shade_relief(layer, &hf, &light, &s);
     Ok(Value::None)
 }
@@ -332,6 +340,8 @@ pub const FOIL: OpSpec = OpSpec {
             .range(0.0, 4.0)
             .sweep(0.0, 2.0)
             .doc("Fine surface texture from the paper under the foil."),
+        ParamSpec::field("paper")
+            .doc("The sheet's surface height, the 'height' Field paper() returns; the foil then follows its tooth.",),
         ParamSpec::length("deboss", 0.0)
             .optional()
             .range(0.0, 1.0e5)
@@ -395,9 +405,10 @@ fn foil_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let shape = p.get("shape").clone();
     let source = p.s("source").to_string();
+    let paper = p.field("paper").cloned();
     let layer = ctx.layer()?;
     let cov = coverage_on(&shape, layer, &source)?;
-    surface::stamp_foil(layer, &cov, &foil, &light);
+    surface::stamp_foil(layer, &cov, &foil, &light, paper.as_deref());
     Ok(Value::None)
 }
 
