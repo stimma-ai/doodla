@@ -348,12 +348,58 @@ def letters(px):
     return grid(cells, labels, cols=6, cell=px, title="Glass letterforms")
 
 
+FINE_PRINT = (
+    "Glass bends light where its surface slopes. A lens is a smooth dome, so every point is "
+    "shifted toward the middle by the same fraction, and what lies beneath looks larger. "
+    "Toward the rim the slope grows faster than a perfect lens would need, so lines bow "
+    "outward and colors part a little, red bending less than blue. Reeds are a row of "
+    "narrow lenses side by side; hammered glass is a crowd of tiny ones; a drop on a window "
+    "is a lens so strong it turns the street upside down."
+)
+
+
+def any_field(px):
+    cells, labels = [], []
+    lay = photo("pearl-earring", px)
+    n = dd.noise(scale=140, octaves=2, like=lay)
+    glass(lay, height=n * 14.0)
+    cells.append(lay)
+    labels.append("a noise Field as the glass")
+    lay = photo("pearl-earring", px)
+    ridges = dd.noise(scale=90, octaves=3, style="ridged", stretch=4, angle="90deg", like=lay)
+    glass(lay, height=ridges * 9.0, thickness="15mm")
+    cells.append(lay)
+    labels.append("ridged noise: streaked glass")
+    lay = inputs.scene(px)
+    etched = words(lay, "Café", 330, font="Playfair Display", style="italic", weight=700, dy=170)
+    glass(lay, surface="clear", frost=etched * 12.0)
+    cells.append(lay)
+    labels.append("etched letters (frost from a Field)")
+    lay = type_card(px)
+    pressed = words(lay, "Rx", 520, font="serif", weight=700)
+    glass(lay, height=pressed.blur(6) * -30.0, thickness="20mm", dispersion=0.8, reflection=1.5)
+    cells.append(lay)
+    labels.append("letters pressed into a pane")
+    lay = type_card(px)
+    glass(lay, surface="prism", scale="40mm", dispersion=1.2, irregularity=0, angle="90deg")
+    cells.append(lay)
+    labels.append("prisms across, strong dispersion")
+    lay = dd.Layer(1000.0, 1000.0, density=px / 1000.0, background="#f4efe4")
+    lay.text(FINE_PRINT + " " + FINE_PRINT, 60, 70, 880, 880, size=40, font="EB Garamond", leading=50,
+             fill="#2a2622")
+    glass(lay, "magnifier", x=560, y=330, radius=210, power=3.0, rim="14", rim_color="#3b2f22")
+    cells.append(lay)
+    labels.append("fine print under a 3x lens")
+    return grid(cells, labels, cols=6, cell=px, title="Any Field is glass")
+
+
 SECTIONS = {
     "surfaces": surfaces,
     "type": type_behind,
     "wet": wet,
     "water": water,
     "panels": panels,
+    "field": any_field,
     "letters": letters,
 }
 

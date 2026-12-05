@@ -308,7 +308,7 @@ fn glass(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     o.caustics = p.f("caustics") as f32;
     if fr > 0.3 {
         // A frosted face also scatters some light back: a pale veil.
-        o.haze = (0.04 * (fr / (mm as f32 * density as f32)).sqrt()).min(0.14);
+        o.haze = (0.1 * (fr / (mm as f32 * density as f32)).sqrt()).min(0.3);
         let m = mean_linear(layer);
         o.haze_color = m.map(|c| 0.5 * c + 0.4);
         o.roughness = 0.35;
