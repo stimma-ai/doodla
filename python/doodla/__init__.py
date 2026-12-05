@@ -32,3 +32,6 @@ _text._install(globals())
 from .families import filters as _filters  # noqa: E402
 
 _filters._install(globals())
+from .families import glow as _glow  # noqa: E402
+
+_glow._install(globals())
