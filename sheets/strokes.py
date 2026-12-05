@@ -230,6 +230,18 @@ def wash_cells():
     for i, edge in enumerate([0.0, 0.5, 1.0]):
         fill(f, "wash", blob(55 + 95 * i, 150, 42, seed=10 + i), color="#c0602a", edge=edge, seed=11 + i)
     out.append((f, "dried edge 0 / 0.5 / 1"))
+    g = page("white")
+    sq = rect(30, 40, 270, 260)
+    fill(g, "hatch", sq, medium="charcoal", style="crosshatch", spacing=9, seed=12)
+    for i, y in enumerate(np.linspace(70, 230, 6)):
+        draw(g, "smudge", arc(40, 260, y, 10 * (-1) ** i), size=40, strength=0.75, seed=13 + i)
+    out.append((g, "charcoal hatching smudged with a finger"))
+
+    h = page("white")
+    fill(h, "hatch", sq, medium="pencil", style="crosshatch", spacing=4, pressure=0.9, seed=14)
+    draw(h, "erase", flourish(50, 250, 120, 40, loops=2), size=14, ground="white", seed=15)
+    draw(h, "erase", arc(50, 250, 230, 6), size=24, strength=0.5, ground="white", seed=16)
+    out.append((h, "pencil lifted with an eraser: full and light passes"))
     return out
 
 
@@ -350,7 +362,7 @@ def sheet():
     parts = [media_section()]
     washes = wash_cells()
     parts.append(grid([c for c, _ in washes], [lab for _, lab in washes], cols=6, cell=PX,
-                      title="washes: flat, graded, glazing, wet-in-wet, water, granulation, edges"))
+                      title="washes: flat, graded, glazing, wet-in-wet, water, granulation, edges; smudge and erase"))
     stocks = on_stocks()
     parts.append(grid([c for c, _ in stocks], [lab for _, lab in stocks], cols=6, cell=PX,
                       title="on paper() stocks: pencil point and side, charcoal, pointed pen, watercolor"))
