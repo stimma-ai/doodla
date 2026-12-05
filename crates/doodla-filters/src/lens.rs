@@ -230,7 +230,7 @@ fn lens_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         // bokeh disc: a lamp, a glint. Broad bright areas such as a white wall or sky
         // are not boosted, and neither is anything in focus.
         if boost > 0.0 {
-            boost_highlights(l, &r, hi, boost, thr);
+            boost_highlights(l, &r, hi, boost, thr, linear);
         }
 
         // Very large discs run on a reduced copy (2x2 box-averaged, bilinearly upsampled
@@ -309,7 +309,7 @@ fn lens_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     Ok(Value::None)
 }
 
-fn boost_highlights(l: &mut doodla_core::Layer, r: &[f32], hi: f32, boost: f32, thr: f32) {
+fn boost_highlights(l: &mut doodla_core::Layer, r: &[f32], hi: f32, boost: f32, thr: f32, linear: bool) {
     let (w, h) = (l.width, l.height);
     let n = w * h;
     let mut m = vec![0.0f32; n];
@@ -322,7 +322,9 @@ fn boost_highlights(l: &mut doodla_core::Layer, r: &[f32], hi: f32, boost: f32, 
                 *dst = 0.0;
             } else {
                 let mx = (px[0].max(px[1]).max(px[2]) / a).clamp(0.0, 1.0);
-                *dst = doodla_core::color::linear_to_srgb_fast(mx);
+                // The threshold reads encoded values; the data is only linear here
+                // when the blur runs in linear light.
+                *dst = if linear { doodla_core::color::linear_to_srgb_fast(mx) } else { mx };
             }
         }
     });

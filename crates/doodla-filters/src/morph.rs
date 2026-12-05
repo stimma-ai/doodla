@@ -22,7 +22,7 @@ pub const CONVOLVE: OpSpec = OpSpec {
     name: "convolve",
     family: F,
     kind: OpKind::Filter,
-    doc: "Convolves with a custom kernel, a 2D list of weights such as [[0, -1, 0], [-1, 5, -1], [0, -1, 0]] (sharpen) or [[-1, -1, 0], [-1, 0, 1], [0, 1, 1]] (emboss, with bias=0.5). The sum is divided by divisor and bias is added.",
+    doc: "Convolves with a custom kernel, a 2D list of weights such as [[0, -1, 0], [-1, 5, -1], [0, -1, 0]] (sharpen) or [[-1, -1, 0], [-1, 0, 1], [0, 1, 1]] (emboss, with bias=0.5). A true convolution: the kernel is turned half a turn before it is applied, so [[1, 0, 0]] moves the image left. The sum is divided by divisor and bias is added.",
     params: &[
         ParamSpec::new("kernel", ParamKind::Any, DefaultValue::Required)
             .doc("Odd-sized 2D list or array of weights, rows top to bottom (up to 63 x 63)."),
@@ -118,7 +118,9 @@ fn convolve(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         .flat_map(|j| (0..kw).map(move |i| (i, j)))
         .filter_map(|(i, j)| {
             let wgt = k[j * kw + i] / div;
-            (wgt != 0.0).then_some((i as isize - rx as isize, j as isize - ry as isize, wgt))
+            // A true convolution: the kernel is turned half a turn, so the top-left
+            // weight reads the pixel below and to the right.
+            (wgt != 0.0).then_some((rx as isize - i as isize, ry as isize - j as isize, wgt))
         })
         .collect();
     #[cfg(target_arch = "x86_64")]
@@ -195,16 +197,28 @@ fn convolve_px(
         }
     }
     if with_alpha {
-        let a = acc[3].clamp(0.0, 1.0);
-        px[0] = acc[0] + bias * a;
-        px[1] = acc[1] + bias * a;
-        px[2] = acc[2] + bias * a;
-        px[3] = a;
+        store_with_alpha(acc, bias, px);
     } else {
         let a = src[(y * w + x) * 4 + 3];
         px[0] = (acc[0] + bias) * a;
         px[1] = (acc[1] + bias) * a;
         px[2] = (acc[2] + bias) * a;
+    }
+}
+
+/// Writes a convolved premultiplied pixel whose alpha was convolved too: alpha is
+/// clamped to [0, 1], and a pixel left with no coverage carries no color (signed
+/// kernels must not leave color that would add to the layers beneath).
+#[inline]
+fn store_with_alpha(acc: [f32; 4], bias: f32, px: &mut [f32]) {
+    let a = acc[3].clamp(0.0, 1.0);
+    if a > 0.0 {
+        px[0] = acc[0] + bias * a;
+        px[1] = acc[1] + bias * a;
+        px[2] = acc[2] + bias * a;
+        px[3] = a;
+    } else {
+        px[..4].fill(0.0);
     }
 }
 
@@ -230,11 +244,7 @@ fn convolve_interior_scalar(
         }
         let px = &mut row[x * 4..x * 4 + 4];
         if with_alpha {
-            let a = acc[3].clamp(0.0, 1.0);
-            px[0] = acc[0] + bias * a;
-            px[1] = acc[1] + bias * a;
-            px[2] = acc[2] + bias * a;
-            px[3] = a;
+            store_with_alpha(acc, bias, px);
         } else {
             let a = src[row_off + x * 4 + 3];
             px[0] = (acc[0] + bias) * a;
@@ -488,18 +498,29 @@ pub(crate) fn max_filter1(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32>
     morph_buf::<1, false>(src, w, h, r, "disc")
 }
 
-/// Dilation (`MIN == false`) or erosion (`MIN == true`) with a fractional radius: a
-/// blend of the two whole radii around it, so results change smoothly with the radius.
-fn morph_frac<const MIN: bool>(src: &[f32], w: usize, h: usize, r: f32, shape: &str) -> Vec<f32> {
+/// Runs a chain of dilations (`true`) and erosions (`false`) at a whole radius.
+fn morph_chain(src: &[f32], w: usize, h: usize, r: usize, shape: &str, steps: &[bool]) -> Vec<f32> {
+    let mut d: Option<Vec<f32>> = None;
+    for &dil in steps {
+        let s = d.as_deref().unwrap_or(src);
+        d = Some(if dil { morph_buf::<4, false>(s, w, h, r, shape) } else { morph_buf::<4, true>(s, w, h, r, shape) });
+    }
+    d.unwrap_or_else(|| src.to_vec())
+}
+
+/// A chain of dilations and erosions with a fractional radius: the whole chain at the
+/// two whole radii around it, blended, so results change smoothly with the radius and
+/// an opening never brightens (nor a closing darkens) any pixel.
+fn morph_frac(src: &[f32], w: usize, h: usize, r: f32, shape: &str, steps: &[bool]) -> Vec<f32> {
     // Within a tenth of a pixel of a whole radius the blend is invisible; skip it.
     let rr = if (r - r.round()).abs() < 0.1 { r.round() } else { r };
     let r0 = rr.floor().max(0.0) as usize;
     let t = rr - r0 as f32;
-    let mut a = morph_buf::<4, MIN>(src, w, h, r0, shape);
+    let mut a = morph_chain(src, w, h, r0, shape, steps);
     if t < 1e-3 {
         return a;
     }
-    let b = morph_buf::<4, MIN>(src, w, h, r0 + 1, shape);
+    let b = morph_chain(src, w, h, r0 + 1, shape, steps);
     par::chunks_mut(&mut a, 4 * 4096, |ci, ch| {
         let base = ci * 4 * 4096;
         for (i, x) in ch.iter_mut().enumerate() {
@@ -544,7 +565,8 @@ mod avx2_morph {
                     // add bias * a to rgb, keep a in lane 3/7.
                     let a = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_shuffle_ps(acc, acc, 0xff)));
                     let rgb = _mm256_fmadd_ps(vbias, a, acc);
-                    let res = _mm256_blend_ps(rgb, a, 0x88);
+                    let covered = _mm256_cmp_ps::<_CMP_GT_OQ>(a, zero);
+                    let res = _mm256_and_ps(_mm256_blend_ps(rgb, a, 0x88), covered);
                     _mm256_storeu_ps(dptr.add(x * 4), res);
                 } else {
                     let orig = _mm256_loadu_ps(sptr.add(row_off + x * 4));
@@ -679,7 +701,7 @@ pub const OPENING: OpSpec = OpSpec {
     name: "opening",
     family: F,
     kind: OpKind::Filter,
-    doc: "Opening (erode, then dilate): removes bright specks and thin bright lines smaller than the radius, keeping larger shapes as they were.",
+    doc: "Opening (erode, then dilate): removes bright specks and thin bright lines smaller than the radius, keeping larger shapes as they were. A fractional radius blends the openings at the whole radii around it.",
     params: &MORPH_PARAMS,
     run: opening,
 };
@@ -689,7 +711,7 @@ pub const CLOSING: OpSpec = OpSpec {
     name: "closing",
     family: F,
     kind: OpKind::Filter,
-    doc: "Closing (dilate, then erode): fills dark specks, small holes and thin gaps narrower than the radius, keeping larger shapes as they were.",
+    doc: "Closing (dilate, then erode): fills dark specks, small holes and thin gaps narrower than the radius, keeping larger shapes as they were. A fractional radius blends the closings at the whole radii around it.",
     params: &MORPH_PARAMS,
     run: closing,
 };
@@ -699,11 +721,7 @@ fn morph(ctx: &mut OpCtx, p: &Params, steps: &[bool]) -> doodla_core::Result<Val
     let shape = p.s("shape").to_string();
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    let mut d = std::mem::take(&mut layer.data);
-    for &dil in steps {
-        d = if dil { morph_frac::<false>(&d, w, h, r, &shape) } else { morph_frac::<true>(&d, w, h, r, &shape) };
-    }
-    layer.data = d;
+    layer.data = morph_frac(&layer.data, w, h, r, &shape, steps);
     Ok(Value::None)
 }
 

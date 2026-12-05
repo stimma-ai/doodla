@@ -207,7 +207,20 @@ fn coverage_distance(a: f32, gx: f32, gy: f32) -> f32 {
 /// pixels measure to the nearest such point along its normal, rounding off past the
 /// end of its edge segment, so curves stay smooth and corners stay round. Also
 /// returns, for every pixel, the nearest inside pixel and the local alpha plateau.
-fn signed_distance(l: &Layer) -> (Vec<f32>, Vec<u32>, Vec<f32>) {
+struct SignedDistance {
+    /// Signed distance per pixel.
+    s: Vec<f32>,
+    /// Nearest inside pixel per pixel (`u32::MAX` when there is none).
+    near_in: Vec<u32>,
+    /// The local full alpha.
+    plateau: Vec<f32>,
+    /// Alpha as a fraction of the plateau.
+    cov: Vec<f32>,
+    /// Outward normal of the nearest edge point (zero when there is none).
+    normal: Vec<[f32; 2]>,
+}
+
+fn signed_distance(l: &Layer) -> SignedDistance {
     let (w, h) = (l.width, l.height);
     let n = w * h;
     let mut alpha = vec![0.0f32; n];
@@ -275,9 +288,23 @@ fn signed_distance(l: &Layer) -> (Vec<f32>, Vec<u32>, Vec<f32>) {
                                 n.1 += dy as f32;
                             }
                         }
-                        let len = n.0.hypot(n.1);
+                        let mut len = n.0.hypot(n.1);
                         if len == 0.0 {
-                            continue;
+                            // Neighbors on opposite sides cancel: a one-pixel line. Put
+                            // its edge on one side; shrink finds the other side itself.
+                            let Some((dx, dy)) =
+                                [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)].into_iter().find(|&(dx, dy)| {
+                                    xi + dx >= 0
+                                        && yi + dy >= 0
+                                        && ((xi + dx) as usize) < w
+                                        && ((yi + dy) as usize) < h
+                                        && at(xi + dx, yi + dy) == target
+                                })
+                            else {
+                                continue;
+                            };
+                            n = (dx as f32, dy as f32);
+                            len = 1.0;
                         }
                         let (nx, ny) = if c >= 1.0 { (n.0 / len, n.1 / len) } else { (-n.0 / len, -n.1 / len) };
                         let f = if c >= 1.0 { -0.5 } else { 0.5 };
@@ -313,6 +340,10 @@ fn signed_distance(l: &Layer) -> (Vec<f32>, Vec<u32>, Vec<f32>) {
         });
     }
     let (_, near_edge) = edt(&edge, w, h);
+    let normal: Vec<[f32; 2]> = near_edge
+        .iter()
+        .map(|&q| if q == u32::MAX { [0.0, 0.0] } else { [pts[q as usize][2], pts[q as usize][3]] })
+        .collect();
     let mut s = vec![0.0f32; n];
     par::bands_mut(&mut s, w, 16, |y0, band| {
         for (dy, row) in band.chunks_exact_mut(w).enumerate() {
@@ -334,7 +365,54 @@ fn signed_distance(l: &Layer) -> (Vec<f32>, Vec<u32>, Vec<f32>) {
             }
         }
     });
-    (s, near_in, plateau)
+    SignedDistance { s, near_in, plateau, cov, normal }
+}
+
+/// Coverage of a pixel after moving the edge `d` pixels inward, from its signed
+/// distance `s`. Where the shape is thinner than the shrink, the edge on the far
+/// side (found by walking inward along the normal) eats into the pixel too.
+fn shrunk_coverage(sd: &SignedDistance, w: usize, h: usize, i: usize, d: f32) -> f32 {
+    let c1 = (0.5 - (sd.s[i] + d)).clamp(0.0, 1.0);
+    if c1 <= 0.0 || c1 >= 1.0 {
+        return c1;
+    }
+    let [nx, ny] = sd.normal[i];
+    if nx == 0.0 && ny == 0.0 {
+        return c1;
+    }
+    let cov_at = |x: f32, y: f32| -> f32 {
+        let (u, v) = (x - 0.5, y - 0.5);
+        let (x0, y0) = (u.floor(), v.floor());
+        let (tx, ty) = (u - x0, v - y0);
+        let px = |xi: f32, yi: f32| -> f32 {
+            if xi < 0.0 || yi < 0.0 || xi >= w as f32 || yi >= h as f32 {
+                0.0
+            } else {
+                sd.cov[yi as usize * w + xi as usize]
+            }
+        };
+        let top = px(x0, y0) + (px(x0 + 1.0, y0) - px(x0, y0)) * tx;
+        let bot = px(x0, y0 + 1.0) + (px(x0 + 1.0, y0 + 1.0) - px(x0, y0 + 1.0)) * tx;
+        top + (bot - top) * ty
+    };
+    let (cx, cy) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+    // Past this reach the far edge no longer touches the pixel.
+    let reach = d + 0.5;
+    let step = 0.5f32;
+    let (mut t0, mut c0) = (0.0f32, cov_at(cx, cy).max(0.5));
+    let mut far = f32::INFINITY;
+    while t0 < reach {
+        let t = t0 + step;
+        let c = cov_at(cx - nx * t, cy - ny * t);
+        if c < 0.5 {
+            far = t0 + step * (c0 - 0.5) / (c0 - c).max(1e-6);
+            break;
+        }
+        t0 = t;
+        c0 = c;
+    }
+    let c2 = (0.5 + far - d).clamp(0.0, 1.0);
+    (c1 + c2 - 1.0).max(0.0)
 }
 
 /// Grow.
@@ -369,7 +447,7 @@ fn grow(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     if dist <= 0.0 {
         return Ok(Value::None);
     }
-    let (s, near, plateau) = signed_distance(layer);
+    let SignedDistance { s, near_in: near, plateau, .. } = signed_distance(layer);
     let w = layer.width;
     let src = &layer.data;
     let mut out = vec![0.0f32; src.len()];
@@ -384,16 +462,19 @@ fn grow(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                     continue;
                 }
                 let cov = (0.5 - (s[i] - dist)).clamp(0.0, 1.0);
-                let (own, oa) = unpremul(&src[i * 4..i * 4 + 4]);
+                let own = &src[i * 4..i * 4 + 4];
+                let oa = own[3].clamp(0.0, 1.0);
                 let q = near[i] as usize;
                 let (nc, _) = unpremul(&src[q * 4..q * 4 + 4]);
                 let full = plateau[q];
-                let c = if oa >= 0.5 * full { own } else { nc };
-                let na = (cov * full).max(oa);
-                px[0] = c[0] * na;
-                px[1] = c[1] * na;
-                px[2] = c[2] * na;
-                px[3] = na;
+                // The pixel keeps its own paint; the coverage the grow adds beneath it
+                // takes the nearest edge's color, so a tiny grow changes a fringe pixel
+                // only a little.
+                let added = ((cov * full).max(oa) - oa).max(0.0);
+                px[0] = own[0] + nc[0] * added;
+                px[1] = own[1] + nc[1] * added;
+                px[2] = own[2] + nc[2] * added;
+                px[3] = oa + added;
             }
         }
     });
@@ -407,14 +488,16 @@ fn shrink(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     if dist <= 0.0 {
         return Ok(Value::None);
     }
-    let (s, _, plateau) = signed_distance(layer);
-    let w = layer.width;
+    let sd = signed_distance(layer);
+    let (w, h) = (layer.width, layer.height);
+    let plateau = &sd.plateau;
+    let sd = &sd;
     par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
         for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
             let y = y0 + dy;
             for x in 0..w {
                 let i = y * w + x;
-                let cov = (0.5 - (s[i] + dist)).clamp(0.0, 1.0);
+                let cov = shrunk_coverage(sd, w, h, i, dist);
                 let px = &mut row[x * 4..x * 4 + 4];
                 let (c, oa) = unpremul(px);
                 // Partly transparent interiors keep their own alpha, only edges move.
@@ -1228,7 +1311,7 @@ fn fill_transparent(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let (w, h) = (layer.width, layer.height);
     let filled = pull_push(&layer.data, w, h);
     let reach: Option<Vec<f32>> = limit.map(|lim| {
-        let (s, _, _) = signed_distance(layer);
+        let s = signed_distance(layer).s;
         s.iter().map(|&d| (0.5 - (d - lim)).clamp(0.0, 1.0)).collect()
     });
     par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
@@ -1242,16 +1325,17 @@ fn fill_transparent(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                 };
                 let px = &mut row[x * 4..x * 4 + 4];
                 let a = px[3].clamp(0.0, 1.0);
-                let fa = filled[i * 4 + 3];
-                if fa <= 0.0 {
+                if filled[i * 4 + 3] <= 0.0 || a >= 1.0 {
                     continue;
                 }
-                // Original over the fill, the fill limited to `k` coverage.
+                // `filled` is already the original over an opaque background; take the
+                // background back out and lay the original over it once, the background
+                // limited to `k` coverage.
                 let cover = k * (1.0 - a);
-                let inv_fa = cover / fa;
-                px[0] += filled[i * 4] * inv_fa;
-                px[1] += filled[i * 4 + 1] * inv_fa;
-                px[2] += filled[i * 4 + 2] * inv_fa;
+                let to_bg = cover / (1.0 - a);
+                for c in 0..3 {
+                    px[c] += (filled[i * 4 + c] - px[c]) * to_bg;
+                }
                 px[3] = a + cover;
             }
         }
