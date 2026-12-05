@@ -142,3 +142,19 @@ def test_letter_outlines_as_paths_and_shapes():
     filled = paper(200, 100)
     filled.wash(outlines, color="#c0302a")
     assert darkness(filled) > 1000
+
+
+def test_paper_sheet_drives_media():
+    pts = np.array([[20, 40], [180, 40]], float)
+    change = {}
+    for stock in ("rough", "hot_press"):
+        layer = paper(200, 80, density=3)
+        sheet = layer.paper(stock=stock)
+        before = layer.numpy()[..., 0].copy()
+        layer.pencil(pts, side=1.0, size=4, pressure=0.6, paper=sheet)
+        change[stock] = layer.numpy()[..., 0] - before
+    # Rough paper leaves more of the sheet showing through than smooth paper.
+    gaps = {k: float((d[100:140, 90:510] > -0.02).mean()) for k, d in change.items()}
+    assert gaps["rough"] > gaps["hot_press"]
+    with pytest.raises(TypeError, match="paper expects the dict"):
+        paper().pencil(pts, paper=3)

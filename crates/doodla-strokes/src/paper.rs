@@ -75,17 +75,26 @@ impl Paper {
 
     /// Extra threshold softness from unresolved grain (0 when every grain is resolved).
     pub fn soft(&self) -> f32 {
-        if self.field.is_some() { 0.0 } else { self.soft }
+        if self.field.is_some() { self.soft * 0.5 } else { self.soft }
     }
 
     /// Height 0..1 at layer pixel `(x, y)` (pixel centers at half integers).
     #[inline]
     pub fn height(&self, x: f32, y: f32) -> f32 {
+        let grain = self.grain(x, y);
         if let Some(f) = &self.field {
+            // The sheet gives the relief; the fine fiber grain rides on top of it.
             let dx = (x as f64 + self.origin.0) / self.density;
             let dy = (y as f64 + self.origin.1) / self.density;
-            return f.sample(dx, dy).clamp(0.0, 1.0);
+            let relief = f.sample(dx, dy).clamp(0.0, 1.0);
+            return (0.45 * relief + 0.55 * grain).clamp(0.0, 1.0);
         }
+        grain
+    }
+
+    /// The built-in grain alone.
+    #[inline]
+    fn grain(&self, x: f32, y: f32) -> f32 {
         let (gx, gy) = (x as f64 + self.origin.0, y as f64 + self.origin.1);
         let mut acc = 0.0f32;
         for k in 0..self.n {

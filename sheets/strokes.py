@@ -329,6 +329,21 @@ def border(w=1500.0, h=640.0, px_w=3000):
     return layer
 
 
+def on_stocks():
+    """The same marks on sheets from paper(): its tooth and absorbency drive them."""
+    out = []
+    for stock in ["cold_press", "rough", "hot_press", "kraft", "newsprint", "laid"]:
+        layer = page("white")
+        sheet = dd.sheets.call("paper", layer, stock=stock, inch=INCH)
+        draw(layer, "pencil", arc(20, 280, 40, 8), paper=sheet, softness=0.8, pressure=0.9)
+        draw(layer, "pencil", arc(20, 280, 85, 8), paper=sheet, side=1.0, size=4, pressure=0.6)
+        draw(layer, "charcoal", arc(20, 280, 135, 8), paper=sheet, size=10)
+        draw(layer, "pen", flourish(30, 270, 170, 18, loops=3), paper=sheet, profile="script", size=4)
+        draw(layer, "watercolor", arc(20, 280, 255, 8), paper=sheet, size=40, granulation=0.7)
+        out.append((layer, f"paper(stock='{stock}')"))
+    return out
+
+
 def sheet():
     from PIL import Image
 
@@ -336,6 +351,9 @@ def sheet():
     washes = wash_cells()
     parts.append(grid([c for c, _ in washes], [lab for _, lab in washes], cols=6, cell=PX,
                       title="washes: flat, graded, glazing, wet-in-wet, water, granulation, edges"))
+    stocks = on_stocks()
+    parts.append(grid([c for c, _ in stocks], [lab for _, lab in stocks], cols=6, cell=PX,
+                      title="on paper() stocks: pencil point and side, charcoal, pointed pen, watercolor"))
     cu = closeups()
     parts.append(grid([c for c, _ in cu], [lab for _, lab in cu], cols=6, cell=PX,
                       title="close-ups at about 850 pixels per inch"))

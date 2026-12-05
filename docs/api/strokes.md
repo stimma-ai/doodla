@@ -9,7 +9,7 @@
 *material*. Sprays paint: a soft-edged band that builds up where the hand lingers, from a smooth airbrush to a speckled spray can.
 
 ```python
-layer.airbrush(points, color='#1c1c22', size=None, flow=0.5, spray=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.airbrush(points, color='#1c1c22', size=None, flow=0.5, spray=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -25,6 +25,7 @@ layer.airbrush(points, color='#1c1c22', size=None, flow=0.5, spray=0.0, pressure
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -34,7 +35,7 @@ layer.airbrush(points, color='#1c1c22', size=None, flow=0.5, spray=0.0, pressure
 *material*. Paints with a loaded bristle brush: sumi ink (transparent, streaked by bristles, breaking into dry brush as the paint runs out or the hand speeds up) or gouache (opaque, slightly streaked).
 
 ```python
-layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0.75, water=0.3, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0.75, water=0.3, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -53,6 +54,7 @@ layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -62,7 +64,7 @@ layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0
 *material*. Draws with charcoal: broad, deep black, crumbly at the edges, skipping over the paper's tooth at light pressure, and shedding dust around the stroke.
 
 ```python
-layer.charcoal(points, color='#141414', size=None, softness=0.6, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.charcoal(points, color='#141414', size=None, softness=0.6, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -79,6 +81,7 @@ layer.charcoal(points, color='#141414', size=None, softness=0.6, side=0.0, dust=
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -88,7 +91,7 @@ layer.charcoal(points, color='#141414', size=None, softness=0.6, side=0.0, dust=
 *material*. Draws with a wax crayon: waxy, nearly opaque color that skips the paper's valleys, streaked along the direction of travel; fills in as pressure builds.
 
 ```python
-layer.crayon(points, color='#2c5fb4', size=None, softness=0.4, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.crayon(points, color='#2c5fb4', size=None, softness=0.4, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -104,6 +107,7 @@ layer.crayon(points, color='#2c5fb4', size=None, softness=0.4, side=0.0, pressur
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -113,7 +117,7 @@ layer.crayon(points, color='#2c5fb4', size=None, softness=0.4, side=0.0, pressur
 *material*. Erases along a path like a rubber eraser: lifts pigment, leaving a little in the paper's valleys on light passes. Erases to transparency, or to a ground color for drawings made directly on the paper.
 
 ```python
-layer.erase(points, size=None, strength=0.9, ground=None, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.erase(points, size=None, strength=0.9, ground=None, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -126,6 +130,7 @@ layer.erase(points, size=None, strength=0.9, ground=None, pressure=0.7, profile=
 | `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -135,7 +140,7 @@ layer.erase(points, size=None, strength=0.9, ground=None, pressure=0.7, profile=
 *material*. Fills a shape by hand with a medium: parallel hatching, cross-hatching, a back-and-forth scribble, or stipple dots. Lines are slightly irregular, overshoot or stop short, and taper like real strokes.
 
 ```python
-layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.7853981633974483, jitter=0.5, color=None, size=None, pressure=0.7, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.7853981633974483, jitter=0.5, color=None, size=None, pressure=0.7, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -150,6 +155,7 @@ layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.785398
 | `size` | length | `None` | 0 to 1e+07 | Stroke width, in document units. Defaults to the medium's usual fine width. |
 | `pressure` | float | `0.7` | 0 to 1 | How hard each stroke is pressed. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -178,7 +184,7 @@ Also available as `hatchLines`.
 *material*. Draws with a highlighter: a wide chisel of bright translucent ink that tints what is beneath, darker where passes overlap and where the tip rests.
 
 ```python
-layer.highlighter(points, color='#fff13a', size=None, angle=-1.35, load=1.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.highlighter(points, color='#fff13a', size=None, angle=-1.35, load=1.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -194,6 +200,7 @@ layer.highlighter(points, color='#fff13a', size=None, angle=-1.35, load=1.0, pre
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -203,7 +210,7 @@ layer.highlighter(points, color='#fff13a', size=None, angle=-1.35, load=1.0, pre
 *material*. Draws with a felt-tip marker: flat translucent dye that darkens where strokes overlap, with ink blots where the tip rests and streaks as the marker runs dry. Bullet or chisel tip.
 
 ```python
-layer.marker(points, color='#2a6fdb', size=None, tip='bullet', angle=-0.7, load=0.9, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.marker(points, color='#2a6fdb', size=None, tip='bullet', angle=-0.7, load=0.9, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -221,6 +228,7 @@ layer.marker(points, color='#2a6fdb', size=None, tip='bullet', angle=-0.7, load=
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -230,7 +238,7 @@ layer.marker(points, color='#2a6fdb', size=None, tip='bullet', angle=-0.7, load=
 *material*. Draws with chalk or soft pastel: opaque color that sits on the peaks of the paper's tooth and skips the valleys, with crumbly edges and dust. Shows light on dark paper.
 
 ```python
-layer.pastel(points, color='#f3efe4', size=None, softness=0.5, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.pastel(points, color='#f3efe4', size=None, softness=0.5, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -247,6 +255,7 @@ layer.pastel(points, color='#f3efe4', size=None, softness=0.5, side=0.0, dust=0.
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -256,7 +265,7 @@ layer.pastel(points, color='#f3efe4', size=None, softness=0.5, side=0.0, dust=0.
 *material*. Draws an ink line with a pen: a flexible pointed nib that swells with pressure, a broad calligraphy edge, a brush pen, or an even technical pen. Ink pools where the pen slows and skips when the nib runs dry.
 
 ```python
-layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.7, load=0.85, pool=0.5, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.7, load=0.85, pool=0.5, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -276,6 +285,7 @@ layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -285,7 +295,7 @@ layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.
 *material*. Draws with a graphite pencil: graphite catches on the peaks of the paper's tooth, darker and deeper with pressure and softer leads; on its side it shades in broad grainy bands.
 
 ```python
-layer.pencil(points, color='#2b2b30', size=None, softness=0.5, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.pencil(points, color='#2b2b30', size=None, softness=0.5, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -301,6 +311,7 @@ layer.pencil(points, color='#2b2b30', size=None, softness=0.5, side=0.0, pressur
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -310,7 +321,7 @@ layer.pencil(points, color='#2b2b30', size=None, softness=0.5, side=0.0, pressur
 *material*. Smudges what is already drawn along a path, like a finger or blending stump: picks up pigment and drags it, softening and blending.
 
 ```python
-layer.smudge(points, size=None, strength=0.6, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.smudge(points, size=None, strength=0.6, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -322,6 +333,7 @@ layer.smudge(points, size=None, strength=0.6, pressure=0.7, profile='natural', s
 | `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script (heavy downstrokes, light upstrokes). |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -331,7 +343,7 @@ layer.smudge(points, size=None, strength=0.6, pressure=0.7, profile='natural', s
 *material*. Fills a shape with a watercolor wash, flat or graded, with a darker dried edge and granulation; on wet paper the edges bloom softly.
 
 ```python
-layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948966, water=0.5, granulation=0.4, edge=0.5, wet=False, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948966, water=0.5, granulation=0.4, edge=0.5, wet=False, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -346,6 +358,7 @@ layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948
 | `edge` | float | `0.5` | 0 to 1 | Darkening along the edge where the wash dried. |
 | `wet` | bool | `False` |  | Paint into wet paper: edges bloom outward and soften instead of drying crisp. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -355,7 +368,7 @@ layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948
 *material*. Paints transparent watercolor strokes that dry with a darker edge and granulate into the paper. Strokes given together are wet together and merge; a later call glazes over dry paint.
 
 ```python
-layer.watercolor(points, color='#2f6aa3', size=None, pigment=0.6, water=0.5, granulation=0.4, edge=0.5, wet=False, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, seed=None, *, mask=None, amount=1.0)
+layer.watercolor(points, color='#2f6aa3', size=None, pigment=0.6, water=0.5, granulation=0.4, edge=0.5, wet=False, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -374,6 +387,7 @@ layer.watercolor(points, color='#2f6aa3', size=None, pigment=0.6, water=0.5, gra
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
+| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and soak in, in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |

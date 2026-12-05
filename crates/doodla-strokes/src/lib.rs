@@ -86,6 +86,10 @@ const TOOTH: ParamSpec = ParamSpec::scalar("tooth", 0.5).range(0.0, 1.0).sweep(0
     "The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field \
      gives the paper's surface height (0 in the valleys, 1 on the peaks).",
 );
+const PAPER_SHEET: ParamSpec = ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
+    "The sheet to draw on: the dict paper() returns. Its tooth and absorbency fields decide how media catch and \
+     soak in, in place of tooth and absorbency.",
+);
 const ABSORBENCY: ParamSpec = ParamSpec::float("absorbency", 0.3)
     .range(0.0, 1.0)
     .sweep(0.0, 1.0)
@@ -133,10 +137,41 @@ fn hand(p: &Params, tilt: f32) -> Result<Hand> {
     })
 }
 
+/// A Field from the dict `paper()` returns.
+fn sheet_field(p: &Params, key: &str) -> Result<Option<Arc<doodla_core::Field>>> {
+    match p.get("paper") {
+        Value::None => Ok(None),
+        Value::Dict(items) => Ok(items.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
+            Value::Field(f) => Some(Arc::clone(f)),
+            _ => None,
+        })),
+        v => Err(doodla_core::Error::type_(format!(
+            "paper expects the dict that paper() returns, got {}",
+            v.type_name()
+        ))),
+    }
+}
+
+/// How absorbent the paper is: the mean of the sheet's absorbency field when one is
+/// given, else the `absorbency` parameter.
+fn absorbency(p: &Params) -> Result<f32> {
+    Ok(match sheet_field(p, "absorbency")? {
+        Some(f) if !f.data.is_empty() => f.data.iter().sum::<f32>() / f.data.len() as f32,
+        _ => p.f("absorbency") as f32,
+    })
+}
+
 fn paper(p: &Params, ctx: &mut OpCtx) -> Result<Paper> {
+    let sheet = match sheet_field(p, "tooth")? {
+        Some(f) => Some(f),
+        None => sheet_field(p, "height")?,
+    };
     let layer = ctx.layer()?;
     let (origin, density) = (layer.origin, layer.density);
     let ppi = ctx.inch * ctx.density;
+    if let Some(f) = sheet {
+        return Ok(Paper::new(Some(f), 0.35, ppi, origin, density));
+    }
     Ok(match p.get("tooth") {
         Value::Field(f) => Paper::new(Some(Arc::clone(f)), 0.5, ppi, origin, density),
         v => Paper::new(None, v.as_f64().unwrap_or(0.5) as f32, ppi, origin, density),
@@ -196,6 +231,7 @@ pub const PEN: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: pen_op,
@@ -216,7 +252,7 @@ fn pen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         pool: p.f("pool") as f32,
         angle: p.angle("angle") as f32,
     };
-    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, default), p.f("absorbency") as f32);
+    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, default), absorbency(p)?);
     draw(ctx, p, m, 0.0)
 }
 
@@ -248,6 +284,7 @@ pub const BRUSH: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: brush_op,
@@ -260,7 +297,7 @@ fn brush_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         load: p.f("load") as f32,
         water: p.f("water") as f32,
     };
-    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, 0.32), p.f("absorbency") as f32);
+    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, 0.32), absorbency(p)?);
     draw(ctx, p, m, 0.0)
 }
 
@@ -291,6 +328,7 @@ pub const PENCIL: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: |c, p| dry_op(c, p, Dry::Pencil, 0.028),
@@ -316,6 +354,7 @@ pub const CHARCOAL: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: |c, p| dry_op(c, p, Dry::Charcoal, 0.12),
@@ -341,6 +380,7 @@ pub const PASTEL: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: |c, p| dry_op(c, p, Dry::Pastel, 0.16),
@@ -365,6 +405,7 @@ pub const CRAYON: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: |c, p| dry_op(c, p, Dry::Crayon, 0.1),
@@ -391,6 +432,7 @@ pub const MARKER: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: marker_op,
@@ -399,8 +441,7 @@ pub const MARKER: OpSpec = OpSpec {
 fn marker_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let chisel = p.s("tip") == "chisel";
     let kind = Kind::Marker { chisel, angle: p.angle("angle") as f32, load: p.f("load") as f32, highlighter: false };
-    let m =
-        medium(ctx, kind, p.color("color"), size_px(p, ctx, if chisel { 0.2 } else { 0.08 }), p.f("absorbency") as f32);
+    let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, if chisel { 0.2 } else { 0.08 }), absorbency(p)?);
     draw(ctx, p, m, 0.0)
 }
 
@@ -423,6 +464,7 @@ pub const HIGHLIGHTER: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: highlighter_op,
@@ -457,6 +499,7 @@ pub const AIRBRUSH: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: airbrush_op,
@@ -507,6 +550,7 @@ pub const WATERCOLOR: OpSpec = OpSpec {
         SMOOTH,
         WOBBLE,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: watercolor_op,
@@ -551,6 +595,7 @@ pub const WASH: OpSpec = OpSpec {
         EDGE,
         WET,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: wash_op,
@@ -682,6 +727,7 @@ pub const HATCH: OpSpec = OpSpec {
         size("Stroke width, in document units. Defaults to the medium's usual fine width."),
         ParamSpec::float("pressure", 0.7).range(0.0, 1.0).sweep(0.2, 1.0).doc("How hard each stroke is pressed."),
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: hatch_op,
@@ -772,6 +818,7 @@ pub const SMUDGE: OpSpec = OpSpec {
         PROFILE,
         SMOOTH,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: smudge_op,
@@ -824,6 +871,7 @@ pub const ERASE: OpSpec = OpSpec {
         PROFILE,
         SMOOTH,
         TOOTH,
+        PAPER_SHEET,
         SEED,
     ],
     run: erase_op,

@@ -404,7 +404,7 @@ impl Medium {
         // Constants of each medium: how deep into the tooth it reaches, how soft the
         // threshold is, how dark it builds, how streaky, how crumbly its edge.
         let (reach, ramp, dark, streaky, crumble) = match kind {
-            Dry::Pencil => (0.75 + 0.35 * softness, 0.22, 0.3 + 0.85 * softness, 0.35, 0.05),
+            Dry::Pencil => (0.75 + 0.35 * softness, 0.3, 0.3 + 0.85 * softness, 0.35, 0.05),
             Dry::Charcoal => (0.7 + 0.3 * softness, 0.2, 1.05 + 0.45 * softness, 0.3, 0.45),
             Dry::Pastel => (0.8 + 0.3 * softness, 0.1, 1.0, 0.25, 0.3),
             Dry::Crayon => (0.62 + 0.25 * softness, 0.06, 0.92, 0.55, 0.08),
