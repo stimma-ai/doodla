@@ -996,6 +996,43 @@ impl PyCanvas {
         slf.state.reset_matrix();
     }
 
+    /// The drawing state other families paint with, as op keywords: `fill` and
+    /// `stroke` (straight RGBA 0..255, or None), `stroke_weight`, `stroke_join`,
+    /// `transform` (a float array `[a, b, c, d, e, f]`), and `mask` (the clip as a
+    /// Field) when a clip is set. Gradient and image paints report their middle color.
+    fn _paint_state<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        let st = &slf.state.style;
+        let d = pyo3::types::PyDict::new(py);
+        let opacity = st.opacity;
+        let erase = st.erase.is_some();
+        let col = |src: &Option<Source>| -> Option<(f64, f64, f64, f64)> {
+            let c = match src.as_ref()? {
+                Source::Solid(c) => *c,
+                Source::Gradient(g) => Color::from_premultiplied(g.at(0.5)),
+                Source::Pattern(_) => Color::BLACK,
+            };
+            let (r, g, b, a) = color_tuple(c);
+            Some((r, g, b, a * opacity as f64))
+        };
+        d.set_item("fill", if erase { None } else { col(&st.fill) })?;
+        d.set_item("stroke", if erase || st.line.width <= 0.0 { None } else { col(&st.stroke) })?;
+        d.set_item("stroke_weight", st.line.width)?;
+        let join = match st.line.join {
+            Join::Miter => "miter",
+            Join::Bevel => "bevel",
+            Join::Round => "round",
+        };
+        d.set_item("stroke_join", join)?;
+        let m: Vec<f32> = st.transform.as_coeffs().iter().map(|v| *v as f32).collect();
+        d.set_item("transform", PyArray1::from_vec(py, m))?;
+        if let Some(clip) = &st.clip {
+            let l = &slf.as_super().inner;
+            let f = Field::from_data(l.width, l.height, l.extent(), (**clip).clone());
+            d.set_item("mask", Py::new(py, PyField { inner: Arc::new(f) })?)?;
+        }
+        Ok(d)
+    }
+
     /// The current transform `(a, b, c, d, e, f)` from user space to document units.
     fn get_matrix(slf: PyRef<'_, Self>) -> (f64, f64, f64, f64, f64, f64) {
         let [a, b, c, d, e, f] = slf.state.style.transform.as_coeffs();
@@ -1208,9 +1245,10 @@ impl PyCanvas {
 
     /// Draws a Path with the current fill and stroke. `width` varies the stroke along
     /// the path: a list of widths spread evenly from start to end (`[1, 8, 1]`
-    /// swells and tapers), or a function of `t` (0..1) giving the width. `nib` is a
-    /// pen angle: the stroke is widest moving across it and `thin` times as wide
-    /// moving along it, like a broad-nib pen.
+    /// swells and tapers), or a function of `t` (0..1) giving the width. `nib` makes
+    /// it a broad-nib pen held at that angle: a flat nib `width` long swept along the
+    /// path, wide moving across the nib, a hairline `thin` times the width moving
+    /// along it, with sharp ends.
     #[pyo3(signature = (path, width = None, nib = None, thin = 0.15))]
     fn draw_path(
         mut slf: PyRefMut<'_, Self>,
@@ -1228,16 +1266,13 @@ impl PyCanvas {
             return Ok(());
         }
         let profile = width_profile(py, width, base)?;
-        let nib = nib.map(|a| slf.state.angle(a));
-        let thin = thin.clamp(0.0, 1.0);
-        let f = move |t: f64, tan: Vec2| -> f64 {
-            let mut w = profile.at(t);
-            if let Some(a) = nib {
-                let s = (tan.y.atan2(tan.x) - a).sin().abs();
-                w *= thin + (1.0 - thin) * s;
-            }
-            w
-        };
+        if let Some(a) = nib {
+            let a = slf.state.angle(a);
+            let thin = thin.clamp(0.0, 1.0);
+            PyCanvas::with(&mut slf, |st, l| st.draw_path_nib(l, &p, &|t| profile.at(t), a, thin));
+            return Ok(());
+        }
+        let f = move |t: f64, _tan: Vec2| -> f64 { profile.at(t) };
         PyCanvas::with(&mut slf, |st, l| st.draw_path_width(l, &p, &f));
         Ok(())
     }

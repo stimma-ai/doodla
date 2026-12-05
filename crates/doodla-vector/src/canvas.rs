@@ -394,6 +394,29 @@ impl Canvas2D {
         crate::stroke_with_radii(layer, &with_r, &paint, &self.style.line, self.style.transform);
     }
 
+    /// Strokes a path with a broad nib held at `angle` (see [`crate::stroke_path_nib`]),
+    /// filling it first if a fill is set. `width(t)` is the nib width at fraction `t`.
+    pub fn draw_path_nib(
+        &mut self,
+        layer: &mut Layer,
+        path: &BezPath,
+        width: &dyn Fn(f64) -> f64,
+        angle: f64,
+        thin: f64,
+    ) {
+        let lines = stroke::flatten(path, self.tolerance(layer));
+        let stroke_src = self.style.stroke.take();
+        self.draw(layer, &lines, &[]);
+        self.style.stroke = stroke_src;
+        if self.capture.is_some() {
+            return;
+        }
+        let Some(src) = &self.style.stroke else { return };
+        let paint = self.paint(src, true);
+        let hair = thin * width(0.5).max(0.0);
+        crate::stroke_path_nib(layer, path, &paint, width, angle, hair, self.style.transform);
+    }
+
     // -- Whole-layer verbs -----------------------------------------------------------
 
     /// Paints the whole layer with `src` (ignores the transform, blend mode and clip).

@@ -1,0 +1,35 @@
+{
+  "family": "vector",
+  "ops": {},
+  "programs": {
+    "flow_sketch": {
+      "kind": "program",
+      "ms": {
+        "1024": 129.99,
+        "2048": 227.22
+      },
+      "target_ms": 2000.0
+    },
+    "gradient_fill": {
+      "kind": "program",
+      "ms": {
+        "1024": 18.88,
+        "2048": 44.19
+      },
+      "target_ms": 2000.0
+    },
+    "shapes_100k": {
+      "kind": "program",
+      "ms": {
+        "1024": 672.51,
+        "2048": 1182.48
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 32
+}

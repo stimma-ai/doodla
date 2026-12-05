@@ -152,6 +152,53 @@ pub fn stroke_path_width(
     stroke_with_radii(layer, &with_r, paint, style, transform);
 }
 
+/// Strokes `path` with a broad nib: a line segment `width(t)` long, held at `angle`
+/// (radians, in path coordinates), swept along the path. Strokes are wide moving
+/// across the nib and hairlines moving along it, with sharp terminals, as with a
+/// calligraphy pen. `hairline` is the thinnest width (in path units) anywhere.
+pub fn stroke_path_nib(
+    layer: &mut Layer,
+    path: &BezPath,
+    paint: &Paint,
+    width: &dyn Fn(f64) -> f64,
+    angle: f64,
+    hairline: f64,
+    transform: Affine,
+) {
+    let px = doc_to_pixels(layer) * transform;
+    let tol = tolerance_for(px);
+    let lines = stroke::flatten(path, tol);
+    let step = 1.0 / max_scale(px).max(1e-12);
+    let with_r = vary_width(&lines, &|t, _| width(t), step);
+    let nib = Vec2::new(angle.cos(), angle.sin());
+    let thin = StrokeStyle { cap: Cap::Round, join: Join::Round, ..Default::default() };
+    with_rasterizer(|ras| {
+        ras.reset(layer.width);
+        for (pl, radii) in &with_r {
+            let n = pl.pts.len();
+            let m = if pl.closed { n } else { n.saturating_sub(1) };
+            for i in 0..m {
+                let j = (i + 1) % n;
+                let (a, b) = (pl.pts[i], pl.pts[j]);
+                let (na, nb) = (nib * radii[i], nib * radii[j]);
+                let mut quad = [a - na, a + na, b + nb, b - nb];
+                // Wind every piece the way stroke outlines wind, so overlaps with each
+                // other and with the hairline add up (nonzero union).
+                let area: f64 = (0..4).map(|k| quad[k].to_vec2().cross(quad[(k + 1) % 4].to_vec2())).sum();
+                if area > 0.0 {
+                    quad.reverse();
+                }
+                ras.add_polygon_xf(&quad, px);
+            }
+            if hairline > 0.0 {
+                let r = vec![hairline * 0.5; n];
+                stroke::outline(pl, &r, &thin, tol, &mut |c| ras.add_polygon_xf(c, px));
+            }
+        }
+        paint_raster(ras, layer, paint, px, FillRule::NonZero);
+    });
+}
+
 /// Per-vertex half widths from a width function over the total length, densifying so
 /// that no segment is longer than `step`.
 pub fn vary_width(lines: &[Polyline], width: &dyn Fn(f64, Vec2) -> f64, step: f64) -> Vec<(Polyline, Vec<f64>)> {
