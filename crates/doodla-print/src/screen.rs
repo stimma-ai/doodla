@@ -106,38 +106,165 @@ fn spot(dot: Dot, u: f32, v: f32) -> (f32, f32, f32) {
     }
 }
 
-const LUT_N: usize = 1024;
+const CAL_N: usize = 128;
+const BINS: usize = 1024;
 
-/// Inverse cumulative distribution of samples: `lut[i]` is the threshold under which
-/// a fraction `i / LUT_N` of the samples lie.
-fn inverse_cdf(mut samples: Vec<f32>) -> Vec<f32> {
-    samples.sort_by(f32::total_cmp);
-    let n = samples.len() - 1;
-    (0..=LUT_N).map(|i| samples[(i * n) / LUT_N]).collect()
+/// Calibrates `thr(tone)` for `tone` in `0..=1` so that the spatial mean of
+/// `clamp(0.5 + (thr - s) * sharp / (g_unit * inv_scale).max(1e-6), 0, 1)` over all
+/// `(s, g_unit)` samples equals `tone` exactly.
+///
+/// Each sample contributes a piecewise-linear ramp of slope `alpha = sharp / g`
+/// between `a = s - 0.5 / alpha` and `b = s + 0.5 / alpha`. Accumulating breakpoint
+/// steps on a fine threshold grid and integrating once gives the exact mean coverage
+/// curve in O(N + BINS), which is then inverted into a `CAL_N + 1` table.
+fn calibrate_lut(samples: &[(f32, f32)], inv_scale: f32, sharp: f32) -> [f32; CAL_N + 1] {
+    const T_MIN: f32 = -1.0;
+    const T_MAX: f32 = 2.0;
+    const DT: f32 = (T_MAX - T_MIN) / BINS as f32;
+    const INV_DT: f32 = BINS as f32 / (T_MAX - T_MIN);
+
+    let mut slope_delta = [0.0f64; BINS + 2];
+    let mut val_delta = [0.0f64; BINS + 2];
+    let mut init_val = 0.0f64;
+    let mut init_slope = 0.0f64;
+
+    for &(s, g_unit) in samples {
+        let g = (g_unit * inv_scale).max(1e-6);
+        let alpha = (sharp / g) as f64;
+        let half = 0.5 / alpha;
+        let a = s as f64 - half;
+        let b = s as f64 + half;
+
+        if a < T_MIN as f64 {
+            if b <= T_MIN as f64 {
+                init_val += 1.0;
+                continue;
+            }
+            init_val += (T_MIN as f64 - a) * alpha;
+            init_slope += alpha;
+        } else if a < T_MAX as f64 {
+            let pos = (a - T_MIN as f64) * INV_DT as f64;
+            let idx = (pos as usize).min(BINS - 1);
+            let next_t = T_MIN as f64 + (idx + 1) as f64 * DT as f64;
+            val_delta[idx + 1] += alpha * (next_t - a);
+            slope_delta[idx + 1] += alpha;
+        }
+
+        if b < T_MAX as f64 {
+            let pos = (b - T_MIN as f64) * INV_DT as f64;
+            let idx = (pos as usize).min(BINS - 1);
+            let next_t = T_MIN as f64 + (idx + 1) as f64 * DT as f64;
+            val_delta[idx + 1] -= alpha * (next_t - b);
+            slope_delta[idx + 1] -= alpha;
+        }
+    }
+
+    let inv_n = 1.0 / samples.len().max(1) as f64;
+    let mut cdf = [0.0f32; BINS + 1];
+    let mut cur_val = init_val;
+    let mut cur_slope = init_slope;
+    cdf[0] = (cur_val * inv_n).clamp(0.0, 1.0) as f32;
+    for j in 1..=BINS {
+        cur_val += cur_slope * DT as f64 + val_delta[j];
+        cur_slope += slope_delta[j];
+        cdf[j] = (cur_val * inv_n).clamp(0.0, 1.0) as f32;
+    }
+
+    let mut lut = [0.0f32; CAL_N + 1];
+    let mut j = 0usize;
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let target = i as f32 / CAL_N as f32;
+        if i == 0 {
+            let mut k = 0;
+            while k < BINS && cdf[k + 1] <= 0.0 {
+                k += 1;
+            }
+            *slot = T_MIN + k as f32 * DT;
+            continue;
+        }
+        if i == CAL_N {
+            let mut k = BINS;
+            while k > 0 && cdf[k - 1] >= 1.0 {
+                k -= 1;
+            }
+            *slot = T_MIN + k as f32 * DT;
+            continue;
+        }
+        while j + 1 < BINS && cdf[j + 1] < target {
+            j += 1;
+        }
+        let c0 = cdf[j];
+        let c1 = cdf[j + 1];
+        let frac = if c1 > c0 + 1e-9 { ((target - c0) / (c1 - c0)).clamp(0.0, 1.0) } else { 0.0 };
+        *slot = T_MIN + (j as f32 + frac) * DT;
+    }
+    lut
 }
 
 #[inline]
-fn lut_at(lut: &[f32], t: f32) -> f32 {
-    let f = t.clamp(0.0, 1.0) * LUT_N as f32;
-    let i = (f as usize).min(LUT_N - 1);
+fn lut_at(lut: &[f32; CAL_N + 1], t: f32) -> f32 {
+    let f = t.clamp(0.0, 1.0) * CAL_N as f32;
+    let i = (f as usize).min(CAL_N - 1);
     let fr = f - i as f32;
     lut[i] + (lut[i + 1] - lut[i]) * fr
 }
 
-fn dot_luts() -> &'static [Vec<f32>; 5] {
-    static L: OnceLock<[Vec<f32>; 5]> = OnceLock::new();
+/// Interpolates a calibrated LUT from a sorted size grid without crossing the
+/// supersampling split index `split` (`0..split` supersampled, `split..` direct).
+fn interp_grid_lut(grid: &[f32], luts: &[[f32; CAL_N + 1]], split: usize, size: f32) -> [f32; CAL_N + 1] {
+    let (lo_idx, hi_idx) = if size < grid[split] { (0, split - 1) } else { (split, grid.len() - 1) };
+    if size <= grid[lo_idx] {
+        return luts[lo_idx];
+    }
+    if size >= grid[hi_idx] {
+        return luts[hi_idx];
+    }
+    let mut k = lo_idx;
+    while k + 1 < hi_idx && grid[k + 1] < size {
+        k += 1;
+    }
+    // Interpolate linearly in 1/size (which is proportional to the AA ramp width).
+    let w0 = 1.0 / grid[k];
+    let w1 = 1.0 / grid[k + 1];
+    let w = 1.0 / size;
+    let t = ((w - w0) / (w1 - w0)).clamp(0.0, 1.0);
+    std::array::from_fn(|i| luts[k][i] + (luts[k + 1][i] - luts[k][i]) * t)
+}
+
+/// Cell-size grid for AM LUT calibration; split at index 7 (`cell = 8.0`).
+const AM_CELLS: [f32; 14] = [1.6, 2.0, 2.5, 3.2, 4.0, 5.5, 7.99, 8.0, 10.0, 14.0, 20.0, 32.0, 64.0, 256.0];
+const AM_SPLIT: usize = 7;
+
+fn am_luts() -> &'static [[[f32; CAL_N + 1]; AM_CELLS.len()]; 5] {
+    static L: OnceLock<[[[f32; CAL_N + 1]; AM_CELLS.len()]; 5]> = OnceLock::new();
     L.get_or_init(|| {
-        const S: usize = 256;
+        const S: usize = 64;
         [Dot::Round, Dot::Ellipse, Dot::Square, Dot::Diamond, Dot::Line].map(|dot| {
-            let mut v = Vec::with_capacity(S * S);
-            for j in 0..S {
-                for i in 0..S {
-                    let u = (i as f32 + 0.5) / S as f32 - 0.5;
-                    let w = (j as f32 + 0.5) / S as f32 - 0.5;
-                    v.push(spot(dot, u, w).0);
+            let samples: Vec<(f32, f32)> = if dot == Dot::Line {
+                (0..256)
+                    .map(|j| {
+                        let w = (j as f32 + 0.5) / 256.0 - 0.5;
+                        let (s, du, dv) = spot(dot, 0.0, w);
+                        (s, (du * du + dv * dv).sqrt())
+                    })
+                    .collect()
+            } else {
+                let mut v = Vec::with_capacity(S * S);
+                for j in 0..S {
+                    for i in 0..S {
+                        let u = (i as f32 + 0.5) / S as f32 - 0.5;
+                        let w = (j as f32 + 0.5) / S as f32 - 0.5;
+                        let (s, du, dv) = spot(dot, u, w);
+                        v.push((s, (du * du + dv * dv).sqrt()));
+                    }
                 }
-            }
-            inverse_cdf(v)
+                v
+            };
+            std::array::from_fn(|ci| {
+                let cell = AM_CELLS[ci];
+                let sharp = if ci < AM_SPLIT { 2.0 } else { 1.0 };
+                calibrate_lut(&samples, 1.0 / cell, sharp)
+            })
         })
     })
 }
@@ -158,20 +285,22 @@ pub struct Am {
     dot: Dot,
     supersample: bool,
     detail: f32,
+    lut: [f32; CAL_N + 1],
 }
 
 impl Am {
     /// A screen with cells `cell_px` pixels wide at `angle`.
     pub fn new(dot: Dot, cell_px: f64, angle: f64) -> Self {
         let cell = cell_px.max(1e-3) as f32;
-        let _ = dot_luts();
+        let lut = interp_grid_lut(&AM_CELLS, &am_luts()[dot.index()], AM_SPLIT, cell);
         Self {
             cos: angle.cos() as f32,
             sin: angle.sin() as f32,
             inv_cell: 1.0 / cell,
             dot,
-            supersample: cell < 8.0,
+            supersample: cell < AM_CELLS[AM_SPLIT],
             detail: smoothstep(1.6, 3.2, cell),
+            lut,
         }
     }
 
@@ -196,7 +325,7 @@ impl Am {
         if self.detail <= 0.0 {
             return tone;
         }
-        let thr = lut_at(&dot_luts()[self.dot.index()], tone);
+        let thr = lut_at(&self.lut, tone);
         let c = if self.supersample {
             0.25 * (self.sample(x - 0.25, y - 0.25, thr, 2.0)
                 + self.sample(x + 0.25, y - 0.25, thr, 2.0)
@@ -296,20 +425,29 @@ fn make_blue_noise() -> Vec<f32> {
     rank.into_iter().map(|r| (r as f32 + 0.5) / n as f32).collect()
 }
 
-fn grain_lut() -> &'static [f32] {
-    static L: OnceLock<Vec<f32>> = OnceLock::new();
+/// Grain-size grid for FM LUT calibration; split at index 6 (`grain = 4.0`).
+const FM_GRAINS: [f32; 12] = [0.6, 0.9, 1.3, 1.8, 2.5, 3.99, 4.0, 5.5, 8.0, 12.0, 20.0, 48.0];
+const FM_SPLIT: usize = 6;
+
+fn fm_luts() -> &'static [[f32; CAL_N + 1]; FM_GRAINS.len()] {
+    static L: OnceLock<[[f32; CAL_N + 1]; FM_GRAINS.len()]> = OnceLock::new();
     L.get_or_init(|| {
         let bn = blue_noise();
-        const SUB: usize = 6;
-        let mut v = Vec::with_capacity(BN * BN * SUB * SUB);
+        const SUB: usize = 8;
+        let mut samples = Vec::with_capacity(BN * BN * SUB * SUB);
         for j in 0..BN * SUB {
             for i in 0..BN * SUB {
                 let x = (i as f32 + 0.5) / SUB as f32;
                 let y = (j as f32 + 0.5) / SUB as f32;
-                v.push(bilinear(bn, x, y).0);
+                let (s, dx, dy) = bilinear(bn, x, y);
+                samples.push((s, (dx * dx + dy * dy).sqrt()));
             }
         }
-        inverse_cdf(v)
+        std::array::from_fn(|gi| {
+            let grain = FM_GRAINS[gi];
+            let sharp = if gi < FM_SPLIT { 2.0 } else { 1.0 };
+            calibrate_lut(&samples, 1.0 / grain, sharp)
+        })
     })
 }
 
@@ -340,19 +478,22 @@ pub struct Fm {
     swap: bool,
     supersample: bool,
     detail: f32,
+    lut: [f32; CAL_N + 1],
 }
 
 impl Fm {
     /// A grain screen; different seeds give independent grain.
     pub fn new(grain_px: f64, seed: u64) -> Self {
-        let _ = grain_lut();
+        let grain = grain_px.max(1e-3) as f32;
+        let lut = interp_grid_lut(&FM_GRAINS, fm_luts(), FM_SPLIT, grain);
         let h = hash1(seed, 0x6a1);
         Self {
-            inv_grain: 1.0 / grain_px.max(1e-3) as f32,
+            inv_grain: 1.0 / grain,
             off: ((h & 63) as f32, ((h >> 8) & 63) as f32),
             swap: (h >> 16) & 1 == 1,
-            supersample: grain_px < 4.0,
-            detail: smoothstep(0.6, 1.6, grain_px as f32),
+            supersample: grain < FM_GRAINS[FM_SPLIT],
+            detail: smoothstep(0.6, 1.6, grain),
+            lut,
         }
     }
 
@@ -368,7 +509,7 @@ impl Fm {
         if self.detail <= 0.0 {
             return tone;
         }
-        let thr = lut_at(grain_lut(), tone);
+        let thr = lut_at(&self.lut, tone);
         let c = if self.supersample {
             0.25 * (self.sample(x - 0.25, y - 0.25, thr, 2.0)
                 + self.sample(x + 0.25, y - 0.25, thr, 2.0)
@@ -411,9 +552,9 @@ mod tests {
         for dot in [Dot::Round, Dot::Ellipse, Dot::Square, Dot::Diamond, Dot::Line] {
             for cell in [3.0, 7.0, 13.0] {
                 let am = Am::new(dot, cell, 0.4);
-                for t in [0.1f32, 0.3, 0.5, 0.8] {
+                for t in [0.05f32, 0.1, 0.3, 0.5, 0.8, 0.9, 0.95] {
                     let m = mean_cover(|x, y| am.coverage(x, y, t));
-                    assert!((m - t).abs() < 0.02, "{dot:?} cell {cell} tone {t}: {m}");
+                    assert!((m - t).abs() < 0.004, "{dot:?} cell {cell} tone {t}: {m}");
                 }
             }
         }
@@ -421,11 +562,14 @@ mod tests {
 
     #[test]
     fn grain_area_matches_tone_and_is_binary_ish() {
-        let fm = Fm::new(3.0, 5);
-        for t in [0.1f32, 0.5, 0.9] {
-            let m = mean_cover(|x, y| fm.coverage(x, y, t));
-            assert!((m - t).abs() < 0.03, "tone {t}: {m}");
+        for grain in [1.8, 3.0, 6.0] {
+            let fm = Fm::new(grain, 5);
+            for t in [0.05f32, 0.1, 0.5, 0.85, 0.9, 0.95] {
+                let m = mean_cover(|x, y| fm.coverage(x, y, t));
+                assert!((m - t).abs() < 0.005, "grain {grain} tone {t}: {m}");
+            }
         }
+        let fm = Fm::new(3.0, 5);
         let mid = mean_cover(|x, y| {
             let c = fm.coverage(x, y, 0.5);
             if c > 0.05 && c < 0.95 { 1.0 } else { 0.0 }

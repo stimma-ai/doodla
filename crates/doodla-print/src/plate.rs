@@ -21,10 +21,11 @@ use crate::texture::{Coarse, Fbm, Specks, smoothstep};
 use doodla_core::blur::{self, Edge};
 use doodla_core::color::{linear_to_srgb, srgb_to_linear, to_linear_premul, to_srgb_premul};
 use doodla_core::op::Scalar;
-use doodla_core::rng::{hash1, unit_f64};
-use doodla_core::{Color, Field, Layer, par};
+use doodla_core::rng::{hash, hash1, unit_f64};
+use doodla_core::{Color, Field, Layer, Rect, par};
 use doodla_relief::{HeightSpec, Light, Profile, ReliefShading, height_from_coverage, shade_relief};
 use std::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
 /// The printing process, which decides how ink meets paper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +86,11 @@ pub struct Plate {
     pub banding: f32,
     /// How far into the paper surface the plate reaches, 0..1.
     pub pressure: f32,
-    /// Paper roughness (number) or surface height (field, 0..1).
+    /// Paper tooth field from `paper()` (1 on peaks / smooth stocks, lower in rough valleys).
+    pub paper_tooth: Option<Arc<Field>>,
+    /// Paper surface height field from `paper()` (0..1, high is a peak).
+    pub paper_height: Option<Arc<Field>>,
+    /// Paper roughness (number) or user-supplied surface height (field, 0..1).
     pub tooth: Scalar,
     /// How much the stock wicks and dulls ink, 0..1 (number or field).
     pub absorbency: Scalar,
@@ -99,6 +104,8 @@ pub struct Plate {
     pub plate_seed: u64,
     /// Pixels per millimeter.
     pub mm: f64,
+    /// Full document rectangle in document units (for edge burn, stamp tilt, mirroring).
+    pub canvas: Rect,
     /// Process-specific settings.
     pub x: Extras,
 }
@@ -130,6 +137,8 @@ pub struct Extras {
     pub hollow: f32,
     /// Stamp: rocking pressure across the stamp.
     pub rock: f32,
+    /// Stamp: faint shifted second impression.
+    pub double: f32,
     /// Woodblock: grain in solids.
     pub wood: f32,
     /// Woodblock: grain direction.
@@ -179,9 +188,9 @@ fn edge_style(p: Process) -> EdgeStyle {
         Process::Riso => e(0.035, 0.08, 0.15),
         Process::Screenprint => e(0.025, 0.04, 0.3),
         Process::Offset | Process::Clean => e(0.0, 0.0, 1.0),
-        Process::Newsprint => e(0.05, 0.08, 0.15),
+        Process::Newsprint => e(0.025, 0.06, 0.15),
         Process::Photocopy => e(0.05, 0.16, 0.1),
-        Process::Stamp => e(0.06, 0.2, 0.22),
+        Process::Stamp => e(0.055, 0.2, 0.22),
         Process::Woodblock => e(0.05, 0.24, 0.35),
         Process::Linocut => e(0.035, 0.14, 0.25),
     }
@@ -215,6 +224,21 @@ pub fn print(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Field>
         show_through(layer, plates, back);
     }
     for (plate, art) in plates {
+        if plate.process == Process::Stamp && plate.x.double > 0.0 {
+            let mut ghost = plate.clone();
+            let s = hash(plate.plate_seed, &[0xd0b1]);
+            let ang = unit_f64(hash1(s, 1)) * TAU;
+            let dist = (0.45 + 0.55 * plate.x.double as f64) * plate.mm;
+            ghost.shift.0 += ang.cos() * dist;
+            ghost.shift.1 += ang.sin() * dist;
+            ghost.rotate += (unit_f64(hash1(s, 2)) - 0.5) * 0.025 * plate.x.double as f64;
+            ghost.strength *= 0.22 + 0.24 * plate.x.double;
+            ghost.pressure *= 0.72;
+            ghost.x.squash *= 0.5;
+            ghost.x.double = 0.0;
+            ghost.plate_seed = s;
+            lay(layer, &ghost, art);
+        }
         lay(layer, plate, art);
     }
     to_srgb_premul(&mut layer.data);
@@ -226,6 +250,7 @@ fn show_through(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Fie
     let (density, origin) = (layer.density, layer.origin);
     let p0 = &plates[0].0;
     let amount = p0.x.show_through;
+    let cx = p0.canvas.x + p0.canvas.w * 0.5;
     let mut absorb = [0.0f32; 3];
     let mut ghost = vec![0.0f32; w * h];
     for (plate, art) in plates {
@@ -233,9 +258,11 @@ fn show_through(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Fie
         let src: &Field = back.unwrap_or(art);
         let mirror = back.is_none();
         par::rows_mut(&mut ghost, w, |y, row| {
+            let dy = origin.1 + (y as f64 + 0.5) / density;
             for (x, g) in row.iter_mut().enumerate() {
-                let fx = if mirror { w as f64 - x as f64 - 0.5 } else { x as f64 + 0.5 };
-                let v = sample_art(src, origin.0 + fx / density, origin.1 + (y as f64 + 0.5) / density);
+                let raw_x = origin.0 + (x as f64 + 0.5) / density;
+                let dx = if mirror { 2.0 * cx - raw_x } else { raw_x };
+                let v = sample_art(src, dx, dy);
                 *g = g.max(v);
             }
         });
@@ -260,6 +287,7 @@ fn show_through(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Fie
 /// The noise sources one plate needs, built once.
 struct Noises {
     tooth: Fbm,
+    tooth_macro: Coarse,
     mottle: Coarse,
     streaks: Fbm,
     banding: Coarse,
@@ -283,8 +311,18 @@ impl Noises {
         let e = edge_style(p.process);
         let rock = unit_f64(hash1(s, 0x70c)) * TAU;
         let gouge_angle = p.x.wood_angle + FRAC_PI_2 + (unit_f64(hash1(s, 0x90)) - 0.5) * 0.6;
+        let synth_tooth =
+            p.paper_tooth.is_none() && p.paper_height.is_none() && matches!(p.tooth, Scalar::Const(v) if v > 0.0);
         Self {
-            tooth: Fbm::new(p.paper_seed ^ 0x7007, (0.16 * mm).max(1.2), 4.0).gain(0.55),
+            tooth: Fbm::new(p.paper_seed ^ 0x7007, (0.26 * mm).max(1.4), 4.0).gain(0.55),
+            tooth_macro: Coarse::new_if(
+                synth_tooth,
+                &Fbm::new(p.paper_seed ^ 0x7008, 2.0 * mm, 3.0),
+                2.0 * mm,
+                w,
+                h,
+                o,
+            ),
             mottle: Coarse::new_if(p.mottle > 0.0, &Fbm::new(s ^ 0x3011, 2.4 * mm, 5.0).gain(0.6), 2.4 * mm, w, h, o),
             streaks: Fbm::stretched(s ^ 0x5123, 0.4 * mm, 50.0, FRAC_PI_2, 3.0),
             banding: Coarse::new_if(
@@ -297,9 +335,12 @@ impl Noises {
             ),
             jitter: Fbm::new(s ^ 0x1e7, e.jitter_mm * mm, 3.0),
             pressure: Coarse::new_if(
-                matches!(p.process, Process::Stamp | Process::Riso | Process::Woodblock),
-                &Fbm::new(s ^ 0x9e55, 5.0 * mm, 3.0),
-                5.0 * mm,
+                matches!(
+                    p.process,
+                    Process::Stamp | Process::Riso | Process::Woodblock | Process::Letterpress | Process::Linocut
+                ),
+                &Fbm::new(s ^ 0x9e55, 4.5 * mm, 3.0),
+                4.5 * mm,
                 w,
                 h,
                 o,
@@ -436,8 +477,8 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
 
     // 3. Neighborhood buffers some processes read.
     let ring_sigma = match p.process {
-        Process::Letterpress => 0.12,
-        Process::Stamp => 0.16,
+        Process::Letterpress => 0.18,
+        Process::Stamp => 0.18,
         Process::Screenprint => 0.07,
         _ => 0.0,
     } * mm;
@@ -446,7 +487,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
         .then(|| blurred(&cov, w, h, 1.6 * mm));
     let hollow = (p.process == Process::Photocopy && p.x.hollow > 0.0).then(|| blurred(&cov, w, h, 1.4 * mm));
     let (_, max_abs) = p.absorbency.bounds();
-    let feather_sigma = 0.09 * mm * max_abs.clamp(0.0, 1.0);
+    let feather_sigma = 0.045 * mm * max_abs.clamp(0.0, 1.0);
     let feather = (feather_sigma > 0.25).then(|| blurred(&cov, w, h, feather_sigma));
 
     // The relief the plate leaves, as heights in document units: the impression a
@@ -473,60 +514,42 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
         }),
         _ => None,
     };
-    let relief = relief_spec.map(|spec| {
-        let coverage = Field::from_data(w, h, layer.extent(), cov.clone());
-        (height_from_coverage(&coverage, &spec), spec.depth)
-    });
+    let relief = relief_spec.map(|spec| (print_relief_height(&cov, w, h, layer.extent(), density, &spec), spec.depth));
 
     // The impression crushes the paper flat, so the stock's own texture fades where
     // the plate pressed it.
     if let (Process::Letterpress, Some((hf, depth))) = (p.process, &relief) {
-        let mut smooth = layer.data.clone();
-        let sigma = (0.1 * mm) as f32;
-        blur::gaussian_planes::<4>(&mut smooth, w, h, sigma, sigma, Edge::Extend);
-        let inv = (1.0 / depth) as f32;
-        par::rows_mut(&mut layer.data, w * 4, |y, row| {
-            for x in 0..w {
-                let k = 0.85 * (hf.data[y * w + x] * inv).clamp(0.0, 1.0);
-                if k > 0.0 {
-                    for c in 0..4 {
-                        let i = x * 4 + c;
-                        row[i] += (smooth[y * w * 4 + i] - row[i]) * k;
-                    }
-                }
-            }
-        });
+        crush_paper(layer, hf, *depth, (0.1 * mm) as f32);
     }
 
     // 4. Contact, film and overprint.
     let ink = [p.ink.r, p.ink.g, p.ink.b].map(srgb_to_linear);
-    let t_ln = ink.map(|v| v.clamp(0.004, 1.0).ln());
-    let valleys = match &p.tooth {
-        Scalar::Field { field, .. } => Some(fine_valleys(field, w, h, density, (ox, oy), 0.15 * mm)),
-        Scalar::Const(_) => None,
-    };
-    let rough = match &p.tooth {
-        Scalar::Const(r) => *r as f32,
-        Scalar::Field { scale, .. } => 0.6 * *scale as f32,
-    };
-    let (wf, hf) = (w as f64, h as f64);
-    let size = wf.max(hf);
+    let t_ln = ink.map(|v| v.clamp(1e-5, 1.0).ln());
+    let cx0 = p.canvas.x * density;
+    let cy0 = p.canvas.y * density;
+    let cx1 = (p.canvas.x + p.canvas.w) * density;
+    let cy1 = (p.canvas.y + p.canvas.h) * density;
+    let cx_mid = (cx0 + cx1) * 0.5;
+    let cy_mid = (cy0 + cy1) * 0.5;
+    let c_size = (p.canvas.w.max(p.canvas.h) * density).max(1.0);
+    let paper_tooth = p.paper_tooth.as_deref();
+    let paper_height = p.paper_height.as_deref();
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        let ly = y as f64 + 0.5;
-        let fy = ly + oy;
+        let fy = y as f64 + 0.5 + oy;
         for x in 0..w {
             let i = y * w + x;
-            let lx = x as f64 + 0.5;
-            let fx = lx + ox;
+            let fx = x as f64 + 0.5 + ox;
             let (px, py) = xf.to_plate(fx, fy);
             let mut c = cov[i];
 
             // Process additions to coverage.
             match p.process {
                 Process::Photocopy => {
-                    c = c.max(nz.specks.at(fx, fy) * 0.95);
+                    if c < 0.95 {
+                        c = c.max(nz.specks.at(fx, fy) * 0.95);
+                    }
                     if p.x.burn_px > 0.0 {
-                        let d = lx.min(ly).min(wf - lx).min(hf - ly);
+                        let d = (fx - cx0).min(fy - cy0).min(cx1 - fx).min(cy1 - fy).max(0.0);
                         let u = 0.5 + 0.5 * nz.burn.at(fx, fy) as f64;
                         let edge = p.x.burn_px * (0.12 + 0.55 * u);
                         let band = 1.0 - smoothstep((edge * 0.55) as f32, edge as f32, d as f32);
@@ -545,36 +568,42 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                         }
                     }
                 }
-                Process::Screenprint => c *= 1.0 - nz.pinholes.at(px, py),
+                Process::Screenprint if c > 0.0 => c *= 1.0 - nz.pinholes.at(px, py),
                 _ => {}
             }
 
             let (dx, dy) = doc(fx, fy);
             let absorb = p.absorbency.at(dx, dy).clamp(0.0, 1.0) as f32;
-            // Absorbent stock wicks ink sideways: edges soften, but the ink is only
-            // moved, so a tint keeps its tone at every density.
+            // Absorbent stock wicks ink sideways: edges soften slightly, but the ink is
+            // only moved, so a tint keeps its tone at every density.
             if let Some(fe) = &feather {
-                c += (fe[i] - c) * absorb;
+                c += (fe[i] - c) * (absorb * 0.45);
             }
             if c <= 0.0 {
                 continue;
             }
 
-            // Contact between plate and paper surface: `low` is how far this spot of
-            // paper sits below the mean surface (0 at or above it).
-            let low = match &valleys {
-                Some(v) => v[i],
-                None if rough > 0.0 => (-nz.tooth.at(fx, fy)).max(0.0),
-                None => 0.0,
+            // Edge bead factor used both for contact (squashed rim bridges paper tooth)
+            // and film thickness.
+            let (nb_val, ring) = match &near {
+                Some(nb) => (nb[i], (cov[i] - nb[i]).max(0.0) * 2.0),
+                None => (0.0, 0.0),
             };
+
             let mut reach = p.pressure + 0.12 * (p.strength - 1.0);
+            let mut stamp_bias = 0.0f32;
             match p.process {
                 Process::Stamp => {
-                    let along = ((lx - wf * 0.5) * nz.rock_dir.0 + (ly - hf * 0.5) * nz.rock_dir.1) / size;
-                    reach += 0.3 * nz.pressure.at(fx, fy) + p.x.rock * 1.1 * along as f32;
+                    let along = ((fx - cx_mid) * nz.rock_dir.0 + (fy - cy_mid) * nz.rock_dir.1) / c_size;
+                    let hand = nz.pressure.at(fx, fy);
+                    stamp_bias = (0.32 + 0.22 * p.x.rock) * hand + p.x.rock * 1.15 * along as f32;
+                    reach += stamp_bias * 1.25;
                 }
-                Process::Linocut => reach += p.x.burnish * 0.3 * nz.burnish.at(fx, fy),
-                Process::Riso | Process::Woodblock => reach += 0.1 * nz.pressure.at(fx, fy),
+                Process::Letterpress => {
+                    reach += 0.09 * nz.pressure.at(fx, fy) + p.x.squash * 0.22 * ring;
+                }
+                Process::Linocut => reach += p.x.burnish * 0.3 * nz.burnish.at(fx, fy) + 0.08 * nz.pressure.at(fx, fy),
+                Process::Riso | Process::Woodblock => reach += 0.12 * nz.pressure.at(fx, fy),
                 _ => {}
             }
             let mut grain_lines = 0.0;
@@ -585,14 +614,48 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 // grain as well as with the warp along it.
                 let drift = 1.4 * nz.grain_space.at(v * 7.0, 0.0) as f64;
                 let phase = v + drift + 2.6 * nz.grain_warp.at(px, py) as f64;
-                let ring = 0.5 + 0.5 * (TAU * phase).sin() as f32;
+                let ring_w = 0.5 + 0.5 * (TAU * phase).sin() as f32;
                 let late = 0.6 + 0.4 * nz.grain_space.at(v * 7.0, 91.0);
-                grain_lines = ring.powi(4) * late;
+                grain_lines = ring_w.powi(4) * late;
                 reach -=
                     p.x.wood * (0.16 * smoothstep(0.5, 0.95, grain_lines) + 0.08 * nz.grain_fiber.at(px, py).max(0.0));
             }
-            let valley = low * rough * 1.8;
-            let contact = 1.0 - smoothstep(reach - 0.08, reach + 0.08, valley);
+
+            // Contact between plate and paper surface: `valley` is how far this spot of
+            // paper sits in a valley of the stock's real surface (0 on peaks and smooth stock).
+            let valley = if let Some(pt) = paper_tooth {
+                let t = pt.sample(dx, dy).clamp(0.0, 1.0);
+                let h = paper_height.map_or(0.5, |ph| ph.sample(dx, dy).clamp(0.0, 1.0));
+                (1.0 - t) * (0.68 + 1.15 * (0.40 - h).max(0.0))
+            } else if let Some(ph) = paper_height {
+                let h = ph.sample(dx, dy).clamp(0.0, 1.0);
+                (0.55 - h).max(0.0) * 1.6
+            } else {
+                match &p.tooth {
+                    Scalar::Field { field, scale } => {
+                        let h = field.sample(dx, dy).clamp(0.0, 1.0);
+                        (0.55 - h).max(0.0) * 1.8 * *scale as f32
+                    }
+                    Scalar::Const(r) if *r > 0.0 => {
+                        let scale = (*r as f32) * 1.55;
+                        let threshold = reach - 0.12;
+                        if scale * 1.2 <= threshold {
+                            0.0
+                        } else {
+                            let ms = 0.55 * nz.tooth_macro.at(fx, fy);
+                            if (0.55 - ms) * scale <= threshold {
+                                0.0
+                            } else {
+                                let s = ms + 0.45 * nz.tooth.at(fx, fy);
+                                (-s).max(0.0) * scale
+                            }
+                        }
+                    }
+                    Scalar::Const(_) => 0.0,
+                }
+            };
+
+            let contact = if valley > 0.0 { 1.0 - smoothstep(reach - 0.12, reach + 0.12, valley) } else { 1.0 };
             c *= contact;
             if c <= 0.0 {
                 continue;
@@ -611,14 +674,14 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 vary += p.banding * 0.3 * nz.banding.at(fx, fy);
             }
             film *= 1.0 + vary;
-            if let Some(nb) = &near {
-                let ring = (cov[i] - nb[i]).max(0.0) * 2.0;
+            if near.is_some() {
                 match p.process {
                     Process::Screenprint => film *= 1.0 + p.x.ridge * 0.6 * ring,
-                    _ => film *= (1.0 + p.x.squash * 2.2 * ring) * (1.0 - 0.32 * p.x.squash * nb[i]),
+                    _ => film *= (1.0 + p.x.squash * 2.8 * ring) * (1.0 - 0.40 * p.x.squash * nb_val),
                 }
             }
             match p.process {
+                Process::Stamp => film *= (1.0 + 0.55 * stamp_bias).clamp(0.25, 1.45),
                 Process::Screenprint => film *= 1.0 - 0.1 * mesh_wave(px, py, p.x.mesh_px),
                 Process::Woodblock => film *= 1.0 - p.x.wood * (0.42 * grain_lines + 0.2 * nz.grain_fiber.at(px, py)),
                 Process::Photocopy => {
@@ -651,37 +714,451 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
             linear: false,
             ..ReliefShading::default()
         };
-        shade_relief(layer, &hf, &Light::directional(p.x.light, RAKING), &shading);
+        shade_print_relief(layer, &hf, &Light::directional(p.x.light, RAKING), &shading, depth);
     }
 }
 
 /// Elevation of the raking light that reveals impressions and ink films.
 const RAKING: f64 = 0.42;
 
-/// How far each pixel of a surface height field sits below its surroundings, in
-/// roughly the units of the tooth noise (0 at or above the local mean). A plate
-/// follows the long waves of a sheet and misses only its fine valleys, so the height
-/// is compared with its own blur over `sigma` pixels and scaled by its spread.
-fn fine_valleys(height: &Field, w: usize, h: usize, density: f64, o: (f64, f64), sigma: f64) -> Vec<f32> {
-    let mut s = vec![0.0f32; w * h];
-    par::rows_mut(&mut s, w, |y, row| {
-        let dy = (y as f64 + 0.5 + o.1) / density;
-        for (x, v) in row.iter_mut().enumerate() {
-            *v = height.sample((x as f64 + 0.5 + o.0) / density, dy);
+// TODO(consolidate): move narrow-band height_from_coverage and short-ray parallel relief
+// shading into doodla-relief so every shallow-relief caller benefits.
+
+/// Signed distance from a pixel center to a straight edge crossing it (positive inside),
+/// matching `doodla_relief::distance::edge_offset`.
+#[inline]
+fn edge_offset(a: f32, nx: f32, ny: f32) -> f32 {
+    let (p, q) = if nx >= ny { (nx, ny) } else { (ny, nx) };
+    let lin = (a - 0.5) * p;
+    if q < 1.0e-4 {
+        return lin;
+    }
+    let c = 0.5 * (p - q);
+    if lin.abs() <= c {
+        return lin;
+    }
+    let e = 0.5 * (p + q);
+    let k = 2.0 * p * q;
+    if a > 0.5 { e - (k * (1.0 - a)).max(0.0).sqrt() } else { (k * a).max(0.0).sqrt() - e }
+}
+
+/// Squared distance from `(x, y)` to a seed's short tangent edge segment.
+#[inline]
+fn seg_dist2(x: f32, y: f32, e: &[f32; 4]) -> f32 {
+    const SEGMENT: f32 = 0.6;
+    let (dx, dy) = (x - e[0], y - e[1]);
+    let (tx, ty) = (-e[3], e[2]);
+    let along = (dx * tx + dy * ty).clamp(-SEGMENT, SEGMENT);
+    let (rx, ry) = (dx - tx * along, dy - ty * along);
+    rx * rx + ry * ry
+}
+
+/// Narrow-band exact `Profile::Round` height from coverage for shallow print bevels
+/// (`width_px <= 6`), falling back to `doodla_relief::height_from_coverage` for wide bevels.
+fn print_relief_height(cov: &[f32], w: usize, h: usize, ext: Rect, density: f64, spec: &HeightSpec) -> Field {
+    let width_px = (spec.width * density) as f32;
+    if width_px > 6.0 || spec.profile != Profile::Round || spec.offset != 0.0 {
+        let coverage = Field::from_data(w, h, ext, cov.to_vec());
+        return height_from_coverage(&coverage, spec);
+    }
+    let width_px = width_px.max(0.5);
+    let inv_w = 1.0 / width_px;
+    let depth = spec.depth as f32;
+    let r = width_px.ceil() as isize + 1;
+    let r_u16 = r as u16;
+    let w2 = width_px * width_px;
+
+    // 1. Identify boundary seeds with sub-pixel edge positions, and record per-row
+    // horizontal distance to the nearest seed so interior/exterior pixels skip searching.
+    let mut pts = vec![[f32::NAN; 4]; w * h];
+    let mut hx = vec![u16::MAX; w * h];
+    par::rows_mut(&mut pts, w, |y, row| {
+        let at = |x: isize, y: isize| -> f32 {
+            let x = x.clamp(0, w as isize - 1) as usize;
+            let y = y.clamp(0, h as isize - 1) as usize;
+            cov[y * w + x]
+        };
+        let yi = y as isize;
+        for (x, out) in row.iter_mut().enumerate() {
+            let a = cov[y * w + x].clamp(0.0, 1.0);
+            let mut seed = a > 1.0e-3 && a < 1.0 - 1.0e-3;
+            if !seed {
+                let inside = a >= 0.5;
+                let xi = x as isize;
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, ny) = (xi + dx, yi + dy);
+                    if nx >= 0 && ny >= 0 && nx < w as isize && ny < h as isize {
+                        let b = cov[ny as usize * w + nx as usize];
+                        if (b >= 0.5) != inside && !(1.0e-3..=1.0 - 1.0e-3).contains(&b) {
+                            seed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !seed {
+                continue;
+            }
+            let xi = x as isize;
+            let gx = (at(xi + 1, yi - 1) + 2.0 * at(xi + 1, yi) + at(xi + 1, yi + 1))
+                - (at(xi - 1, yi - 1) + 2.0 * at(xi - 1, yi) + at(xi - 1, yi + 1));
+            let gy = (at(xi - 1, yi + 1) + 2.0 * at(xi, yi + 1) + at(xi + 1, yi + 1))
+                - (at(xi - 1, yi - 1) + 2.0 * at(xi, yi - 1) + at(xi + 1, yi - 1));
+            let len = (gx * gx + gy * gy).sqrt();
+            let (nx, ny) = if len > 1.0e-6 { (-gx / len, -gy / len) } else { (0.0, 0.0) };
+            let off = if len > 1.0e-6 { edge_offset(a, nx.abs(), ny.abs()) } else { a - 0.5 };
+            *out = [x as f32 + nx * off, y as f32 + ny * off, nx, ny];
         }
     });
-    let mean = blurred(&s, w, h, sigma.max(0.5));
-    let mut sq = 0.0f64;
-    for (v, m) in s.iter_mut().zip(&mean) {
-        *v -= m;
-        sq += (*v as f64) * (*v as f64);
+    par::rows_mut(&mut hx, w, |y, row| {
+        let p_row = &pts[y * w..(y + 1) * w];
+        let mut d = u16::MAX - 1;
+        for x in 0..w {
+            if !p_row[x][0].is_nan() {
+                d = 0;
+            } else if d < u16::MAX - 1 {
+                d += 1;
+            }
+            row[x] = d;
+        }
+        let mut d = u16::MAX - 1;
+        for x in (0..w).rev() {
+            if !p_row[x][0].is_nan() {
+                d = 0;
+            } else if d < u16::MAX - 1 {
+                d += 1;
+            }
+            if d < row[x] {
+                row[x] = d;
+            }
+        }
+    });
+
+    // 2. Evaluate height only inside the shape (`cov >= 0.5`); outside is 0, deep inside is `depth`.
+    let mut out = Field::new(w, h, ext);
+    par::rows_mut(&mut out.data, w, |y, row| {
+        let yi = y as isize;
+        let y0 = (yi - r).max(0) as usize;
+        let y1 = (yi + r).min(h as isize - 1) as usize;
+        let c_row = &cov[y * w..(y + 1) * w];
+        for (x, o) in row.iter_mut().enumerate() {
+            if c_row[x] < 0.5 {
+                *o = 0.0;
+                continue;
+            }
+            let xi = x as isize;
+            let x0 = (xi - r).max(0) as usize;
+            let x1 = (xi + r).min(w as isize - 1) as usize;
+            let mut min_d2 = w2;
+            let xf = x as f32;
+            let yf = y as f32;
+            for sy in y0..=y1 {
+                if hx[sy * w + x] > r_u16 {
+                    continue;
+                }
+                let p_row = &pts[sy * w..(sy + 1) * w];
+                for p in &p_row[x0..=x1] {
+                    if p[0].is_nan() {
+                        continue;
+                    }
+                    let d2 = seg_dist2(xf, yf, p);
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                    }
+                }
+            }
+            *o = if min_d2 >= w2 { depth } else { depth * Profile::Round.eval(min_d2.sqrt() * inv_w) };
+        }
+    });
+    let soft = (spec.soften * density).max(0.5) as f32;
+    blur::gaussian_field(&mut out, soft, soft, Edge::Extend);
+    out
+}
+
+/// Flattens paper texture under the debossed impression without blurring untouched areas.
+fn crush_paper(layer: &mut Layer, hf: &Field, depth: f64, sigma: f32) {
+    if sigma < 0.3 || depth == 0.0 {
+        return;
     }
-    let rms = ((sq / (w * h).max(1) as f64).sqrt() as f32).max(1e-6);
-    let k = 0.27 / rms;
-    for v in &mut s {
-        *v = (-*v * k).max(0.0);
+    let (w, h) = (layer.width, layer.height);
+    let inv = (1.0 / depth) as f32;
+    if sigma <= 1.25 {
+        // Direct tiny Gaussian kernel evaluated only on pressed pixels (skips ~80% of sheet).
+        let rad = (sigma * 2.5).ceil().min(3.0) as isize;
+        let klen = (2 * rad + 1) as usize;
+        let mut kern = [0.0f32; 7];
+        let mut sum = 0.0f32;
+        let inv2s2 = 0.5 / (sigma * sigma);
+        for i in 0..klen {
+            let d = (i as isize - rad) as f32;
+            let v = (-d * d * inv2s2).exp();
+            kern[i] = v;
+            sum += v;
+        }
+        for v in &mut kern[..klen] {
+            *v /= sum;
+        }
+        let src = &layer.data;
+        let updates: Vec<Vec<(usize, [f32; 4])>> = par::map(h, |y| {
+            let hrow = &hf.data[y * w..(y + 1) * w];
+            let mut row_up = Vec::new();
+            for x in 0..w {
+                let k = 0.85 * (hrow[x] * inv).clamp(0.0, 1.0);
+                if k <= 0.0 {
+                    continue;
+                }
+                let mut acc = [0.0f32; 4];
+                for dy in -rad..=rad {
+                    let sy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                    let wy = kern[(dy + rad) as usize];
+                    let srow = &src[sy * w * 4..(sy + 1) * w * 4];
+                    for dx in -rad..=rad {
+                        let sx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
+                        let wt = wy * kern[(dx + rad) as usize];
+                        let p = &srow[sx * 4..sx * 4 + 4];
+                        acc[0] += p[0] * wt;
+                        acc[1] += p[1] * wt;
+                        acc[2] += p[2] * wt;
+                        acc[3] += p[3] * wt;
+                    }
+                }
+                let idx = (y * w + x) * 4;
+                let cur = &src[idx..idx + 4];
+                row_up.push((
+                    idx,
+                    [
+                        cur[0] + (acc[0] - cur[0]) * k,
+                        cur[1] + (acc[1] - cur[1]) * k,
+                        cur[2] + (acc[2] - cur[2]) * k,
+                        cur[3] + (acc[3] - cur[3]) * k,
+                    ],
+                ));
+            }
+            row_up
+        });
+        for row_up in updates {
+            for (idx, rgba) in row_up {
+                layer.data[idx..idx + 4].copy_from_slice(&rgba);
+            }
+        }
+        return;
     }
-    s
+
+    // Wider blur: restrict to the padded bounding box of pressed pixels.
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+    for y in 0..h {
+        let hrow = &hf.data[y * w..(y + 1) * w];
+        for (x, &v) in hrow.iter().enumerate() {
+            if v * inv > 0.0 {
+                x0 = x0.min(x);
+                x1 = x1.max(x + 1);
+                y0 = y0.min(y);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let pad = (sigma * 3.0).ceil() as usize;
+    let bx0 = x0.saturating_sub(pad);
+    let by0 = y0.saturating_sub(pad);
+    let bx1 = (x1 + pad).min(w);
+    let by1 = (y1 + pad).min(h);
+    let (bw, bh) = (bx1 - bx0, by1 - by0);
+    let mut smooth = vec![0.0f32; bw * bh * 4];
+    for y in 0..bh {
+        let src_off = ((by0 + y) * w + bx0) * 4;
+        smooth[y * bw * 4..(y + 1) * bw * 4].copy_from_slice(&layer.data[src_off..src_off + bw * 4]);
+    }
+    blur::gaussian_planes::<4>(&mut smooth, bw, bh, sigma, sigma, Edge::Extend);
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        if y < by0 || y >= by1 {
+            return;
+        }
+        let srow = &smooth[(y - by0) * bw * 4..(y - by0 + 1) * bw * 4];
+        for x in bx0..bx1 {
+            let k = 0.85 * (hf.data[y * w + x] * inv).clamp(0.0, 1.0);
+            if k > 0.0 {
+                let s = (x - bx0) * 4;
+                let d = x * 4;
+                for c in 0..4 {
+                    row[d + c] += (srow[s + c] - row[d + c]) * k;
+                }
+            }
+        }
+    });
+}
+
+#[inline]
+fn smoothstep01(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn blinn_dir(n: [f32; 3], l: [f32; 3], h_unit: [f32; 3], exp: f32, norm_exp: f32) -> f32 {
+    let nl = n[0] * l[0] + n[1] * l[1] + n[2] * l[2];
+    if nl <= 0.0 {
+        return 0.0;
+    }
+    let nh = (n[0] * h_unit[0] + n[1] * h_unit[1] + n[2] * h_unit[2]).max(0.0);
+    nh.powf(exp) * norm_exp * nl.min(1.0).sqrt()
+}
+
+/// Fast parallel directional relief shading for shallow print impressions and ink ridges,
+/// matching `doodla_relief::shade_relief` and falling back to it when shadow reach is deep.
+fn shade_print_relief(layer: &mut Layer, hf: &Field, light: &Light, s: &ReliefShading, depth: f64) {
+    let density = layer.density;
+    let depth_px = (depth.abs() * density) as f32;
+    let (se, ce) = light.elevation.sin_cos();
+    let (sa, ca) = light.angle.sin_cos();
+    let l = [(ce * ca) as f32, (ce * sa) as f32, se as f32];
+    let horiz = (l[0] * l[0] + l[1] * l[1]).sqrt();
+    let tan_e = if horiz > 1e-4 { l[2] / horiz } else { 1e6 };
+    let max_reach =
+        if s.shadow > 0.0 && horiz > 1e-4 && l[2] > 0.0 { (depth_px / tan_e).ceil() as usize + 1 } else { 0 };
+    if max_reach > 24 || light.position.is_some() || s.linear {
+        shade_relief(layer, hf, light, s);
+        return;
+    }
+
+    let (w, h) = (layer.width, layer.height);
+    let k_px = (density * s.strength as f64) as f32;
+    let hp: Vec<f32> = hf.data.iter().map(|&v| v * k_px).collect();
+    let max_h = if depth < 0.0 { 0.0f32 } else { depth_px * s.strength };
+
+    // Cast shadow: parallel short-ray march toward the light, skipping pixels at max height.
+    let lit: Vec<f32> = if max_reach > 0 {
+        let step_x = l[0] / horiz;
+        let step_y = l[1] / horiz;
+        let soft_px = (s.shadow_softness * density).max(0.5) as f32;
+        let ramp = (soft_px * tan_e).max(0.02);
+        let mut amt = Field::new(w, h, hf.extent);
+        let w_max = (w - 1) as f32;
+        let h_max = (h - 1) as f32;
+        par::rows_mut(&mut amt.data, w, |y, row| {
+            let hrow = &hp[y * w..(y + 1) * w];
+            for (x, out) in row.iter_mut().enumerate() {
+                let hv = hrow[x];
+                if hv >= max_h - 1e-5 {
+                    *out = 0.0;
+                    continue;
+                }
+                let mut best = 0.0f32;
+                let xf = x as f32;
+                let yf = y as f32;
+                for step in 1..=max_reach {
+                    let sf = step as f32;
+                    let sx = (xf + sf * step_x).clamp(0.0, w_max);
+                    let sy = (yf + sf * step_y).clamp(0.0, h_max);
+                    let ix = (sx as usize).min(w - 1);
+                    let iy = (sy as usize).min(h - 1);
+                    let ix1 = (ix + 1).min(w - 1);
+                    let iy1 = (iy + 1).min(h - 1);
+                    let fx = sx - ix as f32;
+                    let fy = sy - iy as f32;
+                    let h00 = hp[iy * w + ix];
+                    let h10 = hp[iy * w + ix1];
+                    let h01 = hp[iy1 * w + ix];
+                    let h11 = hp[iy1 * w + ix1];
+                    let hs = (h00 + (h10 - h00) * fx) * (1.0 - fy) + (h01 + (h11 - h01) * fx) * fy;
+                    let d = hs - sf * tan_e - hv;
+                    if d > best {
+                        best = d;
+                    }
+                }
+                *out = if best > 0.0 { smoothstep01(best / ramp) } else { 0.0 };
+            }
+        });
+        if soft_px * 0.5 >= 0.35 {
+            blur::gaussian_field(&mut amt, soft_px * 0.5, soft_px * 0.5, Edge::Extend);
+        }
+        let sh = s.shadow.clamp(0.0, 1.0);
+        amt.data.into_iter().map(|a| 1.0 - sh * a).collect()
+    } else {
+        vec![1.0; w * h]
+    };
+
+    // Ambient occlusion (only when enabled, e.g. letterpress deboss).
+    let open: Option<Vec<f32>> = if s.occlusion > 0.0 {
+        let r = (s.occlusion_radius * density).max(1.0) as f32;
+        let base = Field::from_data(w, h, hf.extent, hp.clone());
+        let (b1, b2) = par::join(
+            || {
+                let mut b = base.clone();
+                blur::gaussian_field(&mut b, r, r, Edge::Extend);
+                b
+            },
+            || {
+                let mut b = base.clone();
+                blur::gaussian_field(&mut b, 3.0 * r, 3.0 * r, Edge::Extend);
+                b
+            },
+        );
+        let occ = s.occlusion.clamp(0.0, 1.0);
+        let inv_r = 1.0 / r;
+        let inv_3r = 1.0 / (3.0 * r);
+        let mut out = vec![1.0f32; w * h];
+        par::rows_mut(&mut out, w, |y, row| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let i = y * w + x;
+                let v = hp[i];
+                let d = 0.6 * (b1.data[i] - v).max(0.0) * inv_r + 0.4 * (b2.data[i] - v).max(0.0) * inv_3r;
+                if d > 0.0 {
+                    *o = 1.0 - occ * smoothstep01(d * 2.5);
+                }
+            }
+        });
+        Some(out)
+    } else {
+        None
+    };
+
+    // Inline normal + Blinn-Lambert shading, skipping completely flat unshadowed pixels.
+    let amb = s.ambient.clamp(0.0, 1.0);
+    let dif = 1.0 - amb;
+    let exp = (2.0f32).powf(1.0 + 10.0 * s.gloss.clamp(0.0, 1.0));
+    let norm_exp = ((exp + 2.0) / 4.0).sqrt();
+    let hx_v = l[0];
+    let hy_v = l[1];
+    let hz_v = l[2] + 1.0;
+    let h_inv = 1.0 / (hx_v * hx_v + hy_v * hy_v + hz_v * hz_v).sqrt().max(1e-6);
+    let h_unit = [hx_v * h_inv, hy_v * h_inv, hz_v * h_inv];
+    let norm = if s.keep_flat { 1.0 / (amb + dif * l[2].max(0.0)).max(1e-3) } else { 1.0 };
+    let spec_off = if s.keep_flat { s.specular * blinn_dir([0.0, 0.0, 1.0], l, h_unit, exp, norm_exp) } else { 0.0 };
+
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(h - 1);
+        let r0 = &hp[ym * w..(ym + 1) * w];
+        let r1 = &hp[y * w..(y + 1) * w];
+        let r2 = &hp[yp * w..(yp + 1) * w];
+        for x in 0..w {
+            let i = y * w + x;
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(w - 1);
+            let gx = (r0[xp] + 2.0 * r1[xp] + r2[xp]) - (r0[xm] + 2.0 * r1[xm] + r2[xm]);
+            let gy = (r2[xm] + 2.0 * r2[x] + r2[xp]) - (r0[xm] + 2.0 * r0[x] + r0[xp]);
+            let lt = lit[i];
+            let op = open.as_ref().map_or(1.0, |v| v[i]);
+            if gx == 0.0 && gy == 0.0 && lt >= 1.0 - 1e-6 && op >= 1.0 - 1e-6 && s.keep_flat {
+                continue;
+            }
+            let vx = -gx * 0.125;
+            let vy = -gy * 0.125;
+            let inv_len = 1.0 / (vx * vx + vy * vy + 1.0).sqrt();
+            let n = [vx * inv_len, vy * inv_len, inv_len];
+            let nl = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]).max(0.0);
+            let spec = s.specular * blinn_dir(n, l, h_unit, exp, norm_exp) * lt - spec_off;
+            let light_c = (amb * op + dif * nl * lt) * norm;
+            let p = &mut row[x * 4..x * 4 + 4];
+            let a = p[3];
+            p[0] = (p[0] * light_c + spec * a).max(0.0);
+            p[1] = (p[1] * light_c + spec * a).max(0.0);
+            p[2] = (p[2] * light_c + spec * a).max(0.0);
+        }
+    });
 }
 
 /// Line art: soften the edge a little, wobble the threshold for processes with
@@ -699,6 +1176,8 @@ fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xfor
         tone
     };
     let jitter = e.jitter;
+    let is_screen = p.process == Process::Screenprint;
+    let max_wob = jitter + if is_screen { 0.12 } else { 0.0 };
     par::rows_mut(cov, w, |y, row| {
         let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
         for (x, c) in row.iter_mut().enumerate() {
@@ -711,13 +1190,21 @@ fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xfor
             let gx = (t[y * w + x1] - t[y * w + x0]) * 0.5;
             let gy = (t[y1 * w + x] - t[y0 * w + x]) * 0.5;
             let g = (gx * gx + gy * gy).sqrt().max(0.02);
+            if v >= 0.5 + max_wob + 0.5 * g {
+                *c = 1.0;
+                continue;
+            }
+            if v <= 0.5 - max_wob - 0.5 * g {
+                *c = 0.0;
+                continue;
+            }
             let mut thr = 0.5;
-            if jitter > 0.0 || p.process == Process::Screenprint {
+            if jitter > 0.0 || is_screen {
                 let (px, py) = xf.to_plate(x as f64 + 0.5 + o.0, y as f64 + 0.5 + o.1);
                 if jitter > 0.0 {
                     thr += jitter * nz.jitter.at(px, py);
                 }
-                if p.process == Process::Screenprint {
+                if is_screen {
                     thr += 0.12 * mesh_wave(px, py, p.x.mesh_px);
                 }
             }
@@ -731,6 +1218,16 @@ fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xfor
 fn overprint(px: &mut [f32], c: f32, film: f32, t_ln: [f32; 3], ink: [f32; 3], opacity: f32) {
     let a = px[3];
     let na = a + (1.0 - a) * c;
+    if opacity == 0.0 && (film - 1.0).abs() < 1e-4 {
+        let keep = 1.0 - c;
+        let bg = (1.0 - a) * c;
+        for ch in 0..3 {
+            let tf = ink[ch];
+            px[ch] = px[ch] * (keep + c * tf) + bg * tf;
+        }
+        px[3] = na;
+        return;
+    }
     let o = if opacity > 0.0 { c * opacity * (1.0 - (-2.5 * film).exp()) / (1.0 - (-2.5f32).exp()) } else { 0.0 };
     for ch in 0..3 {
         let tf = (film * t_ln[ch]).exp();
@@ -743,7 +1240,6 @@ fn overprint(px: &mut [f32], c: f32, film: f32, t_ln: [f32; 3], ink: [f32; 3], o
 #[cfg(test)]
 mod tests {
     use super::*;
-    use doodla_core::Rect;
 
     fn plate(process: Process, ink: Color) -> Plate {
         Plate {
@@ -762,6 +1258,8 @@ mod tests {
             streaks: 0.0,
             banding: 0.0,
             pressure: 1.0,
+            paper_tooth: None,
+            paper_height: None,
             tooth: Scalar::Const(0.0),
             absorbency: Scalar::Const(0.0),
             opacity: 0.0,
@@ -769,6 +1267,7 @@ mod tests {
             paper_seed: 1,
             plate_seed: 2,
             mm: 4.0,
+            canvas: Rect::new(0.0, 0.0, 8.0, 8.0),
             x: Extras::default(),
         }
     }

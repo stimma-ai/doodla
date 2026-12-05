@@ -20,7 +20,7 @@ pub mod texture;
 
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Scalar, Value};
 use doodla_core::rng::{hash, unit_f64};
-use doodla_core::{Color, Error, Field, Layer, Result};
+use doodla_core::{Color, Error, Field, Layer, Rect, Result};
 use inks::InkArg;
 use plate::{Extras, Plate, Process};
 use screen::{DOT_NAMES, Dot, SCREEN_NAMES, ScreenKind};
@@ -101,7 +101,7 @@ macro_rules! process_op {
                 ParamSpec::scalar("absorbency", $abs).range(0.0, 1.0).sweep(0.0, 1.0)
                     .doc("How much the stock wicks ink outward and dulls it, 0..1 or a Field."),
                 ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
-                    "The dict paper() returned: the ink meets that sheet's real surface ('height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=).",
+                    "The dict paper() returned: the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=).",
                 ),
                 ParamSpec::float("opacity", $opacity).range(0.0, 1.0).sweep(0.0, 1.0)
                     .doc("Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent."),
@@ -205,11 +205,12 @@ process_op!(
     "Rubber stamp: uneven hand pressure, partial contact, ink pooled at the edges and slightly feathered into the paper.",
     Process::Stamp,
     ink: "red.", screen: "solid", lpi: 60.0, angle: 45.0 * DEG, grain: "0.08 mm", misregister: "0",
-    gain: 0.1, mottle: 0.55, streaks: 0.0, banding: 0.0, pressure: 0.58, tooth: 0.6, absorbency: 0.35,
+    gain: 0.1, mottle: 0.55, streaks: 0.0, banding: 0.0, pressure: 0.52, tooth: 0.6, absorbency: 0.35,
     opacity: 0.08, strength: 1.0,
     extra: [
         ParamSpec::float("squash", 0.4).range(0.0, 1.0).sweep(0.0, 1.0).doc("Ink pooled into a darker rim at the edges."),
-        ParamSpec::float("rock", 0.45).range(0.0, 1.0).sweep(0.0, 1.0).doc("Pressure falling off toward one side, as from a tilted stamp."),
+        ParamSpec::float("rock", 0.55).range(0.0, 1.0).sweep(0.0, 1.0).doc("Pressure falling off toward one side, as from a tilted stamp."),
+        ParamSpec::float("double", 0.0).range(0.0, 1.0).sweep(0.0, 0.5).doc("Faint second impression shifted slightly, as from a hand slipping on the page."),
     ]
 );
 
@@ -276,7 +277,7 @@ fn has(p: &Params, spec: &OpSpec, name: &str) -> bool {
 }
 
 /// Reads the shared parameters into a plate template.
-fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64) -> Plate {
+fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64, canvas: Rect) -> Plate {
     let phys = physical(process);
     let mm = px_per_inch / 25.4;
     let num = |name: &str, d: f32| if spec.param(name).is_some() { f32p(p, name) } else { d };
@@ -293,6 +294,7 @@ fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64) -> 
         burn_px: if spec.param("burn").is_some() { opt_len(p, "burn", 3.0 * mm) } else { 0.0 },
         hollow: num("hollow", 0.0),
         rock: num("rock", 0.0),
+        double: num("double", 0.0),
         wood: num("wood", 0.0),
         wood_angle: if spec.param("wood_angle").is_some() { p.angle("wood_angle") } else { 0.0 },
         chatter: num("chatter", 0.0),
@@ -314,24 +316,32 @@ fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64) -> 
         streaks: f32p(p, "streaks"),
         banding: f32p(p, "banding"),
         pressure: f32p(p, "pressure"),
-        tooth: paper_field(p, "height").unwrap_or_else(|| p.scalar("tooth")),
+        paper_tooth: paper_field_arc(p, "tooth"),
+        paper_height: paper_field_arc(p, "height"),
+        tooth: p.scalar("tooth"),
         absorbency: paper_field(p, "absorbency").unwrap_or_else(|| p.scalar("absorbency")),
         opacity: f32p(p, "opacity"),
         strength: f32p(p, "strength"),
         paper_seed: p.seed("seed"),
         plate_seed: 0,
         mm,
+        canvas,
         x,
     }
 }
 
-/// One Field of the `paper=` dict (what `paper()` returns), as a scalar.
-fn paper_field(p: &Params, key: &str) -> Option<Scalar> {
+/// One Field of the `paper=` dict (what `paper()` returns).
+fn paper_field_arc(p: &Params, key: &str) -> Option<Arc<Field>> {
     let Value::Dict(items) = p.get("paper") else { return None };
     items.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
-        Value::Field(f) => Some(Scalar::Field { field: f.clone(), scale: 1.0 }),
+        Value::Field(f) => Some(f.clone()),
         _ => None,
     })
+}
+
+/// One Field of the `paper=` dict (what `paper()` returns), as a scalar.
+fn paper_field(p: &Params, key: &str) -> Option<Scalar> {
+    paper_field_arc(p, key).map(|field| Scalar::Field { field, scale: 1.0 })
 }
 
 /// Turns an `art=` value into a coverage field (Layers are read as camera-ready art).
@@ -368,10 +378,13 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
         Process::Clean => &HALFTONE,
     };
     let px_per_inch = ctx.inch * ctx.density;
-    let base = base_plate(spec, p, process, px_per_inch);
+    let density = ctx.density;
+    let canvas_hint = if ctx.canvas.w > 0.0 && ctx.canvas.h > 0.0 { ctx.canvas } else { ctx.extent };
+    let layer = ctx.layer()?;
+    let canvas = if canvas_hint.w > 0.0 && canvas_hint.h > 0.0 { canvas_hint } else { layer.extent() };
+    let base = base_plate(spec, p, process, px_per_inch, canvas);
     let ink_arg = inks::parse(p.get("ink"))?;
     let misregister = opt_len(p, "misregister", physical(process).misregister_mm * base.mm);
-    let layer = ctx.layer()?;
     let default_ink = inks::named(physical(process).ink).unwrap_or(Color::BLACK);
 
     // Which inks print which coverage, in printing order.
@@ -420,7 +433,7 @@ fn run_process(ctx: &mut OpCtx, p: &Params, process: Process) -> Result<Value> {
         }
     }
 
-    let size_px = layer.width.max(layer.height) as f64;
+    let size_px = canvas.w.max(canvas.h) * density;
     // A photograph goes through prepress: its plates are thinned for the gain this
     // process usually has, and a separation assumes inks that mix, so it prints them
     // translucent.
@@ -484,6 +497,10 @@ pub const HALFTONE: OpSpec = OpSpec {
             .optional()
             .range(0.0, 1e9)
             .doc("Grain size for the stochastic screen (default a third of a halftone cell)."),
+        ParamSpec::float("gain", 0.0)
+            .range(-0.5, 0.5)
+            .sweep(0.0, 0.35)
+            .doc("Dot gain: how much a 50% screen tone darkens on press."),
     ],
     run: halftone_op,
 };
@@ -496,7 +513,9 @@ fn halftone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let paper = if p.is_set("paper") { Some(inks::color(p.get("paper"))?) } else { None };
     let cmyk = p.s("mode") == "cmyk";
     let seed = ctx.seed;
+    let canvas_hint = if ctx.canvas.w > 0.0 && ctx.canvas.h > 0.0 { ctx.canvas } else { ctx.extent };
     let layer = ctx.layer()?;
+    let canvas = if canvas_hint.w > 0.0 && canvas_hint.h > 0.0 { canvas_hint } else { layer.extent() };
     let template = Plate {
         process: Process::Clean,
         ink,
@@ -507,12 +526,14 @@ fn halftone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         grain_px: opt_len(p, "grain", cell_px / 3.0),
         shift: (0.0, 0.0),
         rotate: 0.0,
-        gain: 0.0,
+        gain: f32p(p, "gain"),
         prepress_gain: 0.0,
         mottle: 0.0,
         streaks: 0.0,
         banding: 0.0,
         pressure: 1.0,
+        paper_tooth: None,
+        paper_height: None,
         tooth: Scalar::Const(0.0),
         absorbency: Scalar::Const(0.0),
         opacity: 0.0,
@@ -520,6 +541,7 @@ fn halftone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         paper_seed: seed,
         plate_seed: seed,
         mm,
+        canvas,
         x: Extras::default(),
     };
     let arts: Vec<(Color, Field)> = if cmyk {

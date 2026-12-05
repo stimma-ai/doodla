@@ -74,16 +74,20 @@ impl Coarse {
     /// at least one pixel.
     pub fn new(noise: &Fbm, scale_px: f64, w: usize, h: usize, origin: (f64, f64)) -> Self {
         let step = (scale_px * 0.25).max(1.0);
-        let gw = (w as f64 / step + 2.0 * MARGIN).ceil() as usize + 2;
-        let gh = (h as f64 / step + 2.0 * MARGIN).ceil() as usize + 2;
+        // Snap the coarse grid to document-global multiples of `step` so a region
+        // render samples the exact same lattice points as a full render.
+        let g0x = (origin.0 / step).floor() * step;
+        let g0y = (origin.1 / step).floor() * step;
+        let gw = ((origin.0 + w as f64 - g0x) / step + 2.0 * MARGIN).ceil() as usize + 2;
+        let gh = ((origin.1 + h as f64 - g0y) / step + 2.0 * MARGIN).ceil() as usize + 2;
         let mut data = vec![0.0f32; gw * gh];
         par::rows_mut(&mut data, gw, |j, row| {
-            let y = origin.1 + (j as f64 - MARGIN) * step;
+            let y = g0y + (j as f64 - MARGIN) * step;
             for (i, v) in row.iter_mut().enumerate() {
-                *v = noise.at(origin.0 + (i as f64 - MARGIN) * step, y);
+                *v = noise.at(g0x + (i as f64 - MARGIN) * step, y);
             }
         });
-        Self { origin, inv: 1.0 / step, gw, gh, data }
+        Self { origin: (g0x, g0y), inv: 1.0 / step, gw, gh, data }
     }
 
     /// [`Coarse::new`] when `needed`, else a grid that reads zero everywhere.

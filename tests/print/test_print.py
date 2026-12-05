@@ -160,3 +160,117 @@ def test_preview_matches_a_downsampled_final(process):
 
     err = np.abs(blocks(lo) - blocks(hi)).mean()
     assert err < 0.03, f"{process}: {err:.4f}"
+
+
+def test_halftone_tone_accuracy_and_dot_gain():
+    def lin(v):
+        v = np.clip(v, 0.0, 1.0)
+        return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+
+    for screen in ("halftone", "stochastic"):
+        for target_ink in (0.15, 0.5, 0.85, 0.92):
+            srgb_gray = (1.0 - target_ink) ** (1.0 / 2.2)
+            a = np.ones((160, 160, 4), np.float32)
+            a[..., :3] = srgb_gray
+            layer = dd.Layer.from_numpy(a)
+            expected = 1.0 - lin(layer.numpy()[0, 0, 0])
+            layer.halftone(lpi=20, screen=screen, ink="#000000", paper="#ffffff", _inch=100.0, _seed=3)
+            actual = 1.0 - lin(layer.numpy()[..., 0]).mean()
+            assert abs(actual - expected) < 0.005, f"{screen} tone {expected:.4f} -> {actual:.4f}"
+
+    # Explicit dot gain shifts a 50% screen tone by +gain.
+    a = np.ones((160, 160, 4), np.float32)
+    a[..., :3] = 0.7353569  # linear 0.5
+    layer = dd.Layer.from_numpy(a)
+    layer.halftone(lpi=20, gain=0.15, ink="#000000", paper="#ffffff", _inch=100.0, _seed=3)
+    actual = 1.0 - lin(layer.numpy()[..., 0]).mean()
+    assert abs(actual - 0.65) < 0.01, f"gain=0.15 gave {actual:.4f}"
+
+
+def test_portrait_auto_inks_keep_warm_skin():
+    photo = inputs.photo("pearl-earring", 256)
+    arr = photo.numpy()
+    h, w = arr.shape[:2]
+    crops = [
+        photo,
+        dd.Layer.from_numpy(arr[int(h * 0.15):int(h * 0.65), int(w * 0.25):int(w * 0.72)].copy()),
+        dd.Layer.from_numpy(arr[int(h * 0.22):int(h * 0.56), int(w * 0.30):int(w * 0.65)].copy()),
+    ]
+    # Teal and green inks turn warm skin tones muddy/green on portrait crops.
+    forbidden = {"#00838e", "#008a5c", "#008b8b", "#1b7b4e"}
+    for crop in crops:
+        for count in (2, 3):
+            inks = {p["ink"].lower() for p in dd.separate(image=crop, count=count)}
+            assert inks.isdisjoint(forbidden), f"count={count} picked {inks}"
+
+
+def test_paper_tooth_drives_valley_voids_and_letterpress_squash_ring():
+    art = square(160, 0.0, 1.0)
+    voids = {}
+    for stock_name in ("vellum", "handmade"):
+        layer = dd.Layer(160, 160)
+        fields = layer.paper(stock_name, _inch=100.0, _seed=2)
+        layer.letterpress(art, paper=fields, pressure=0.62, deboss=0, _inch=100.0, _seed=2)
+        voids[stock_name] = (layer.numpy()[16:-16, 16:-16, 1] > 0.45).mean()
+    assert voids["vellum"] < 0.005, voids
+    assert voids["handmade"] > 0.03, voids
+
+    # Letterpress squash produces a denser rim just inside the shape edge.
+    box = square(160, 0.25, 0.75)
+    rim_vals = {}
+    for sq in (0.0, 0.8):
+        layer = stock(160)
+        layer.letterpress(box, ink="red", squash=sq, deboss=0, pressure=1.0, tooth=0.0, mottle=0.0, _inch=100.0)
+        r = layer.numpy()[..., 0]
+        # Inside edge strip vs interior center (darker rim has lower reflectance).
+        rim_vals[sq] = float(r[40:42, 50:110].mean() - r[70:90, 70:90].mean())
+    assert rim_vals[0.8] < rim_vals[0.0] - 0.02, rim_vals
+
+
+def test_stamp_uneven_contact_and_double_impression():
+    art = square(160, 0.2, 0.8)
+    base = stock(160)
+    base.stamp(art, ink="red", rock=0.7, double=0.0, _inch=100.0, _seed=4)
+    g = base.numpy()[..., 1]
+    # Rocking creates a measurable density difference between opposite halves.
+    left = g[40:120, 36:76].mean()
+    right = g[40:120, 84:124].mean()
+    top = g[36:76, 40:120].mean()
+    bot = g[84:124, 40:120].mean()
+    assert max(abs(left - right), abs(top - bot)) > 0.04, (left, right, top, bot)
+
+    # Double impression adds a faint shifted mark outside the primary silhouette.
+    dbl = stock(160)
+    dbl.stamp(art, ink="red", rock=0.7, double=0.5, _inch=100.0, _seed=4)
+    outside_diff = np.abs(dbl.numpy()[..., :3] - base.numpy()[..., :3])
+    # Mask out interior of the square; check ring outside the primary stamp edge.
+    mask = np.ones((160, 160), bool)
+    mask[31:129, 31:129] = False
+    assert outside_diff[mask].max() > 0.08
+
+
+@pytest.mark.parametrize("process", ["photocopy", "stamp", "newsprint"])
+def test_canvas_anchored_processes_match_across_region_renders(process):
+    @dd.program(size=("2in", "2in"))
+    def doc(p):
+        p.background("#f7f4ee")
+        art = p.create_graphics(p.width, p.height)
+        art.no_stroke()
+        art.fill(0)
+        art.rect(p.width * 0.15, p.height * 0.15, p.width * 0.7, p.height * 0.7)
+        if process == "photocopy":
+            p.photocopy(art, burn=20)
+        elif process == "stamp":
+            p.stamp(art, rock=0.6, double=0.4)
+        else:
+            p.newsprint(art, show_through=0.4)
+
+    full = dd.render(doc, density=1.0, facts=False).numpy()
+    for reg in ((40.0, 40.0, 100.0, 100.0), (0.0, 0.0, 80.0, 80.0)):
+        x, y, w, h = (int(v) for v in reg)
+        part = dd.render(doc, density=1.0, region=reg, facts=False).numpy()
+        ref = full[y:y + h, x:x + w]
+        # Ignore blur margin along the region cut boundary.
+        err = np.abs(part[10:-10, 10:-10, :3] - ref[10:-10, 10:-10, :3]).mean()
+        assert err < 0.002, f"{process} {reg}: {err:.5f}"
+
