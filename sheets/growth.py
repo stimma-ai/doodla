@@ -224,7 +224,7 @@ def lightning_cell():
 
 def frost_cell():
     layer = dd.Layer(DOC, DOC, density=PX / DOC, background="#1c3550")
-    layer.draw_branches(dd.frost(like=layer, seed=4, feathery=0.8, specks=0.5), color="#eef6fc")
+    layer.draw_branches(dd.frost(like=layer, seed=5, feathery=0.9, specks=1.1), color="#eef6fcdd")
     layer.glow(strength=0.25, radius=5)
     return layer
 

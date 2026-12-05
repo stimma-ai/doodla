@@ -107,13 +107,14 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 if region.contains(q[0], q[1]) {
                     let d = rot(inward, (rng.f64() - 0.5) * 1.1);
                     let l = scale * rng.range(0.5, 1.5);
-                    start(&mut t, &mut grid, &mut tips, q, d, l, (rng.f64() - 0.5) * 0.03);
+                    start(&mut t, &mut grid, &mut tips, q, d, l, (rng.f64() - 0.5) * 0.05);
                 }
                 s += edge_spacing * rng.range(0.5, 1.5);
             }
         }
     }
-    // Six-armed stars from specks.
+    // Specks on the glass: mostly feathers of one to three arms that curve as they
+    // grow, now and then a six-armed star.
     let specks = (b.w * b.h / (scale * scale) * 0.6 * p.f("specks")).round() as usize;
     for _ in 0..specks {
         let q = [b.x + rng.f64() * b.w, b.y + rng.f64() * b.h];
@@ -121,12 +122,22 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             continue;
         }
         let a0 = rng.f64() * TAU;
-        let l = scale * rng.range(0.25, 0.6);
         let id = t.push(q, ROOT, 0.0);
         grid.insert(q, id);
-        for k in 0..6 {
-            let d = rot([1.0, 0.0], a0 + k as f64 * PI / 3.0);
-            tips.push(Tip { node: id, dir: d, level: 0, left: (l / step) as i32, since: 0, curl: 0.0, side: 1.0 });
+        if rng.f64() < 0.2 {
+            let l = scale * rng.range(0.2, 0.45);
+            for k in 0..6 {
+                let d = rot([1.0, 0.0], a0 + k as f64 * PI / 3.0);
+                tips.push(Tip { node: id, dir: d, level: 0, left: (l / step) as i32, since: 0, curl: 0.0, side: 1.0 });
+            }
+        } else {
+            let arms = 1 + rng.below(3) as usize;
+            for k in 0..arms {
+                let d = rot([1.0, 0.0], a0 + k as f64 * TAU / arms as f64 + rng.range(-0.4, 0.4));
+                let l = scale * rng.range(0.4, 1.1);
+                let curl = rng.range(-0.035, 0.035);
+                tips.push(Tip { node: id, dir: d, level: 0, left: (l / step) as i32, since: 0, curl, side: 1.0 });
+            }
         }
     }
     // Grow every tip one step per round, so crystals compete for space fairly.
