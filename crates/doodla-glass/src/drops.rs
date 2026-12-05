@@ -3,7 +3,7 @@
 //!
 //! Each drop is a spherical cap sitting on the glass at a contact angle of about
 //! 70 degrees, so it is a strong little lens: through it the scene beyond shows
-//! small and upside down, with a dark rim where light cannot get out. Large drops
+//! small and upside down, with a crisp highlight and delicate rim. Large drops
 //! sag a little at the bottom and have uneven outlines. Drops that touch merge
 //! into one body (a smooth union of their caps).
 //!
@@ -36,28 +36,37 @@ pub struct WetSpec {
     pub t: f32,
 }
 
-/// One drop.
+/// One drop, with precomputed trig terms so the rasterizer needs no `atan2`/`sin`.
 #[derive(Clone, Copy, Debug)]
 struct Drop {
     x: f32,
     y: f32,
     r: f32,
-    /// How far the lower half sags (1 round, more is longer).
+    /// Reciprocal of lower-half sag (1 round, less is longer).
+    inv_sag: f32,
     sag: f32,
-    /// Phase of the outline's unevenness.
-    phase: f32,
-    /// How uneven the outline is.
     wobble: f32,
+    sin_p: f32,
+    cos_p: f32,
+    sin_p2: f32,
+    cos_p2: f32,
 }
 
 impl Drop {
+    fn new(x: f32, y: f32, r: f32, sag: f32, phase: f32, wobble: f32) -> Self {
+        let (sin_p, cos_p) = phase.sin_cos();
+        let (sin_p2, cos_p2) = (-1.7 * phase).sin_cos();
+        Self { x, y, r, inv_sag: 1.0 / sag, sag, wobble, sin_p, cos_p, sin_p2, cos_p2 }
+    }
+
+    #[inline]
     fn reach(&self) -> f32 {
         self.r * self.sag * (1.0 + self.wobble) + 1.5
     }
 }
 
 /// A drop that has run down the glass.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Runner {
     x: f32,
     /// Where it started and where its head is now.
@@ -65,6 +74,9 @@ struct Runner {
     y1: f32,
     r: f32,
     seed: u64,
+    /// Precomputed center x and half-width per image row `0..h`.
+    row_cx: Vec<f32>,
+    row_half: Vec<f32>,
 }
 
 impl Runner {
@@ -80,6 +92,12 @@ impl Runner {
                     2.0,
                     0.5,
                 )
+    }
+
+    #[inline]
+    fn cx_for_y(&self, y: f32, h: usize, noise: &Noise) -> f32 {
+        let yi = y.floor() as isize;
+        if yi >= 0 && (yi as usize) < h { self.row_cx[yi as usize] } else { self.x_at(y, noise) }
     }
 }
 
@@ -130,20 +148,21 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
                 let u = unit_f32(hsh.rotate_left(29));
                 let r = size * (rlo + (rhi - rlo) * u * u);
                 let big = smoothstep(0.4 * size, 1.2 * size, r);
-                drops.push(Drop {
+                drops.push(Drop::new(
                     x,
                     y,
                     r,
-                    sag: 1.0 + 0.22 * big * unit_f32(hsh.rotate_left(41)),
-                    phase: unit_f32(hsh.rotate_left(53)) * std::f32::consts::TAU,
-                    wobble: 0.02 + 0.07 * big,
-                });
+                    1.0 + 0.22 * big * unit_f32(hsh.rotate_left(41)),
+                    unit_f32(hsh.rotate_left(53)) * std::f32::consts::TAU,
+                    0.02 + 0.07 * big,
+                ));
             }
         }
     }
 
     // Runners: some large drops have run down from higher up.
     if spec.trails > 0.0 {
+        let film_noise = Noise::new(spec.seed ^ 0xf11);
         let mut g = rng(spec.seed ^ 0x5eed_7a11, 1);
         let n = ((wf / (size * 7.0)) * spec.trails.clamp(0.0, 1.0) * (0.4 + amount)).round() as usize;
         for k in 0..n {
@@ -153,46 +172,84 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
             let speed = size * (10.0 + 14.0 * g.f32());
             let end = start + len + speed * spec.t.max(0.0);
             let r = size * (0.8 + 0.5 * g.f32());
-            runners.push(Runner { x, y0: start, y1: end, r, seed: g.next_u64() });
+            let seed = g.next_u64();
+            let mut rn = Runner { x, y0: start, y1: end, r, seed, row_cx: Vec::new(), row_half: Vec::new() };
+            let mut row_cx = vec![x; h];
+            let mut row_half = vec![0.0f32; h];
+            for y in 0..h {
+                let yf = y as f32 + 0.5;
+                if yf >= start - r && yf <= end + r {
+                    row_cx[y] = rn.x_at(yf, &noise);
+                    if yf >= start && yf <= end {
+                        let st = smoothstep(0.0, r * 6.0, yf - start).sqrt();
+                        row_half[y] = st
+                            * r
+                            * (0.55
+                                + 0.25
+                                    * film_noise.gradient2((seed % 991) as f64 * 5.17, yf as f64 / (r as f64 * 4.0)));
+                    }
+                }
+            }
+            rn.row_cx = row_cx;
+            rn.row_half = row_half;
+            runners.push(rn);
         }
     }
 
     // Big drops gather the drops around them; runners sweep their paths clean.
-    drops.sort_by(|a, b| b.r.partial_cmp(&a.r).unwrap_or(std::cmp::Ordering::Equal));
+    drops.sort_unstable_by(|a, b| {
+        b.r.total_cmp(&a.r).then_with(|| a.y.total_cmp(&b.y)).then_with(|| a.x.total_cmp(&b.x))
+    });
     let mut kept: Vec<Drop> = Vec::with_capacity(drops.len());
     {
-        let cell = (size * 3.0).max(4.0);
-        let gw = (wf / cell).ceil() as i64 + 4;
-        let gh = (hf / cell).ceil() as i64 + 4;
-        let mut grid: Vec<Vec<u32>> = vec![Vec::new(); (gw * gh) as usize];
+        // Max kept radius is <= 1.35 * size, so max overlap test distance (o.r + 1.6 * d.r)
+        // is <= 2.0 * size; a cell of 2.0 * size guarantees a 3x3 neighborhood is exact.
+        let cell = (size * 2.0).max(4.0);
+        let inv_cell = 1.0 / cell;
+        let gw = (wf * inv_cell).ceil() as i64 + 4;
+        let gh = (hf * inv_cell).ceil() as i64 + 4;
+        let mut grid: Vec<Vec<[f32; 3]>> = vec![Vec::new(); (gw * gh) as usize];
         let key = |x: f32, y: f32| -> (i64, i64) {
-            (((x / cell).floor() as i64 + 2).clamp(0, gw - 1), ((y / cell).floor() as i64 + 2).clamp(0, gh - 1))
+            (((x * inv_cell).floor() as i64 + 2).clamp(0, gw - 1), ((y * inv_cell).floor() as i64 + 2).clamp(0, gh - 1))
         };
         'next: for d in drops {
             for rn in &runners {
                 if d.y > rn.y0 - rn.r && d.y < rn.y1 + rn.r {
-                    let cx = rn.x_at(d.y, &noise);
+                    let cx = rn.cx_for_y(d.y, h, &noise);
                     if (d.x - cx).abs() < rn.r * 1.3 + d.r {
                         continue 'next;
                     }
                 }
             }
             let (gx, gy) = key(d.x, d.y);
-            let span = ((d.r * 2.6) / cell).ceil() as i64 + 1;
-            for yy in (gy - span).max(0)..=(gy + span).min(gh - 1) {
-                for xx in (gx - span).max(0)..=(gx + span).min(gw - 1) {
-                    for &k in &grid[(yy * gw + xx) as usize] {
-                        let o = &kept[k as usize];
-                        let dd = ((d.x - o.x).powi(2) + (d.y - o.y).powi(2)).sqrt();
-                        // Within a larger drop, or close enough that it would have
-                        // been swallowed, it is gone; touching ones merge.
-                        if dd < o.r * 0.95 + d.r * 0.2 || (dd < o.r + d.r * 1.6 && d.r < o.r * 0.3) {
+            let y_lo = (gy - 1).max(0);
+            let y_hi = (gy + 1).min(gh - 1);
+            let x_lo = (gx - 1).max(0);
+            let x_hi = (gx + 1).min(gw - 1);
+            let dr_02 = d.r * 0.2;
+            let dr_16 = d.r * 1.6;
+            let dr_inv03 = d.r * (1.0 / 0.3);
+            for yy in y_lo..=y_hi {
+                let row = (yy * gw) as usize;
+                for xx in x_lo..=x_hi {
+                    for &[ox, oy, or] in &grid[row + xx as usize] {
+                        let dx = d.x - ox;
+                        let dy = d.y - oy;
+                        let dd2 = dx * dx + dy * dy;
+                        let t1 = or * 0.95 + dr_02;
+                        if dd2 < t1 * t1 {
                             continue 'next;
+                        }
+                        if dr_inv03 < or {
+                            let t2 = or + dr_16;
+                            if dd2 < t2 * t2 {
+                                continue 'next;
+                            }
                         }
                     }
                 }
             }
-            grid[(gy * gw + gx) as usize].push(kept.len() as u32);
+            grid[(gy * gw + gx) as usize].push([d.x, d.y, d.r]);
             kept.push(d);
         }
     }
@@ -207,36 +264,46 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
                 break;
             }
             let rr = rn.r * (0.12 + 0.28 * g.f32() * g.f32());
-            kept.push(Drop {
-                x: rn.x_at(y, &noise) + (g.f32() - 0.5) * rn.r * 0.4,
+            kept.push(Drop::new(
+                rn.cx_for_y(y, h, &noise) + (g.f32() - 0.5) * rn.r * 0.4,
                 y,
-                r: rr,
-                sag: 1.05,
-                phase: g.f32() * std::f32::consts::TAU,
-                wobble: 0.04,
-            });
+                rr,
+                1.05,
+                g.f32() * std::f32::consts::TAU,
+                0.04,
+            ));
         }
-        kept.push(Drop {
-            x: rn.x_at(rn.y1, &noise),
-            y: rn.y1,
-            r: rn.r,
-            sag: 1.45,
-            phase: g.f32() * std::f32::consts::TAU,
-            wobble: 0.1,
-        });
+        kept.push(Drop::new(rn.cx_for_y(rn.y1, h, &noise), rn.y1, rn.r, 1.45, g.f32() * std::f32::consts::TAU, 0.1));
     }
 
+    // Coarse-grid condensation mist (wavelength is 6 * size, smooth over many pixels).
+    let fog_amt = spec.fog.clamp(0.0, 1.0);
+    const MIST_STEP: usize = 4;
+    const INV_MIST_STEP: f32 = 1.0 / MIST_STEP as f32;
+    let (mgw, mgh) = (w / MIST_STEP + 2, h / MIST_STEP + 2);
+    let mist_grid: Vec<f32> = if fog_amt > 0.0 {
+        let inv_scale = 1.0 / (size as f64 * 6.0);
+        par::map(mgw * mgh, |k| {
+            let gx = (k % mgw) * MIST_STEP;
+            let gy = (k / mgw) * MIST_STEP;
+            0.8 + 0.2 * noise.fbm2(NoiseKind::Simplex, gx as f64 * inv_scale, gy as f64 * inv_scale, 3.0, 0.5)
+        })
+    } else {
+        Vec::new()
+    };
+
     // Bucket drops by bands of rows so every band renders its drops in a fixed order.
-    const BAND: usize = 16;
+    const BAND: usize = 64;
     let nb = h.div_ceil(BAND);
     let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); nb];
     for (k, d) in kept.iter().enumerate() {
-        let reach = d.reach() + 2.0;
-        let b0 = ((d.y - reach).max(0.0) as usize / BAND).min(nb.saturating_sub(1));
-        let b1 = ((d.y + reach).max(0.0) as usize / BAND).min(nb.saturating_sub(1));
+        let halo = d.r * 1.9 + 2.0;
+        let reach = d.reach().max(halo);
         if d.y + reach < 0.0 || d.y - reach > hf || d.x + reach < 0.0 || d.x - reach > wf {
             continue;
         }
+        let b0 = ((d.y - reach).max(0.0) as usize / BAND).min(nb.saturating_sub(1));
+        let b1 = ((d.y + reach).max(0.0) as usize / BAND).min(nb.saturating_sub(1));
         for b in buckets.iter_mut().take(b1 + 1).skip(b0) {
             b.push(k as u32);
         }
@@ -244,133 +311,222 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
 
     // Contact angle of the caps.
     let (sin_c, cos_c) = (70f32.to_radians()).sin_cos();
-    let mut height = vec![0.0f32; w * h];
-    let mut wet = vec![0.0f32; w * h];
-    let mut dry = vec![0.0f32; w * h];
-    {
-        let parts: Vec<(Vec<f32>, Vec<f32>, Vec<f32>)> = par::map(nb, |b| {
-            let y0 = b * BAND;
-            let y1 = ((b + 1) * BAND).min(h);
-            let n = (y1 - y0) * w;
-            let (mut hh, mut ww, mut dd) = (vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]);
-            for &k in &buckets[b] {
-                let d = &kept[k as usize];
-                let reach = d.reach();
-                let halo = d.r * 1.9 + 2.0;
-                let xa = ((d.x - halo).floor().max(0.0)) as usize;
-                let xb = ((d.x + halo).ceil().min(wf - 1.0)).max(0.0) as usize;
-                let ya = ((d.y - halo).floor().max(y0 as f32)) as usize;
-                let yb = ((d.y + halo).ceil().min(y1 as f32 - 1.0)).max(0.0) as usize;
-                if xa > xb || ya > yb || ya >= y1 {
-                    continue;
+    let inv_sin_c = 1.0 / sin_c;
+    let has_fog = fog_amt > 0.0;
+    let has_runners = !runners.is_empty();
+
+    // Rasterize drops, trails and condensation together per band so dry/trail scratch
+    // buffers stay tiny and L2-cache resident.
+    let parts: Vec<(Vec<f32>, Vec<f32>, Vec<f32>)> = par::map(nb, |b| {
+        let y0 = b * BAND;
+        let y1 = ((b + 1) * BAND).min(h);
+        let rows = y1 - y0;
+        let n = rows * w;
+        let mut hh = vec![0.0f32; n];
+        let mut ww = vec![0.0f32; n];
+        let mut dd = if has_fog { vec![0.0f32; n] } else { Vec::new() };
+
+        for &k in &buckets[b] {
+            let d = &kept[k as usize];
+            let reach = d.reach();
+            let halo = d.r * 1.9 + 2.0;
+            let bound = if has_fog { halo.max(reach) } else { reach };
+            let xa = ((d.x - bound).floor().max(0.0)) as usize;
+            let xb = ((d.x + bound).ceil().min(wf - 1.0)).max(0.0) as usize;
+            let ya = ((d.y - bound).floor().max(y0 as f32)) as usize;
+            let yb = ((d.y + bound).ceil().min(y1 as f32 - 1.0)).max(0.0) as usize;
+            if xa > xb || ya > yb || ya >= y1 {
+                continue;
+            }
+            let sphere = d.r * inv_sin_c;
+            let sphere2 = sphere * sphere;
+            let base = sphere * cos_c;
+            let top = sphere - base;
+            let k_smooth = (0.35 * top).max(1e-3);
+            let inv_k_smooth = 1.0 / k_smooth;
+            let halo2 = halo * halo;
+            let reach2 = reach * reach;
+            let dry_lo = d.r * 1.05;
+            let inv_dry_span = 1.0 / (halo - dry_lo).max(1e-4);
+            let round_fast = d.wobble <= 0.025 && (d.sag - 1.0).abs() < 1e-4;
+            let bound2 = if has_fog { halo2 } else { reach2 };
+            let r_max = d.r * 0.999;
+
+            for y in ya..=yb {
+                let mut py = y as f32 + 0.5 - d.y;
+                if !round_fast && py > 0.0 {
+                    py *= d.inv_sag;
                 }
-                let sphere = d.r / sin_c;
-                let base = sphere * cos_c;
-                let top = sphere - base;
-                let k_smooth = 0.35 * top;
-                for y in ya..=yb {
-                    for x in xa..=xb {
-                        let px = x as f32 + 0.5 - d.x;
-                        let mut py = y as f32 + 0.5 - d.y;
-                        if py > 0.0 {
-                            py /= d.sag;
+                let py2 = py * py;
+                let row_off = (y - y0) * w;
+                for x in xa..=xb {
+                    let px = x as f32 + 0.5 - d.x;
+                    let d2 = px * px + py2;
+                    if d2 >= bound2 {
+                        continue;
+                    }
+                    let dist = d2.sqrt();
+                    let i = row_off + x;
+                    if has_fog {
+                        let t = ((dist - dry_lo) * inv_dry_span).clamp(0.0, 1.0);
+                        let dr = 1.0 - t * t * (3.0 - 2.0 * t);
+                        if dr > dd[i] {
+                            dd[i] = dr;
                         }
-                        let dist = (px * px + py * py).sqrt();
-                        let i = (y - y0) * w + x;
-                        // The dry ring the drop gathered its mist from.
-                        let dr = 1.0 - smoothstep(d.r * 1.05, halo, dist);
-                        dd[i] = dd[i].max(dr);
-                        if dist > reach {
-                            continue;
-                        }
-                        let ang = py.atan2(px);
-                        let edge = d.r
-                            * (1.0
-                                + d.wobble
-                                    * ((2.0 * ang + d.phase).sin() * 0.65 + (3.0 * ang - 1.7 * d.phase).sin() * 0.35));
-                        let rho = dist / edge * d.r;
-                        let cov = (edge - dist + 0.5).clamp(0.0, 1.0);
-                        if cov <= 0.0 {
-                            continue;
-                        }
-                        let cap = ((sphere * sphere - rho * rho).max(0.0).sqrt() - base).max(0.0);
-                        // Smooth union with what is there, so touching drops merge.
-                        let a = hh[i];
-                        let m = (k_smooth - (a - cap).abs()).max(0.0) / k_smooth.max(1e-3);
-                        hh[i] = a.max(cap) + m * m * k_smooth * 0.25 * cov.min(if a > 0.0 { 1.0 } else { 0.0 });
-                        ww[i] = ww[i].max(cov);
+                    }
+                    if d2 > reach2 {
+                        continue;
+                    }
+                    let edge = if round_fast || dist <= 1e-4 {
+                        d.r
+                    } else {
+                        let inv_d = 1.0 / dist;
+                        let cx = px * inv_d;
+                        let sy = py * inv_d;
+                        let c2 = cx * cx - sy * sy;
+                        let s2 = 2.0 * cx * sy;
+                        let c3 = cx * (4.0 * cx * cx - 3.0);
+                        let s3 = sy * (3.0 - 4.0 * sy * sy);
+                        let wob = (s2 * d.cos_p + c2 * d.sin_p) * 0.65 + (s3 * d.cos_p2 + c3 * d.sin_p2) * 0.35;
+                        d.r * (1.0 + d.wobble * wob)
+                    };
+                    let cov = (edge - dist + 0.55).clamp(0.0, 1.0);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    // Smoothly roll the contact rim into the glass over ~1.2 px so there is
+                    // no C0 cliff on the pixel grid that would cause rim highlight speckle.
+                    let foot_in = (edge - 1.25).max(edge * 0.42);
+                    let foot = smoothstep(edge + 0.55, foot_in, dist);
+                    let rho = if round_fast { dist.min(r_max) } else { (dist / edge * d.r).min(r_max) };
+                    let cap = ((sphere2 - rho * rho).max(0.0).sqrt() - base).max(0.0) * foot;
+                    // Smooth union with what is there, so touching drops merge.
+                    let a = hh[i];
+                    if a == 0.0 {
+                        hh[i] = cap;
+                    } else {
+                        let m = (k_smooth - (a - cap).abs()).max(0.0) * inv_k_smooth;
+                        hh[i] = a.max(cap) + m * m * k_smooth * 0.25 * cov;
+                    }
+                    if cov > ww[i] {
+                        ww[i] = cov;
                     }
                 }
             }
-            (hh, ww, dd)
-        });
-        for (b, (hh, ww, dd)) in parts.into_iter().enumerate() {
-            let o = b * BAND * w;
-            height[o..o + hh.len()].copy_from_slice(&hh);
-            wet[o..o + ww.len()].copy_from_slice(&ww);
-            dry[o..o + dd.len()].copy_from_slice(&dd);
         }
-    }
 
-    // Trails: a thin film of water down the middle of each path.
-    let film_noise = Noise::new(spec.seed ^ 0xf11);
-    let mut trail = vec![0.0f32; w * h];
-    if !runners.is_empty() {
-        par::rows_mut(&mut trail, w, |y, row| {
-            let yf = y as f32 + 0.5;
-            for rn in &runners {
-                if yf < rn.y0 || yf > rn.y1 {
-                    continue;
-                }
-                let cx = rn.x_at(yf, &noise);
-                // The trail starts as a thin streak where the drop first broke away and
-                // widens to the drop's width.
-                let start = smoothstep(0.0, rn.r * 6.0, yf - rn.y0);
-                let start = start.sqrt();
-                let half = start
-                    * rn.r
-                    * (0.55
-                        + 0.25 * film_noise.gradient2((rn.seed % 991) as f64 * 5.17, yf as f64 / (rn.r as f64 * 4.0)));
-                let clear = rn.r * (0.35 + 0.9 * start);
-                let xa = (cx - clear - 2.0).max(0.0) as usize;
-                let xb = ((cx + clear + 2.0).min(wf - 1.0)).max(0.0) as usize;
-                for (x, o) in row.iter_mut().enumerate().take(xb + 1).skip(xa) {
-                    let d = (x as f32 + 0.5 - cx).abs();
-                    let film = 1.0 - smoothstep(half * 0.2, half, d);
-                    let wiped = (1.0 - smoothstep(clear * 0.6, clear, d)) * smoothstep(0.0, rn.r * 3.0, yf - rn.y0);
-                    *o = o.max(wiped + film * 2.0);
+        // Trails and condensation fog for this band.
+        let mut ff = if has_fog { vec![0.0f32; n] } else { Vec::new() };
+        if has_runners {
+            let mut tr = vec![0.0f32; n];
+            for ly in 0..rows {
+                let y = y0 + ly;
+                let yf = y as f32 + 0.5;
+                let trow = &mut tr[ly * w..(ly + 1) * w];
+                for rn in &runners {
+                    if yf < rn.y0 || yf > rn.y1 {
+                        continue;
+                    }
+                    let cx = rn.row_cx[y];
+                    let half = rn.row_half[y];
+                    let st = smoothstep(0.0, rn.r * 6.0, yf - rn.y0).sqrt();
+                    let clear = rn.r * (0.35 + 0.9 * st);
+                    let wipe_start = smoothstep(0.0, rn.r * 3.0, yf - rn.y0);
+                    let xa = (cx - clear - 2.0).max(0.0) as usize;
+                    let xb = ((cx + clear + 2.0).min(wf - 1.0)).max(0.0) as usize;
+                    for (x, o) in trow.iter_mut().enumerate().take(xb + 1).skip(xa) {
+                        let d = (x as f32 + 0.5 - cx).abs();
+                        let film = 1.0 - smoothstep(half * 0.2, half, d);
+                        let wiped = (1.0 - smoothstep(clear * 0.6, clear, d)) * wipe_start;
+                        let val = wiped + film * 2.0;
+                        if val > *o {
+                            *o = val;
+                        }
+                    }
                 }
             }
-        });
-    }
-
-    // Film heights, and the condensation that is left.
-    let fog_amt = spec.fog.clamp(0.0, 1.0);
-    let mut fog = vec![0.0f32; w * h];
-    let size_f = size as f64;
-    par::rows_mut(&mut fog, w, |y, row| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let i = y * w + x;
-            let t = trail[i];
-            let wiped = t.min(1.0);
-            let mist = 0.8
-                + 0.2 * noise.fbm2(NoiseKind::Simplex, x as f64 / (size_f * 6.0), y as f64 / (size_f * 6.0), 3.0, 0.5);
-            *o = fog_amt * mist * (1.0 - dry[i]) * (1.0 - wiped) * (1.0 - wet[i]);
+            for ly in 0..rows {
+                let y = y0 + ly;
+                let base_i = ly * w;
+                if has_fog {
+                    let gy = y / MIST_STEP;
+                    let ty = (y % MIST_STEP) as f32 * INV_MIST_STEP;
+                    let mr0 = &mist_grid[gy * mgw..(gy + 1) * mgw];
+                    let mr1 = &mist_grid[(gy + 1) * mgw..(gy + 2) * mgw];
+                    for x in 0..w {
+                        let i = base_i + x;
+                        let t = tr[i];
+                        let wiped = t.min(1.0);
+                        let gx = x / MIST_STEP;
+                        let tx = (x % MIST_STEP) as f32 * INV_MIST_STEP;
+                        let mist = (mr0[gx] + (mr0[gx + 1] - mr0[gx]) * tx) * (1.0 - ty)
+                            + (mr1[gx] + (mr1[gx + 1] - mr1[gx]) * tx) * ty;
+                        ff[i] = fog_amt * mist * (1.0 - dd[i]) * (1.0 - wiped) * (1.0 - ww[i]);
+                        let film = (t - 1.0).clamp(0.0, 1.0);
+                        if film > 0.0 {
+                            hh[i] = hh[i].max(film * size * 0.05);
+                            ww[i] = ww[i].max(film * 0.6);
+                        }
+                    }
+                } else {
+                    for x in 0..w {
+                        let i = base_i + x;
+                        let film = (tr[i] - 1.0).clamp(0.0, 1.0);
+                        if film > 0.0 {
+                            hh[i] = hh[i].max(film * size * 0.05);
+                            ww[i] = ww[i].max(film * 0.6);
+                        }
+                    }
+                }
+            }
+        } else if has_fog {
+            for ly in 0..rows {
+                let y = y0 + ly;
+                let base_i = ly * w;
+                let gy = y / MIST_STEP;
+                let ty = (y % MIST_STEP) as f32 * INV_MIST_STEP;
+                let mr0 = &mist_grid[gy * mgw..(gy + 1) * mgw];
+                let mr1 = &mist_grid[(gy + 1) * mgw..(gy + 2) * mgw];
+                for x in 0..w {
+                    let i = base_i + x;
+                    let gx = x / MIST_STEP;
+                    let tx = (x % MIST_STEP) as f32 * INV_MIST_STEP;
+                    let mist = (mr0[gx] + (mr0[gx + 1] - mr0[gx]) * tx) * (1.0 - ty)
+                        + (mr1[gx] + (mr1[gx + 1] - mr1[gx]) * tx) * ty;
+                    ff[i] = fog_amt * mist * (1.0 - dd[i]) * (1.0 - ww[i]);
+                }
+            }
         }
+
+        (hh, ww, ff)
     });
-    if !runners.is_empty() {
-        par::rows_zip_mut(&mut height, w, &trail, w, |_, hrow, trow| {
-            for (hh, &t) in hrow.iter_mut().zip(trow) {
-                let film = (t - 1.0).clamp(0.0, 1.0);
-                *hh = hh.max(film * size * 0.05);
-            }
-        });
-        par::rows_zip_mut(&mut wet, w, &trail, w, |_, wrow, trow| {
-            for (ww, &t) in wrow.iter_mut().zip(trow) {
-                *ww = ww.max((t - 1.0).clamp(0.0, 1.0) * 0.6);
-            }
-        });
-    }
+
+    let mut height = vec![0.0f32; w * h];
+    let mut wet = vec![0.0f32; w * h];
+    let mut fog = vec![0.0f32; w * h];
+    par::join(
+        || {
+            par::bands_mut(&mut height, w, BAND, |y0, band| {
+                band.copy_from_slice(&parts[y0 / BAND].0);
+            });
+        },
+        || {
+            par::join(
+                || {
+                    par::bands_mut(&mut wet, w, BAND, |y0, band| {
+                        band.copy_from_slice(&parts[y0 / BAND].1);
+                    });
+                },
+                || {
+                    if has_fog {
+                        par::bands_mut(&mut fog, w, BAND, |y0, band| {
+                            band.copy_from_slice(&parts[y0 / BAND].2);
+                        });
+                    }
+                },
+            );
+        },
+    );
     Wet { height, wet, fog }
 }
 

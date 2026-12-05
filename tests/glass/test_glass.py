@@ -150,11 +150,96 @@ def test_deterministic_across_thread_counts():
 
 
 def test_golden_reeded_and_wet():
+    # Pin noise-free analytical inputs (irregularity=0, fog=0, trails=0) so goldens
+    # test the optics, refraction, dispersion, and drop-cap shading without depending
+    # on core noise internals.
     layer = ground(128)
-    layer.glass(surface="reeded", scale=16)
+    layer.glass(surface="reeded", scale=16, irregularity=0)
     assert_golden(layer, "glass-reeded", tol=4.0 / 255, mean_tol=0.5 / 255)
-    wet = ground(128).wet_glass(size=7, seed=3)
+    wet = ground(128).wet_glass(size=7, fog=0, trails=0, seed=3)
     assert_golden(wet, "glass-wet", tol=4.0 / 255, mean_tol=0.5 / 255)
+
+
+@pytest.mark.parametrize("surface", ["reeded", "dimpled", "hammered", "pebbled", "prism"])
+def test_textured_glass_stays_luminous_without_black_bars(surface):
+    """Textured glass bends and smears light instead of laying dark bars or blobs over a picture."""
+    n = 128
+    base = np.full((n, n, 4), 0.72, np.float32)
+    base[..., 3] = 1.0
+    layer = dd.Layer.from_numpy(base)
+    layer.glass(surface=surface, scale=18)
+    rgb = layer.numpy()[..., :3]
+    lum = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+    assert lum.mean() > 0.60, f"{surface}: too dark on average ({lum.mean():.3f})"
+    assert np.percentile(lum, 1) > 0.45, f"{surface}: dark bars/blobs (p1={np.percentile(lum, 1):.3f})"
+
+
+def test_pool_caustics_form_sharp_bright_lines_between_dimmer_cells():
+    """Pool caustics focus sunlight into thin sharp bright filaments with softer dimmer cells between."""
+    layer = dd.Layer(256.0, 256.0, density=1.0, background="#808080")
+    plain = layer.copy().water(caustics=0, reflection=0, glints=0, tint="white", murk=0, waves=0.55)
+    lit = layer.copy().water(caustics=1.0, reflection=0, glints=0, tint="white", murk=0, waves=0.55)
+    base = plain.numpy()[..., 0].mean()
+    v = lit.numpy()[..., 0]
+    p10, p50, p99 = np.percentile(v, [10, 50, 99])
+    assert abs(v.mean() - base) < 0.06, f"mean not conserved: {v.mean():.3f} vs {base:.3f}"
+    assert p99 > base + 0.14, f"caustic lines too weak: p99={p99:.3f}, base={base:.3f}"
+    assert p10 < base - 0.04, f"dim cells too flat: p10={p10:.3f}, base={base:.3f}"
+    assert p99 - p50 > 0.14, f"caustic contrast too low: p99={p99:.3f}, p50={p50:.3f}"
+    bright_share = (v > base + 0.14).mean()
+    assert 0.01 < bright_share < 0.28, f"caustics should be thin lines, bright_share={bright_share:.3f}"
+
+
+def test_clear_glass_shape_reads_over_dark_background():
+    """Thick clear glass letters read over dark pictures via bright rim highlights and refraction."""
+    n = 160
+    a = np.full((n, n, 4), 0.08, np.float32)
+    a[..., 3] = 1.0
+    layer = dd.Layer.from_numpy(a)
+    shape = dd.text_field("G", x=80, y=120, size=130, align="center", like=layer)
+    layer.glass_shape(shape, caustics=0)
+    rgb = layer.numpy()[..., :3]
+    lum = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+    inside = shape.numpy() > 0.2
+    assert lum[inside].max() > 0.35, f"rim highlight too dim on dark ground: {lum[inside].max():.3f}"
+    assert np.percentile(lum[inside], 95) > 0.18, "clear glass rim should stand out over dark ground"
+
+
+def test_drop_rim_highlights_are_smooth_without_single_pixel_speckle():
+    """Close-up water drop rims antialias smoothly without single-pixel bright speckle."""
+    n = 160
+    a = np.full((n, n, 4), 0.25, np.float32)
+    a[..., 3] = 1.0
+    layer = dd.Layer.from_numpy(a)
+    # Single large spherical-cap drop pinned as a deterministic analytical height field.
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32) + 0.5
+    r = 46.0
+    rho = np.hypot(xx - 80.0, yy - 80.0) / r
+    cap = np.sqrt(np.maximum(0.0, 1.0 - np.minimum(rho, 1.0) ** 2))
+    foot = np.clip((1.0 - rho) / (1.25 / r), 0.0, 1.0)
+    foot = foot * foot * (3.0 - 2.0 * foot)
+    h = dd.Field((cap * foot * r * 0.45).astype(np.float32), extent=layer.extent)
+    layer.glass(height=h, ior=1.33, reflection=1.4, environment="window")
+    lum = layer.numpy()[..., :3].mean(axis=-1)
+    # Measure isolated 1-pixel spikes against the 4-neighbor average around the rim band.
+    nb = 0.25 * (lum[:-2, 1:-1] + lum[2:, 1:-1] + lum[1:-1, :-2] + lum[1:-1, 2:])
+    spike = np.abs(lum[1:-1, 1:-1] - nb)
+    rim_band = (rho[1:-1, 1:-1] > 0.85) & (rho[1:-1, 1:-1] < 1.08)
+    assert np.percentile(spike[rim_band], 99) < 0.09, f"rim speckle detected: {np.percentile(spike[rim_band], 99):.3f}"
+
+
+def test_wet_glass_fog_and_trails_behave_physically():
+    """Fog mists the glass between drops and running trails wipe clearer streaks through the mist."""
+    n = 128
+    a = np.ones((n, n, 4), np.float32)
+    a[..., :3] = (((np.arange(n) // 3) % 2) * 0.8 + 0.1)[None, :, None]
+    layer = dd.Layer.from_numpy(a)
+    dry = layer.copy().wet_glass(size=6, drops=0.0, fog=0.0, trails=0.0, blur=0.0, reflection=0)
+    foggy = layer.copy().wet_glass(size=6, drops=0.0, fog=1.0, trails=0.0, blur=0.0, reflection=0)
+    trailed = layer.copy().wet_glass(size=6, drops=0.4, fog=1.0, trails=1.0, blur=0.0, reflection=0)
+    assert foggy.numpy()[..., 0].std() < 0.6 * dry.numpy()[..., 0].std()
+    assert trailed.numpy()[..., 0].std() > foggy.numpy()[..., 0].std() + 0.02
+
 
 
 def _picture(px):

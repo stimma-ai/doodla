@@ -74,13 +74,13 @@ impl Kind {
     pub fn default_depth(self) -> f64 {
         match self {
             Kind::Frosted => 0.6,
-            Kind::Reeded => 0.85,
-            Kind::Dimpled => 0.6,
-            Kind::Hammered => 0.45,
-            Kind::Pebbled => 0.6,
-            Kind::Seeded => 0.6,
+            Kind::Reeded => 0.62,
+            Kind::Dimpled => 0.40,
+            Kind::Hammered => 0.34,
+            Kind::Pebbled => 0.32,
+            Kind::Seeded => 0.55,
             Kind::Blocks => 0.7,
-            Kind::Prism => 0.5,
+            Kind::Prism => 0.45,
             Kind::Clear => 0.0,
         }
     }
@@ -142,103 +142,210 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
     // The warp is slow (a few pattern cells across), so it is evaluated on a coarse
     // grid of `STEP` pixels and interpolated.
     const STEP: usize = 8;
+    const INV_STEP: f32 = 1.0 / STEP as f32;
     let warped = irr > 0.0 && !matches!(kind, Kind::Clear | Kind::Frosted);
     let (gw, gh) = (w / STEP + 2, h / STEP + 2);
+    let inv_d_scale = 1.0 / (density * scale);
+    let du_x = c * inv_d_scale;
+    let dv_x = -s * inv_d_scale;
+    let du_y = s * inv_d_scale;
+    let dv_y = c * inv_d_scale;
+    let u_origin = (extent.x * c + extent.y * s) / scale + 0.5 * (du_x + du_y);
+    let v_origin = (-extent.x * s + extent.y * c) / scale + 0.5 * (dv_x + dv_y);
+
+    let needs_v_warp = !matches!(kind, Kind::Reeded | Kind::Prism);
     let warp_grid: Vec<[f32; 2]> = if warped {
         par::map(gw * gh, |k| {
             let (gx, gy) = ((k % gw) * STEP, (k / gw) * STEP);
-            let dx = extent.x + (gx as f64 + 0.5) / density;
-            let dy = extent.y + (gy as f64 + 0.5) / density;
-            let u = (dx * c + dy * s) / scale;
-            let v = (-dx * s + dy * c) / scale;
-            let k = 0.23;
-            [
-                (irr * 0.3) as f32 * warp.fbm2(NoiseKind::Simplex, u * k, v * k, 2.0, 0.5),
-                (irr * 0.3) as f32 * warp.fbm2(NoiseKind::Simplex, u * k + 17.3, v * k - 9.1, 2.0, 0.5),
-            ]
+            let u = u_origin + gx as f64 * du_x + gy as f64 * du_y;
+            let v = v_origin + gx as f64 * dv_x + gy as f64 * dv_y;
+            let wf = 0.23;
+            let amp = (irr * 0.3) as f32;
+            let wu = amp * warp.fbm2(NoiseKind::Simplex, u * wf, v * wf, 2.0, 0.5);
+            let wv = if needs_v_warp {
+                amp * warp.fbm2(NoiseKind::Simplex, u * wf + 17.3, v * wf - 9.1, 2.0, 0.5)
+            } else {
+                0.0
+            };
+            [wu, wv]
         })
     } else {
         Vec::new()
     };
-    let coords = |x: usize, y: usize| -> (f64, f64) {
-        let dx = extent.x + (x as f64 + 0.5) / density;
-        let dy = extent.y + (y as f64 + 0.5) / density;
-        let mut u = (dx * c + dy * s) / scale;
-        let mut v = (-dx * s + dy * c) / scale;
-        if warped {
-            let (gx, gy) = (x / STEP, y / STEP);
-            let (tx, ty) = ((x % STEP) as f32 / STEP as f32, (y % STEP) as f32 / STEP as f32);
-            let at = |i: usize, j: usize| warp_grid[j * gw + i];
-            let (a, b, cc, d) = (at(gx, gy), at(gx + 1, gy), at(gx, gy + 1), at(gx + 1, gy + 1));
-            for k in 0..2 {
-                let top = a[k] + (b[k] - a[k]) * tx;
-                let bot = cc[k] + (d[k] - cc[k]) * tx;
-                let wv = (top + (bot - top) * ty) as f64;
-                if k == 0 {
-                    u += wv;
-                } else {
-                    v += wv;
+
+    let height_scale = fade * scale as f32;
+
+    if kind == Kind::Clear {
+        return SurfaceOut { height: out, mortar: None };
+    }
+
+    // Specialized fast path for Reeded: hoists arc constants out of the pixel loop
+    // and skips unused v-coordinates and per-pixel kind dispatch.
+    if kind == Kind::Reeded {
+        if depth.abs() < 1e-7 {
+            return SurfaceOut { height: out, mortar: None };
+        }
+        let sag = (0.5 * depth.abs()).clamp(0.01, 0.5);
+        let r = (0.25 + sag * sag) / (2.0 * sag);
+        let r2 = r * r;
+        let r_sub_sag = r - sag;
+        let sign_scale = depth.signum() * height_scale;
+        const E: f32 = 0.045;
+        const INV_E: f32 = 1.0 / E;
+        par::rows_mut(&mut out.data, w, |y, row| {
+            let u0 = u_origin + y as f64 * du_y;
+            if !warped {
+                for (x, o) in row.iter_mut().enumerate() {
+                    let u = u0 + x as f64 * du_x;
+                    let mut af = ((u - u.floor()) as f32 - 0.5).abs();
+                    let t = 0.5 - af;
+                    if t < E {
+                        let q = t.max(0.0) * INV_E;
+                        af = 0.5 - E * q * q * (2.0 - q);
+                    }
+                    *o = ((r2 - af * af).max(0.0).sqrt() - r_sub_sag) * sign_scale;
+                }
+            } else {
+                let (gy, ty) = (y / STEP, (y % STEP) as f32 * INV_STEP);
+                let ity = 1.0 - ty;
+                let wr0 = &warp_grid[gy * gw..(gy + 1) * gw];
+                let wr1 = &warp_grid[(gy + 1) * gw..(gy + 2) * gw];
+                let mut gx = 0;
+                let mut x = 0;
+                while x < w {
+                    let x1 = (x + STEP).min(w);
+                    let w_left = wr0[gx][0] * ity + wr1[gx][0] * ty;
+                    let w_right = wr0[gx + 1][0] * ity + wr1[gx + 1][0] * ty;
+                    let dw = (w_right - w_left) * INV_STEP;
+                    let mut wu = w_left;
+                    for (xi, o) in row[x..x1].iter_mut().enumerate() {
+                        let u = u0 + (x + xi) as f64 * du_x + wu as f64;
+                        let mut af = ((u - u.floor()) as f32 - 0.5).abs();
+                        let t = 0.5 - af;
+                        if t < E {
+                            let q = t.max(0.0) * INV_E;
+                            af = 0.5 - E * q * q * (2.0 - q);
+                        }
+                        *o = ((r2 - af * af).max(0.0).sqrt() - r_sub_sag) * sign_scale;
+                        wu += dw;
+                    }
+                    gx += 1;
+                    x = x1;
                 }
             }
+        });
+        return SurfaceOut { height: out, mortar: None };
+    }
+
+    // Blocks computes height and mortar coverage together in a single pass.
+    if kind == Kind::Blocks {
+        let mut mortar = vec![0.0f32; w * h];
+        let rows: Vec<(Vec<f32>, Vec<f32>)> = par::map(h, |y| {
+            let mut hrow = vec![0.0f32; w];
+            let mut mrow = vec![0.0f32; w];
+            let u0 = u_origin + y as f64 * du_y;
+            let v0 = v_origin + y as f64 * dv_y;
+            let (gy, ty) = (y / STEP, (y % STEP) as f32 * INV_STEP);
+            let (wr0, wr1) = if warped {
+                (&warp_grid[gy * gw..(gy + 1) * gw], &warp_grid[(gy + 1) * gw..(gy + 2) * gw])
+            } else {
+                (&[][..], &[][..])
+            };
+            for x in 0..w {
+                let mut u = u0 + x as f64 * du_x;
+                let mut v = v0 + x as f64 * dv_x;
+                if warped {
+                    let gx = x / STEP;
+                    let tx = (x % STEP) as f32 * INV_STEP;
+                    let (a, b, cc, d) = (wr0[gx], wr0[gx + 1], wr1[gx], wr1[gx + 1]);
+                    let wu = (a[0] + (b[0] - a[0]) * tx) * (1.0 - ty) + (cc[0] + (d[0] - cc[0]) * tx) * ty;
+                    let wv = (a[1] + (b[1] - a[1]) * tx) * (1.0 - ty) + (cc[1] + (d[1] - cc[1]) * tx) * ty;
+                    u += wu as f64;
+                    v += wv as f64;
+                }
+                let (bh, bm) = blocks(u, v, depth, aa);
+                hrow[x] = bh * height_scale;
+                mrow[x] = bm;
+            }
+            (hrow, mrow)
+        });
+        for (y, (hr, mr)) in rows.into_iter().enumerate() {
+            out.data[y * w..(y + 1) * w].copy_from_slice(&hr);
+            mortar[y * w..(y + 1) * w].copy_from_slice(&mr);
         }
-        (u, v)
-    };
+        return SurfaceOut { height: out, mortar: Some(mortar) };
+    }
+
     par::rows_mut(&mut out.data, w, |y, row| {
+        let u0 = u_origin + y as f64 * du_y;
+        let v0 = v_origin + y as f64 * dv_y;
+        let (gy, ty) = (y / STEP, (y % STEP) as f32 * INV_STEP);
+        let (wr0, wr1) = if warped {
+            (&warp_grid[gy * gw..(gy + 1) * gw], &warp_grid[(gy + 1) * gw..(gy + 2) * gw])
+        } else {
+            (&[][..], &[][..])
+        };
         for (x, o) in row.iter_mut().enumerate() {
-            let (u, v) = coords(x, y);
+            let mut u = u0 + x as f64 * du_x;
+            let mut v = v0 + x as f64 * dv_x;
+            if warped {
+                let gx = x / STEP;
+                let tx = (x % STEP) as f32 * INV_STEP;
+                let (a, b, cc, d) = (wr0[gx], wr0[gx + 1], wr1[gx], wr1[gx + 1]);
+                let wu = (a[0] + (b[0] - a[0]) * tx) * (1.0 - ty) + (cc[0] + (d[0] - cc[0]) * tx) * ty;
+                let wv = (a[1] + (b[1] - a[1]) * tx) * (1.0 - ty) + (cc[1] + (d[1] - cc[1]) * tx) * ty;
+                u += wu as f64;
+                v += wv as f64;
+            }
             let hgt = match kind {
-                Kind::Clear => 0.0,
+                Kind::Clear | Kind::Reeded | Kind::Blocks => unreachable!(),
                 Kind::Frosted => 0.18 * depth * noise.fbm2(NoiseKind::Simplex, u, v, fine_oct, 0.55),
-                Kind::Reeded => reed(u, depth),
                 Kind::Prism => {
                     let f = u.rem_euclid(1.0) as f32;
                     // Sawtooth with a narrow rounded return, so the steep face antialiases.
-                    let ret = 0.06f32.max(aa * 1.5);
+                    let ret = 0.08f32.max(aa * 1.5);
                     let ramp = if f < 1.0 - ret { f / (1.0 - ret) } else { (1.0 - f) / ret };
-                    1.6 * depth * ramp
+                    1.4 * depth * ramp
                 }
                 Kind::Dimpled => dimples(u, v, depth, seed, irr as f32),
-                Kind::Hammered => depth * 0.9 * smooth_cells(u, v, seed, 0.9, 0.12),
+                Kind::Hammered => depth * 0.85 * smooth_cells(u, v, seed, 0.9, 0.28),
                 Kind::Pebbled => {
-                    let d2 = smooth_cells(u, v, seed, 1.0, 0.08);
+                    let d2 = smooth_cells(u, v, seed, 1.0, 0.20);
                     let n = noise.fbm2(NoiseKind::Simplex, u * 2.7, v * 2.7, (fine_oct - 1.0).max(1.0), 0.5);
-                    depth * (-0.9 * d2 + 0.05 * n)
+                    depth * (-0.80 * d2 + 0.03 * n)
                 }
                 Kind::Seeded => seeded(u, v, depth, seed, &noise),
-                Kind::Blocks => blocks(u, v, depth, aa).0,
             };
-            *o = hgt * fade * scale as f32;
+            *o = hgt * height_scale;
         }
     });
-    let mortar = (kind == Kind::Blocks).then(|| {
-        let mut m = vec![0.0f32; w * h];
-        par::rows_mut(&mut m, w, |y, row| {
-            for (x, o) in row.iter_mut().enumerate() {
-                let (u, v) = coords(x, y);
-                *o = blocks(u, v, depth, aa).1;
-            }
-        });
-        m
-    });
-    SurfaceOut { height: out, mortar }
+    SurfaceOut { height: out, mortar: None }
 }
 
-/// One reed: an arc of a circle across the pitch, meeting the next in a sharp
-/// valley. `depth` 1 is a half cylinder; negative makes concave flutes.
+/// One reed: an arc of a circle across the pitch, meeting the next in a softly
+/// filleted valley. `depth` 1 is a half cylinder; negative makes concave flutes.
+#[cfg(test)]
 #[inline]
 fn reed(u: f64, depth: f32) -> f32 {
-    let f = (u.rem_euclid(1.0) - 0.5) as f32;
+    let mut af = (u.rem_euclid(1.0) - 0.5).abs() as f32;
+    let t = (0.5 - af).max(0.0);
+    const E: f32 = 0.045;
+    if t < E {
+        let q = t * (1.0 / E);
+        af = 0.5 - E * q * q * (2.0 - q);
+    }
     let sag = (0.5 * depth.abs()).clamp(0.01, 0.5);
     let r = (0.25 + sag * sag) / (2.0 * sag);
-    let h = (r * r - f * f).max(0.0).sqrt() - (r - sag);
+    let h = (r * r - af * af).max(0.0).sqrt() - (r - sag);
     h * depth.signum()
 }
 
-/// A hexagonal array of round dimples (concave), radius just under half the spacing.
+/// A hexagonal array of smooth round dimples (concave lenses) that blend gently
+/// into the flat glass between them without harsh graphic ridges.
 fn dimples(u: f64, v: f64, depth: f32, seed: u64, irr: f32) -> f32 {
     const ROW: f64 = 0.866_025_403_784_438_6;
     let j0 = (v / ROW).floor() as i64;
-    let mut best = f32::MAX;
+    let mut best2 = f32::MAX;
     for j in j0 - 1..=j0 + 1 {
         let shift = if j.rem_euclid(2) == 1 { 0.5 } else { 0.0 };
         let i0 = (u - shift).round() as i64;
@@ -246,16 +353,16 @@ fn dimples(u: f64, v: f64, depth: f32, seed: u64, irr: f32) -> f32 {
             let hsh = hash2(seed, i, j);
             let jx = (unit_f32(hsh) - 0.5) * 0.25 * irr;
             let jy = (unit_f32(hsh.rotate_left(21)) - 0.5) * 0.25 * irr;
-            let px = i as f64 + shift + jx as f64;
-            let py = j as f64 * ROW + jy as f64;
-            let d = (((u - px).powi(2) + (v - py).powi(2)) as f32).sqrt();
-            best = best.min(d);
+            let dx = (u - (i as f64 + shift + jx as f64)) as f32;
+            let dy = (v - (j as f64 * ROW + jy as f64)) as f32;
+            best2 = best2.min(dx * dx + dy * dy);
         }
     }
-    // Bowls a little wider than half the spacing overlap, meeting in soft creases.
-    let rho = (best / 0.58).min(1.0);
-    let bowl = 1.0 - rho * rho;
-    -depth * 0.3 * bowl * bowl.sqrt()
+    // Smooth C2 bowl profile: zero slope at center AND zero slope at the outer rim,
+    // so each dimple reads as a continuous soft lens instead of a ringed blob.
+    let rho2 = (best2 / (0.56 * 0.56)).min(1.0);
+    let bowl = 1.0 - rho2;
+    -depth * 0.28 * bowl * bowl
 }
 
 /// Smoothed squared distance to the nearest of a set of jittered cell points:
@@ -277,9 +384,10 @@ fn smooth_cells(u: f64, v: f64, seed: u64, jitter: f32, k: f32) -> f32 {
             n += 1;
         }
     }
+    let inv_k = -1.0 / k;
     let mut sum = 0.0;
     for d in d2s {
-        sum += (-(d - m) / k).exp();
+        sum += ((d - m) * inv_k).exp();
     }
     m - k * sum.ln()
 }

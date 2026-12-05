@@ -9,7 +9,7 @@
 *filter*. Shows the layer as seen through a sheet of glass: frosted, reeded, dimpled, hammered, pebbled, seeded (bubbles), glass blocks or prisms, or any height Field. The glass bends the view by its slopes, splits color at steep places, frosts, tints, and reflects highlights.
 
 ```python
-layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, irregularity=0.15, thickness=None, ior=1.5, dispersion=0.3, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.6, caustics=0.0, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, grout='#cfcac0', seed=None, *, mask=None, amount=1.0)
+layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, irregularity=0.15, thickness=None, ior=1.5, dispersion=0.3, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.35, caustics=0.0, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, grout='#cfcac0', seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -27,7 +27,7 @@ layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, ir
 | `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
-| `edges` | float | `0.6` | 0 to 1 | How dark steep places get, where light cannot get out of the glass. |
+| `edges` | float | `0.35` | 0 to 1 | How dark steep places get, where light bends sharply at the glass rim. |
 | `caustics` | float | `0.0` | 0 to 1 | Light focused by the glass onto what is beneath it, 0 none. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
@@ -41,7 +41,7 @@ layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, ir
 *filter*. Lays a rounded rectangle of thick clear glass over the layer, the interface-style glass panel: the rounded rim bends and magnifies what is beneath, the face can be frosted and tinted, the rim catches soft highlights, and the panel casts a faint shadow.
 
 ```python
-layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, thickness=None, ior=1.5, dispersion=0.4, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.35, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, *, mask=None, amount=1.0)
+layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, thickness=None, ior=1.5, dispersion=0.4, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.25, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -59,7 +59,7 @@ layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, thickne
 | `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
-| `edges` | float | `0.35` | 0 to 1 | How dark the steepest rim gets. |
+| `edges` | float | `0.25` | 0 to 1 | How dark the steepest rim gets. |
 | `caustics` | float | `0.0` | 0 to 1 | Light focused by the rim onto what is beneath. |
 | `shadow` | float | `0.3` | 0 to 1 | Soft shadow the glass casts on what is beneath, 0 none. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
@@ -71,10 +71,10 @@ Also available as `glassPanel`.
 
 ### `glass_shape`
 
-*filter*. Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch highlights and focus light beside the shape.
+*filter*. Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape.
 
 ```python
-layer.glass_shape(shape, profile='pillow', bevel=None, thickness=None, ior=1.5, dispersion=0.5, frost=None, tint='white', reflection=1.0, environment='studio', edges=0.7, caustics=0.5, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, *, mask=None, amount=1.0)
+layer.glass_shape(shape, profile='pillow', bevel=None, thickness=None, ior=1.5, dispersion=0.5, frost=None, tint='white', reflection=1.0, environment='studio', edges=0.35, caustics=0.5, shadow=0.45, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -89,9 +89,9 @@ layer.glass_shape(shape, profile='pillow', bevel=None, thickness=None, ior=1.5, 
 | `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
-| `edges` | float | `0.7` | 0 to 1 | How dark the steepest edges get. |
+| `edges` | float | `0.35` | 0 to 1 | How dark the steepest edges get. |
 | `caustics` | float | `0.5` | 0 to 1 | Light focused by the glass onto the page beside it, 0 none. |
-| `shadow` | float | `0.3` | 0 to 1 | Soft shadow the glass casts on what is beneath, 0 none. |
+| `shadow` | float | `0.45` | 0 to 1 | Soft shadow the glass casts on what is beneath, 0 none. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -146,7 +146,7 @@ Also available as `heatHaze`.
 *filter*. Holds a round lens over the layer: what is beneath is magnified in the middle and bends away toward the rim, with color fringes and highlights. power below 1 makes a reducing lens.
 
 ```python
-layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a2a2c', thickness=None, ior=1.5, dispersion=0.4, tint='white', reflection=1.0, environment='softbox', edges=0.4, frost=None, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, *, mask=None, amount=1.0)
+layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a2a2c', thickness=None, ior=1.5, dispersion=0.4, tint='white', reflection=1.0, environment='softbox', edges=0.3, frost=None, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -163,7 +163,7 @@ layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a
 | `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
-| `edges` | float | `0.4` | 0 to 1 | How dark the rim of the glass gets. |
+| `edges` | float | `0.3` | 0 to 1 | How dark the rim of the glass gets. |
 | `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
 | `caustics` | float | `0.0` | 0 to 1 | Sunlight focused by the lens onto the page (a burning spot), 0 none. |
 | `shadow` | float | `0.3` | 0 to 1 | Soft shadow the glass casts on what is beneath, 0 none. |
@@ -209,7 +209,7 @@ layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=N
 *filter*. Shows the layer through a wet window: drops of many sizes, each a tiny upside-down view of the scene, misted condensation between them, and drops that have run down leaving clear trails. The scene beyond is softly out of focus. t makes the running drops move.
 
 ```python
-layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=None, ior=1.33, dispersion=0.2, tint='white', reflection=1.6, environment='window', edges=0.85, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, t=0.0, seed=None, *, mask=None, amount=1.0)
+layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=None, ior=1.33, dispersion=0.2, tint='white', reflection=1.4, environment='window', edges=0.25, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, t=0.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -223,9 +223,9 @@ layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=
 | `ior` | float | `1.33` | 1 to 2.5 | Index of refraction; 1.33 is water. |
 | `dispersion` | float | `0.2` | 0 to 2 | Color fringes in the drops. |
 | `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
-| `reflection` | float | `1.6` | 0 to 5 | Strength of the highlights on the drops. |
+| `reflection` | float | `1.4` | 0 to 5 | Strength of the highlights on the drops. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'window'` |  | What the drops reflect: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
-| `edges` | float | `0.85` | 0 to 1 | How dark the rims of the drops are. |
+| `edges` | float | `0.25` | 0 to 1 | How dark the rims of the drops are. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
 | `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |

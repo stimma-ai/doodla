@@ -9,9 +9,10 @@
 //! On top of that: scattering from a rough or frosted face (a blur of what is
 //! beneath, and a milky haze), absorption by tinted glass (deeper where the path
 //! through the glass is longer), Fresnel reflection of a procedural environment
-//! (the highlights), rays that cannot leave the glass at steep slopes (the dark
-//! rims of drops and reeds), and caustics: the same surface focuses the light that
-//! falls through it onto the layer beneath.
+//! and key-light specular highlights (with normal-derivative antialiasing so rims
+//! stay silky smooth at close zoom), subtle edge darkening at steep slopes, and
+//! caustics: the same surface focuses the light that falls through it onto the
+//! layer beneath.
 //!
 //! Everything here works in pixels on the layer's grid, in linear light.
 
@@ -62,6 +63,22 @@ pub struct Optics {
     /// Whether the surface reflects part of the light away (false for hot air,
     /// which bends light without a surface).
     pub fresnel: bool,
+    /// Maximum fraction of transmitted light removed at extreme slopes when `edges = 1`.
+    pub edge_max: f32,
+    /// Gain on environment light strips seen in Fresnel reflections.
+    pub env_light_gain: f32,
+    /// Crisp key-light specular highlight on curved ribs, dimples, drops and bevels.
+    pub key_spec: f32,
+    /// Tightness of [`Self::key_spec`]: higher is thinner and sharper.
+    pub key_power: f32,
+    /// Grazing Fresnel rim highlight for thick sculpted glass objects (letters, panels),
+    /// so clear glass reads clearly even over dark pictures.
+    pub rim_glow: f32,
+    /// Subtle internal-refraction bright crescent on the far inner rim of water droplets.
+    pub drop_caustic: f32,
+    /// Whether high surface curvature smears the refracted view (false for water so pool
+    /// caustics stay razor-sharp).
+    pub smear: bool,
 }
 
 impl Default for Optics {
@@ -77,7 +94,7 @@ impl Default for Optics {
             reflection: 1.0,
             env: doodla_relief::surface::WINDOW,
             roughness: 0.05,
-            edges: 0.6,
+            edges: 0.35,
             caustics: 0.0,
             caustic_distance: 20.0,
             light_angle: -2.356,
@@ -85,6 +102,13 @@ impl Default for Optics {
             glints: 0.0,
             glint_power: 4000.0,
             fresnel: true,
+            edge_max: 0.28,
+            env_light_gain: 1.1,
+            key_spec: 0.30,
+            key_power: 420.0,
+            rim_glow: 0.0,
+            drop_caustic: 0.0,
+            smear: true,
         }
     }
 }
@@ -101,22 +125,65 @@ pub struct Pane<'a> {
     pub frost: Option<&'a [f32]>,
     /// Per-pixel share of [`Optics::haze`], 0..1; `None` means all of it everywhere.
     pub haze: Option<&'a [f32]>,
+    /// Optional shadow multiplier (0..1, 1 = unshadowed) applied to the layer beneath
+    /// in linear light before refraction.
+    pub shadow: Option<&'a [f32]>,
 }
-
-/// Brightness of the environment's lights seen in glass, relative to the room. A
-/// four percent reflection of a soft box still reads near white.
-const LIGHT_GAIN: f32 = 3.0;
 
 /// Soft shoulder for light above 0.8, so hot highlights roll off toward white
 /// instead of clipping.
-#[inline]
+#[inline(always)]
 fn shoulder(c: f32) -> f32 {
-    if c <= 0.8 { c } else { 0.8 + 0.2 * (1.0 - (-(c - 0.8) / 0.2).exp()) }
+    if c <= 0.8 {
+        c
+    } else {
+        let d = c - 0.8;
+        0.8 + 0.2 * d / (0.2 + d)
+    }
 }
 
-#[inline]
+/// Fast `exp(x)` for `x <= 0.0`; returns `0.0` for `x <= -12.0`.
+/// Monotonic and smooth, accurate to `< 3e-4`, avoiding libm calls in the hot loop.
+#[inline(always)]
+fn fast_exp_neg(x: f32) -> f32 {
+    if x <= -12.0 {
+        return 0.0;
+    }
+    if x >= 0.0 {
+        return 1.0;
+    }
+    let t = x * std::f32::consts::LOG2_E;
+    let ti = t.floor();
+    let f = t - ti;
+    let poly = 1.0 + f * (std::f32::consts::LN_2 + f * (0.240_226_5 + f * 0.055_504_1));
+    let bits = ((ti as i32 + 127) << 23) as u32;
+    f32::from_bits(bits) * poly
+}
+
+/// Fast `nh.powf(p)` for Blinn-Phong specular lobes (`nh` in `0..=1`, `p >= 1`).
+#[inline(always)]
+fn fast_pow_nh(nh: f32, p: f32) -> f32 {
+    let u = 1.0 - nh;
+    // Since ln(1 - u) <= -u, if p * u >= 12 then nh^p <= exp(-12) < 6e-6.
+    if u <= 0.0 {
+        return 1.0;
+    }
+    if p * u >= 12.0 {
+        return 0.0;
+    }
+    let ln_nh = -u * (1.0 + u * (0.5 + u * (0.333_333_34 + u * 0.25)));
+    fast_exp_neg(p * ln_nh)
+}
+
+#[inline(always)]
 pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline(always)]
+fn smooth01(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -125,7 +192,7 @@ pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 #[inline]
 fn mirror(v: f32, n: usize) -> f32 {
     let m = (n - 1) as f32;
-    if (0.0..=m).contains(&v) {
+    if v >= 0.0 && v <= m {
         return v;
     }
     if m <= 0.0 {
@@ -139,54 +206,625 @@ fn mirror(v: f32, n: usize) -> f32 {
     r
 }
 
-/// The four pixels and weights of a bilinear sample, read channel by channel.
+/// Precomputed environment strip for fast per-pixel reflection without recomputing `sin_cos`.
+#[derive(Clone, Copy, Default)]
+struct FastStrip {
+    sa: f32,
+    ca: f32,
+    offset: f32,
+    width: f32,
+    width2: f32,
+    length: f32,
+    intensity: f32,
+    // Precomputed for the base roughness (fast path when normal variance is small).
+    base_inv_2we2: f32,
+    base_gain: f32,
+    base_soft: f32,
+    base_inv_2soft: f32,
+}
+
+const ROOM_LUT_N: usize = 128;
+const ROOM_Q2_MAX: f32 = 2.25;
+const LIGHT_LUT_N: usize = 160;
+const LIGHT_ROUGH_N: usize = 64;
+const LIGHT_ROUGH_DELTA: f32 = 0.30;
+const LIGHT_LIM: f32 = 1.4;
+
+/// Precomputed procedural environment evaluator. Folds studio rotation into strip
+/// axes and caches the room gradient (1D) and light strips at two roughness levels
+/// (2D Mip 0 sharp + Mip 1 rough) in cache-resident LUTs, falling back to exact
+/// analytic widening only at extreme sub-pixel curvature.
+struct GlassEnv {
+    zenith: [f32; 3],
+    horizon_delta: [f32; 3],
+    ground: [f32; 3],
+    base_rough: f32,
+    n_strips: usize,
+    strips: [FastStrip; 4],
+    room_lut: [[f32; 3]; ROOM_LUT_N],
+    light_lut: Vec<f32>,
+    light_lut_rough: Vec<f32>,
+}
+
+impl GlassEnv {
+    fn new(env: &Environment, base_rough: f32, rot: (f32, f32), build_lut: bool) -> Self {
+        let base_rough = base_rough.clamp(0.0, 1.0);
+        let blur = base_rough * 0.6;
+        let rb = base_rough * 0.45;
+        let soft = 0.06 + rb * 1.5;
+        let inv_2soft = 1.0 / (2.0 * soft);
+        let (rot_s, rot_c) = rot;
+        let mut strips = [FastStrip::default(); 4];
+        let mut n_strips = 0;
+        for st in &env.strips {
+            if st.intensity <= 0.0 {
+                continue;
+            }
+            let (sa0, ca0) = st.angle.sin_cos();
+            // Fold environment rotation `(rot_s, rot_c)` directly into the strip basis so
+            // per-pixel evaluation needs no extra 2D rotation.
+            let ca = rot_c * ca0 + rot_s * sa0;
+            let sa = rot_c * sa0 - rot_s * ca0;
+            let width2 = st.width * st.width;
+            let we2 = width2 + rb * rb;
+            let ratio = st.width / we2.sqrt();
+            strips[n_strips] = FastStrip {
+                sa,
+                ca,
+                offset: st.offset,
+                width: st.width,
+                width2,
+                length: st.length,
+                intensity: st.intensity,
+                base_inv_2we2: 0.5 / we2,
+                base_gain: st.intensity * ratio,
+                base_soft: soft,
+                base_inv_2soft: inv_2soft,
+            };
+            n_strips += 1;
+        }
+        let zenith = env.zenith;
+        let horizon_delta =
+            [env.horizon[0] - env.zenith[0], env.horizon[1] - env.zenith[1], env.horizon[2] - env.zenith[2]];
+        let ground = env.ground;
+        let base_sky_off = blur * 0.5;
+        let base_inv_sky = 1.0 / (1.0 + blur);
+        let base_inv_gnd = 1.0 / (0.25 + blur);
+
+        let mut room_lut = [[0.0f32; 3]; ROOM_LUT_N];
+        for (i, entry) in room_lut.iter_mut().enumerate() {
+            let q2 = (i as f32 / (ROOM_LUT_N - 1) as f32) * ROOM_Q2_MAX;
+            let q = q2.sqrt();
+            let t_sky = smooth01((q.sqrt() - base_sky_off) * base_inv_sky);
+            let mut room = [
+                zenith[0] + horizon_delta[0] * t_sky,
+                zenith[1] + horizon_delta[1] * t_sky,
+                zenith[2] + horizon_delta[2] * t_sky,
+            ];
+            if q2 > 1.0 {
+                let t_gnd = smooth01((q - 1.0) * base_inv_gnd);
+                for k in 0..3 {
+                    room[k] += (ground[k] - room[k]) * t_gnd;
+                }
+            }
+            *entry = room;
+        }
+
+        let (light_lut, light_lut_rough) = if build_lut && n_strips > 0 {
+            let mut buf = vec![0.0f32; LIGHT_LUT_N * LIGHT_LUT_N];
+            let step = (2.0 * LIGHT_LIM) / (LIGHT_LUT_N - 1) as f32;
+            let active = &strips[..n_strips];
+            par::rows_mut(&mut buf, LIGHT_LUT_N, |iy, row| {
+                let qy = -LIGHT_LIM + iy as f32 * step;
+                for (ix, cell) in row.iter_mut().enumerate() {
+                    let qx = -LIGHT_LIM + ix as f32 * step;
+                    let mut lights = 0.0;
+                    for st in active {
+                        let u = qx * st.ca + qy * st.sa - st.offset;
+                        let arg = u * u * st.base_inv_2we2;
+                        if arg >= 11.0 {
+                            continue;
+                        }
+                        let v = -qx * st.sa + qy * st.ca;
+                        let av = v.abs();
+                        if av >= st.length + st.base_soft {
+                            continue;
+                        }
+                        let g = fast_exp_neg(-arg);
+                        let win = smooth01((st.length + st.base_soft - av) * st.base_inv_2soft);
+                        lights += st.base_gain * g * win;
+                    }
+                    *cell = lights;
+                }
+            });
+
+            let r1 = (base_rough + LIGHT_ROUGH_DELTA).min(1.0);
+            let rb1 = r1 * 0.45;
+            let rb1_2 = rb1 * rb1;
+            let soft1 = 0.06 + rb1 * 1.5;
+            let inv_2soft1 = 1.0 / (2.0 * soft1);
+            let mut buf1 = vec![0.0f32; LIGHT_ROUGH_N * LIGHT_ROUGH_N];
+            let step1 = (2.0 * LIGHT_LIM) / (LIGHT_ROUGH_N - 1) as f32;
+            for iy in 0..LIGHT_ROUGH_N {
+                let qy = -LIGHT_LIM + iy as f32 * step1;
+                let row = &mut buf1[iy * LIGHT_ROUGH_N..(iy + 1) * LIGHT_ROUGH_N];
+                for (ix, cell) in row.iter_mut().enumerate() {
+                    let qx = -LIGHT_LIM + ix as f32 * step1;
+                    let mut lights = 0.0;
+                    for st in active {
+                        let u = qx * st.ca + qy * st.sa - st.offset;
+                        let we2 = st.width2 + rb1_2;
+                        let arg = 0.5 * u * u / we2;
+                        if arg >= 11.0 {
+                            continue;
+                        }
+                        let v = -qx * st.sa + qy * st.ca;
+                        let av = v.abs();
+                        if av >= st.length + soft1 {
+                            continue;
+                        }
+                        let g = fast_exp_neg(-arg);
+                        let win = smooth01((st.length + soft1 - av) * inv_2soft1);
+                        lights += st.intensity * (st.width / we2.sqrt()) * g * win;
+                    }
+                    *cell = lights;
+                }
+            }
+            (buf, buf1)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        Self { zenith, horizon_delta, ground, base_rough, n_strips, strips, room_lut, light_lut, light_lut_rough }
+    }
+
+    #[inline(always)]
+    fn base_lights_analytic(&self, qx: f32, qy: f32) -> f32 {
+        let mut lights = 0.0;
+        for st in &self.strips[..self.n_strips] {
+            let u = qx * st.ca + qy * st.sa - st.offset;
+            let arg = u * u * st.base_inv_2we2;
+            if arg >= 11.0 {
+                continue;
+            }
+            let v = -qx * st.sa + qy * st.ca;
+            let av = v.abs();
+            if av >= st.length + st.base_soft {
+                continue;
+            }
+            let g = fast_exp_neg(-arg);
+            let win = smooth01((st.length + st.base_soft - av) * st.base_inv_2soft);
+            lights += st.base_gain * g * win;
+        }
+        lights
+    }
+
+    #[inline(always)]
+    fn sample_lut(lut: &[f32], n: usize, qx: f32, qy: f32) -> f32 {
+        let scale = (n - 1) as f32 / (2.0 * LIGHT_LIM);
+        let fx = (qx + LIGHT_LIM) * scale;
+        let fy = (qy + LIGHT_LIM) * scale;
+        let x0 = (fx as usize).min(n - 2);
+        let y0 = (fy as usize).min(n - 2);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let r0 = y0 * n + x0;
+        let r1 = r0 + n;
+        let c00 = lut[r0];
+        let c10 = lut[r0 + 1];
+        let c01 = lut[r1];
+        let c11 = lut[r1 + 1];
+        let top = c00 + (c10 - c00) * tx;
+        let bot = c01 + (c11 - c01) * tx;
+        top + (bot - top) * ty
+    }
+
+    #[inline(always)]
+    fn room_from_lut(&self, q2: f32) -> [f32; 3] {
+        if q2 < ROOM_Q2_MAX {
+            let s = q2 * ((ROOM_LUT_N - 1) as f32 / ROOM_Q2_MAX);
+            let i = (s as usize).min(ROOM_LUT_N - 2);
+            let t = s - i as f32;
+            let a = self.room_lut[i];
+            let b = self.room_lut[i + 1];
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+        } else {
+            self.ground
+        }
+    }
+
+    #[inline(always)]
+    fn radiance_parts(&self, r: [f32; 3], extra_rough: f32) -> ([f32; 3], f32) {
+        let inv = 1.0 / (1.0 + r[2].max(-0.95));
+        let (qx, qy) = (r[0] * inv, r[1] * inv);
+        let q2 = qx * qx + qy * qy;
+
+        if extra_rough <= 0.025 {
+            let room = self.room_from_lut(q2);
+            let lights = if !self.light_lut.is_empty() && qx.abs() < LIGHT_LIM && qy.abs() < LIGHT_LIM {
+                Self::sample_lut(&self.light_lut, LIGHT_LUT_N, qx, qy)
+            } else {
+                self.base_lights_analytic(qx, qy)
+            };
+            return (room, lights);
+        }
+
+        if extra_rough <= LIGHT_ROUGH_DELTA
+            && !self.light_lut.is_empty()
+            && qx.abs() < LIGHT_LIM
+            && qy.abs() < LIGHT_LIM
+        {
+            let room = self.room_from_lut(q2);
+            let l0 = Self::sample_lut(&self.light_lut, LIGHT_LUT_N, qx, qy);
+            let l1 = Self::sample_lut(&self.light_lut_rough, LIGHT_ROUGH_N, qx, qy);
+            let t = extra_rough * (1.0 / LIGHT_ROUGH_DELTA);
+            return (room, l0 + (l1 - l0) * t);
+        }
+
+        let q = q2.sqrt();
+        let rough = (self.base_rough + extra_rough).min(1.0);
+        let blur = rough * 0.6;
+        let rb = rough * 0.45;
+        let rb2 = rb * rb;
+        let soft = 0.06 + rb * 1.5;
+        let inv_2soft = 1.0 / (2.0 * soft);
+        let t_sky = smooth01((q.sqrt() - blur * 0.5) / (1.0 + blur));
+        let mut room = [
+            self.zenith[0] + self.horizon_delta[0] * t_sky,
+            self.zenith[1] + self.horizon_delta[1] * t_sky,
+            self.zenith[2] + self.horizon_delta[2] * t_sky,
+        ];
+        if q2 > 1.0 {
+            let t_gnd = smooth01((q - 1.0) / (0.25 + blur));
+            for k in 0..3 {
+                room[k] += (self.ground[k] - room[k]) * t_gnd;
+            }
+        }
+        let mut lights = 0.0;
+        for st in &self.strips[..self.n_strips] {
+            let u = qx * st.ca + qy * st.sa - st.offset;
+            let we2 = st.width2 + rb2;
+            let arg = 0.5 * u * u / we2;
+            if arg >= 11.0 {
+                continue;
+            }
+            let v = -qx * st.sa + qy * st.ca;
+            let av = v.abs();
+            if av >= st.length + soft {
+                continue;
+            }
+            let inv_we = 1.0 / we2.sqrt();
+            let g = fast_exp_neg(-arg);
+            let win = smooth01((st.length + soft - av) * inv_2soft);
+            lights += st.intensity * (st.width * inv_we) * g * win;
+        }
+        (room, lights)
+    }
+}
+
+/// An RGBA buffer possibly at reduced resolution along X and/or Y, sampled in full-grid
+/// pixel coordinates without expanding back to full resolution.
+struct MipBuf {
+    data: Vec<f32>,
+    w: usize,
+    h: usize,
+    inv_fx: f32,
+    inv_fy: f32,
+    off_x: f32,
+    off_y: f32,
+}
+
+impl MipBuf {
+    /// Builds a Gaussian-blurred copy of `src` (`w x h` RGBA) at reduced resolution when
+    /// `sigma` allows it, avoiding full-resolution blur and expansion passes.
+    fn blurred(src: &[f32], w: usize, h: usize, sigma: f32) -> Self {
+        let f: usize = if sigma >= 4.5 && w >= 8 && h >= 8 {
+            4
+        } else if sigma >= 1.45 && w >= 4 && h >= 4 {
+            2
+        } else {
+            1
+        };
+        if f == 1 {
+            let mut data = src.to_vec();
+            blur::gaussian_planes::<4>(&mut data, w, h, sigma, sigma, Edge::Extend);
+            return Self { data, w, h, inv_fx: 1.0, inv_fy: 1.0, off_x: 0.0, off_y: 0.0 };
+        }
+        let (rw, rh) = (w.div_ceil(f), h.div_ceil(f));
+        let mut data = box_reduce_rgba(src, w, h, f, f);
+        // Box averaging of width `f` adds variance (f^2 - 1) / 12; bilinear sampling on
+        // the reduced grid adds ~f^2 / 12. Subtract both before blurring at reduced scale.
+        let f2 = (f * f) as f32;
+        let var_rem = (sigma * sigma - (f2 - 1.0) / 12.0 - f2 / 12.0).max(0.0);
+        let s_rem = var_rem.sqrt() / f as f32;
+        if s_rem > 0.25 {
+            blur::gaussian_planes::<4>(&mut data, rw, rh, s_rem, s_rem, Edge::Extend);
+        }
+        let off = 0.5 * (f - 1) as f32;
+        Self { data, w: rw, h: rh, inv_fx: 1.0 / f as f32, inv_fy: 1.0 / f as f32, off_x: off, off_y: off }
+    }
+
+    /// Fast 1D horizontal blur (~sigma 2.5 px) at quarter horizontal resolution, zero vertical blur.
+    fn blur_x_half(src: &[f32], w: usize, h: usize) -> Self {
+        if w < 8 {
+            let mut data = src.to_vec();
+            blur::gaussian_planes::<4>(&mut data, w, h, 2.5, 0.0, Edge::Extend);
+            return Self { data, w, h, inv_fx: 1.0, inv_fy: 1.0, off_x: 0.0, off_y: 0.0 };
+        }
+        let rw = w.div_ceil(4);
+        let mut data = vec![0.0f32; rw * h * 4];
+        // Fused 4x horizontal box-reduce (var 1.25) + 3-tap [1, 6, 1]/8 (var 4.0)
+        // + bilinear at stride 4 (var ~1.33) => sigma ~2.56 px, 4x less memory.
+        par::rows_mut_init(
+            &mut data,
+            rw * 4,
+            || vec![0.0f32; rw * 4],
+            |tmp, y, dst| {
+                let srow = &src[y * w * 4..(y + 1) * w * 4];
+                let full = w / 4;
+                for i in 0..full {
+                    let a = i * 16;
+                    let o = i * 4;
+                    for c in 0..4 {
+                        tmp[o + c] = 0.25 * (srow[a + c] + srow[a + 4 + c] + srow[a + 8 + c] + srow[a + 12 + c]);
+                    }
+                }
+                if rw > full {
+                    let start = full * 4;
+                    let rem = w - start;
+                    let inv = 1.0 / rem as f32;
+                    let o = full * 4;
+                    for c in 0..4 {
+                        let mut acc = 0.0;
+                        for k in 0..rem {
+                            acc += srow[(start + k) * 4 + c];
+                        }
+                        tmp[o + c] = acc * inv;
+                    }
+                }
+                let last = rw - 1;
+                for i in 0..rw {
+                    let i_m1 = i.saturating_sub(1) * 4;
+                    let i_0 = i * 4;
+                    let i_p1 = (i + 1).min(last) * 4;
+                    let o = i * 4;
+                    for c in 0..4 {
+                        dst[o + c] = (tmp[i_m1 + c] + 6.0 * tmp[i_0 + c] + tmp[i_p1 + c]) * 0.125;
+                    }
+                }
+            },
+        );
+        Self { data, w: rw, h, inv_fx: 0.25, inv_fy: 1.0, off_x: 1.5, off_y: 0.0 }
+    }
+
+    /// Fast 1D vertical blur (~sigma 2.5 px) at quarter vertical resolution, zero horizontal blur.
+    fn blur_y_half(src: &[f32], w: usize, h: usize) -> Self {
+        if h < 8 {
+            let mut data = src.to_vec();
+            blur::gaussian_planes::<4>(&mut data, w, h, 0.0, 2.5, Edge::Extend);
+            return Self { data, w, h, inv_fx: 1.0, inv_fy: 1.0, off_x: 0.0, off_y: 0.0 };
+        }
+        let rh = h.div_ceil(4);
+        let mut tmp = vec![0.0f32; w * rh * 4];
+        par::rows_mut(&mut tmp, w * 4, |j, dst| {
+            let y0 = (j * 4).min(h - 1);
+            let y1 = (j * 4 + 1).min(h - 1);
+            let y2 = (j * 4 + 2).min(h - 1);
+            let y3 = (j * 4 + 3).min(h - 1);
+            let r0 = &src[y0 * w * 4..(y0 + 1) * w * 4];
+            let r1 = &src[y1 * w * 4..(y1 + 1) * w * 4];
+            let r2 = &src[y2 * w * 4..(y2 + 1) * w * 4];
+            let r3 = &src[y3 * w * 4..(y3 + 1) * w * 4];
+            for k in 0..w * 4 {
+                dst[k] = 0.25 * (r0[k] + r1[k] + r2[k] + r3[k]);
+            }
+        });
+        let mut data = vec![0.0f32; w * rh * 4];
+        let last = rh - 1;
+        par::rows_mut(&mut data, w * 4, |j, dst| {
+            let r_m1 = &tmp[j.saturating_sub(1) * w * 4..][..w * 4];
+            let r_0 = &tmp[j * w * 4..][..w * 4];
+            let r_p1 = &tmp[(j + 1).min(last) * w * 4..][..w * 4];
+            for k in 0..w * 4 {
+                dst[k] = (r_m1[k] + 6.0 * r_0[k] + r_p1[k]) * 0.125;
+            }
+        });
+        Self { data, w, h: rh, inv_fx: 1.0, inv_fy: 0.25, off_x: 0.0, off_y: 1.5 }
+    }
+
+    #[inline]
+    fn sample_ch(&self, fx: f32, fy: f32, ch: usize) -> f32 {
+        let sx = ((fx - self.off_x) * self.inv_fx).clamp(0.0, (self.w - 1) as f32);
+        let sy = ((fy - self.off_y) * self.inv_fy).clamp(0.0, (self.h - 1) as f32);
+        let x0 = sx as usize;
+        let y0 = sy as usize;
+        let x1 = (x0 + 1).min(self.w - 1);
+        let y1 = (y0 + 1).min(self.h - 1);
+        let tx = sx - x0 as f32;
+        let ty = sy - y0 as f32;
+        let r0 = y0 * self.w;
+        let r1 = y1 * self.w;
+        let c00 = self.data[(r0 + x0) * 4 + ch];
+        let c10 = self.data[(r0 + x1) * 4 + ch];
+        let c01 = self.data[(r1 + x0) * 4 + ch];
+        let c11 = self.data[(r1 + x1) * 4 + ch];
+        let top = c00 + (c10 - c00) * tx;
+        let bot = c01 + (c11 - c01) * tx;
+        top + (bot - top) * ty
+    }
+
+    #[inline]
+    fn sample_rgba(&self, fx: f32, fy: f32) -> [f32; 4] {
+        let sx = ((fx - self.off_x) * self.inv_fx).clamp(0.0, (self.w - 1) as f32);
+        let sy = ((fy - self.off_y) * self.inv_fy).clamp(0.0, (self.h - 1) as f32);
+        let x0 = sx as usize;
+        let y0 = sy as usize;
+        let x1 = (x0 + 1).min(self.w - 1);
+        let y1 = (y0 + 1).min(self.h - 1);
+        let tx = sx - x0 as f32;
+        let ty = sy - y0 as f32;
+        let w00 = (1.0 - tx) * (1.0 - ty);
+        let w10 = tx * (1.0 - ty);
+        let w01 = (1.0 - tx) * ty;
+        let w11 = tx * ty;
+        let i00 = (y0 * self.w + x0) * 4;
+        let i10 = (y0 * self.w + x1) * 4;
+        let i01 = (y1 * self.w + x0) * 4;
+        let i11 = (y1 * self.w + x1) * 4;
+        let d = &self.data;
+        [
+            d[i00] * w00 + d[i10] * w10 + d[i01] * w01 + d[i11] * w11,
+            d[i00 + 1] * w00 + d[i10 + 1] * w10 + d[i01 + 1] * w01 + d[i11 + 1] * w11,
+            d[i00 + 2] * w00 + d[i10 + 2] * w10 + d[i01 + 2] * w01 + d[i11 + 2] * w11,
+            d[i00 + 3] * w00 + d[i10 + 3] * w10 + d[i01 + 3] * w01 + d[i11 + 3] * w11,
+        ]
+    }
+
+    #[inline(always)]
+    fn sample_ga(&self, fx: f32, fy: f32) -> (f32, f32) {
+        let sx = ((fx - self.off_x) * self.inv_fx).clamp(0.0, (self.w - 1) as f32);
+        let sy = ((fy - self.off_y) * self.inv_fy).clamp(0.0, (self.h - 1) as f32);
+        let x0 = sx as usize;
+        let y0 = sy as usize;
+        let x1 = (x0 + 1).min(self.w - 1);
+        let y1 = (y0 + 1).min(self.h - 1);
+        let tx = sx - x0 as f32;
+        let ty = sy - y0 as f32;
+        let w00 = (1.0 - tx) * (1.0 - ty);
+        let w10 = tx * (1.0 - ty);
+        let w01 = (1.0 - tx) * ty;
+        let w11 = tx * ty;
+        let i00 = (y0 * self.w + x0) * 4;
+        let i10 = (y0 * self.w + x1) * 4;
+        let i01 = (y1 * self.w + x0) * 4;
+        let i11 = (y1 * self.w + x1) * 4;
+        let d = &self.data;
+        (
+            d[i00 + 1] * w00 + d[i10 + 1] * w10 + d[i01 + 1] * w01 + d[i11 + 1] * w11,
+            d[i00 + 3] * w00 + d[i10 + 3] * w10 + d[i01 + 3] * w01 + d[i11 + 3] * w11,
+        )
+    }
+}
+
+fn box_reduce_rgba(src: &[f32], w: usize, h: usize, fx: usize, fy: usize) -> Vec<f32> {
+    let (rw, rh) = (w.div_ceil(fx), h.div_ceil(fy));
+    let mut out = vec![0.0f32; rw * rh * 4];
+    let norm = 1.0 / (fx * fy) as f32;
+    par::rows_mut(&mut out, rw * 4, |j, row| {
+        for b in 0..fy {
+            let y = (j * fy + b).min(h - 1);
+            let srow = &src[y * w * 4..(y + 1) * w * 4];
+            let full = w / fx;
+            for i in 0..full {
+                let base = i * fx * 4;
+                let mut acc = [0.0f32; 4];
+                for a in 0..fx {
+                    let p = base + a * 4;
+                    for c in 0..4 {
+                        acc[c] += srow[p + c];
+                    }
+                }
+                let o = i * 4;
+                for c in 0..4 {
+                    row[o + c] += acc[c] * norm;
+                }
+            }
+            for i in full..rw {
+                let mut acc = [0.0f32; 4];
+                for a in 0..fx {
+                    let x = (i * fx + a).min(w - 1) * 4;
+                    for c in 0..4 {
+                        acc[c] += srow[x + c];
+                    }
+                }
+                let o = i * 4;
+                for c in 0..4 {
+                    row[o + c] += acc[c] * norm;
+                }
+            }
+        }
+    });
+    out
+}
+
+/// Fast interior-checked mirror into `0..=n-1`.
+#[inline(always)]
+fn mirror_coord(v: f32, n: usize) -> f32 {
+    let m = (n - 1) as f32;
+    if v >= 0.0 && v < m { v } else { mirror(v, n) }
+}
+
+/// Fast bilinear sample of a single channel `ch` from an interleaved RGBA buffer `buf`
+/// using already-mirrored coordinates `(fx, fy)` in `0..=w-1`, `0..=h-1`.
+#[inline(always)]
+fn sample_ch_src(buf: &[f32], w: usize, h: usize, fx: f32, fy: f32, ch: usize) -> f32 {
+    let x0 = fx as usize;
+    let y0 = fy as usize;
+    let x1 = if x0 + 1 < w { x0 + 1 } else { x0 };
+    let y1 = if y0 + 1 < h { y0 + 1 } else { y0 };
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let r0 = y0 * w;
+    let r1 = y1 * w;
+    let c00 = buf[(r0 + x0) * 4 + ch];
+    let c10 = buf[(r0 + x1) * 4 + ch];
+    let c01 = buf[(r1 + x0) * 4 + ch];
+    let c11 = buf[(r1 + x1) * 4 + ch];
+    let top = c00 + (c10 - c00) * tx;
+    let bot = c01 + (c11 - c01) * tx;
+    top + (bot - top) * ty
+}
+
+/// The four pixels and weights of a bilinear sample on a full-resolution RGBA buffer.
 pub(crate) struct Taps {
     idx: [usize; 4],
     wt: [f32; 4],
+    fx: f32,
+    fy: f32,
 }
 
 impl Taps {
     /// Taps at continuous pixel-center coordinates (mirrored at the edges).
-    #[inline]
+    #[inline(always)]
     pub(crate) fn new(w: usize, h: usize, x: f32, y: f32) -> Self {
-        let fx = mirror(x, w);
-        let fy = mirror(y, h);
+        let fx = mirror_coord(x, w);
+        let fy = mirror_coord(y, h);
         let x0 = fx as usize;
         let y0 = fy as usize;
-        let x1 = (x0 + 1).min(w - 1);
-        let y1 = (y0 + 1).min(h - 1);
+        let x1 = if x0 + 1 < w { x0 + 1 } else { x0 };
+        let y1 = if y0 + 1 < h { y0 + 1 } else { y0 };
         let tx = fx - x0 as f32;
         let ty = fy - y0 as f32;
+        let r0 = y0 * w;
+        let r1 = y1 * w;
         Self {
-            idx: [(y0 * w + x0) * 4, (y0 * w + x1) * 4, (y1 * w + x0) * 4, (y1 * w + x1) * 4],
+            idx: [(r0 + x0) * 4, (r0 + x1) * 4, (r1 + x0) * 4, (r1 + x1) * 4],
             wt: [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty],
+            fx,
+            fy,
         }
     }
 
     /// Channel `ch` of interleaved RGBA `buf`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn read(&self, buf: &[f32], ch: usize) -> f32 {
         buf[self.idx[0] + ch] * self.wt[0]
             + buf[self.idx[1] + ch] * self.wt[1]
             + buf[self.idx[2] + ch] * self.wt[2]
             + buf[self.idx[3] + ch] * self.wt[3]
     }
-}
 
-/// Bilinear sample of a scalar grid with clamped edges.
-#[inline]
-fn sample1(buf: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
-    let fx = x.clamp(0.0, (w - 1) as f32);
-    let fy = y.clamp(0.0, (h - 1) as f32);
-    let x0 = fx as usize;
-    let y0 = fy as usize;
-    let x1 = (x0 + 1).min(w - 1);
-    let y1 = (y0 + 1).min(h - 1);
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
-    let top = buf[y0 * w + x0] + (buf[y0 * w + x1] - buf[y0 * w + x0]) * tx;
-    let bot = buf[y1 * w + x0] + (buf[y1 * w + x1] - buf[y1 * w + x0]) * tx;
-    top + (bot - top) * ty
+    #[inline(always)]
+    fn read_rgba(&self, buf: &[f32]) -> [f32; 4] {
+        let [i0, i1, i2, i3] = self.idx;
+        let [w0, w1, w2, w3] = self.wt;
+        [
+            buf[i0] * w0 + buf[i1] * w1 + buf[i2] * w2 + buf[i3] * w3,
+            buf[i0 + 1] * w0 + buf[i1 + 1] * w1 + buf[i2 + 1] * w2 + buf[i3 + 1] * w3,
+            buf[i0 + 2] * w0 + buf[i1 + 2] * w1 + buf[i2 + 2] * w2 + buf[i3 + 2] * w3,
+            buf[i0 + 3] * w0 + buf[i1 + 3] * w1 + buf[i2 + 3] * w2 + buf[i3 + 3] * w3,
+        ]
+    }
 }
 
 /// Softens a scalar grid with a 1-2-1 kernel across and down (a Gaussian of about
@@ -215,19 +853,45 @@ pub fn soften3(data: &mut [f32], w: usize, h: usize) {
     });
 }
 
-/// Height gradients (central differences) of a pixel-unit height field.
+/// Rotationally isotropic 3x3 Scharr height gradients of a pixel-unit height field.
+/// Smooths perpendicular to the gradient so diagonal rims (water droplets, dimples,
+/// curved letter bevels) never suffer pixel-grid staircase jitter, while staying
+/// exact for axis-aligned reeds.
 pub(crate) fn gradients(height: &[f32], w: usize, h: usize) -> Vec<[f32; 2]> {
     let mut g = vec![[0.0f32; 2]; w * h];
+    if w < 2 || h < 2 {
+        return g;
+    }
+    const K: f32 = 1.0 / 32.0;
     par::rows_mut(&mut g, w, |y, row| {
         let ym = y.saturating_sub(1);
         let yp = (y + 1).min(h - 1);
-        let sy = if yp - ym == 2 { 0.5 } else { 1.0 };
-        for (x, o) in row.iter_mut().enumerate() {
-            let xm = x.saturating_sub(1);
-            let xp = (x + 1).min(w - 1);
-            let sx = if xp - xm == 2 { 0.5 } else { 1.0 };
-            o[0] = (height[y * w + xp] - height[y * w + xm]) * sx;
-            o[1] = (height[yp * w + x] - height[ym * w + x]) * sy;
+        let r_up = &height[ym * w..(ym + 1) * w];
+        let r_mid = &height[y * w..(y + 1) * w];
+        let r_dn = &height[yp * w..(yp + 1) * w];
+        let sy = if yp - ym == 2 { K } else { 2.0 * K };
+        // Left edge
+        {
+            let gx = (3.0 * (r_up[1] - r_up[0]) + 10.0 * (r_mid[1] - r_mid[0]) + 3.0 * (r_dn[1] - r_dn[0])) * (2.0 * K);
+            let gy = (13.0 * (r_dn[0] - r_up[0]) + 3.0 * (r_dn[1] - r_up[1])) * sy;
+            row[0] = [gx, gy];
+        }
+        // Interior
+        for x in 1..w - 1 {
+            let xm = x - 1;
+            let xp = x + 1;
+            let gx = (3.0 * (r_up[xp] - r_up[xm]) + 10.0 * (r_mid[xp] - r_mid[xm]) + 3.0 * (r_dn[xp] - r_dn[xm])) * K;
+            let gy = (3.0 * (r_dn[xm] - r_up[xm]) + 10.0 * (r_dn[x] - r_up[x]) + 3.0 * (r_dn[xp] - r_up[xp])) * sy;
+            row[x] = [gx, gy];
+        }
+        // Right edge
+        {
+            let x = w - 1;
+            let xm = x - 1;
+            let gx =
+                (3.0 * (r_up[x] - r_up[xm]) + 10.0 * (r_mid[x] - r_mid[xm]) + 3.0 * (r_dn[x] - r_dn[xm])) * (2.0 * K);
+            let gy = (3.0 * (r_dn[xm] - r_up[xm]) + 13.0 * (r_dn[x] - r_up[x])) * sy;
+            row[x] = [gx, gy];
         }
     });
     g
@@ -249,96 +913,248 @@ fn normal(g: [f32; 2]) -> [f32; 3] {
     [-g[0] * inv, -g[1] * inv, inv]
 }
 
+/// Bilinear splat of weight `wt` at `(lx, ly)` into band buffer `acc` (`rows x w`, starting at `lo`).
+#[inline(always)]
+fn splat(acc: &mut [f32], w: usize, rows: usize, lo: isize, lx: f32, ly: f32, wt: f32) {
+    let x0 = lx.floor();
+    let y0 = ly.floor();
+    let xi = x0 as isize;
+    let yi = y0 as isize - lo;
+    let tx = lx - x0;
+    let ty = ly - y0;
+    let w00 = (1.0 - tx) * (1.0 - ty) * wt;
+    let w10 = tx * (1.0 - ty) * wt;
+    let w01 = (1.0 - tx) * ty * wt;
+    let w11 = tx * ty * wt;
+    // Fast interior path: one check instead of four.
+    if xi >= 0 && (xi as usize) + 1 < w && yi >= 0 && (yi as usize) + 1 < rows {
+        let base = yi as usize * w + xi as usize;
+        acc[base] += w00;
+        acc[base + 1] += w10;
+        acc[base + w] += w01;
+        acc[base + w + 1] += w11;
+        return;
+    }
+    let mut put = |xx: isize, yy: isize, v: f32| {
+        if xx >= 0 && (xx as usize) < w && yy >= 0 && (yy as usize) < rows {
+            acc[yy as usize * w + xx as usize] += v;
+        }
+    };
+    put(xi, yi, w00);
+    put(xi + 1, yi, w10);
+    put(xi, yi + 1, w01);
+    put(xi + 1, yi + 1, w11);
+}
+
 /// The light falling through the surface onto the layer beneath, relative to the
-/// light without glass (1): bright where the surface focuses it, dim where it
-/// spreads. Computed by sending rays through every pixel (2 x 2 per pixel) and
-/// counting where they land.
+/// light without glass (1): bright sharp lines where the surface focuses it, soft
+/// dimmer cells where it spreads.
+///
+/// Computed by refracting light through every surface cell and accumulating where
+/// it lands on the floor, using adaptive per-cell sub-sampling from the cell's four
+/// landing corners (1x1 where rays converge into sharp caustic lines, 2x2..4x4 where
+/// they diverge across smooth cells) with no post-blur so caustic lines stay sharp.
 pub fn caustic_map(grad: &[[f32; 2]], cover: Option<&[f32]>, w: usize, h: usize, o: &Optics) -> Vec<f32> {
     let (sa, ca) = o.light_angle.sin_cos();
     let (se, ce) = o.light_elevation.clamp(0.05, std::f32::consts::FRAC_PI_2).sin_cos();
-    // Ray from the light, heading down.
     let d = [-ca * ce, -sa * ce, -se];
     let eta = 1.0 / o.ior.max(1.0001);
     let flat = refract(d, [0.0, 0.0, 1.0], eta);
     let flat_off = [flat[0] / -flat[2], flat[1] / -flat[2]];
     let dist = o.caustic_distance;
+
     // Landing offsets per pixel, relative to flat glass.
     let mut off = vec![[0.0f32; 2]; w * h];
     par::rows_mut(&mut off, w, |y, row| {
+        let base = y * w;
         for (x, v) in row.iter_mut().enumerate() {
-            let i = y * w + x;
+            let i = base + x;
             let t = refract(d, normal(grad[i]), eta);
             let tz = (-t[2]).max(0.05);
             let c = cover.map_or(1.0, |c| c[i].clamp(0.0, 1.0));
             *v = [(t[0] / tz - flat_off[0]) * dist * c, (t[1] / tz - flat_off[1]) * dist * c];
         }
     });
-    let reach = off.iter().fold(0.0f32, |m, v| m.max(v[0].abs()).max(v[1].abs()));
-    let margin = (reach.ceil() as usize + 2).min(w.max(h));
-    const BAND: usize = 32;
-    const SS: usize = 2;
-    let ox: Vec<f32> = off.iter().map(|v| v[0]).collect();
-    let oy: Vec<f32> = off.iter().map(|v| v[1]).collect();
+
+    // Deterministic parallel max reach.
+    let chunks = 16usize.min(h.max(1));
+    let chunk_rows = h.div_ceil(chunks);
+    let reach = par::map(chunks, |c| {
+        let y0 = (c * chunk_rows).min(h);
+        let y1 = (y0 + chunk_rows).min(h);
+        let mut m = 0.0f32;
+        for v in &off[y0 * w..y1 * w] {
+            m = m.max(v[0].abs()).max(v[1].abs());
+        }
+        m
+    })
+    .into_iter()
+    .fold(0.0f32, f32::max);
+
+    let margin = (reach.ceil() as usize + 2).min(w.max(h)).min(256);
+    const BAND: usize = 128;
     let src_h = h + 2 * margin;
     let bands = src_h.div_ceil(BAND);
-    // Each band of source rows splats into its own buffer, covering the rows it can
-    // reach; the buffers are then summed in a fixed order, so the result does not
-    // depend on the thread count.
+    let wi = w as isize;
+    let hi_max = h as isize;
+    let mi = margin as isize;
+
     let parts: Vec<(usize, usize, Vec<f32>)> = par::map(bands, |b| {
         let sy0 = b * BAND;
         let sy1 = ((b + 1) * BAND).min(src_h);
-        // Destination rows this band can reach.
-        let lo = (sy0 as isize - 2 * margin as isize - 2).max(0) as usize;
-        let hi = ((sy1 + 2) as isize).min(h as isize).max(lo as isize) as usize;
+        let lo = (sy0 as isize - 2 * mi - 2).max(0) as usize;
+        let hi = ((sy1 + 2) as isize).min(hi_max).max(lo as isize) as usize;
         let rows = hi - lo;
         let mut acc = vec![0.0f32; rows * w];
         if rows == 0 {
             return (lo, hi, acc);
         }
-        let step = 1.0 / SS as f32;
+        let loi = lo as isize;
+        let lo_f = lo as f32 - 1.0;
+        let hi_f = hi as f32;
+        let wf = w as f32;
+
         for sy in sy0..sy1 {
-            for sub_y in 0..SS {
-                let py = sy as f32 - margin as f32 + (sub_y as f32 + 0.5) * step - 0.5;
-                for sx in 0..w + 2 * margin {
-                    for sub_x in 0..SS {
-                        let px = sx as f32 - margin as f32 + (sub_x as f32 + 0.5) * step - 0.5;
-                        let lx = px + sample1(&ox, w, h, px, py);
-                        let ly = py + sample1(&oy, w, h, px, py);
-                        if lx < -1.0 || ly < lo as f32 - 1.0 || lx > w as f32 || ly > hi as f32 {
-                            continue;
+            let py0 = sy as isize - mi;
+            let yc0 = py0.clamp(0, hi_max - 1) as usize;
+            let yc1 = (py0 + 1).clamp(0, hi_max - 1) as usize;
+            let row0 = &off[yc0 * w..(yc0 + 1) * w];
+            let row1 = &off[yc1 * w..(yc1 + 1) * w];
+            let py0f = py0 as f32;
+            let py1f = (py0 + 1) as f32;
+
+            for sx in 0..w + 2 * margin {
+                let px0 = sx as isize - mi;
+                let (o00, o10, o01, o11) = if px0 >= 0 && px0 + 1 < wi {
+                    let x = px0 as usize;
+                    (row0[x], row0[x + 1], row1[x], row1[x + 1])
+                } else {
+                    let xc0 = px0.clamp(0, wi - 1) as usize;
+                    let xc1 = (px0 + 1).clamp(0, wi - 1) as usize;
+                    (row0[xc0], row0[xc1], row1[xc0], row1[xc1])
+                };
+                let px0f = px0 as f32;
+                let px1f = (px0 + 1) as f32;
+                let p00x = px0f + o00[0];
+                let p00y = py0f + o00[1];
+                let p10x = px1f + o10[0];
+                let p10y = py0f + o10[1];
+                let p01x = px0f + o01[0];
+                let p01y = py1f + o01[1];
+                let p11x = px1f + o11[0];
+                let p11y = py1f + o11[1];
+
+                // Quick bounding-box cull for cells landing completely outside this band.
+                let min_x = p00x.min(p10x).min(p01x).min(p11x);
+                let max_x = p00x.max(p10x).max(p01x).max(p11x);
+                if max_x < -1.0 || min_x > wf {
+                    continue;
+                }
+                let min_y = p00y.min(p10y).min(p01y).min(p11y);
+                let max_y = p00y.max(p10y).max(p01y).max(p11y);
+                if max_y < lo_f || min_y > hi_f {
+                    continue;
+                }
+
+                // Adaptive sub-sampling: bilinear splat has a 2 px tent footprint so cells
+                // spanning <= 1.18 px (converging focuses and flat/mild areas) need only 1x1,
+                // while diverging troughs step 2x2..4x4 so dim cells stay silky smooth.
+                let span_x =
+                    (p10x - p00x).abs().max((p10y - p00y).abs()).max((p11x - p01x).abs()).max((p11y - p01y).abs());
+                let span_y =
+                    (p01x - p00x).abs().max((p01y - p00y).abs()).max((p11x - p10x).abs()).max((p11y - p10y).abs());
+                let nx: usize = if span_x <= 1.18 {
+                    1
+                } else if span_x <= 2.35 {
+                    2
+                } else if span_x <= 3.5 {
+                    3
+                } else {
+                    4
+                };
+                let ny: usize = if span_y <= 1.18 {
+                    1
+                } else if span_y <= 2.35 {
+                    2
+                } else if span_y <= 3.5 {
+                    3
+                } else {
+                    4
+                };
+
+                if nx == 1 && ny == 1 {
+                    let lx = 0.25 * (p00x + p10x + p01x + p11x);
+                    let ly = 0.25 * (p00y + p10y + p01y + p11y);
+                    splat(&mut acc, w, rows, loi, lx, ly, 1.0);
+                } else if nx == 2 && ny == 2 {
+                    // Unrolled 2x2 at u, v in {0.25, 0.75}.
+                    let ax0 = 0.75 * p00x + 0.25 * p10x;
+                    let ay0 = 0.75 * p00y + 0.25 * p10y;
+                    let ax1 = 0.25 * p00x + 0.75 * p10x;
+                    let ay1 = 0.25 * p00y + 0.75 * p10y;
+                    let bx0 = 0.75 * p01x + 0.25 * p11x;
+                    let by0 = 0.75 * p01y + 0.25 * p11y;
+                    let bx1 = 0.25 * p01x + 0.75 * p11x;
+                    let by1 = 0.25 * p01y + 0.75 * p11y;
+                    splat(&mut acc, w, rows, loi, 0.75 * ax0 + 0.25 * bx0, 0.75 * ay0 + 0.25 * by0, 0.25);
+                    splat(&mut acc, w, rows, loi, 0.75 * ax1 + 0.25 * bx1, 0.75 * ay1 + 0.25 * by1, 0.25);
+                    splat(&mut acc, w, rows, loi, 0.25 * ax0 + 0.75 * bx0, 0.25 * ay0 + 0.75 * by0, 0.25);
+                    splat(&mut acc, w, rows, loi, 0.25 * ax1 + 0.75 * bx1, 0.25 * ay1 + 0.75 * by1, 0.25);
+                } else {
+                    let wt = 1.0 / (nx * ny) as f32;
+                    let inv_nx = 1.0 / nx as f32;
+                    let inv_ny = 1.0 / ny as f32;
+                    for iy in 0..ny {
+                        let v = (iy as f32 + 0.5) * inv_ny;
+                        let iv = 1.0 - v;
+                        let lx0 = p00x * iv + p01x * v;
+                        let ly0 = p00y * iv + p01y * v;
+                        let lx1 = p10x * iv + p11x * v;
+                        let ly1 = p10y * iv + p11y * v;
+                        for ix in 0..nx {
+                            let u = (ix as f32 + 0.5) * inv_nx;
+                            splat(&mut acc, w, rows, loi, lx0 + (lx1 - lx0) * u, ly0 + (ly1 - ly0) * u, wt);
                         }
-                        let x0 = lx.floor();
-                        let y0 = ly.floor();
-                        let tx = lx - x0;
-                        let ty = ly - y0;
-                        let (xi, yi) = (x0 as isize, y0 as isize - lo as isize);
-                        let mut put = |xx: isize, yy: isize, wt: f32| {
-                            if xx >= 0 && (xx as usize) < w && yy >= 0 && (yy as usize) < rows {
-                                acc[yy as usize * w + xx as usize] += wt;
-                            }
-                        };
-                        put(xi, yi, (1.0 - tx) * (1.0 - ty));
-                        put(xi + 1, yi, tx * (1.0 - ty));
-                        put(xi, yi + 1, (1.0 - tx) * ty);
-                        put(xi + 1, yi + 1, tx * ty);
                     }
                 }
             }
         }
         (lo, hi, acc)
     });
+
     let mut light = vec![0.0f32; w * h];
-    let norm = 1.0 / (SS * SS) as f32;
     par::rows_mut(&mut light, w, |y, row| {
         for (lo, hi, acc) in &parts {
             if y >= *lo && y < *hi {
                 let src = &acc[(y - lo) * w..(y - lo + 1) * w];
-                row.iter_mut().zip(src).for_each(|(o, s)| *o += s * norm);
+                for (o, &s) in row.iter_mut().zip(src) {
+                    *o += s;
+                }
             }
         }
     });
-    blur::gaussian_planes::<1>(&mut light, w, h, 0.75, 0.75, Edge::Extend);
     light
+}
+
+/// Scalar refraction factor for a vertical downward ray `[0, 0, -1]` entering a surface
+/// with gradient squared `g2`, normal z `nz = 1 / sqrt(1 + g2)`, and `eta = 1 / ior`.
+/// Returns `(factor, neg_s_nz, inv_neg_tz)` where landing offset is `thickness * factor * g`.
+#[inline(always)]
+fn refract_down_factor(sin2: f32, nz: f32, eta: f32) -> (f32, f32, f32) {
+    let cos_t = (1.0 - eta * eta * sin2).max(0.0).sqrt();
+    let neg_s = cos_t - eta * nz;
+    let neg_s_nz = neg_s * nz;
+    let neg_tz = (eta * sin2 + nz * cos_t).max(0.02);
+    let inv_neg_tz = 1.0 / neg_tz;
+    (neg_s_nz * inv_neg_tz, neg_s_nz, inv_neg_tz)
+}
+
+/// Share of light that can leave through the flat back of the glass given `sin(theta)`
+/// of the refracted ray against vertical.
+#[inline(always)]
+fn exit_share_sin(s: f32, ior: f32) -> f32 {
+    let crit = 1.0 / ior.max(1.0001);
+    1.0 - smoothstep(crit * 0.82, crit * 1.05, s)
 }
 
 /// Renders the glass over `layer` in place.
@@ -348,6 +1164,23 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
         return;
     }
     color::to_linear_premul(&mut layer.data);
+
+    // Apply cast shadow onto the layer beneath (in linear light, before refraction).
+    if let Some(sh) = pane.shadow {
+        par::rows_mut(&mut layer.data, w * 4, |y, row| {
+            let srow = &sh[y * w..(y + 1) * w];
+            for x in 0..w {
+                let f = srow[x];
+                if f < 1.0 {
+                    let p = &mut row[x * 4..x * 4 + 3];
+                    p[0] *= f;
+                    p[1] *= f;
+                    p[2] *= f;
+                }
+            }
+        });
+    }
+
     let grad = gradients(pane.height, w, h);
 
     // Caustics change the light on the layer beneath before we look through.
@@ -356,204 +1189,571 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
         let k = o.caustics;
         let mut src = layer.data.clone();
         par::rows_mut(&mut src, w * 4, |y, row| {
+            let lrow = &light[y * w..(y + 1) * w];
             for x in 0..w {
-                // Focused light is compressed so bright lines stay lines, not blown-out patches.
-                let l = light[y * w + x];
-                let l = if l > 1.0 { 1.0 + (l - 1.0) / (1.0 + 0.3 * (l - 1.0)) } else { l };
-                let f = 1.0 + k * (l - 1.0);
-                for c in &mut row[x * 4..x * 4 + 3] {
-                    *c *= f;
-                }
+                // Keep caustics linear across the focusing range so sharp bright lines
+                // stand out crisply against soft dimmer cells; gently roll off extreme peaks.
+                let l = lrow[x];
+                let l = if l > 1.0 { 1.0 + (l - 1.0) / (1.0 + 0.12 * (l - 1.0)) } else { l };
+                let f = (1.0 + k * (l - 1.0)).max(0.0);
+                let p = &mut row[x * 4..x * 4 + 3];
+                p[0] *= f;
+                p[1] *= f;
+                p[2] *= f;
             }
         });
         src
     });
     let src: &[f32] = lit.as_deref().unwrap_or(&layer.data);
 
-    // Frosting: the sharp layer, a light blur and a full blur, mixed per pixel.
+    // Frosting: reduced-resolution mip buffers sampled directly (no expand pass).
     let frost = o.frost.max(0.0);
-    let blurred = |s: f32| {
-        let mut b = src.to_vec();
-        blur::gaussian_planes::<4>(&mut b, w, h, s, s, Edge::Extend);
-        b
+    let (mid, far) = if frost > 0.3 {
+        (pane.frost.map(|_| MipBuf::blurred(src, w, h, frost * 0.35)), Some(MipBuf::blurred(src, w, h, frost)))
+    } else {
+        (None, None)
     };
-    let (mid, far) =
-        if frost > 0.3 { (pane.frost.map(|_| blurred(frost * 0.35)), Some(blurred(frost))) } else { (None, None) };
 
-    // Where the surface curves so sharply that one pixel looks out over many (drop
-    // rims, reed valleys), the view through it is an average: mix toward a blurred
-    // copy by how far the view moves from one pixel to the next.
+    // Probe whether high-curvature directional smear buffers are needed without
+    // allocating a full-image spread buffer.
+    const WIDE: f32 = 2.2;
     let bend = o.thickness * (1.0 - 1.0 / o.ior.max(1.0001));
-    // Per pixel: [share of the across-blurred view, share of the down-blurred view,
-    // how far the reflected view turns]. Reeds spread the view only across them, so
-    // the averaging follows the direction the surface curves in.
-    let mut spread = vec![[0.0f32; 3]; w * h];
-    par::rows_mut(&mut spread, w, |y, row| {
-        let (ym, yp) = (y.saturating_sub(1), (y + 1).min(h - 1));
-        for (x, o) in row.iter_mut().enumerate() {
-            let (xm, xp) = (x.saturating_sub(1), (x + 1).min(w - 1));
-            let hxx = 0.5 * (grad[y * w + xp][0] - grad[y * w + xm][0]);
-            let hyy = 0.5 * (grad[yp * w + x][1] - grad[ym * w + x][1]);
-            let hxy = 0.5 * (grad[y * w + xp][1] - grad[y * w + xm][1]);
-            let g = grad[y * w + x];
-            let steep = 1.0 + g[0] * g[0] + g[1] * g[1];
-            let sx = smoothstep(1.5, 6.0, bend * (hxx * hxx + hxy * hxy).sqrt() * steep);
-            let sy = smoothstep(1.5, 6.0, bend * (hyy * hyy + hxy * hxy).sqrt() * steep);
-            let curve = (hxx * hxx + hyy * hyy + 2.0 * hxy * hxy).sqrt() * steep;
-            *o = [sx * (1.0 - 0.5 * sy), sy * (1.0 - 0.5 * sx), smoothstep(0.2, 0.9, curve)];
-        }
-    });
-    const WIDE: f32 = 2.5;
-    let directional = |sx: f32, sy: f32| {
-        let mut b = src.to_vec();
-        blur::gaussian_planes::<4>(&mut b, w, h, sx, sy, Edge::Extend);
-        b
-    };
     let use_far = frost >= WIDE;
-    let wide_x = (!use_far && spread.iter().any(|s| s[0] > 0.0)).then(|| directional(WIDE, 0.0));
-    let wide_y = (!use_far && spread.iter().any(|s| s[1] > 0.0)).then(|| directional(0.0, WIDE));
-    let (wide_x, wide_y): (Option<&[f32]>, Option<&[f32]>) =
-        if use_far { (far.as_deref(), far.as_deref()) } else { (wide_x.as_deref(), wide_y.as_deref()) };
+    let (need_x, need_y) = if !o.smear || use_far || bend <= 1e-4 {
+        (false, false)
+    } else {
+        let mut nx = false;
+        let mut ny = false;
+        let step_y = (h / 128).clamp(1, 4);
+        let step_x = (w / 128).clamp(1, 4);
+        let thresh2 = (1.15f32 / bend).powi(2);
+        let mut y = 0;
+        while y < h && !(nx && ny) {
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(h - 1);
+            let r_up = &grad[ym * w..(ym + 1) * w];
+            let r_mid = &grad[y * w..(y + 1) * w];
+            let r_dn = &grad[yp * w..(yp + 1) * w];
+            let mut x = 0;
+            while x < w {
+                let xm = x.saturating_sub(1);
+                let xp = (x + 1).min(w - 1);
+                let g = r_mid[x];
+                let r2 = 1.0 + g[0] * g[0] + g[1] * g[1];
+                if !nx {
+                    let hxx = 0.5 * (r_mid[xp][0] - r_mid[xm][0]);
+                    let hxy = 0.5 * (r_mid[xp][1] - r_mid[xm][1]);
+                    if hxx * hxx + hxy * hxy > thresh2 * r2 {
+                        nx = true;
+                    }
+                }
+                if !ny {
+                    let hyx = 0.5 * (r_dn[x][0] - r_up[x][0]);
+                    let hyy = 0.5 * (r_dn[x][1] - r_up[x][1]);
+                    if hyx * hyx + hyy * hyy > thresh2 * r2 {
+                        ny = true;
+                    }
+                }
+                if nx && ny {
+                    break;
+                }
+                x += step_x;
+            }
+            y += step_y;
+        }
+        (nx, ny)
+    };
+    let wide_x_owned = need_x.then(|| MipBuf::blur_x_half(src, w, h));
+    let wide_y_owned = need_y.then(|| MipBuf::blur_y_half(src, w, h));
+    let wide_x: Option<&MipBuf> = if !o.smear {
+        None
+    } else if use_far {
+        far.as_ref()
+    } else {
+        wide_x_owned.as_ref()
+    };
+    let wide_y: Option<&MipBuf> = if !o.smear {
+        None
+    } else if use_far {
+        far.as_ref()
+    } else {
+        wide_y_owned.as_ref()
+    };
+    let do_smear = wide_x.is_some() || wide_y.is_some();
 
     let iors = [o.ior - o.dispersion * 0.5, o.ior, o.ior + o.dispersion * 0.5];
+    let inv_iors = [1.0 / iors[0].max(1.0001), 1.0 / iors[1].max(1.0001), 1.0 / iors[2].max(1.0001)];
     let disperse = o.dispersion.abs() > 1e-4;
+    let (disp_r, disp_b) = if disperse && (1.0 - inv_iors[1]).abs() > 1e-6 {
+        ((1.0 - inv_iors[0]) / (1.0 - inv_iors[1]), (1.0 - inv_iors[2]) / (1.0 - inv_iors[1]))
+    } else {
+        (1.0, 1.0)
+    };
+    let smear_lo2 = if do_smear && bend > 1e-4 { (1.1 / bend).powi(2) } else { f32::INFINITY };
+    let edge_active = o.edges > 0.0 && o.edge_max > 0.0;
+    let edge_sin_lo2 = (0.82 * inv_iors[1]).powi(2);
     let f0 = if o.fresnel { ((o.ior - 1.0) / (o.ior + 1.0)).powi(2) } else { 0.0 };
+    let reflect = o.reflection > 0.0 && o.fresnel;
     let rot = (o.light_angle + 2.356).sin_cos();
+    let env_prep = GlassEnv::new(&o.env, o.roughness, rot, reflect && w * h >= 16384);
     let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
     let view_d = 1.6 * w.max(h) as f32;
+    let view_d2 = view_d * view_d;
     let (sa, ca) = o.light_angle.sin_cos();
     let (se, ce) = o.light_elevation.sin_cos();
     let sun = [ca * ce, sa * ce, se];
     let tint_log = o.tint.map(|t| t.clamp(1e-4, 1.0).ln());
     let tinted = o.tint.iter().any(|&t| t < 0.999);
-    let reflect = o.reflection > 0.0 && o.fresnel;
+    let has_glints = o.glints > 0.0;
+    let has_key = reflect && o.key_spec > 0.0;
+    let want_hv = has_glints || has_key;
+    let has_rim = o.rim_glow > 0.0;
+    let has_drop_c = o.drop_caustic > 0.0;
+    let need_curv = do_smear || reflect || want_hv || has_rim || has_drop_c;
+    let has_frost = far.is_some();
+    let has_mid = mid.is_some();
+    let has_haze = o.haze > 0.0;
+    let glint_scale = o.glints * 12.0 * (o.glint_power / 4000.0).sqrt();
     let orig = &layer.data;
     let mut out = vec![0.0f32; w * h * 4];
+
+    const SPAN: usize = 16;
+    let eval_vh = |fx: f32, vy: f32, vy2_vd2: f32| -> ([f32; 3], [f32; 3]) {
+        let vx = cx - fx;
+        let vn = 1.0 / (vx * vx + vy2_vd2).sqrt();
+        let v = [vx * vn, vy * vn, view_d * vn];
+        let h = if want_hv {
+            let hx = sun[0] + v[0];
+            let hy = sun[1] + v[1];
+            let hz = sun[2] + v[2];
+            let hn = 1.0 / (hx * hx + hy * hy + hz * hz).sqrt();
+            [hx * hn, hy * hn, hz * hn]
+        } else {
+            [0.0; 3]
+        };
+        (v, h)
+    };
+
     par::rows_mut(&mut out, w * 4, |y, row| {
-        for x in 0..w {
-            let i = y * w + x;
-            let p = &mut row[x * 4..x * 4 + 4];
-            let cov = pane.cover.map_or(1.0, |c| c[i].clamp(0.0, 1.0));
-            if cov <= 0.0 {
-                p.copy_from_slice(&orig[i * 4..i * 4 + 4]);
-                continue;
-            }
-            let g = grad[i];
-            let n = normal(g);
-            // Which blurred copies to look at, and how much of each.
-            let fs = pane.frost.map_or(1.0, |f| f[i].clamp(0.0, 1.0));
-            let (a_buf, b_buf, mix): (&[f32], Option<&[f32]>, f32) = match (&mid, &far) {
-                (_, None) => (src, None, 0.0),
-                (None, Some(f)) => (f, None, 0.0),
-                (Some(m), Some(f)) => {
-                    if fs < 0.35 {
-                        (src, Some(m), fs / 0.35)
+        let fy = y as f32;
+        let vy = cy - fy;
+        let vy2_vd2 = vy * vy + view_d2;
+        let row_base = y * w;
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(h - 1);
+        let r_up = &grad[ym * w..(ym + 1) * w];
+        let r_mid = &grad[row_base..row_base + w];
+        let r_dn = &grad[yp * w..(yp + 1) * w];
+
+        // View vector and Blinn half-vector vary by < 0.0006/px across the canvas;
+        // interpolate linearly across 16-pixel spans (< 1.5e-5 error) to avoid 2 sqrts
+        // and 2 divs per pixel.
+        let mut x0 = 0;
+        let (mut v_cur, mut h_cur) = eval_vh(0.0, vy, vy2_vd2);
+        while x0 < w {
+            let x1 = (x0 + SPAN).min(w);
+            let (v_next, h_next) = eval_vh(x1 as f32, vy, vy2_vd2);
+            let inv_span = 1.0 / (x1 - x0) as f32;
+            let dv = [
+                (v_next[0] - v_cur[0]) * inv_span,
+                (v_next[1] - v_cur[1]) * inv_span,
+                (v_next[2] - v_cur[2]) * inv_span,
+            ];
+            let dh = [
+                (h_next[0] - h_cur[0]) * inv_span,
+                (h_next[1] - h_cur[1]) * inv_span,
+                (h_next[2] - h_cur[2]) * inv_span,
+            ];
+            let mut v = v_cur;
+            let mut hv = h_cur;
+
+            for x in x0..x1 {
+                let i = row_base + x;
+                let p = &mut row[x * 4..x * 4 + 4];
+                let cov = pane.cover.map_or(1.0, |c| c[i].clamp(0.0, 1.0));
+                if cov <= 0.0 {
+                    p.copy_from_slice(&orig[i * 4..i * 4 + 4]);
+                    v = [v[0] + dv[0], v[1] + dv[1], v[2] + dv[2]];
+                    hv = [hv[0] + dh[0], hv[1] + dh[1], hv[2] + dh[2]];
+                    continue;
+                }
+                let g = r_mid[x];
+                let g2 = g[0] * g[0] + g[1] * g[1];
+                let fx = x as f32;
+
+                // Fast path for flat glass pixels (e.g. between water drops, clear glass, flat
+                // panel interiors): no refraction shift, no dispersion, no curvature smear.
+                if g2 < 1e-8 {
+                    let col: [f32; 4] = if !has_frost {
+                        let s = &src[i * 4..i * 4 + 4];
+                        [s[0], s[1], s[2], s[3]]
                     } else {
-                        (m, Some(f), (fs - 0.35) / 0.65)
+                        let fs = pane.frost.map_or(1.0, |f| f[i].clamp(0.0, 1.0));
+                        let far_buf = far.as_ref().unwrap();
+                        if !has_mid {
+                            far_buf.sample_rgba(fx, fy)
+                        } else if fs <= 0.001 {
+                            let s = &src[i * 4..i * 4 + 4];
+                            [s[0], s[1], s[2], s[3]]
+                        } else if fs < 0.35 {
+                            let s = &src[i * 4..i * 4 + 4];
+                            let b = mid.as_ref().unwrap().sample_rgba(fx, fy);
+                            let t = fs * (1.0 / 0.35);
+                            [
+                                s[0] + (b[0] - s[0]) * t,
+                                s[1] + (b[1] - s[1]) * t,
+                                s[2] + (b[2] - s[2]) * t,
+                                s[3] + (b[3] - s[3]) * t,
+                            ]
+                        } else {
+                            let a = mid.as_ref().unwrap().sample_rgba(fx, fy);
+                            let b = far_buf.sample_rgba(fx, fy);
+                            let t = (fs - 0.35) * (1.0 / 0.65);
+                            [
+                                a[0] + (b[0] - a[0]) * t,
+                                a[1] + (b[1] - a[1]) * t,
+                                a[2] + (b[2] - a[2]) * t,
+                                a[3] + (b[3] - a[3]) * t,
+                            ]
+                        }
+                    };
+                    let nv = v[2].clamp(1e-3, 1.0);
+                    let om = 1.0 - nv;
+                    let om2 = om * om;
+                    let fres = if o.fresnel { f0 + (1.0 - f0) * om2 * om2 * om } else { 0.0 };
+                    let trans = if o.fresnel { 1.0 - fres.min(0.22) } else { 1.0 };
+                    let haze = if has_haze { o.haze * pane.haze.map_or(1.0, |m| m[i].clamp(0.0, 1.0)) } else { 0.0 };
+                    let (room, lights) =
+                        if reflect { env_prep.radiance_parts([-v[0], -v[1], nv], 0.0) } else { ([0.0; 3], 0.0) };
+                    let mut spec_add = 0.0f32;
+                    if has_glints {
+                        let nh = hv[2].max(0.0);
+                        if nh > 0.5 {
+                            spec_add = glint_scale * fast_pow_nh(nh, o.glint_power);
+                        }
+                    }
+                    let a = col[3];
+                    let env_l = lights * o.env_light_gain;
+                    let refl_base = o.reflection * fres;
+                    for k in 0..3 {
+                        let through = col[k] * o.tint[k] * trans;
+                        let scattered = through * (1.0 - haze) + haze * o.haze_color[k] * a.max(0.3);
+                        let refl = refl_base * (room[k] + env_l) + spec_add;
+                        p[k] = shoulder(scattered + refl);
+                    }
+                    let refl_a = (refl_base * env_l + spec_add).clamp(0.0, 1.0);
+                    p[3] = a + (1.0 - a) * refl_a.max(haze * 0.5);
+                    if cov < 1.0 {
+                        let q = &orig[i * 4..i * 4 + 4];
+                        for k in 0..4 {
+                            p[k] = q[k] + (p[k] - q[k]) * cov;
+                        }
+                    }
+                    v = [v[0] + dv[0], v[1] + dv[1], v[2] + dv[2]];
+                    hv = [hv[0] + dh[0], hv[1] + dh[1], hv[2] + dh[2]];
+                    continue;
+                }
+
+                // Curved glass pixel: compute normal, inline curvature smear & Toksvig sigma_n2.
+                let inv_r2 = 1.0 / (g2 + 1.0);
+                let nz = inv_r2.sqrt();
+                let n = [-g[0] * nz, -g[1] * nz, nz];
+                let sin2 = 1.0 - inv_r2;
+
+                let (sigma_n2, ax, ay) = if need_curv {
+                    let xm = x.saturating_sub(1);
+                    let xp = (x + 1).min(w - 1);
+                    let hxx = 0.5 * (r_mid[xp][0] - r_mid[xm][0]);
+                    let hxy = 0.5 * (r_mid[xp][1] - r_mid[xm][1]);
+                    let hyx = 0.5 * (r_dn[x][0] - r_up[x][0]);
+                    let hyy = 0.5 * (r_dn[x][1] - r_up[x][1]);
+                    let hx2 = hxx * hxx + hxy * hxy;
+                    let hy2 = hyx * hyx + hyy * hyy;
+                    let dot_x = g[0] * hxx + g[1] * hxy;
+                    let dot_y = g[0] * hyx + g[1] * hyy;
+                    let dnx2 = (hx2 * inv_r2 - (dot_x * dot_x) * inv_r2 * inv_r2).max(0.0);
+                    let dny2 = (hy2 * inv_r2 - (dot_y * dot_y) * inv_r2 * inv_r2).max(0.0);
+                    let s2 = (dnx2 + dny2).min(2.0);
+                    let (ax, ay) = if do_smear {
+                        let sx = if wide_x.is_some() && hx2 * inv_r2 > smear_lo2 {
+                            smoothstep(1.1, 4.8, bend * hx2.sqrt() * nz)
+                        } else {
+                            0.0
+                        };
+                        let sy = if wide_y.is_some() && hy2 * inv_r2 > smear_lo2 {
+                            smoothstep(1.1, 4.8, bend * hy2.sqrt() * nz)
+                        } else {
+                            0.0
+                        };
+                        (sx * (1.0 - 0.5 * sy), sy * (1.0 - 0.5 * sx))
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    (s2, ax, ay)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+
+                let (fac_g, neg_s_nz_g, path) = refract_down_factor(sin2, nz, inv_iors[1]);
+                let shift_x = o.thickness * fac_g * g[0];
+                let shift_y = o.thickness * fac_g * g[1];
+                let gx_land = fx + shift_x;
+                let gy_land = fy + shift_y;
+                let fs = if has_frost { pane.frost.map_or(1.0, |f| f[i].clamp(0.0, 1.0)) } else { 0.0 };
+                let use_frost_here = has_frost && (!has_mid || fs > 0.001);
+
+                let col = if !use_frost_here {
+                    let tg = Taps::new(w, h, gx_land, gy_land);
+                    let use_wx = ax > 0.0;
+                    let use_wy = ay > 0.0;
+                    if !disperse {
+                        let mut c = tg.read_rgba(src);
+                        if use_wx {
+                            let wv = wide_x.unwrap().sample_rgba(tg.fx, tg.fy);
+                            for k in 0..4 {
+                                c[k] += (wv[k] - c[k]) * ax;
+                            }
+                        }
+                        if use_wy {
+                            let wv = wide_y.unwrap().sample_rgba(tg.fx, tg.fy);
+                            for k in 0..4 {
+                                c[k] += (wv[k] - c[k]) * ay;
+                            }
+                        }
+                        c
+                    } else {
+                        let rfx = mirror_coord(fx + shift_x * disp_r, w);
+                        let rfy = mirror_coord(fy + shift_y * disp_r, h);
+                        let bfx = mirror_coord(fx + shift_x * disp_b, w);
+                        let bfy = mirror_coord(fy + shift_y * disp_b, h);
+                        let mut c = [
+                            sample_ch_src(src, w, h, rfx, rfy, 0),
+                            tg.read(src, 1),
+                            sample_ch_src(src, w, h, bfx, bfy, 2),
+                            tg.read(src, 3),
+                        ];
+                        if use_wx {
+                            let wv = wide_x.unwrap().sample_rgba(tg.fx, tg.fy);
+                            for k in 0..4 {
+                                c[k] += (wv[k] - c[k]) * ax;
+                            }
+                        }
+                        if use_wy {
+                            let wv = wide_y.unwrap().sample_rgba(tg.fx, tg.fy);
+                            for k in 0..4 {
+                                c[k] += (wv[k] - c[k]) * ay;
+                            }
+                        }
+                        c
+                    }
+                } else {
+                    let far_buf = far.as_ref().unwrap();
+                    let tg = Taps::new(w, h, gx_land, gy_land);
+                    if !disperse {
+                        let mut c = if !has_mid {
+                            far_buf.sample_rgba(tg.fx, tg.fy)
+                        } else if fs < 0.35 {
+                            let a = tg.read_rgba(src);
+                            let b = mid.as_ref().unwrap().sample_rgba(tg.fx, tg.fy);
+                            let t = fs * (1.0 / 0.35);
+                            [
+                                a[0] + (b[0] - a[0]) * t,
+                                a[1] + (b[1] - a[1]) * t,
+                                a[2] + (b[2] - a[2]) * t,
+                                a[3] + (b[3] - a[3]) * t,
+                            ]
+                        } else {
+                            let a = mid.as_ref().unwrap().sample_rgba(tg.fx, tg.fy);
+                            let b = far_buf.sample_rgba(tg.fx, tg.fy);
+                            let t = (fs - 0.35) * (1.0 / 0.65);
+                            [
+                                a[0] + (b[0] - a[0]) * t,
+                                a[1] + (b[1] - a[1]) * t,
+                                a[2] + (b[2] - a[2]) * t,
+                                a[3] + (b[3] - a[3]) * t,
+                            ]
+                        };
+                        if ax > 0.0 {
+                            let wv = wide_x.unwrap().sample_rgba(tg.fx, tg.fy);
+                            for k in 0..4 {
+                                c[k] += (wv[k] - c[k]) * ax;
+                            }
+                        }
+                        if ay > 0.0 {
+                            let wv = wide_y.unwrap().sample_rgba(tg.fx, tg.fy);
+                            for k in 0..4 {
+                                c[k] += (wv[k] - c[k]) * ay;
+                            }
+                        }
+                        c
+                    } else {
+                        let fetch_ch = |cfx: f32, cfy: f32, ch: usize| -> f32 {
+                            let base = if !has_mid {
+                                far_buf.sample_ch(cfx, cfy, ch)
+                            } else if fs < 0.35 {
+                                let a = sample_ch_src(src, w, h, cfx, cfy, ch);
+                                let b = mid.as_ref().unwrap().sample_ch(cfx, cfy, ch);
+                                a + (b - a) * (fs * (1.0 / 0.35))
+                            } else {
+                                let a = mid.as_ref().unwrap().sample_ch(cfx, cfy, ch);
+                                let b = far_buf.sample_ch(cfx, cfy, ch);
+                                a + (b - a) * ((fs - 0.35) * (1.0 / 0.65))
+                            };
+                            let mut val = base;
+                            if ax > 0.0 {
+                                val += (wide_x.unwrap().sample_ch(cfx, cfy, ch) - base) * ax;
+                            }
+                            if ay > 0.0 {
+                                val += (wide_y.unwrap().sample_ch(cfx, cfy, ch) - base) * ay;
+                            }
+                            val
+                        };
+                        let (mut g_v, mut a_v) = if !has_mid {
+                            far_buf.sample_ga(tg.fx, tg.fy)
+                        } else if fs < 0.35 {
+                            let (ag, aa) = (tg.read(src, 1), tg.read(src, 3));
+                            let (bg, ba) = mid.as_ref().unwrap().sample_ga(tg.fx, tg.fy);
+                            let t = fs * (1.0 / 0.35);
+                            (ag + (bg - ag) * t, aa + (ba - aa) * t)
+                        } else {
+                            let (ag, aa) = mid.as_ref().unwrap().sample_ga(tg.fx, tg.fy);
+                            let (bg, ba) = far_buf.sample_ga(tg.fx, tg.fy);
+                            let t = (fs - 0.35) * (1.0 / 0.65);
+                            (ag + (bg - ag) * t, aa + (ba - aa) * t)
+                        };
+                        if ax > 0.0 {
+                            let (wg, wa) = wide_x.unwrap().sample_ga(tg.fx, tg.fy);
+                            g_v += (wg - g_v) * ax;
+                            a_v += (wa - a_v) * ax;
+                        }
+                        if ay > 0.0 {
+                            let (wg, wa) = wide_y.unwrap().sample_ga(tg.fx, tg.fy);
+                            g_v += (wg - g_v) * ay;
+                            a_v += (wa - a_v) * ay;
+                        }
+                        let rfx = mirror_coord(fx + shift_x * disp_r, w);
+                        let rfy = mirror_coord(fy + shift_y * disp_r, h);
+                        let bfx = mirror_coord(fx + shift_x * disp_b, w);
+                        let bfy = mirror_coord(fy + shift_y * disp_b, h);
+                        [fetch_ch(rfx, rfy, 0), g_v, fetch_ch(bfx, bfy, 2), a_v]
+                    }
+                };
+
+                // Fresnel at the top surface.
+                let nv = (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]).clamp(1e-3, 1.0);
+                let om = 1.0 - nv;
+                let om2 = om * om;
+                let fres_pow = om2 * om2 * om;
+                let fres = if o.fresnel { f0 + (1.0 - f0) * fres_pow } else { 0.0 };
+
+                // Luminous transmission: glass bends and smears light rather than turning black.
+                // Steep edges add only a subtle darkening, never solid black bars or blobs.
+                let edge_dark = if edge_active && (g2 > 2.56 || neg_s_nz_g * neg_s_nz_g * g2 > edge_sin_lo2) {
+                    let slope = g2.sqrt();
+                    let exit = exit_share_sin(neg_s_nz_g * slope, iors[1]);
+                    let steep_edge = (1.0 - exit).max(smoothstep(1.6, 4.5, slope));
+                    (o.edges * o.edge_max * steep_edge).clamp(0.0, 0.85)
+                } else {
+                    0.0
+                };
+                let fres_loss = if o.fresnel { fres.min(0.22) } else { 0.0 };
+                let trans = (1.0 - fres_loss) * (1.0 - edge_dark);
+
+                let mut absorb = [1.0f32; 3];
+                if tinted {
+                    for k in 0..3 {
+                        absorb[k] = fast_exp_neg(tint_log[k] * path);
                     }
                 }
-            };
-            let [ax, ay, rough] = spread[i];
-            let fetch = |t: &Taps, ch: usize| -> f32 {
-                let v = t.read(a_buf, ch);
-                let mut v = match b_buf {
-                    Some(b) => v + (t.read(b, ch) - v) * mix,
-                    None => v,
+
+                let haze = if has_haze { o.haze * pane.haze.map_or(1.0, |m| m[i].clamp(0.0, 1.0)) } else { 0.0 };
+
+                // Specular antialiasing from normal-cone variance sigma_n2: widens narrow
+                // reflection bands smoothly across 1-pixel rim transitions, eliminating
+                // single-pixel speckle on drop rims at 4x zoom while keeping smooth glass crisp.
+                let (room, lights) = if reflect {
+                    let r = [2.0 * nv * n[0] - v[0], 2.0 * nv * n[1] - v[1], 2.0 * nv * n[2] - v[2]];
+                    let extra_rough = if sigma_n2 > 0.0021 { (sigma_n2.sqrt() * 0.55).min(0.85) } else { 0.0 };
+                    env_prep.radiance_parts(r, extra_rough)
+                } else {
+                    ([0.0; 3], 0.0)
                 };
-                let base = v;
-                if let Some(wb) = wide_x.filter(|_| ax > 0.0) {
-                    v += (t.read(wb, ch) - base) * ax;
+
+                let mut spec_add = 0.0f32;
+                if want_hv {
+                    let nh = (n[0] * hv[0] + n[1] * hv[1] + n[2] * hv[2]).max(0.0);
+                    if has_glints && nh > 0.5 {
+                        let gp = o.glint_power;
+                        let eff_p = gp / (1.0 + gp * 0.5 * sigma_n2);
+                        let aa_norm = eff_p / gp;
+                        spec_add += glint_scale * fast_pow_nh(nh, eff_p) * aa_norm;
+                    }
+                    if has_key && nh > 0.25 {
+                        let kp = o.key_power;
+                        let eff_p = kp / (1.0 + kp * 0.65 * sigma_n2);
+                        let aa_norm = eff_p / kp;
+                        let slope_gate = if g2 >= 0.1225 {
+                            1.0
+                        } else if g2 <= 0.0036 {
+                            0.0
+                        } else {
+                            smoothstep(0.06, 0.35, g2.sqrt())
+                        };
+                        spec_add += o.reflection * o.key_spec * slope_gate * fast_pow_nh(nh, eff_p) * aa_norm;
+                    }
                 }
-                if let Some(wb) = wide_y.filter(|_| ay > 0.0) {
-                    v += (t.read(wb, ch) - base) * ay;
+
+                // Grazing Fresnel rim highlight for thick sculpted glass objects (letters, panels).
+                let mut rim_add = 0.0f32;
+                if has_rim && om > 0.05 {
+                    let rim = smoothstep(0.06, 0.58, om);
+                    let horiz = (n[0] * n[0] + n[1] * n[1]).sqrt();
+                    let nl_h = if horiz > 1e-4 { (n[0] * sun[0] + n[1] * sun[1]) / horiz } else { 0.0 };
+                    let pos = nl_h.max(0.0);
+                    let neg = (-nl_h).max(0.0);
+                    let dir_catch = 0.26 + 0.58 * pos * pos.sqrt() + 0.32 * neg * neg;
+                    let rim_aa = 1.0 / (1.0 + 0.85 * sigma_n2);
+                    rim_add = o.rim_glow * rim * dir_catch * rim_aa;
                 }
-                v
-            };
-            let (fx, fy) = (x as f32, y as f32);
-            let mut col = [0.0f32; 4];
-            let t = refract([0.0, 0.0, -1.0], n, 1.0 / iors[1]);
-            let tz = (-t[2]).max(0.02);
-            let tg = Taps::new(w, h, fx + o.thickness * t[0] / tz, fy + o.thickness * t[1] / tz);
-            let path = 1.0 / tz;
-            let exit = exit_share(t, iors[1]);
-            col[1] = fetch(&tg, 1);
-            col[3] = fetch(&tg, 3);
-            if disperse {
-                for k in [0, 2] {
-                    let tk = refract([0.0, 0.0, -1.0], n, 1.0 / iors[k]);
-                    let zk = (-tk[2]).max(0.02);
-                    let tp = Taps::new(w, h, fx + o.thickness * tk[0] / zk, fy + o.thickness * tk[1] / zk);
-                    col[k] = fetch(&tp, k);
+
+                // Subtle luminous crescent on the opposite inner rim of water drops so drops
+                // stay glassy and bright even over dark backgrounds.
+                let mut drop_glow = 0.0f32;
+                if has_drop_c && om > 0.12 {
+                    let nl_away = (-(n[0] * sun[0] + n[1] * sun[1])).max(0.0);
+                    let band = smoothstep(0.14, 0.50, om) * (1.0 - smoothstep(0.62, 0.90, om));
+                    let aa = 1.0 / (1.0 + 1.2 * sigma_n2);
+                    drop_glow = o.drop_caustic * band * nl_away * aa;
                 }
-            } else {
-                col[0] = fetch(&tg, 0);
-                col[2] = fetch(&tg, 2);
-            }
-            // Fresnel at the top surface, viewer above.
-            let (vx, vy, vz) = (cx - fx, cy - fy, view_d);
-            let vn = 1.0 / (vx * vx + vy * vy + vz * vz).sqrt();
-            let v = [vx * vn, vy * vn, vz * vn];
-            let nv = (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]).clamp(1e-3, 1.0);
-            let fres = if o.fresnel { f0 + (1.0 - f0) * (1.0 - nv).powi(5) } else { 0.0 };
-            // Steep rims look out at the far, dim periphery and bounce light inside:
-            // they read dark even where the light could get out.
-            let slope = (g[0] * g[0] + g[1] * g[1]).sqrt();
-            let exit = exit.min(1.0 - 0.85 * smoothstep(1.1, 3.2, slope));
-            let trans = (1.0 - fres) * (1.0 - o.edges * (1.0 - exit));
-            let mut absorb = [1.0f32; 3];
-            if tinted {
+
+                let a = col[3];
+                let env_l = lights * o.env_light_gain;
+                let refl_base = o.reflection * fres;
                 for k in 0..3 {
-                    absorb[k] = (tint_log[k] * path).exp();
+                    let through = col[k] * absorb[k] * trans;
+                    let scattered = through * (1.0 - haze) + haze * o.haze_color[k] * a.max(0.3);
+                    let refl = refl_base * (room[k] + env_l) + spec_add + rim_add + drop_glow * absorb[k];
+                    p[k] = shoulder(scattered + refl);
                 }
-            }
-            let haze = o.haze * pane.haze.map_or(1.0, |m| m[i].clamp(0.0, 1.0));
-            let (room, lights) = if reflect {
-                let r = [2.0 * nv * n[0] - v[0], 2.0 * nv * n[1] - v[1], 2.0 * nv * n[2] - v[2]];
-                // Reflections in sharply curved places blur too, or rims would sparkle
-                // pixel by pixel.
-                o.env.radiance_parts(r, (o.roughness + 0.7 * rough).min(1.0), rot)
-            } else {
-                ([0.0; 3], 0.0)
-            };
-            let mut glint = 0.0;
-            if o.glints > 0.0 {
-                // Blinn highlight of the sun, very tight: sparkles on crests.
-                let hv = [sun[0] + v[0], sun[1] + v[1], sun[2] + v[2]];
-                let hn = 1.0 / (hv[0] * hv[0] + hv[1] * hv[1] + hv[2] * hv[2]).sqrt();
-                let nh = ((n[0] * hv[0] + n[1] * hv[1] + n[2] * hv[2]) * hn).max(0.0);
-                glint = o.glints * nh.powf(o.glint_power) * 12.0 * (o.glint_power / 4000.0).sqrt() * (1.0 - rough);
-            }
-            let a = col[3];
-            for k in 0..3 {
-                let through = col[k] * absorb[k] * trans;
-                let scattered = through * (1.0 - haze) + haze * o.haze_color[k] * a.max(0.3);
-                let refl = o.reflection * fres * (room[k] + lights * LIGHT_GAIN) + glint;
-                p[k] = scattered + refl;
-            }
-            let refl_a = (o.reflection * fres * lights * LIGHT_GAIN + glint).clamp(0.0, 1.0);
-            p[3] = a + (1.0 - a) * refl_a.max(haze * 0.5);
-            for k in 0..3 {
-                p[k] = shoulder(p[k]);
-            }
-            if cov < 1.0 {
-                let q = &orig[i * 4..i * 4 + 4];
-                for k in 0..4 {
-                    p[k] = q[k] + (p[k] - q[k]) * cov;
+                let refl_a = (refl_base * env_l + spec_add + rim_add + drop_glow).clamp(0.0, 1.0);
+                p[3] = a + (1.0 - a) * refl_a.max(haze * 0.5);
+                if cov < 1.0 {
+                    let q = &orig[i * 4..i * 4 + 4];
+                    for k in 0..4 {
+                        p[k] = q[k] + (p[k] - q[k]) * cov;
+                    }
                 }
+                v = [v[0] + dv[0], v[1] + dv[1], v[2] + dv[2]];
+                hv = [hv[0] + dh[0], hv[1] + dh[1], hv[2] + dh[2]];
             }
+            v_cur = v_next;
+            h_cur = h_next;
+            x0 = x1;
         }
+        // Encode to sRGB while the row is still hot in L1 cache.
+        color::to_srgb_premul(row);
     });
     layer.data = out;
-    color::to_srgb_premul(&mut layer.data);
-}
-
-/// Share of light that can leave through the flat back of the glass: rays steeper
-/// than the critical angle are reflected back inside. Softened so edges antialias.
-#[inline]
-fn exit_share(t: [f32; 3], ior: f32) -> f32 {
-    let s = (t[0] * t[0] + t[1] * t[1]).sqrt();
-    let crit = 1.0 / ior.max(1.0001);
-    1.0 - smoothstep(crit * 0.72, crit * 1.02, s)
 }
 
 #[cfg(test)]

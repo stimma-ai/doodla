@@ -1,7 +1,7 @@
 //! Op specs and their functions: read parameters, build heights, run the optics.
 
 use crate::drops::{WetSpec, wet_window};
-use crate::optics::{Optics, Pane, render};
+use crate::optics::{Optics, Pane, render, smoothstep};
 use crate::surfaces::{Kind, SurfaceSpec, surface_height};
 use crate::waves::{HazeSpec, WaterSpec, haze_height, water_height};
 use doodla_core::blur::{self, Edge};
@@ -9,7 +9,7 @@ use doodla_core::color::srgb_to_linear;
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Scalar, Value};
 use doodla_core::{Color, Error, Field, Layer, Result, color, par};
 use doodla_relief::surface::Environment;
-use doodla_relief::{HeightSpec, Profile, height_from_coverage, signed_distance};
+use doodla_relief::{HeightSpec, Profile, height_from_coverage, height_from_distance, signed_distance};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -51,10 +51,10 @@ const P_REFLECTION: ParamSpec = ParamSpec::float("reflection", 1.0)
     .doc("Strength of reflections and highlights; 1 is true to glass.");
 const P_ENV: ParamSpec = ParamSpec::choice("environment", &Environment::NAMES, "softbox")
     .doc("What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'.");
-const P_EDGES: ParamSpec = ParamSpec::float("edges", 0.6)
+const P_EDGES: ParamSpec = ParamSpec::float("edges", 0.35)
     .range(0.0, 1.0)
     .sweep(0.0, 1.0)
-    .doc("How dark steep places get, where light cannot get out of the glass.");
+    .doc("How dark steep places get, where light bends sharply at the glass rim.");
 const P_LANGLE: ParamSpec = ParamSpec::angle("light_angle", -0.75 * PI)
     .sweep(-PI, PI)
     .doc("Where the light comes from in the page plane: 0 from the right, '-90deg' from the top.");
@@ -119,7 +119,14 @@ fn frost(p: &Params, layer: &Layer, default_px: f64) -> (f32, Option<Vec<f32>>) 
             if hi <= 0.0 {
                 return (0.0, None);
             }
-            (hi, Some(g.iter().map(|v| (v / hi).clamp(0.0, 1.0)).collect()))
+            let inv_hi = 1.0 / hi;
+            let mut m = vec![0.0f32; g.len()];
+            par::rows_zip_mut(&mut m, layer.width, &g, layer.width, |_, dst, src| {
+                for (o, &v) in dst.iter_mut().zip(src) {
+                    *o = (v * inv_hi).clamp(0.0, 1.0);
+                }
+            });
+            (hi, Some(m))
         }
     }
 }
@@ -150,33 +157,33 @@ fn mean_linear(layer: &Layer) -> [f32; 3] {
     acc.map(|v| (v / cnt) as f32)
 }
 
-/// Multiplies a soft shadow of `cover` (blurred, offset away from the light) into
-/// `layer`, where `cover` is coverage on the layer's grid.
-fn cast_shadow(layer: &mut Layer, cover: &[f32], strength: f32, offset: (f32, f32), soft: f32) {
+/// Computes a per-pixel shadow multiplier (0..1, 1 = unshadowed) for `cover`
+/// offset away from the light and blurred by `soft`. Applied in linear light
+/// inside `optics::render` to avoid an extra sRGB round-trip.
+fn shadow_map(cover: &[f32], w: usize, h: usize, strength: f32, offset: (f32, f32), soft: f32) -> Option<Vec<f32>> {
     if strength <= 0.0 {
-        return;
+        return None;
     }
-    let (w, h) = (layer.width, layer.height);
     let mut sh = cover.to_vec();
     blur::gaussian_planes::<1>(&mut sh, w, h, soft, soft, Edge::Transparent);
-    color::to_linear_premul(&mut layer.data);
     let (ox, oy) = offset;
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let sx = (x as f32 - ox).round();
-            let sy = (y as f32 - oy).round();
-            let s = if sx >= 0.0 && sy >= 0.0 && (sx as usize) < w && (sy as usize) < h {
-                sh[sy as usize * w + sx as usize]
-            } else {
-                0.0
-            };
-            let f = 1.0 - strength * 0.6 * s.clamp(0.0, 1.0);
-            for c in &mut row[x * 4..x * 4 + 3] {
-                *c *= f;
+    let mut mul = vec![1.0f32; w * h];
+    let k = strength * 0.65;
+    par::rows_mut(&mut mul, w, |y, row| {
+        let sy = (y as f32 - oy).round() as isize;
+        if sy < 0 || (sy as usize) >= h {
+            return;
+        }
+        let srow = &sh[sy as usize * w..(sy as usize + 1) * w];
+        for (x, o) in row.iter_mut().enumerate() {
+            let sx = (x as f32 - ox).round() as isize;
+            if sx >= 0 && (sx as usize) < w {
+                let s = srow[sx as usize].clamp(0.0, 1.0);
+                *o = 1.0 - k * s;
             }
         }
     });
-    color::to_srgb_premul(&mut layer.data);
+    Some(mul)
 }
 
 /// Offset of a cast shadow, away from the light, for an object `lift` pixels up.
@@ -277,23 +284,39 @@ fn glass(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         Some(f) => {
             let g = f.on_grid_of(layer);
             let k = (depth * density) as f32;
-            (g.data.iter().map(|v| v * k).collect::<Vec<f32>>(), None)
+            let mut out = vec![0.0f32; g.data.len()];
+            par::rows_zip_mut(&mut out, w, &g.data, w, |_, dst, src| {
+                for (o, &v) in dst.iter_mut().zip(src) {
+                    *o = v * k;
+                }
+            });
+            (out, None)
         }
         None => {
             let spec =
                 SurfaceSpec { kind, scale, angle: p.angle("angle"), depth, irregularity: p.f("irregularity"), seed };
             let out = surface_height(&spec, w, h, layer.extent());
             let k = density as f32;
-            (out.height.data.iter().map(|v| v * k).collect(), out.mortar)
+            let mut hdata = out.height.data;
+            if (k - 1.0).abs() > 1e-6 {
+                par::chunks_mut(&mut hdata, 8192, |_, c| {
+                    for v in c {
+                        *v *= k;
+                    }
+                });
+            }
+            (hdata, out.mortar)
         }
     };
-    soften(&mut hpx, w, h, 0.6);
+    if custom.is_some() || matches!(kind, Kind::Prism | Kind::Blocks) {
+        soften(&mut hpx, w, h, 0.6);
+    }
     let thick_factor = match kind {
         _ if custom.is_some() => 0.0,
         Kind::Reeded => 1.6,
-        Kind::Dimpled => 1.6,
+        Kind::Dimpled => 1.5,
         Kind::Hammered => 1.3,
-        Kind::Pebbled => 1.2,
+        Kind::Pebbled => 1.1,
         Kind::Seeded => 1.4,
         Kind::Blocks => 0.7,
         Kind::Prism => 2.0,
@@ -306,20 +329,92 @@ fn glass(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (fr, fmap) = frost(p, layer, kind.default_frost_mm() * mm * density);
     o.frost = fr;
     o.caustics = p.f("caustics") as f32;
-    if fr > 0.3 {
-        // A frosted face also scatters some light back: a pale veil.
-        o.haze = (0.1 * (fr / (mm as f32 * density as f32)).sqrt()).min(0.3);
-        let m = mean_linear(layer);
-        o.haze_color = m.map(|c| 0.5 * c + 0.4);
-        o.roughness = 0.35;
-    }
-    if kind == Kind::Frosted {
-        // A frosted face is rough only where it is frosted.
-        if let Some(m) = &fmap {
-            hpx.iter_mut().zip(m).for_each(|(v, f)| *v *= f);
+    o.edge_max = 0.16;
+    o.roughness = 0.045;
+    // Patterned glasses catch thin, bright directional highlights on their ribs/dimples
+    // instead of broad gray environment contours; flat clear glass keeps a clean window sheen.
+    if custom.is_some() {
+        o.env_light_gain = 0.85;
+        o.key_spec = 0.28;
+        o.key_power = 420.0;
+    } else {
+        match kind {
+            Kind::Clear => {
+                o.env_light_gain = 2.0;
+                o.key_spec = 0.0;
+                o.roughness = 0.05;
+            }
+            Kind::Frosted => {
+                o.env_light_gain = 1.0;
+                o.key_spec = 0.16;
+                o.key_power = 260.0;
+            }
+            Kind::Blocks => {
+                o.edge_max = 0.22;
+                o.env_light_gain = 1.15;
+                o.key_spec = 0.42;
+                o.key_power = 280.0;
+                o.roughness = 0.05;
+            }
+            Kind::Reeded | Kind::Prism => {
+                o.edge_max = 0.12;
+                o.env_light_gain = 0.42;
+                o.key_spec = 0.26;
+                o.key_power = 640.0;
+                o.roughness = 0.035;
+            }
+            Kind::Dimpled => {
+                o.edge_max = 0.12;
+                o.env_light_gain = 0.34;
+                o.key_spec = 0.15;
+                o.key_power = 540.0;
+                o.roughness = 0.04;
+            }
+            Kind::Hammered => {
+                o.edge_max = 0.12;
+                o.env_light_gain = 0.32;
+                o.key_spec = 0.18;
+                o.key_power = 480.0;
+                o.roughness = 0.045;
+            }
+            Kind::Pebbled => {
+                o.edge_max = 0.10;
+                o.env_light_gain = 0.28;
+                o.key_spec = 0.14;
+                o.key_power = 500.0;
+                o.roughness = 0.055;
+            }
+            Kind::Seeded => {
+                o.edge_max = 0.18;
+                o.env_light_gain = 0.45;
+                o.key_spec = 0.30;
+                o.key_power = 520.0;
+                o.roughness = 0.04;
+            }
         }
     }
-    let pane = Pane { height: &hpx, cover: None, frost: fmap.as_deref(), haze: fmap.as_deref() };
+    let fr_mm = fr / (mm * density).max(1e-6) as f32;
+    if fr > 0.3 {
+        // Only genuinely frosted glass (above ~0.45 mm) scatters a milky veil and
+        // turns reflections matte; lightly pebbled or glass-block surfaces stay clear and glossy.
+        let frost_veil = smoothstep(0.42, 0.9, fr_mm);
+        if frost_veil > 0.0 {
+            o.haze = frost_veil * (0.1 * fr_mm.sqrt()).min(0.3);
+            let m = mean_linear(layer);
+            o.haze_color = m.map(|c| 0.5 * c + 0.4);
+            o.roughness = 0.05 + 0.30 * frost_veil;
+        }
+    }
+    if kind == Kind::Frosted {
+        if let Some(m) = &fmap {
+            par::rows_zip_mut(&mut hpx, w, m, w, |_, hrow, mrow| {
+                for (v, &f) in hrow.iter_mut().zip(mrow) {
+                    *v *= f;
+                }
+            });
+        }
+    }
+    let pane = Pane { height: &hpx, cover: None, frost: fmap.as_deref(), haze: fmap.as_deref(), shadow: None };
     render(layer, &pane, &o);
     if let Some(m) = mortar {
         lay_mortar(layer, &m, p.color("grout"), seed);
@@ -397,25 +492,43 @@ fn glass_surface(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
 /// Renders a slab of glass whose top is `height` (pixels) and whose outline is
 /// `cover`, lying `lift` pixels above the layer.
-fn slab(layer: &mut Layer, p: &Params, mut hpx: Vec<f32>, cover: &[f32], thick: f64, lift: f32, frost_default: f64) {
+#[allow(clippy::too_many_arguments)]
+fn slab(
+    layer: &mut Layer,
+    p: &Params,
+    mut hpx: Vec<f32>,
+    cover: &[f32],
+    thick: f64,
+    lift: f32,
+    frost_default: f64,
+    rim_glow: f32,
+) {
     let (w, h) = (layer.width, layer.height);
     soften(&mut hpx, w, h, 0.6);
-    cast_shadow(layer, cover, p.f("shadow") as f32, shadow_offset(p, lift), lift.max(2.0) * 0.6 + 1.0);
+    let sh = shadow_map(cover, w, h, p.f("shadow") as f32, shadow_offset(p, lift), lift.max(2.0) * 0.6 + 1.0);
     let mut o = optics(p, thick);
     let (fr, fmap) = frost(p, layer, frost_default);
     o.frost = fr;
     o.caustics = p.f("caustics") as f32;
     o.caustic_distance = lift.max(1.0) + thick as f32 * 0.5;
-    o.roughness = 0.08;
-    // A soft sheen where the rounded glass faces the light.
-    o.glints = 0.6 * p.f("reflection") as f32;
+    o.roughness = 0.07;
+    o.edge_max = 0.36;
+    o.env_light_gain = 1.9;
+    let refl = p.f("reflection") as f32;
+    // A crisp sheen where the rounded glass faces the light, plus a grazing Fresnel rim
+    // highlight so thick clear glass always reads cleanly even over dark pictures.
+    o.key_spec = 0.75;
+    o.key_power = 200.0;
+    o.glints = 0.35 * refl;
     o.glint_power = 160.0;
+    o.rim_glow = rim_glow * refl;
     if fr > 0.3 {
         o.haze = 0.08;
         let m = mean_linear(layer);
         o.haze_color = m.map(|c| 0.45 * c + 0.5);
     }
-    let pane = Pane { height: &hpx, cover: Some(cover), frost: fmap.as_deref(), haze: fmap.as_deref() };
+    let pane =
+        Pane { height: &hpx, cover: Some(cover), frost: fmap.as_deref(), haze: fmap.as_deref(), shadow: sh.as_deref() };
     render(layer, &pane, &o);
 }
 
@@ -452,7 +565,7 @@ pub const GLASS_PANEL: OpSpec = OpSpec {
         P_REFLECTION,
         ParamSpec::choice("environment", &Environment::NAMES, "softbox")
             .doc("What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'."),
-        ParamSpec::float("edges", 0.35).range(0.0, 1.0).sweep(0.0, 1.0).doc("How dark the steepest rim gets."),
+        ParamSpec::float("edges", 0.25).range(0.0, 1.0).sweep(0.0, 1.0).doc("How dark the steepest rim gets."),
         ParamSpec::float("caustics", 0.0)
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
@@ -465,14 +578,10 @@ pub const GLASS_PANEL: OpSpec = OpSpec {
 };
 
 /// Signed distance to a rounded rectangle (pixels, positive inside).
-fn rounded_rect_inside(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> f32 {
-    let cx = (x0 + x1) * 0.5;
-    let cy = (y0 + y1) * 0.5;
-    let hx = (x1 - x0) * 0.5;
-    let hy = (y1 - y0) * 0.5;
-    let r = r.min(hx).min(hy).max(0.0);
-    let qx = (px - cx).abs() - (hx - r);
-    let qy = (py - cy).abs() - (hy - r);
+#[inline]
+fn rounded_rect_inside(px: f32, py: f32, cx: f32, cy: f32, hx_r: f32, hy_r: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - hx_r;
+    let qy = (py - cy).abs() - hy_r;
     let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
     -outside
 }
@@ -494,26 +603,36 @@ fn glass_panel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let radius = (len_or(p, "radius", short / d * 0.25) * d) as f32;
     let bezel = (len_or(p, "bezel", short / d / 6.0) * d).max(1.0) as f32;
     let (x0, y0, x1, y1) = (x0 as f32, y0 as f32, (x0 + pw) as f32, (y0 + ph) as f32);
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let hx = (x1 - x0) * 0.5;
+    let hy = (y1 - y0) * 0.5;
+    let r = radius.min(hx).min(hy).max(0.0);
+    let hx_r = hx - r;
+    let hy_r = hy - r;
+    let inv_bezel = 1.0 / bezel;
     let mut cover = vec![0.0f32; w * h];
     let mut hpx = vec![0.0f32; w * h];
     par::rows_mut(&mut cover, w, |y, row| {
+        let py = y as f32 + 0.5;
         for (x, c) in row.iter_mut().enumerate() {
-            let s = rounded_rect_inside(x as f32 + 0.5, y as f32 + 0.5, x0, y0, x1, y1, radius);
+            let s = rounded_rect_inside(x as f32 + 0.5, py, cx, cy, hx_r, hy_r, r);
             *c = (s + 0.5).clamp(0.0, 1.0);
         }
     });
     par::rows_mut(&mut hpx, w, |y, row| {
+        let py = y as f32 + 0.5;
         for (x, o) in row.iter_mut().enumerate() {
-            let s = rounded_rect_inside(x as f32 + 0.5, y as f32 + 0.5, x0, y0, x1, y1, radius);
-            let t = (s / bezel).clamp(0.0, 1.0);
-            // A rim that rounds over like a thick drop of glass: steep at the edge,
-            // flat across the face.
-            let u = 1.0 - t;
-            *o = bezel * 0.85 * (1.0 - u * u).max(0.0).powf(0.75);
+            let s = rounded_rect_inside(x as f32 + 0.5, py, cx, cy, hx_r, hy_r, r);
+            if s > 0.0 {
+                let t = (s * inv_bezel).min(1.0);
+                let u = 1.0 - t;
+                *o = bezel * 0.85 * (1.0 - u * u).max(0.0).powf(0.75);
+            }
         }
     });
     let thick = len_or(p, "thickness", bezel as f64 / d * 1.2) * d;
-    slab(layer, p, hpx, &cover, thick, bezel * 0.6, 0.0 * mm);
+    slab(layer, p, hpx, &cover, thick, bezel * 0.6, 0.0 * mm, 0.42);
     Ok(Value::None)
 }
 
@@ -522,7 +641,7 @@ pub const GLASS_SHAPE: OpSpec = OpSpec {
     name: "glass_shape",
     family: "glass",
     kind: OpKind::Filter,
-    doc: "Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch highlights and focus light beside the shape.",
+    doc: "Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape.",
     params: &[
         ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required)
             .doc("The shape: a Layer (its alpha) or a Field of coverage 0..1 or signed distance (text_field gives either)."),
@@ -540,12 +659,15 @@ pub const GLASS_SHAPE: OpSpec = OpSpec {
         P_REFLECTION,
         ParamSpec::choice("environment", &Environment::NAMES, "studio")
             .doc("What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'."),
-        ParamSpec::float("edges", 0.7).range(0.0, 1.0).sweep(0.0, 1.0).doc("How dark the steepest edges get."),
+        ParamSpec::float("edges", 0.35).range(0.0, 1.0).sweep(0.0, 1.0).doc("How dark the steepest edges get."),
         ParamSpec::float("caustics", 0.5)
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
             .doc("Light focused by the glass onto the page beside it, 0 none."),
-        P_SHADOW,
+        ParamSpec::float("shadow", 0.45)
+            .range(0.0, 1.0)
+            .sweep(0.0, 1.0)
+            .doc("Soft shadow the glass casts on what is beneath, 0 none."),
         P_LANGLE,
         P_LELEV,
     ],
@@ -557,21 +679,32 @@ fn glass_shape(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let d = layer.density;
     let cov = coverage_on(p.get("shape"), layer)?;
-    // By default the glass rounds over the whole width of the shape's strokes.
-    let bevel = if p.is_set("bevel") {
-        p.f("bevel")
+    let profile = Profile::from_name(p.s("profile")).unwrap_or(Profile::Pillow);
+    // Reuse the signed distance field when computing the default bevel width so we
+    // never run the distance transform twice.
+    let (bevel, hf) = if p.is_set("bevel") {
+        let bevel = p.f("bevel");
+        let spec = HeightSpec { profile, width: bevel, depth: bevel, ..Default::default() };
+        (bevel, height_from_coverage(&cov, &spec))
     } else {
         let sd = signed_distance(&cov);
         let deepest = sd.data.iter().fold(0.0f32, |a, &b| a.min(b));
-        (-deepest as f64).max(0.5 * mm)
+        let bevel = (-deepest as f64).max(0.5 * mm);
+        let spec = HeightSpec { profile, width: bevel, depth: bevel, ..Default::default() };
+        (bevel, height_from_distance(&sd, &spec))
     };
-    let profile = Profile::from_name(p.s("profile")).unwrap_or(Profile::Pillow);
-    let spec = HeightSpec { profile, width: bevel, depth: bevel, ..Default::default() };
-    let hf = height_from_coverage(&cov, &spec);
-    let hpx: Vec<f32> = hf.data.iter().map(|v| v * d as f32).collect();
+    let d32 = d as f32;
+    let mut hpx = hf.data;
+    if (d32 - 1.0).abs() > 1e-6 {
+        par::chunks_mut(&mut hpx, 8192, |_, c| {
+            for v in c {
+                *v *= d32;
+            }
+        });
+    }
     let thick = len_or(p, "thickness", bevel * 3.0) * d;
     let lift = (bevel * d) as f32;
-    slab(layer, p, hpx, &cov.data, thick, lift, 0.0);
+    slab(layer, p, hpx, &cov.data, thick, lift, 0.0, 0.68);
     Ok(Value::None)
 }
 
@@ -601,7 +734,7 @@ pub const MAGNIFIER: OpSpec = OpSpec {
         P_REFLECTION,
         ParamSpec::choice("environment", &Environment::NAMES, "softbox")
             .doc("What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'."),
-        ParamSpec::float("edges", 0.4).range(0.0, 1.0).sweep(0.0, 1.0).doc("How dark the rim of the glass gets."),
+        ParamSpec::float("edges", 0.3).range(0.0, 1.0).sweep(0.0, 1.0).doc("How dark the rim of the glass gets."),
         P_FROST,
         ParamSpec::float("caustics", 0.0)
             .range(0.0, 1.0)
@@ -626,26 +759,29 @@ fn magnifier(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ior = p.f("ior") as f32;
     let thick = (len_or(p, "thickness", a as f64 / d * 0.8) * d) as f32;
     let k = 1.0 - 1.0 / ior.max(1.01);
-    // A paraboloid whose slopes shift each point toward the center by (1 - 1/power):
-    // the magnification is exact in the middle and grows toward the rim, as a real
-    // lens's does.
     let amp = a * a * (1.0 - 1.0 / m.max(0.05)) / (2.0 * thick.max(1.0) * k);
+    let inv_a2 = 1.0 / (a * a);
     let mut cover = vec![0.0f32; w * h];
     let mut hpx = vec![0.0f32; w * h];
     par::rows_mut(&mut cover, w, |y, row| {
+        let dy = y as f32 + 0.5 - cy;
+        let dy2 = dy * dy;
         for (x, c) in row.iter_mut().enumerate() {
-            let r = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let dx = x as f32 + 0.5 - cx;
+            let r = (dx * dx + dy2).sqrt();
             *c = (a - r + 0.5).clamp(0.0, 1.0);
         }
     });
     par::rows_mut(&mut hpx, w, |y, row| {
+        let dy = y as f32 + 0.5 - cy;
+        let dy2 = dy * dy;
         for (x, o) in row.iter_mut().enumerate() {
-            let r = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let rho = (r / a).min(1.0);
-            *o = amp * (1.0 - rho * rho);
+            let dx = x as f32 + 0.5 - cx;
+            let rho2 = ((dx * dx + dy2) * inv_a2).min(1.0);
+            *o = amp * (1.0 - rho2);
         }
     });
-    slab(layer, p, hpx, &cover, thick as f64, a * 0.25, 0.0);
+    slab(layer, p, hpx, &cover, thick as f64, a * 0.25, 0.0, 0.28);
     let rim = len_or(p, "rim", 0.0) * d;
     if rim > 0.0 {
         let rim = rim as f32;
@@ -654,16 +790,15 @@ fn magnifier(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let wpx = layer.width;
         color::to_linear_premul(&mut layer.data);
         par::rows_mut(&mut layer.data, wpx * 4, |y, row| {
+            let dy = y as f32 + 0.5 - cy;
+            let dy2 = dy * dy;
             for x in 0..wpx {
                 let dx = x as f32 + 0.5 - cx;
-                let dy = y as f32 + 0.5 - cy;
-                let r = (dx * dx + dy * dy).sqrt();
+                let r = (dx * dx + dy2).sqrt();
                 let cov = ((r - a + 0.5).clamp(0.0, 1.0)) * ((a + rim - r + 0.5).clamp(0.0, 1.0));
                 if cov <= 0.0 {
                     continue;
                 }
-                // A turned metal ring: lit on the side facing the light, a bright line
-                // along its crest.
                 let u = ((r - a) / rim).clamp(0.0, 1.0) * 2.0 - 1.0;
                 let face = -(dx + dy) * std::f32::consts::FRAC_1_SQRT_2 / r.max(1.0);
                 let crest = (1.0 - u * u).max(0.0);
@@ -712,13 +847,13 @@ pub const WET_GLASS: OpSpec = OpSpec {
         ParamSpec::float("ior", 1.33).range(1.0, 2.5).sweep(1.1, 1.8).doc("Index of refraction; 1.33 is water."),
         ParamSpec::float("dispersion", 0.2).range(0.0, 2.0).sweep(0.0, 1.0).doc("Color fringes in the drops."),
         P_TINT,
-        ParamSpec::float("reflection", 1.6)
+        ParamSpec::float("reflection", 1.4)
             .range(0.0, 5.0)
             .sweep(0.0, 3.0)
             .doc("Strength of the highlights on the drops."),
         ParamSpec::choice("environment", &Environment::NAMES, "window")
             .doc("What the drops reflect: 'studio', 'softbox', 'window', 'dark' or 'sky'."),
-        ParamSpec::float("edges", 0.85).range(0.0, 1.0).sweep(0.0, 1.0).doc("How dark the rims of the drops are."),
+        ParamSpec::float("edges", 0.25).range(0.0, 1.0).sweep(0.0, 1.0).doc("How dark the rims of the drops are."),
         P_LANGLE,
         P_LELEV,
         P_T,
@@ -742,32 +877,40 @@ fn wet_glass(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         t: p.f("t") as f32,
     };
     let wet = wet_window(&spec, w, h);
-    let mut hpx = wet.height;
-    soften(&mut hpx, w, h, 0.5);
+    let hpx = wet.height;
     let blur_px = (len_or(p, "blur", size as f64 / d * 0.5) * d) as f32;
     let fog_px = size * 0.9;
     let sigma = blur_px.max(fog_px * spec.fog.min(1.0)).max(0.0);
-    let frost_map: Vec<f32> = wet
-        .wet
-        .iter()
-        .zip(&wet.fog)
-        .map(|(&wt, &f)| {
-            if sigma <= 0.0 {
-                return 0.0;
+    let frost_map: Option<Vec<f32>> = (sigma > 0.3).then(|| {
+        let base = blur_px / sigma;
+        let inv_base = 1.0 - base;
+        let mut fm = vec![0.0f32; w * h];
+        par::rows_mut(&mut fm, w, |y, row| {
+            let off = y * w;
+            let wrow = &wet.wet[off..off + w];
+            let frow = &wet.fog[off..off + w];
+            for x in 0..w {
+                row[x] = (1.0 - wrow[x]) * (base + inv_base * frow[x].min(1.0));
             }
-            let base = blur_px / sigma;
-            (1.0 - wt) * (base + (1.0 - base) * f.min(1.0))
-        })
-        .collect();
-    let haze_map: Vec<f32> = wet.fog.iter().map(|f| f.min(1.0)).collect();
+        });
+        fm
+    });
+    let haze_map: Option<Vec<f32>> = (spec.fog > 0.0).then_some(wet.fog);
     let thick = len_or(p, "thickness", size as f64 / d * 20.0) * d;
     let mut o = optics(p, thick);
     o.frost = sigma;
-    o.haze = 0.42;
-    let m = mean_linear(layer);
-    o.haze_color = m.map(|c| 0.55 * c + 0.28);
+    o.haze = if spec.fog > 0.0 { 0.11 } else { 0.0 };
+    if o.haze > 0.0 {
+        let m = mean_linear(layer);
+        o.haze_color = m.map(|c| 0.72 * c + 0.04);
+    }
     o.roughness = 0.04;
-    let pane = Pane { height: &hpx, cover: None, frost: Some(&frost_map), haze: Some(&haze_map) };
+    o.edge_max = 0.22;
+    o.env_light_gain = 1.6;
+    o.key_spec = 0.55;
+    o.key_power = 520.0;
+    o.drop_caustic = 0.34 * (p.f("reflection") as f32).min(2.0);
+    let pane = Pane { height: &hpx, cover: None, frost: frost_map.as_deref(), haze: haze_map.as_deref(), shadow: None };
     render(layer, &pane, &o);
     Ok(Value::None)
 }
@@ -835,18 +978,23 @@ fn water(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let d = layer.density;
+    let pts = points(p, "points", layer);
+    let ripple_px = (len_or(p, "ripple", 6.0 * mm) * d).max(1.0) as f32;
+    let has_tight_rings = !pts.is_empty() && ripple_px < 10.0;
     let spec = WaterSpec {
         scale: (len_or(p, "scale", 60.0 * mm) * d).max(1.0) as f32,
         waves: p.f("waves") as f32,
         angle: p.angle("angle") as f32,
-        points: points(p, "points", layer),
-        ripple: (len_or(p, "ripple", 6.0 * mm) * d).max(1.0) as f32,
+        points: pts,
+        ripple: ripple_px,
         ripple_height: p.f("ripple_height") as f32,
         t: p.f("t") as f32,
         seed: p.seed("seed"),
     };
     let mut hpx = water_height(&spec, w, h);
-    soften(&mut hpx, w, h, 0.6);
+    if has_tight_rings {
+        soften(&mut hpx, w, h, 0.5);
+    }
     let depth = len_or(p, "depth", 140.0 * mm) * d;
     let tint = lin(p.color("tint"));
     let o = Optics {
@@ -863,8 +1011,12 @@ fn water(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         light_angle: p.angle("light_angle") as f32,
         light_elevation: p.angle("light_elevation") as f32,
         glints: p.f("glints") as f32,
+        glint_power: 3200.0,
         haze: p.f("murk") as f32,
         haze_color: tint.map(|c| c * 0.35),
+        env_light_gain: 1.8,
+        key_spec: 0.0,
+        smear: false,
         ..Default::default()
     };
     let pane = Pane { height: &hpx, ..Default::default() };
@@ -921,6 +1073,7 @@ fn heat_haze(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         edges: 0.0,
         // Air has no surface to reflect from or lose light at.
         fresnel: false,
+        key_spec: 0.0,
         frost: strength * 0.6 * p.f("blur") as f32,
         ..Default::default()
     };
