@@ -1,0 +1,411 @@
+{
+  "family": "effects",
+  "ops": {
+    "anamorphic_streaks": {
+      "kind": "filter",
+      "ms": {
+        "1024": 10.45,
+        "2048": 34.12
+      },
+      "target_ms": 40.0
+    },
+    "bevel": {
+      "kind": "filter",
+      "ms": {
+        "1024": 18.11,
+        "2048": 73.71
+      },
+      "target_ms": 40.0
+    },
+    "bloom": {
+      "kind": "filter",
+      "ms": {
+        "1024": 8.67,
+        "2048": 24.38
+      },
+      "target_ms": 40.0
+    },
+    "bulge": {
+      "kind": "filter",
+      "ms": {
+        "1024": 7.73,
+        "2048": 28.05
+      },
+      "target_ms": 30.0
+    },
+    "cartoon": {
+      "kind": "filter",
+      "ms": {
+        "1024": 63.92,
+        "2048": 517.01
+      },
+      "target_ms": 150.0
+    },
+    "chromatic_aberration": {
+      "kind": "filter",
+      "ms": {
+        "1024": 8.19,
+        "2048": 42.3
+      },
+      "target_ms": 40.0
+    },
+    "color_overlay": {
+      "kind": "filter",
+      "ms": {
+        "1024": 1.76,
+        "2048": 2.56
+      },
+      "target_ms": 40.0
+    },
+    "crt": {
+      "kind": "filter",
+      "ms": {
+        "1024": 17.06,
+        "2048": 66.6
+      },
+      "target_ms": 30.0
+    },
+    "crystallize": {
+      "kind": "filter",
+      "ms": {
+        "1024": 28.89,
+        "2048": 145.01
+      },
+      "target_ms": 60.0
+    },
+    "displace": {
+      "kind": "filter",
+      "ms": {
+        "1024": 10.21,
+        "2048": 51.6
+      },
+      "target_ms": 30.0
+    },
+    "dither": {
+      "kind": "filter",
+      "ms": {
+        "1024": 33.17,
+        "2048": 149.11
+      },
+      "target_ms": 150.0
+    },
+    "drop_shadow": {
+      "kind": "filter",
+      "ms": {
+        "1024": 5.06,
+        "2048": 10.12
+      },
+      "target_ms": 40.0
+    },
+    "find_edges": {
+      "kind": "filter",
+      "ms": {
+        "1024": 5.63,
+        "2048": 36.43
+      },
+      "target_ms": 30.0
+    },
+    "glitch": {
+      "kind": "filter",
+      "ms": {
+        "1024": 3.82,
+        "2048": 24.03
+      },
+      "target_ms": 30.0
+    },
+    "glow": {
+      "kind": "filter",
+      "ms": {
+        "1024": 8.37,
+        "2048": 55.5
+      },
+      "target_ms": 40.0
+    },
+    "gradient_overlay": {
+      "kind": "filter",
+      "ms": {
+        "1024": 4.29,
+        "2048": 7.49
+      },
+      "target_ms": 40.0
+    },
+    "gray_emboss": {
+      "kind": "filter",
+      "ms": {
+        "1024": 6.23,
+        "2048": 15.68
+      },
+      "target_ms": 30.0
+    },
+    "halation": {
+      "kind": "filter",
+      "ms": {
+        "1024": 11.6,
+        "2048": 43.19
+      },
+      "target_ms": 40.0
+    },
+    "inner_glow": {
+      "kind": "filter",
+      "ms": {
+        "1024": 11.9,
+        "2048": 33.2
+      },
+      "target_ms": 40.0
+    },
+    "inner_shadow": {
+      "kind": "filter",
+      "ms": {
+        "1024": 6.99,
+        "2048": 13.57
+      },
+      "target_ms": 40.0
+    },
+    "kaleidoscope": {
+      "kind": "filter",
+      "ms": {
+        "1024": 9.86,
+        "2048": 34.66
+      },
+      "target_ms": 30.0
+    },
+    "lens_distortion": {
+      "kind": "filter",
+      "ms": {
+        "1024": 9.75,
+        "2048": 27.58
+      },
+      "target_ms": 30.0
+    },
+    "lens_flare": {
+      "kind": "filter",
+      "ms": {
+        "1024": 12.7,
+        "2048": 53.9
+      },
+      "target_ms": 40.0
+    },
+    "light_leak": {
+      "kind": "filter",
+      "ms": {
+        "1024": 9.55,
+        "2048": 33.98
+      },
+      "target_ms": 40.0
+    },
+    "light_rays": {
+      "kind": "filter",
+      "ms": {
+        "1024": 10.31,
+        "2048": 34.24
+      },
+      "target_ms": 40.0
+    },
+    "liquify": {
+      "kind": "filter",
+      "ms": {
+        "1024": 16.16,
+        "2048": 76.95
+      },
+      "target_ms": 30.0
+    },
+    "long_shadow": {
+      "kind": "filter",
+      "ms": {
+        "1024": 11.18,
+        "2048": 46.47
+      },
+      "target_ms": 40.0
+    },
+    "mesh_warp": {
+      "kind": "filter",
+      "ms": {
+        "1024": 10.67,
+        "2048": 36.54
+      },
+      "target_ms": 30.0
+    },
+    "mirror": {
+      "kind": "filter",
+      "ms": {
+        "1024": 5.83,
+        "2048": 17.88
+      },
+      "target_ms": 30.0
+    },
+    "mosaic": {
+      "kind": "filter",
+      "ms": {
+        "1024": 29.34,
+        "2048": 137.24
+      },
+      "target_ms": 60.0
+    },
+    "neon": {
+      "kind": "filter",
+      "ms": {
+        "1024": 18.06,
+        "2048": 75.29
+      },
+      "target_ms": 40.0
+    },
+    "offset": {
+      "kind": "filter",
+      "ms": {
+        "1024": 5.88,
+        "2048": 18.21
+      },
+      "target_ms": 30.0
+    },
+    "oil_paint": {
+      "kind": "filter",
+      "ms": {
+        "1024": 113.71,
+        "2048": 1377.71
+      },
+      "target_ms": 200.0
+    },
+    "outer_glow": {
+      "kind": "filter",
+      "ms": {
+        "1024": 8.16,
+        "2048": 30.07
+      },
+      "target_ms": 40.0
+    },
+    "outline": {
+      "kind": "filter",
+      "ms": {
+        "1024": 11.77,
+        "2048": 54.54
+      },
+      "target_ms": 40.0
+    },
+    "pattern_overlay": {
+      "kind": "filter",
+      "ms": {
+        "1024": 1.89,
+        "2048": 4.14
+      },
+      "target_ms": 40.0
+    },
+    "perspective": {
+      "kind": "filter",
+      "ms": {
+        "1024": 8.09,
+        "2048": 31.83
+      },
+      "target_ms": 30.0
+    },
+    "pinch": {
+      "kind": "filter",
+      "ms": {
+        "1024": 8.63,
+        "2048": 27.01
+      },
+      "target_ms": 30.0
+    },
+    "pixelate": {
+      "kind": "filter",
+      "ms": {
+        "1024": 12.94,
+        "2048": 60.22
+      },
+      "target_ms": 30.0
+    },
+    "pointillize": {
+      "kind": "filter",
+      "ms": {
+        "1024": 14.43,
+        "2048": 70.41
+      },
+      "target_ms": 60.0
+    },
+    "polar": {
+      "kind": "filter",
+      "ms": {
+        "1024": 10.67,
+        "2048": 38.54
+      },
+      "target_ms": 30.0
+    },
+    "ripple": {
+      "kind": "filter",
+      "ms": {
+        "1024": 10.9,
+        "2048": 39.08
+      },
+      "target_ms": 30.0
+    },
+    "soft_focus": {
+      "kind": "filter",
+      "ms": {
+        "1024": 6.27,
+        "2048": 30.56
+      },
+      "target_ms": 40.0
+    },
+    "solarize": {
+      "kind": "filter",
+      "ms": {
+        "1024": 3.1,
+        "2048": 10.57
+      },
+      "target_ms": 30.0
+    },
+    "spherize": {
+      "kind": "filter",
+      "ms": {
+        "1024": 8.91,
+        "2048": 31.72
+      },
+      "target_ms": 30.0
+    },
+    "turbulent_displace": {
+      "kind": "filter",
+      "ms": {
+        "1024": 16.51,
+        "2048": 63.77
+      },
+      "target_ms": 30.0
+    },
+    "twirl": {
+      "kind": "filter",
+      "ms": {
+        "1024": 9.63,
+        "2048": 34.78
+      },
+      "target_ms": 30.0
+    },
+    "vhs": {
+      "kind": "filter",
+      "ms": {
+        "1024": 19.85,
+        "2048": 136.42
+      },
+      "target_ms": 60.0
+    },
+    "vignette": {
+      "kind": "filter",
+      "ms": {
+        "1024": 2.81,
+        "2048": 7.84
+      },
+      "target_ms": 40.0
+    },
+    "wave": {
+      "kind": "filter",
+      "ms": {
+        "1024": 12.96,
+        "2048": 44.17
+      },
+      "target_ms": 30.0
+    }
+  },
+  "programs": {},
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 32
+}

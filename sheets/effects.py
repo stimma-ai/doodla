@@ -166,20 +166,14 @@ def _font(size: int, bold: bool = True):
         return ImageFont.load_default(size)
 
 
-def type_layer(text: str = "Aa", px: int = CELL, size: float = 0.5) -> dd.Layer:
-    """Type rasterized with Pillow at 4x and box-filtered, as a white-on-clear layer."""
-    ss = 4
-    im = Image.new("L", (px * ss, px * ss), 0)
-    d = ImageDraw.Draw(im)
-    f = _font(int(px * ss * size))
-    box = d.textbbox((0, 0), text, font=f)
-    tw, th = box[2] - box[0], box[3] - box[1]
-    d.text(((px * ss - tw) / 2 - box[0], (px * ss - th) / 2 - box[1]), text, font=f, fill=255)
-    cov = np.asarray(im, np.float32).reshape(px, ss, px, ss).mean(axis=(1, 3)) / 255
-    a = np.zeros((px, px, 4), np.float32)
-    a[..., :3] = 1.0
-    a[..., 3] = cov
-    return dd.Layer.from_numpy(a, density=px / DOC)
+def type_layer(text: str = "Ag", px: int = CELL, size: float = 0.5, font: str = "Inter", weight: float = 800,
+               style: str | None = None) -> dd.Layer:
+    """White type centered on a clear layer, set with doodla's own text."""
+    layer = dd.Layer(DOC, DOC, density=px / DOC)
+    kw = {"style": style} if style else {}
+    layer.text(text, DOC / 2, DOC / 2, size=DOC * size, font=font, weight=weight, align="center", valign="center",
+               fill="white", **kw)
+    return layer
 
 
 def icon_layer(px: int = CELL, color=(0.98, 0.76, 0.2)) -> dd.Layer:
@@ -307,7 +301,9 @@ def light() -> Path:
 
 
 def styles() -> Path:
-    T = lambda: type_layer("Ag", size=0.55)  # noqa: E731
+    T = lambda: type_layer("Ag", size=0.62)  # noqa: E731
+    serif = lambda: type_layer("Ag", size=0.66, font="Playfair Display", weight=900)  # noqa: E731
+    script = lambda: type_layer("Neon", size=0.4, font="Great Vibes", weight=400)  # noqa: E731
     I = icon_layer  # noqa: E741
     light_bg, dark_bg = (0.93, 0.92, 0.89), (0.09, 0.1, 0.13)
     ink = lambda l, c="#1f6feb": l.color_overlay(c)  # noqa: E731
@@ -317,11 +313,11 @@ def styles() -> Path:
         ("outer_glow", ink(T(), "#2a2140").outer_glow(radius=30, color="#ffcf5a"), dark_bg),
         ("inner_glow", ink(T(), "#3b2a6b").inner_glow(radius=24, color="#ffe08a"), dark_bg),
         ("outline(outside, 10)", ink(T(), "#f5c542").outline(10, color="#1a1a1a"), light_bg),
-        ("outline(center, sharp)", ink(T(), "#f5c542").outline(14, position="center", corners="sharp", color="#c0392b"), light_bg),
+        ("outline(center, sharp)", ink(serif(), "#f5c542").outline(14, position="center", corners="sharp", color="#c0392b"), light_bg),
         ("outline(inside)", ink(T(), "#f5c542").outline(12, position="inside", color="#1a1a1a"), light_bg),
         ("outline(effect_only)", T().outline(8, color="white", effect_only=True), dark_bg),
         ("bevel(smooth)", ink(T(), "#c0392b").bevel(size=14), light_bg),
-        ("bevel(chisel, gloss)", ink(T(), "#2c7be5").bevel(size=16, style="chisel", gloss=0.6), light_bg),
+        ("bevel(chisel, gloss)", ink(serif(), "#2c7be5").bevel(size=16, style="chisel", gloss=0.6), light_bg),
         ("bevel(both)", ink(T(), "#9aa3ad").bevel(size=10, side="both"), light_bg),
         ("bevel(down)", ink(T(), "#7b8a5a").bevel(size=10, direction="down"), light_bg),
         ("color_overlay", T().color_overlay("#16a085"), light_bg),
@@ -330,11 +326,11 @@ def styles() -> Path:
         ("pattern_overlay(stripes)", ink(T(), "#e74c3c").pattern_overlay(opacity=0.3), light_bg),
         ("long_shadow", ink(T(), "#ffffff").long_shadow(length=500, color="#00000055"), (0.95, 0.35, 0.3)),
         ("long_shadow(fade)", ink(T(), "#fdf6e3").long_shadow(angle=2.36, length=400, fade=1, color="#000000aa"), (0.16, 0.5, 0.73)),
-        ("neon", T().neon(color="#ff2fd0", width=6), (0.04, 0.03, 0.06)),
+        ("neon(script)", script().neon(color="#ff2fd0", width=5), (0.04, 0.03, 0.06)),
         ("neon(filled, cyan)", T().neon(color="#2fe6ff", tube=False, width=5, glow=30), (0.04, 0.03, 0.06)),
         ("icon: bevel+outline+shadow", I().bevel(size=12, gloss=0.4).outline(6, color="#5a3a00").drop_shadow(dx=8, dy=10, blur=8), light_bg),
         ("icon: same on dark", I().bevel(size=12, gloss=0.4).outline(6, color="#5a3a00").drop_shadow(dx=8, dy=10, blur=8, opacity=0.9), dark_bg),
-        ("type: gold stack", T().gradient_overlay(["#fff2b0", "#e0a526", "#8a5a0c"]).bevel(size=10, style="chisel", gloss=0.5).outline(5, color="#3d2606").drop_shadow(dx=8, dy=10, blur=6), light_bg),
+        ("type: gold stack", serif().gradient_overlay(["#fff2b0", "#e0a526", "#8a5a0c"]).bevel(size=10, style="chisel", gloss=0.5).outline(5, color="#3d2606").drop_shadow(dx=8, dy=10, blur=6), light_bg),
         ("type: sticker", ink(T(), "#ff5e7e").inner_glow(radius=10, color="white", opacity=0.5).outline(14, color="white").outline(3, color="#2b2b2b").drop_shadow(dx=6, dy=8, blur=8, opacity=0.4), dark_bg),
     ]
     return save(sheet([(n, over(l, bg)) for n, l, bg in cells], 6, "effects: layer styles"), "styles")
