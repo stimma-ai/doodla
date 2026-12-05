@@ -30,12 +30,117 @@ pub fn gauss_half_kernel(sigma: f64) -> Vec<f32> {
     k.into_iter().map(|v| (v * inv) as f32).collect()
 }
 
-fn reduce_factor(sigma: f32) -> usize {
+/// Largest reduction factor worth using on a `w x h` image: past the point where the
+/// whole image fits in one cell, coarser grids only scan more virtual edge pixels.
+fn factor_cap(w: usize, h: usize) -> usize {
+    w.max(h).max(1).next_power_of_two()
+}
+
+fn reduce_factor(sigma: f32, w: usize, h: usize) -> usize {
+    let cap = factor_cap(w, h);
     let mut f = 1;
-    while sigma / f as f32 >= REDUCE_ABOVE {
+    while sigma / f as f32 >= REDUCE_ABOVE && f < cap {
         f *= 2;
     }
     f
+}
+
+/// A box-reduced copy of an image: `w x h` cells of `f x f` source pixels. The grid is
+/// centered on the source, so a mirrored image reduces to a mirrored grid: `ox`, `oy`
+/// say how far the first cell starts before the first source pixel (a multiple of half
+/// a pixel), and `vx`, `vy` how much variance the box averaging adds, in source pixels
+/// squared.
+#[derive(Clone, Copy, Debug)]
+pub struct Grid {
+    pub w: usize,
+    pub h: usize,
+    pub f: usize,
+    pub ox: f32,
+    pub oy: f32,
+    pub vx: f32,
+    pub vy: f32,
+}
+
+impl Grid {
+    /// The grid of an image that was not reduced.
+    pub fn identity(w: usize, h: usize) -> Self {
+        Grid { w, h, f: 1, ox: 0.0, oy: 0.0, vx: 0.0, vy: 0.0 }
+    }
+}
+
+/// Taps of a centered box reduction along one axis of `n` pixels: for every cell, `k`
+/// (source index, weight) pairs. Returns the cell count, the offset, the variance and
+/// the taps.
+fn axis_taps(n: usize, f: usize, edge: Edge) -> (usize, f32, f32, usize, Vec<(Option<usize>, f32)>) {
+    // One extra cell on each side lies wholly outside the image. With extended edges it
+    // holds only edge pixels, so extending the reduced grid repeats the edge pixel
+    // rather than an average of the pixels next to it; with either edge rule it gives
+    // the expansion a blurred value to interpolate toward just past the edge.
+    let cells = n.div_ceil(f) + if edge == Edge::Wrap { 0 } else { 2 };
+    let pad = cells * f - n;
+    let inv = 1.0 / f as f32;
+    let box_var = ((f * f) as f32 - 1.0) / 12.0;
+    let mut taps = Vec::new();
+    if pad % 2 == 0 {
+        let o = (pad / 2) as isize;
+        for j in 0..cells {
+            let s = (j * f) as isize - o;
+            for a in 0..f as isize {
+                taps.push((edge_index(s + a, n, edge), inv));
+            }
+        }
+        (cells, o as f32, box_var, f, taps)
+    } else {
+        // The grid starts half a pixel into a source pixel: the cells share their
+        // boundary pixels at half weight (the box convolved with a 2-tap average).
+        let o = pad.div_ceil(2) as isize;
+        for j in 0..cells {
+            let s = (j * f) as isize - o;
+            taps.push((edge_index(s, n, edge), 0.5 * inv));
+            for a in 1..f as isize {
+                taps.push((edge_index(s + a, n, edge), inv));
+            }
+            taps.push((edge_index(s + f as isize, n, edge), 0.5 * inv));
+        }
+        (cells, pad as f32 * 0.5, box_var + 0.25, f + 1, taps)
+    }
+}
+
+/// Box-reduces a `C`-channel image by `f` on a centered grid (see [`Grid`]).
+pub fn reduce_centered<const C: usize>(src: &[f32], w: usize, h: usize, f: usize, edge: Edge) -> (Vec<f32>, Grid) {
+    if f <= 1 {
+        return (src[..w * h * C].to_vec(), Grid::identity(w, h));
+    }
+    let (rw, ox, vx, kx, tx) = axis_taps(w, f, edge);
+    let (rh, oy, vy, ky, ty) = axis_taps(h, f, edge);
+    let mut out = vec![0.0f32; rw * rh * C];
+    let stride = w * C;
+    par::bands_mut(&mut out, rw * C, 16, |j0, band| {
+        for (dj, row) in band.chunks_exact_mut(rw * C).enumerate() {
+            let j = j0 + dj;
+            row.fill(0.0);
+            for &(y, wy) in &ty[j * ky..(j + 1) * ky] {
+                let Some(y) = y else { continue };
+                let srow = &src[y * stride..(y + 1) * stride];
+                for i in 0..rw {
+                    let mut acc = [0.0f32; C];
+                    for &(x, wx) in &tx[i * kx..(i + 1) * kx] {
+                        if let Some(x) = x {
+                            let p = &srow[x * C..x * C + C];
+                            for c in 0..C {
+                                acc[c] += wx * p[c];
+                            }
+                        }
+                    }
+                    let d = &mut row[i * C..i * C + C];
+                    for c in 0..C {
+                        d[c] += wy * acc[c];
+                    }
+                }
+            }
+        }
+    });
+    (out, Grid { w: rw, h: rh, f, ox, oy, vx, vy })
 }
 
 /// Fast 2x2 box downsampling of a `C`-channel buffer.
@@ -139,6 +244,7 @@ fn reduce_f<const C: usize>(src: &[f32], w: usize, h: usize, f: usize, edge: Edg
     (out, rw, rh)
 }
 
+/// Bilinear expansion of a grid reduced by `f` from its first pixel (no centering).
 pub fn expand_f<const C: usize>(
     small: &[f32],
     rw: usize,
@@ -149,17 +255,24 @@ pub fn expand_f<const C: usize>(
     h: usize,
     edge: Edge,
 ) {
-    let taps = |n: usize, rn: usize| -> Vec<(Option<usize>, Option<usize>, f32)> {
+    let g = Grid { w: rw, h: rh, f, ox: 0.0, oy: 0.0, vx: 0.0, vy: 0.0 };
+    expand_grid::<C>(small, g, dst, w, h, edge);
+}
+
+/// Bilinear expansion of a reduced grid back onto the `w x h` source grid.
+pub fn expand_grid<const C: usize>(small: &[f32], g: Grid, dst: &mut [f32], w: usize, h: usize, edge: Edge) {
+    let (rw, rh, f) = (g.w, g.h, g.f);
+    let taps = |n: usize, rn: usize, o: f32| -> Vec<(Option<usize>, Option<usize>, f32)> {
         (0..n)
             .map(|x| {
-                let u = (x as f32 + 0.5) / f as f32 - 0.5;
+                let u = (x as f32 + 0.5 + o) / f as f32 - 0.5;
                 let i0 = u.floor();
                 (edge_index(i0 as isize, rn, edge), edge_index(i0 as isize + 1, rn, edge), u - i0)
             })
             .collect()
     };
-    let tx = taps(w, rw);
-    let ty = taps(h, rh);
+    let tx = taps(w, rw, g.ox);
+    let ty = taps(h, rh, g.oy);
     let zero = [0.0f32; C];
     par::bands_mut(dst, w * C, 16, |y0, band| {
         for (dy, row) in band.chunks_exact_mut(w * C).enumerate() {
@@ -226,23 +339,34 @@ pub fn gauss_planes_into<const C: usize>(
         dst[..w * h * C].copy_from_slice(&src[..w * h * C]);
         return;
     }
-    let f = reduce_factor(sigma);
+    let f = reduce_factor(sigma, w, h);
     if f == 1 {
         let hk = gauss_half_kernel(sigma as f64);
         gauss_direct_into::<C>(src, dst, tmp, w, h, &hk, edge);
         return;
     }
-    let f2 = (f * f) as f32;
-    let rest = ((sigma * sigma - (f2 - 1.0) / 12.0 - f2 / 6.0).max(0.0)).sqrt() / f as f32;
-    let (mut small, rw, rh) = reduce_f::<C>(src, w, h, f, edge);
-    if rest > 0.0 {
-        let hk = gauss_half_kernel(rest as f64);
-        let mut stmp = vec![0.0f32; rw * rh * C];
-        let mut sdst = vec![0.0f32; rw * rh * C];
-        gauss_direct_into::<C>(&small, &mut sdst, &mut stmp, rw, rh, &hk, edge);
-        small = sdst;
+    let (mut small, g) = reduce_centered::<C>(src, w, h, f, edge);
+    blur_reduced::<C>(&mut small, g, sigma, edge);
+    expand_grid::<C>(&small, g, dst, w, h, edge);
+}
+
+/// Blurs a reduced grid so that, once bilinearly expanded, the whole chain has
+/// deviation `sigma` (source pixels) along both axes.
+fn blur_reduced<const C: usize>(small: &mut [f32], g: Grid, sigma: f32, edge: Edge) {
+    let f2 = (g.f * g.f) as f32;
+    let rest = |v: f32| ((sigma * sigma - v - f2 / 6.0).max(0.0)).sqrt() / g.f as f32;
+    let (rx, ry) = (rest(g.vx), rest(g.vy));
+    let mut stmp = vec![0.0f32; g.w * g.h * C];
+    if rx > 1e-3 {
+        gauss_h::<C>(small, &mut stmp, g.w, g.h, &gauss_half_kernel(rx as f64), edge);
+    } else {
+        stmp.copy_from_slice(small);
     }
-    expand_f::<C>(&small, rw, rh, f, dst, w, h, edge);
+    if ry > 1e-3 {
+        gauss_v::<C>(&stmp, small, g.w, g.h, &gauss_half_kernel(ry as f64), edge);
+    } else {
+        small.copy_from_slice(&stmp);
+    }
 }
 
 /// Direct Gaussian blur in place, reusing `tmp` (`len >= w * h * C`).
@@ -257,26 +381,20 @@ pub fn gauss_planes_in_place<const C: usize>(
     if w == 0 || h == 0 || !(sigma > 0.0) {
         return;
     }
-    if edge == Edge::Wrap || sigma >= 8.0 * w.max(h) as f32 {
+    // The centered reduction grid does not tile; the core kernel wraps at any size.
+    if edge == Edge::Wrap {
         return core_blur::gaussian_planes::<C>(data, w, h, sigma, sigma, edge);
-    } // TODO(consolidate): core handles wrap on any size and unbounded radii
-    let f = reduce_factor(sigma);
+    }
+    let f = reduce_factor(sigma, w, h);
     if f == 1 {
         let hk = gauss_half_kernel(sigma as f64);
         gauss_h::<C>(data, tmp, w, h, &hk, edge);
         gauss_v::<C>(tmp, data, w, h, &hk, edge);
         return;
     }
-    let f2 = (f * f) as f32;
-    let rest = ((sigma * sigma - (f2 - 1.0) / 12.0 - f2 / 6.0).max(0.0)).sqrt() / f as f32;
-    let (mut small, rw, rh) = reduce_f::<C>(data, w, h, f, edge);
-    if rest > 0.0 {
-        let hk = gauss_half_kernel(rest as f64);
-        let mut stmp = vec![0.0f32; rw * rh * C];
-        gauss_h::<C>(&small, &mut stmp, rw, rh, &hk, edge);
-        gauss_v::<C>(&stmp, &mut small, rw, rh, &hk, edge);
-    }
-    expand_f::<C>(&small, rw, rh, f, data, w, h, edge);
+    let (mut small, g) = reduce_centered::<C>(data, w, h, f, edge);
+    blur_reduced::<C>(&mut small, g, sigma, edge);
+    expand_grid::<C>(&small, g, data, w, h, edge);
 }
 
 /// Direct (unreduced) Gaussian from `src` into `dst` using `tmp` (`len >= w * h * C`).
@@ -292,6 +410,29 @@ pub fn gauss_direct_into<const C: usize>(
 ) {
     gauss_h::<C>(src, tmp, w, h, half_k, edge);
     gauss_v::<C>(tmp, dst, w, h, half_k, edge);
+}
+
+/// Separable Gaussian from `src` into `dst` with its own kernel per axis (`None`
+/// leaves that axis unblurred), using `tmp` (`len >= w * h * C`).
+pub fn gauss_direct_xy_into<const C: usize>(
+    src: &[f32],
+    dst: &mut [f32],
+    tmp: &mut [f32],
+    w: usize,
+    h: usize,
+    hx: Option<&[f32]>,
+    hy: Option<&[f32]>,
+    edge: Edge,
+) {
+    let n = w * h * C;
+    match hx {
+        Some(k) => gauss_h::<C>(src, tmp, w, h, k, edge),
+        None => tmp[..n].copy_from_slice(&src[..n]),
+    }
+    match hy {
+        Some(k) => gauss_v::<C>(tmp, dst, w, h, k, edge),
+        None => dst[..n].copy_from_slice(&tmp[..n]),
+    }
 }
 
 fn fill_pad<const C: usize>(src_row: &[f32], pad: &mut [f32], w: usize, rad: usize, edge: Edge) {
@@ -1788,12 +1929,25 @@ mod tests {
     use super::*;
     use doodla_core::Layer;
 
+    fn random(w: usize, h: usize, seed: u64) -> Vec<f32> {
+        let mut r = doodla_core::rng::rng(seed, 0);
+        (0..w * h * 4).map(|_| r.f32()).collect()
+    }
+
+    /// The exact separable Gaussian with no reduction, for reference.
+    fn exact_gauss(data: &[f32], w: usize, h: usize, sigma: f32, edge: Edge) -> Vec<f32> {
+        let hk = gauss_half_kernel(sigma as f64);
+        let mut out = vec![0.0f32; data.len()];
+        let mut tmp = vec![0.0f32; data.len()];
+        gauss_direct_into::<4>(data, &mut out, &mut tmp, w, h, &hk, edge);
+        out
+    }
+
     #[test]
-    fn fast_gauss_matches_core_blur() {
+    fn fast_gauss_matches_core_blur_below_reduction() {
         let (w, h) = (97, 83);
-        let mut r = doodla_core::rng::rng(11, 0);
-        let data: Vec<f32> = (0..w * h * 4).map(|_| r.f32()).collect();
-        for &sigma in &[1.5f32, 4.0, 12.0] {
+        let data = random(w, h, 11);
+        for &sigma in &[1.5f32, 4.0, 7.5] {
             for &edge in &[Edge::Extend, Edge::Transparent, Edge::Wrap] {
                 let mut ref_l = Layer::from_data(w, h, 1.0, data.clone());
                 core_blur::gaussian_layer(&mut ref_l, sigma, sigma, edge, false);
@@ -1802,6 +1956,79 @@ mod tests {
                 gauss_planes_in_place::<4>(&mut fast, &mut tmp, w, h, sigma, edge);
                 let err = fast.iter().zip(&ref_l.data).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
                 assert!(err < 1e-4, "sigma={sigma} edge={edge:?} err={err}");
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_gauss_is_close_to_the_exact_kernel() {
+        for &(w, h) in &[(97usize, 83usize), (128, 64), (61, 1)] {
+            let data = random(w, h, 5);
+            for &sigma in &[8.0f32, 12.0, 21.0] {
+                for &edge in &[Edge::Extend, Edge::Transparent] {
+                    let want = exact_gauss(&data, w, h, sigma, edge);
+                    let mut fast = data.clone();
+                    let mut tmp = vec![0.0f32; fast.len()];
+                    gauss_planes_in_place::<4>(&mut fast, &mut tmp, w, h, sigma, edge);
+                    let (mut err, mut at) = (0.0f32, 0usize);
+                    for (i, (a, b)) in fast.iter().zip(&want).enumerate() {
+                        if (a - b).abs() > err {
+                            err = (a - b).abs();
+                            at = i;
+                        }
+                    }
+                    let (px, py) = ((at / 4) % w, at / 4 / w);
+                    assert!(
+                        err < 8e-3,
+                        "{w}x{h} sigma={sigma} edge={edge:?} err={err} at ({px},{py}) {} {}",
+                        fast[at],
+                        want[at]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gauss_is_mirror_symmetric_at_every_radius() {
+        for &(w, h) in &[(17usize, 1usize), (16, 3), (33, 9), (1, 1), (8, 5)] {
+            let data = random(w, h, 9);
+            let mirror = |d: &[f32]| -> Vec<f32> {
+                let mut m = vec![0.0f32; d.len()];
+                for y in 0..h {
+                    for x in 0..w {
+                        let (a, b) = ((y * w + x) * 4, (y * w + (w - 1 - x)) * 4);
+                        m[b..b + 4].copy_from_slice(&d[a..a + 4]);
+                    }
+                }
+                m
+            };
+            for &sigma in &[0.7f32, 7.99, 8.0, 13.0, 40.0, 300.0] {
+                for &edge in &[Edge::Extend, Edge::Transparent] {
+                    let mut a = data.clone();
+                    let mut b = mirror(&data);
+                    let mut tmp = vec![0.0f32; a.len()];
+                    gauss_planes_in_place::<4>(&mut a, &mut tmp, w, h, sigma, edge);
+                    gauss_planes_in_place::<4>(&mut b, &mut tmp, w, h, sigma, edge);
+                    let err = mirror(&a).iter().zip(&b).map(|(p, q)| (p - q).abs()).fold(0.0f32, f32::max);
+                    assert!(err < 1e-5, "{w}x{h} sigma={sigma} edge={edge:?} err={err}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn huge_gauss_on_a_tiny_layer_is_quick_and_finite() {
+        let data = vec![0.25f32, 0.5, 0.75, 1.0];
+        for &edge in &[Edge::Extend, Edge::Transparent, Edge::Wrap] {
+            let mut a = data.clone();
+            let mut tmp = vec![0.0f32; 4];
+            let t = std::time::Instant::now();
+            gauss_planes_in_place::<4>(&mut a, &mut tmp, 1, 1, 65536.0, edge);
+            assert!(t.elapsed().as_secs_f32() < 0.05, "{:?}", t.elapsed());
+            assert!(a.iter().all(|v| v.is_finite()));
+            if edge != Edge::Transparent {
+                assert!(a.iter().zip(&data).all(|(p, q)| (p - q).abs() < 1e-4), "{a:?}");
             }
         }
     }

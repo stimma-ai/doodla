@@ -211,7 +211,8 @@ fn lens_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let linear = p.b("linear");
     let layer = ctx.layer()?;
     let edge = edge_for(layer, p.s("edges"));
-    let r = radius.on_grid_of(layer);
+    let mut r = radius.on_grid_of(layer);
+    crate::util::sanitize_radii(&mut r, layer.density);
     let (mut lo, mut hi) = (f32::INFINITY, 0.0f32);
     for &v in &r {
         lo = lo.min(v);
