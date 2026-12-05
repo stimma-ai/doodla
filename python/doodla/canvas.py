@@ -76,6 +76,25 @@ class Canvas(_native.Canvas):
         """Pixels per document unit."""
         return self.density
 
+    # -- State stack -----------------------------------------------------------------
+
+    def push(self) -> None:
+        """Saves the style, transform, clip and text settings; ``pop()`` restores
+        them."""
+        _native.Canvas.push(self)
+        from .families import text as _text
+
+        self.__dict__.setdefault("_text_stack", []).append(_text.push_text_state(self))
+
+    def pop(self) -> None:
+        """Restores what the matching ``push()`` saved."""
+        _native.Canvas.pop(self)
+        stack = self.__dict__.get("_text_stack")
+        if stack:
+            from .families import text as _text
+
+            _text.pop_text_state(self, stack.pop())
+
     # -- Randomness ----------------------------------------------------------------
 
     def _rand(self) -> _random.Random:
