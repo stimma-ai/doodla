@@ -1,6 +1,583 @@
-//! TODO
+//! Alpha: grow, shrink, feather, alpha from luminance, threshold and invert alpha,
+//! matte cleanup and filling transparent pixels.
+//!
+//! Distances are exact Euclidean distances (so grown corners stay round), measured
+//! from the antialiased edge rather than from pixel centers, so growing by zero
+//! changes nothing and edges stay smooth at any distance.
 
-use doodla_core::op::Registry;
+use crate::util::{luma, smoothstep, unpremul};
+use doodla_core::blur::{self as core_blur, Edge};
+use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
+use doodla_core::{Layer, par};
 
-/// Adds ops.
-pub fn register(_reg: &mut Registry) {}
+/// Adds the alpha ops.
+pub fn register(reg: &mut Registry) {
+    for op in [GROW, SHRINK, FEATHER, ALPHA_FROM_LUMINANCE, THRESHOLD_ALPHA, INVERT_ALPHA, DEFRINGE, FILL_TRANSPARENT] {
+        reg.add(op);
+    }
+}
+
+const F: &str = "filters";
+const INF: f32 = 1.0e20;
+
+/// One-dimensional squared distance transform (lower envelope of parabolas) of `f`,
+/// writing distances to `d` and the index of the nearest sample to `arg`.
+fn dt1(f: &[f32], d: &mut [f32], arg: &mut [u32], v: &mut Vec<usize>, z: &mut Vec<f32>) {
+    let n = f.len();
+    v.clear();
+    z.clear();
+    v.resize(n, 0);
+    z.resize(n + 1, 0.0);
+    let mut k = 0usize;
+    // Skip leading empty samples so the envelope starts at a real one.
+    let first = match f.iter().position(|&x| x < INF) {
+        Some(i) => i,
+        None => {
+            d.fill(INF);
+            arg.fill(u32::MAX);
+            return;
+        }
+    };
+    v[0] = first;
+    z[0] = f32::NEG_INFINITY;
+    z[1] = f32::INFINITY;
+    for q in first + 1..n {
+        if f[q] >= INF {
+            continue;
+        }
+        loop {
+            let p = v[k];
+            let s = ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * (q as f32 - p as f32));
+            if s <= z[k] && k > 0 {
+                k -= 1;
+                continue;
+            }
+            if s <= z[k] {
+                // k == 0 and the new parabola dominates everywhere.
+                v[0] = q;
+                z[1] = f32::INFINITY;
+                break;
+            }
+            k += 1;
+            v[k] = q;
+            z[k] = s;
+            z[k + 1] = f32::INFINITY;
+            break;
+        }
+    }
+    let mut k = 0usize;
+    for q in 0..n {
+        while z[k + 1] < q as f32 {
+            k += 1;
+        }
+        let p = v[k];
+        d[q] = (q as f32 - p as f32).powi(2) + f[p];
+        arg[q] = p as u32;
+    }
+}
+
+/// Exact Euclidean distance transform: for every pixel, the squared distance to the
+/// nearest seed pixel and that pixel's index (`u32::MAX` when there are no seeds).
+pub(crate) fn edt(seed: &[bool], w: usize, h: usize) -> (Vec<f32>, Vec<u32>) {
+    // Columns: distance down each column to the nearest seed in it.
+    let cols = par::map(w, |x| {
+        let f: Vec<f32> = (0..h).map(|y| if seed[y * w + x] { 0.0 } else { INF }).collect();
+        let mut d = vec![0.0f32; h];
+        let mut a = vec![0u32; h];
+        dt1(&f, &mut d, &mut a, &mut Vec::new(), &mut Vec::new());
+        (d, a)
+    });
+    let mut dist = vec![0.0f32; w * h];
+    let mut near = vec![0u32; w * h];
+    let pair: Vec<(&mut [f32], &mut [u32])> = dist.chunks_mut(w).zip(near.chunks_mut(w)).collect();
+    let mut pair = pair;
+    par::chunks_mut(&mut pair, 1, |y, item| {
+        let (drow, nrow) = &mut item[0];
+        let f: Vec<f32> = (0..w).map(|x| cols[x].0[y]).collect();
+        let mut a = vec![0u32; w];
+        dt1(&f, drow, &mut a, &mut Vec::new(), &mut Vec::new());
+        for x in 0..w {
+            let qx = a[x];
+            nrow[x] = if qx == u32::MAX || drow[x] >= INF {
+                u32::MAX
+            } else {
+                let qy = cols[qx as usize].1[y];
+                qy * w as u32 + qx
+            };
+        }
+    });
+    (dist, near)
+}
+
+/// Signed distance (pixels) from each pixel center to the shape's edge: negative
+/// inside, positive outside, with the edge at half of the local full alpha. Pixels
+/// on the edge use their coverage for sub-pixel placement. Also returns, for every
+/// pixel, the nearest inside pixel.
+fn signed_distance(l: &Layer) -> (Vec<f32>, Vec<u32>) {
+    let (w, h) = (l.width, l.height);
+    let alpha: Vec<f32> = l.data.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
+    // The alpha of solid areas nearby (largest in a 5 x 5 window), so a shape drawn at
+    // 80% opacity has its edge at 40%.
+    let plateau = crate::morph::max_filter1(&alpha, w, h, 2);
+    let inside: Vec<bool> = alpha.iter().zip(&plateau).map(|(&a, &p)| p > 0.0 && a >= 0.5 * p).collect();
+    let outside: Vec<bool> = inside.iter().map(|&b| !b).collect();
+    let (d_out, near_in) = edt(&inside, w, h);
+    let (d_in, _) = edt(&outside, w, h);
+    let mut s = vec![0.0f32; w * h];
+    par::rows_mut(&mut s, w, |y, row| {
+        for x in 0..w {
+            let i = y * w + x;
+            // On the edge when a 4-neighbor is on the other side.
+            let other = |xx: isize, yy: isize| {
+                xx >= 0
+                    && yy >= 0
+                    && (xx as usize) < w
+                    && (yy as usize) < h
+                    && inside[yy as usize * w + xx as usize] != inside[i]
+            };
+            let (xi, yi) = (x as isize, y as isize);
+            let edge = other(xi - 1, yi) || other(xi + 1, yi) || other(xi, yi - 1) || other(xi, yi + 1);
+            row[x] = if edge && plateau[i] > 0.0 {
+                0.5 - (alpha[i] / plateau[i]).min(1.0)
+            } else if inside[i] {
+                0.5 - d_in[i].sqrt()
+            } else {
+                d_out[i].sqrt() - 0.5
+            };
+        }
+    });
+    (s, near_in)
+}
+
+/// Grow.
+pub const GROW: OpSpec = OpSpec {
+    name: "grow",
+    family: F,
+    kind: OpKind::Filter,
+    doc: "Grows shapes on transparency outward by a distance, with round corners and smooth edges; new pixels take the color of the nearest edge. Good for outlines, stickers and bleed.",
+    params: &[ParamSpec::length("distance", 4.0)
+        .range(0.0, 1.0e5)
+        .sweep(0.0, 30.0)
+        .doc("How far to grow, in document units.")],
+    run: grow,
+};
+
+/// Shrink.
+pub const SHRINK: OpSpec = OpSpec {
+    name: "shrink",
+    family: F,
+    kind: OpKind::Filter,
+    doc: "Shrinks shapes on transparency inward by a distance, keeping smooth edges and rounding convex corners.",
+    params: &[ParamSpec::length("distance", 2.0)
+        .range(0.0, 1.0e5)
+        .sweep(0.0, 20.0)
+        .doc("How far to shrink, in document units.")],
+    run: shrink,
+};
+
+fn grow(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let dist = p.len("distance") as f32;
+    let layer = ctx.layer()?;
+    if dist <= 0.0 {
+        return Ok(Value::None);
+    }
+    let (s, near) = signed_distance(layer);
+    let src = layer.data.clone();
+    let w = layer.width;
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        for x in 0..w {
+            let i = y * w + x;
+            let cov = (0.5 - (s[i] - dist)).clamp(0.0, 1.0);
+            let px = &mut row[x * 4..x * 4 + 4];
+            let (own, oa) = unpremul(&src[i * 4..i * 4 + 4]);
+            if near[i] == u32::MAX {
+                continue;
+            }
+            let (nc, na_) = unpremul(&src[near[i] as usize * 4..near[i] as usize * 4 + 4]);
+            let c = if oa >= 0.5 * na_ { own } else { nc };
+            let na = (cov * na_).max(oa);
+            px[0] = c[0] * na;
+            px[1] = c[1] * na;
+            px[2] = c[2] * na;
+            px[3] = na;
+        }
+    });
+    Ok(Value::None)
+}
+
+fn shrink(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let dist = p.len("distance") as f32;
+    let layer = ctx.layer()?;
+    if dist <= 0.0 {
+        return Ok(Value::None);
+    }
+    let (s, _) = signed_distance(layer);
+    let w = layer.width;
+    let alpha: Vec<f32> = layer.data.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
+    let plateau = crate::morph::max_filter1(&alpha, w, layer.height, 2);
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        for x in 0..w {
+            let cov = (0.5 - (s[y * w + x] + dist)).clamp(0.0, 1.0);
+            let px = &mut row[x * 4..x * 4 + 4];
+            let (c, oa) = unpremul(px);
+            // Partly transparent interiors keep their own alpha, only edges move.
+            let na = oa.min(cov * plateau[y * w + x]);
+            px[0] = c[0] * na;
+            px[1] = c[1] * na;
+            px[2] = c[2] * na;
+            px[3] = na;
+        }
+    });
+    Ok(Value::None)
+}
+
+/// Feather.
+pub const FEATHER: OpSpec = OpSpec {
+    name: "feather",
+    family: F,
+    kind: OpKind::Filter,
+    doc: "Softens the edges of shapes on transparency: alpha is blurred while the colors inside stay sharp.",
+    params: &[ParamSpec::length("radius", 4.0)
+        .range(0.0, 1.0e5)
+        .sweep(0.0, 30.0)
+        .doc("Softness of the edge (Gaussian radius), in document units.")],
+    run: feather,
+};
+
+fn feather(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let r = p.len("radius") as f32;
+    let layer = ctx.layer()?;
+    if r <= 0.0 {
+        return Ok(Value::None);
+    }
+    // The blurred premultiplied layer supplies color for pixels that were empty.
+    let mut b = layer.clone();
+    core_blur::gaussian_layer(&mut b, r, r, Edge::Transparent, false);
+    let w = layer.width;
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let px = &mut row[x * 4..x * 4 + 4];
+            let (c, oa) = unpremul(px);
+            let na = b.data[i + 3].clamp(0.0, 1.0);
+            let col = if oa > 0.02 {
+                c
+            } else if na > 0.0 {
+                let (bc, _) = unpremul(&b.data[i..i + 4]);
+                // Blend toward the blurred color as the original coverage vanishes.
+                let t = oa / 0.02;
+                [bc[0] + (c[0] - bc[0]) * t, bc[1] + (c[1] - bc[1]) * t, bc[2] + (c[2] - bc[2]) * t]
+            } else {
+                c
+            };
+            px[0] = col[0] * na;
+            px[1] = col[1] * na;
+            px[2] = col[2] * na;
+            px[3] = na;
+        }
+    });
+    Ok(Value::None)
+}
+
+/// Alpha from luminance.
+pub const ALPHA_FROM_LUMINANCE: OpSpec = OpSpec {
+    name: "alpha_from_luminance",
+    family: F,
+    kind: OpKind::Filter,
+    doc: "Makes brightness into transparency: white becomes opaque and black transparent, or the reverse with invert=True (dark ink on white paper becomes ink on transparency). The paper color is removed from partly covered pixels.",
+    params: &[
+        ParamSpec::bool("invert", false).doc("Dark becomes opaque instead of light."),
+        ParamSpec::color("color", "")
+            .optional()
+            .doc("Paint the result this color instead of keeping the image's colors."),
+    ],
+    run: alpha_from_luminance,
+};
+
+fn alpha_from_luminance(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let inv = p.b("invert");
+    let fill = if p.is_set("color") { Some(p.color("color")) } else { None };
+    let layer = ctx.layer()?;
+    crate::util::map_px(layer, |_, _, px| {
+        let (c, a) = unpremul(px);
+        let l = luma(c).clamp(0.0, 1.0);
+        let k = if inv { 1.0 - l } else { l };
+        let na = (k * a).clamp(0.0, 1.0);
+        let col = match fill {
+            Some(f) => [f.r, f.g, f.b],
+            None if na > 1e-4 => {
+                // Unmix from the background that luminance treats as empty.
+                let bg = if inv { 1.0 } else { 0.0 };
+                std::array::from_fn(|i| (bg + (c[i] - bg) / k.max(1e-4)).clamp(0.0, 1.0))
+            }
+            None => c,
+        };
+        let fa = fill.map_or(1.0, |f| f.a);
+        let na = na * fa;
+        px[0] = col[0] * na;
+        px[1] = col[1] * na;
+        px[2] = col[2] * na;
+        px[3] = na;
+    });
+    Ok(Value::None)
+}
+
+/// Threshold alpha.
+pub const THRESHOLD_ALPHA: OpSpec = OpSpec {
+    name: "threshold_alpha",
+    family: F,
+    kind: OpKind::Filter,
+    doc: "Makes alpha hard: pixels above the level become opaque and the rest transparent. softness keeps a smooth ramp across the cut.",
+    params: &[
+        ParamSpec::float("level", 0.5).range(0.0, 1.0).sweep(0.1, 0.9).doc("Alpha at the cut."),
+        ParamSpec::float("softness", 0.0).range(0.0, 1.0).sweep(0.0, 0.5).doc("Width of the ramp around the cut."),
+    ],
+    run: threshold_alpha,
+};
+
+fn threshold_alpha(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let lv = p.f("level") as f32;
+    let s = p.f("softness") as f32 * 0.5;
+    crate::util::map_px(ctx.layer()?, |_, _, px| {
+        let (c, a) = unpremul(px);
+        let na = if s > 0.0 {
+            smoothstep(lv - s, lv + s, a)
+        } else if a >= lv && a > 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+        px[0] = c[0] * na;
+        px[1] = c[1] * na;
+        px[2] = c[2] * na;
+        px[3] = na;
+    });
+    Ok(Value::None)
+}
+
+/// Invert alpha.
+pub const INVERT_ALPHA: OpSpec = OpSpec {
+    name: "invert_alpha",
+    family: F,
+    kind: OpKind::Filter,
+    doc: "Swaps opaque and transparent: shapes become holes in a filled layer. Pixels that had no color take color.",
+    params: &[ParamSpec::color("color", "black").doc("Color for pixels that were fully transparent.")],
+    run: invert_alpha,
+};
+
+fn invert_alpha(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let fill = p.color("color");
+    crate::util::map_px(ctx.layer()?, |_, _, px| {
+        let (c, a) = unpremul(px);
+        let col = if a > 0.0 { c } else { [fill.r, fill.g, fill.b] };
+        let na = (1.0 - a).clamp(0.0, 1.0);
+        px[0] = col[0] * na;
+        px[1] = col[1] * na;
+        px[2] = col[2] * na;
+        px[3] = na;
+    });
+    Ok(Value::None)
+}
+
+/// Matte cleanup.
+pub const DEFRINGE: OpSpec = OpSpec {
+    name: "defringe",
+    family: F,
+    kind: OpKind::Filter,
+    doc: "Removes the halo of old background color around a cut-out: edge pixels take the color of the solid interior nearby. Give matte= (the old background color) to subtract it exactly instead.",
+    params: &[
+        ParamSpec::length("width", 1.5)
+            .range(0.0, 1.0e3)
+            .sweep(0.5, 6.0)
+            .doc("Width of the fringe to recolor, in document units."),
+        ParamSpec::color("matte", "")
+            .optional()
+            .doc("The background the cut-out was on; when given, it is unmixed from edge pixels."),
+    ],
+    run: defringe,
+};
+
+fn defringe(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let width = p.len("width") as f32;
+    let matte = if p.is_set("matte") { Some(p.color("matte")) } else { None };
+    let layer = ctx.layer()?;
+    let (w, h) = (layer.width, layer.height);
+    if let Some(m) = matte {
+        let mc = [m.r, m.g, m.b];
+        crate::util::map_px(layer, |_, _, px| {
+            let (c, a) = unpremul(px);
+            if a > 0.0 && a < 1.0 {
+                for i in 0..3 {
+                    px[i] = (mc[i] + (c[i] - mc[i]) / a).clamp(0.0, 1.0) * a;
+                }
+            }
+        });
+        return Ok(Value::None);
+    }
+    // Distance into the shape from its outside.
+    let outside: Vec<bool> = layer.data.chunks_exact(4).map(|p| p[3] < 0.5).collect();
+    let (d_in, _) = edt(&outside, w, h);
+    // Clean color comes from solid pixels deeper than the fringe.
+    let solid: Vec<bool> =
+        layer.data.chunks_exact(4).zip(&d_in).map(|(p, &d)| p[3] >= 0.98 && d.sqrt() > width + 0.5).collect();
+    let (d_solid, near) = edt(&solid, w, h);
+    let src = layer.data.clone();
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        for x in 0..w {
+            let i = y * w + x;
+            let px = &mut row[x * 4..x * 4 + 4];
+            let (c, a) = unpremul(px);
+            // Only the fringe of a solid area: soft shapes far from one are left alone.
+            if a <= 0.0 || near[i] == u32::MAX || solid[i] || d_solid[i].sqrt() > 2.0 * width + 1.5 {
+                continue;
+            }
+            let depth = d_in[i].sqrt();
+            let t = 1.0 - smoothstep(width - 0.5, width + 0.5, depth);
+            let n = near[i] as usize * 4;
+            let (nc, _) = unpremul(&src[n..n + 4]);
+            for k in 0..3 {
+                px[k] = (c[k] + (nc[k] - c[k]) * t) * a;
+            }
+        }
+    });
+    Ok(Value::None)
+}
+
+/// Fill transparent pixels.
+pub const FILL_TRANSPARENT: OpSpec = OpSpec {
+    name: "fill_transparent",
+    family: F,
+    kind: OpKind::Filter,
+    doc: "Fills transparent pixels with color spread smoothly from their visible neighbors, making them opaque. With distance=, fills only that far from the visible pixels (an edge bleed for print or texture padding).",
+    params: &[ParamSpec::length("distance", 0.0)
+        .optional()
+        .range(0.0, 1.0e6)
+        .sweep(0.0, 30.0)
+        .doc("How far to fill, in document units; everything when not given.")],
+    run: fill_transparent,
+};
+
+/// Smooth fill of the premultiplied buffer's empty pixels by pull-push: average down
+/// a pyramid by coverage, then fill each level's gaps from the level above.
+pub(crate) fn pull_push(src: &[f32], w: usize, h: usize) -> Vec<f32> {
+    if w <= 1 && h <= 1 {
+        return src.to_vec();
+    }
+    let (rw, rh) = (w.div_ceil(2), h.div_ceil(2));
+    let mut small = vec![0.0f32; rw * rh * 4];
+    par::rows_mut(&mut small, rw * 4, |j, row| {
+        for i in 0..rw {
+            let mut acc = [0.0f32; 4];
+            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let (x, y) = (2 * i + dx, 2 * j + dy);
+                if x < w && y < h {
+                    let k = (y * w + x) * 4;
+                    for c in 0..4 {
+                        acc[c] += src[k + c];
+                    }
+                }
+            }
+            // Coverage saturates at one, color keeps its average over what is covered.
+            let a = acc[3];
+            let k = if a > 1.0 { 1.0 / a } else { 1.0 };
+            for c in 0..4 {
+                row[i * 4 + c] = acc[c] * k;
+            }
+        }
+    });
+    let coarse = pull_push(&small, rw, rh);
+    let mut out = vec![0.0f32; w * h * 4];
+    par::rows_mut(&mut out, w * 4, |y, row| {
+        for x in 0..w {
+            let up =
+                crate::util::sample4(&coarse, rw, rh, (x as f32 + 0.5) * 0.5, (y as f32 + 0.5) * 0.5, Edge::Extend);
+            let k = (y * w + x) * 4;
+            let a = src[k + 3].clamp(0.0, 1.0);
+            // The coarse level is normalized to full coverage where it has any.
+            let ua = up[3];
+            let norm = if ua > 0.0 { 1.0 / ua } else { 0.0 };
+            for c in 0..3 {
+                row[x * 4 + c] = src[k + c] + (1.0 - a) * up[c] * norm;
+            }
+            row[x * 4 + 3] = if ua > 0.0 || a > 0.0 { 1.0 } else { 0.0 };
+        }
+    });
+    out
+}
+
+fn fill_transparent(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let limit = if p.is_set("distance") { Some(p.len("distance") as f32) } else { None };
+    let layer = ctx.layer()?;
+    let (w, h) = (layer.width, layer.height);
+    let filled = pull_push(&layer.data, w, h);
+    let reach: Option<Vec<f32>> = limit.map(|lim| {
+        let (s, _) = signed_distance(layer);
+        s.iter().map(|&d| (0.5 - (d - lim)).clamp(0.0, 1.0)).collect()
+    });
+    par::rows_mut(&mut layer.data, w * 4, |y, row| {
+        for x in 0..w {
+            let i = y * w + x;
+            let k = match &reach {
+                Some(r) => r[i],
+                None => 1.0,
+            };
+            let px = &mut row[x * 4..x * 4 + 4];
+            let a = px[3].clamp(0.0, 1.0);
+            let fa = filled[i * 4 + 3];
+            if fa <= 0.0 {
+                continue;
+            }
+            // Original over the fill, the fill limited to `k` coverage.
+            let cover = k * (1.0 - a);
+            for c in 0..3 {
+                px[c] += filled[i * 4 + c] / fa * cover;
+            }
+            px[3] = a + cover;
+        }
+    });
+    Ok(Value::None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edt_matches_brute_force() {
+        let (w, h) = (23, 17);
+        let mut seed = vec![false; w * h];
+        for &(x, y) in &[(3usize, 4usize), (15, 2), (10, 12), (20, 16)] {
+            seed[y * w + x] = true;
+        }
+        let (d, n) = edt(&seed, w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let mut best = f32::MAX;
+                for yy in 0..h {
+                    for xx in 0..w {
+                        if seed[yy * w + xx] {
+                            best = best.min((x as f32 - xx as f32).powi(2) + (y as f32 - yy as f32).powi(2));
+                        }
+                    }
+                }
+                assert_eq!(d[y * w + x], best, "({x},{y})");
+                let q = n[y * w + x] as usize;
+                let (qx, qy) = (q % w, q / w);
+                assert!(seed[q]);
+                assert_eq!((x as f32 - qx as f32).powi(2) + (y as f32 - qy as f32).powi(2), best);
+            }
+        }
+    }
+
+    #[test]
+    fn pull_push_fills_everything_opaque() {
+        let (w, h) = (16, 9);
+        let mut d = vec![0.0f32; w * h * 4];
+        d[(4 * w + 5) * 4..(4 * w + 5) * 4 + 4].copy_from_slice(&[0.8, 0.2, 0.1, 1.0]);
+        let o = pull_push(&d, w, h);
+        for px in o.chunks_exact(4) {
+            assert!((px[3] - 1.0).abs() < 1e-6);
+            assert!((px[0] - 0.8).abs() < 1e-4 && (px[1] - 0.2).abs() < 1e-4);
+        }
+    }
+}

@@ -21,7 +21,8 @@ const F: &str = "filters";
 /// opaque (a photo) and fades the edge of one that is not (artwork on transparent).
 pub const EDGES: [&str; 4] = ["auto", "transparent", "extend", "wrap"];
 
-pub(crate) const EDGES_DOC: &str = "Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles).";
+pub(crate) const EDGES_DOC: &str =
+    "Beyond the layer edge: auto (extend opaque photos, fade artwork), transparent, extend or wrap (for tiles).";
 
 /// Resolves an `edges` argument for a layer.
 pub fn edge_for(layer: &Layer, name: &str) -> Edge {
@@ -260,7 +261,10 @@ pub const BOX_BLUR: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Box blur: the plain average of a square around each pixel. passes=3 approaches a Gaussian; one pass gives the hard-edged look of a cheap blur.",
     params: &[
-        ParamSpec::length("radius", 4.0).range(0.0, 1.0e5).sweep(0.0, 30.0).doc("Half the box width, in document units."),
+        ParamSpec::length("radius", 4.0)
+            .range(0.0, 1.0e5)
+            .sweep(0.0, 30.0)
+            .doc("Half the box width, in document units."),
         ParamSpec::int("passes", 1).range(1.0, 6.0).sweep(1.0, 3.0).doc("How many times to apply the box."),
         ParamSpec::bool("linear", true).doc("Blur in linear light."),
         ParamSpec::choice("edges", &EDGES, "auto").doc(EDGES_DOC),
@@ -331,8 +335,14 @@ pub const MOTION_BLUR: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Motion blur: streaks every point along a straight line, as if the camera moved during the exposure.",
     params: &[
-        ParamSpec::length("distance", 20.0).range(0.0, 1.0e5).sweep(0.0, 80.0).doc("Length of the streak in document units."),
-        ParamSpec::angle("angle", 0.0).range(-100.0, 100.0).sweep(0.0, 3.14159).doc("Direction of motion in radians (0 is horizontal)."),
+        ParamSpec::length("distance", 20.0)
+            .range(0.0, 1.0e5)
+            .sweep(0.0, 80.0)
+            .doc("Length of the streak in document units."),
+        ParamSpec::angle("angle", 0.0)
+            .range(-100.0, 100.0)
+            .sweep(0.0, std::f64::consts::PI)
+            .doc("Direction of motion in radians (0 is horizontal)."),
         ParamSpec::bool("linear", true).doc("Blur in linear light."),
         ParamSpec::choice("edges", &EDGES, "auto").doc(EDGES_DOC),
     ],
@@ -378,7 +388,10 @@ pub const SPIN_BLUR: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Spin blur: smears every point along a circle around a center, like a spinning wheel or a twisted camera.",
     params: &[
-        ParamSpec::angle("angle", 0.2).range(0.0, 6.3).sweep(0.0, 0.8).doc("Total arc each point sweeps, in radians (or '10deg')."),
+        ParamSpec::angle("angle", 0.2)
+            .range(0.0, 6.3)
+            .sweep(0.0, 0.8)
+            .doc("Total arc each point sweeps, in radians (or '10deg')."),
         ParamSpec::length("x", 0.0).optional().doc("Center x in document units (default: layer center)."),
         ParamSpec::length("y", 0.0).optional().doc("Center y in document units (default: layer center)."),
         ParamSpec::bool("linear", true).doc("Blur in linear light."),
@@ -416,7 +429,10 @@ pub const ZOOM_BLUR: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Zoom blur: streaks every point along the line toward a center, like zooming the lens during the exposure. Streaks grow with distance from the center.",
     params: &[
-        ParamSpec::float("strength", 0.15).range(0.0, 4.0).sweep(0.0, 0.5).doc("Length of the streaks as a fraction of the distance from the center."),
+        ParamSpec::float("strength", 0.15)
+            .range(0.0, 4.0)
+            .sweep(0.0, 0.5)
+            .doc("Length of the streaks as a fraction of the distance from the center."),
         ParamSpec::length("x", 0.0).optional().doc("Center x in document units (default: layer center)."),
         ParamSpec::length("y", 0.0).optional().doc("Center y in document units (default: layer center)."),
         ParamSpec::bool("linear", true).doc("Blur in linear light."),
@@ -482,7 +498,10 @@ mod tests {
             let (m, vx, vy) = moments(&l);
             let want = (sigma * sigma) as f64;
             assert!((m - 1.0).abs() < 2e-3, "mass {sigma}: {m}");
-            assert!((vx - want).abs() / want < 0.06 && (vy - want).abs() / want < 0.06, "sigma {sigma}: {vx} {vy} want {want}");
+            assert!(
+                (vx - want).abs() / want < 0.06 && (vy - want).abs() / want < 0.06,
+                "sigma {sigma}: {vx} {vy} want {want}"
+            );
         }
     }
 

@@ -5,8 +5,10 @@
 //! light. Hue-aware ops decide hue families in HSV terms and change color in OKLCH,
 //! so a saturation change keeps lightness steady.
 
-use crate::util::{self, Lut1, LUMA, hue_band, hue_sat, hue_weights, luma, map_rgb, smoothstep};
-use doodla_core::color::{Oklab, linear_to_oklab, linear_to_srgb, oklab_to_linear, srgb_to_linear, srgb_to_linear_fast};
+use crate::util::{self, LUMA, Lut1, hue_band, hue_sat, hue_weights, luma, map_rgb, smoothstep};
+use doodla_core::color::{
+    Oklab, linear_to_oklab, linear_to_srgb, oklab_to_linear, srgb_to_linear, srgb_to_linear_fast,
+};
 use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value};
 use doodla_core::{Color, Error, Result};
 
@@ -16,8 +18,7 @@ pub fn register(reg: &mut Registry) {
         LEVELS,
         CURVES,
         EXPOSURE,
-        BRIGHTNESS,
-        CONTRAST,
+        BRIGHTNESS_CONTRAST,
         HUE_SATURATION,
         VIBRANCE,
         COLOR_BALANCE,
@@ -80,7 +81,10 @@ pub const LEVELS: OpSpec = OpSpec {
     params: &[
         ParamSpec::float("black", 0.0).range(0.0, 1.0).sweep(0.0, 0.4).doc("Input value that becomes out_black."),
         ParamSpec::float("white", 1.0).range(0.0, 1.0).sweep(0.6, 1.0).doc("Input value that becomes out_white."),
-        ParamSpec::float("gamma", 1.0).range(0.05, 20.0).sweep(0.4, 2.5).doc("Midtone gamma; above 1 lifts the midtones."),
+        ParamSpec::float("gamma", 1.0)
+            .range(0.05, 20.0)
+            .sweep(0.4, 2.5)
+            .doc("Midtone gamma; above 1 lifts the midtones."),
         ParamSpec::float("out_black", 0.0).range(0.0, 1.0).sweep(0.0, 0.3).doc("Darkest output value."),
         ParamSpec::float("out_white", 1.0).range(0.0, 1.0).sweep(0.7, 1.0).doc("Brightest output value."),
         ParamSpec::choice("channel", &CHANNELS, "rgb").doc("Which channels to change."),
@@ -158,7 +162,8 @@ pub const CURVES: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Tone curves: smooth monotone curves through (input, output) points in 0..1, e.g. points=[(0, 0), (0.25, 0.18), (0.75, 0.84), (1, 1)] for more contrast. red, green and blue curves apply after the main curve.",
     params: &[
-        ParamSpec::new("points", ParamKind::Points, ANY_NONE).doc("Main curve for all channels: (input, output) pairs in 0..1."),
+        ParamSpec::new("points", ParamKind::Points, ANY_NONE)
+            .doc("Main curve for all channels: (input, output) pairs in 0..1."),
         ParamSpec::new("red", ParamKind::Points, ANY_NONE).doc("Curve for red only."),
         ParamSpec::new("green", ParamKind::Points, ANY_NONE).doc("Curve for green only."),
         ParamSpec::new("blue", ParamKind::Points, ANY_NONE).doc("Curve for blue only."),
@@ -203,9 +208,18 @@ pub const EXPOSURE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Photographic exposure: multiplies light by 2^stops in linear light, then adds offset and applies gamma. Values above 1 are kept (see tone_map).",
     params: &[
-        ParamSpec::float("stops", 0.0).range(-20.0, 20.0).sweep(-2.0, 2.0).doc("Exposure change in stops; +1 doubles the light."),
-        ParamSpec::float("offset", 0.0).range(-1.0, 1.0).sweep(-0.05, 0.05).doc("Added to linear light after the multiply (lifts or crushes blacks)."),
-        ParamSpec::float("gamma", 1.0).range(0.05, 20.0).sweep(0.5, 2.0).doc("Gamma on the result; above 1 lifts midtones."),
+        ParamSpec::float("stops", 0.0)
+            .range(-20.0, 20.0)
+            .sweep(-2.0, 2.0)
+            .doc("Exposure change in stops; +1 doubles the light."),
+        ParamSpec::float("offset", 0.0)
+            .range(-1.0, 1.0)
+            .sweep(-0.05, 0.05)
+            .doc("Added to linear light after the multiply (lifts or crushes blacks)."),
+        ParamSpec::float("gamma", 1.0)
+            .range(0.05, 20.0)
+            .sweep(0.5, 2.0)
+            .doc("Gamma on the result; above 1 lifts midtones."),
     ],
     run: exposure,
 };
@@ -237,43 +251,38 @@ fn exposure(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     Ok(Value::None)
 }
 
-/// Brightness as a midtone lift that keeps black and white.
-pub const BRIGHTNESS: OpSpec = OpSpec {
-    name: "brightness",
+/// Brightness and contrast.
+pub const BRIGHTNESS_CONTRAST: OpSpec = OpSpec {
+    name: "brightness_contrast",
     family: F,
     kind: OpKind::Filter,
-    doc: "Brightens (positive) or darkens (negative) the midtones while black stays black and white stays white.",
-    params: &[ParamSpec::float("value", 0.2).range(-1.0, 1.0).sweep(-0.8, 0.8).doc("-1 to 1; 0 changes nothing.")],
-    run: brightness,
-};
-
-fn brightness(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let g = 2f32.powf(-1.6 * p.f("value") as f32);
-    apply_lut(ctx, Lut1::new(LUT_N, |x| x.max(0.0).powf(g)), [true; 3])
-}
-
-/// Contrast around a pivot.
-pub const CONTRAST: OpSpec = OpSpec {
-    name: "contrast",
-    family: F,
-    kind: OpKind::Filter,
-    doc: "Raises contrast with a smooth S-curve around the pivot (positive) or flattens toward the pivot (negative, -1 is flat gray).",
+    doc: "Brightness lifts or lowers the midtones while black stays black and white stays white; contrast steepens tones around the pivot with a smooth S-curve (positive) or flattens them toward it (negative, -1 is flat gray).",
     params: &[
-        ParamSpec::float("value", 0.3).range(-1.0, 1.0).sweep(-0.8, 0.8).doc("-1 to 1; 0 changes nothing."),
-        ParamSpec::float("pivot", 0.5).range(0.01, 0.99).sweep(0.3, 0.7).doc("Tone that stays fixed."),
+        ParamSpec::float("brightness", 0.0).range(-1.0, 1.0).sweep(-0.8, 0.8).doc("-1 to 1; 0 changes nothing."),
+        ParamSpec::float("contrast", 0.0).range(-1.0, 1.0).sweep(-0.8, 0.8).doc("-1 to 1; 0 changes nothing."),
+        ParamSpec::float("pivot", 0.5).range(0.01, 0.99).sweep(0.3, 0.7).doc("Tone that contrast leaves fixed."),
     ],
-    run: contrast,
+    run: brightness_contrast,
 };
 
-fn contrast(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let v = p.f("value") as f32;
+fn brightness_contrast(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let g = 2f32.powf(-1.6 * p.f("brightness") as f32);
+    let v = p.f("contrast") as f32;
     let pv = p.f("pivot") as f32;
     let k = 1.0 + 3.0 * v.max(0.0);
     let lut = Lut1::new(LUT_N, move |x| {
+        let x = if g != 1.0 { x.max(0.0).powf(g) } else { x };
         if v < 0.0 {
             return x + (pv - x) * -v;
         }
-        if x < pv { pv * (x / pv).max(0.0).powf(k) } else { 1.0 - (1.0 - pv) * ((1.0 - x) / (1.0 - pv)).max(0.0).powf(k) }
+        if v == 0.0 {
+            return x;
+        }
+        if x < pv {
+            pv * (x / pv).max(0.0).powf(k)
+        } else {
+            1.0 - (1.0 - pv) * ((1.0 - x) / (1.0 - pv)).max(0.0).powf(k)
+        }
     });
     apply_lut(ctx, lut, [true; 3])
 }
@@ -324,12 +333,23 @@ pub const HUE_SATURATION: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Shifts hue, scales saturation and lifts or lowers lightness, for every color or only a hue range (colors='blues', or hue_center and hue_width). Changes keep perceived lightness and stay in gamut.",
     params: &[
-        ParamSpec::angle("hue", 0.0).range(-7.0, 7.0).sweep(-3.14159, 3.14159).doc("Hue rotation in radians (or '30deg')."),
-        ParamSpec::float("saturation", 0.0).range(-1.0, 4.0).sweep(-1.0, 1.0).doc("-1 removes color, 0 keeps it, 1 doubles it."),
+        ParamSpec::angle("hue", 0.0)
+            .range(-7.0, 7.0)
+            .sweep(-std::f64::consts::PI, std::f64::consts::PI)
+            .doc("Hue rotation in radians (or '30deg')."),
+        ParamSpec::float("saturation", 0.0)
+            .range(-1.0, 4.0)
+            .sweep(-1.0, 1.0)
+            .doc("-1 removes color, 0 keeps it, 1 doubles it."),
         ParamSpec::float("lightness", 0.0).range(-1.0, 1.0).sweep(-0.5, 0.5).doc("-1 to 1: toward black or white."),
         ParamSpec::choice("colors", &HUE_FAMILIES, "all").doc("Which colors to change."),
-        ParamSpec::angle("hue_center", 0.0).optional().range(-7.0, 7.0).doc("Center of a custom hue range (0 red, 2.09 green, 4.19 blue); overrides colors."),
-        ParamSpec::angle("hue_width", 1.0472).range(0.0, 6.3).doc("Width of the custom hue range."),
+        ParamSpec::angle("hue_center", 0.0)
+            .optional()
+            .range(-7.0, 7.0)
+            .doc("Center of a custom hue range (0 red, 2.09 green, 4.19 blue); overrides colors."),
+        ParamSpec::angle("hue_width", std::f64::consts::FRAC_PI_3)
+            .range(0.0, 6.3)
+            .doc("Width of the custom hue range."),
     ],
     run: hue_saturation,
 };
@@ -383,7 +403,10 @@ pub const VIBRANCE: OpSpec = OpSpec {
     family: F,
     kind: OpKind::Filter,
     doc: "Smart saturation: boosts muted colors more than vivid ones and treats skin tones gently. Negative values mute the most vivid colors first.",
-    params: &[ParamSpec::float("strength", 0.5).range(-1.0, 2.0).sweep(-1.0, 1.0).doc("-1 to 1 (up to 2 for extreme).")],
+    params: &[ParamSpec::float("strength", 0.5)
+        .range(-1.0, 2.0)
+        .sweep(-1.0, 1.0)
+        .doc("-1 to 1 (up to 2 for extreme).")],
     run: vibrance,
 };
 
@@ -532,7 +555,8 @@ pub const CHANNEL_MIXER: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Rebuilds each output channel from a mix of the input channels: red=(from_red, from_green, from_blue[, constant]). Mixing runs in linear light like real light through filters. monochrome=True uses red's mix for all three.",
     params: &[
-        ParamSpec::new("red", TRIPLE, ANY_NONE).doc("Output red as (r, g, b) weights, optionally a fourth constant; default (1, 0, 0)."),
+        ParamSpec::new("red", TRIPLE, ANY_NONE)
+            .doc("Output red as (r, g, b) weights, optionally a fourth constant; default (1, 0, 0)."),
         ParamSpec::new("green", TRIPLE, ANY_NONE).doc("Output green weights; default (0, 1, 0)."),
         ParamSpec::new("blue", TRIPLE, ANY_NONE).doc("Output blue weights; default (0, 0, 1)."),
         ParamSpec::bool("monochrome", false).doc("Use the red mix for every channel (a black-and-white conversion)."),
@@ -576,7 +600,10 @@ pub const BLACK_AND_WHITE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Converts to black and white from luminance, then brightens (positive) or darkens (negative) the gray of each hue family, like shooting through a colored lens filter: blues=-0.5, reds=0.3 darkens skies and lifts skin.",
     params: &[
-        ParamSpec::float("reds", 0.0).range(-1.0, 2.0).sweep(-1.0, 1.0).doc("Gray of red areas: -1 darker to 1 lighter."),
+        ParamSpec::float("reds", 0.0)
+            .range(-1.0, 2.0)
+            .sweep(-1.0, 1.0)
+            .doc("Gray of red areas: -1 darker to 1 lighter."),
         ParamSpec::float("yellows", 0.0).range(-1.0, 2.0).sweep(-1.0, 1.0).doc("Gray of yellow areas."),
         ParamSpec::float("greens", 0.0).range(-1.0, 2.0).sweep(-1.0, 1.0).doc("Gray of green areas."),
         ParamSpec::float("cyans", 0.0).range(-1.0, 2.0).sweep(-1.0, 1.0).doc("Gray of cyan areas."),
@@ -638,7 +665,13 @@ fn threshold(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (lv, s) = (p.f("level") as f32, p.f("softness") as f32 * 0.5);
     map_rgb(ctx.layer()?, |c| {
         let l = luma(c);
-        let v = if s > 0.0 { smoothstep(lv - s, lv + s, l) } else if l >= lv { 1.0 } else { 0.0 };
+        let v = if s > 0.0 {
+            smoothstep(lv - s, lv + s, l)
+        } else if l >= lv {
+            1.0
+        } else {
+            0.0
+        };
         [v, v, v]
     });
     Ok(Value::None)
@@ -744,7 +777,10 @@ pub const SEPIA: OpSpec = OpSpec {
     family: F,
     kind: OpKind::Filter,
     doc: "Warm brown toning like an aged photographic print. Use amount= to keep some of the original color.",
-    params: &[ParamSpec::float("warmth", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc("0 is a cool gray-brown, 1 a deep red-brown.")],
+    params: &[ParamSpec::float("warmth", 0.5)
+        .range(0.0, 1.0)
+        .sweep(0.0, 1.0)
+        .doc("0 is a cool gray-brown, 1 a deep red-brown.")],
     run: sepia,
 };
 
@@ -804,7 +840,8 @@ pub const GRADIENT_MAP: OpSpec = OpSpec {
     doc: "Recolors by brightness through a gradient: the darkest tones take the first color, the brightest the last. Colors with alpha make those tones transparent.",
     params: &[
         ParamSpec::new("colors", ParamKind::Any, DefaultValue::Required).doc("Two or more colors, dark to light."),
-        ParamSpec::new("positions", ParamKind::Any, ANY_NONE).doc("Optional stop positions in 0..1, one per color (evenly spaced by default)."),
+        ParamSpec::new("positions", ParamKind::Any, ANY_NONE)
+            .doc("Optional stop positions in 0..1, one per color (evenly spaced by default)."),
         ParamSpec::choice("space", &SPACES, "oklab").doc("Space the gradient blends in."),
     ],
     run: gradient_map,
@@ -837,7 +874,8 @@ fn gradient_map(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 // ---------------------------------------------------------------------------
 // Selective color
 
-const SELECTIVE: [&str; 9] = ["reds", "yellows", "greens", "cyans", "blues", "magentas", "whites", "neutrals", "blacks"];
+const SELECTIVE: [&str; 9] =
+    ["reds", "yellows", "greens", "cyans", "blues", "magentas", "whites", "neutrals", "blacks"];
 
 /// Selective color.
 pub const SELECTIVE_COLOR: OpSpec = OpSpec {
@@ -851,7 +889,8 @@ pub const SELECTIVE_COLOR: OpSpec = OpSpec {
         ParamSpec::float("magenta", 0.0).range(-1.0, 1.0).sweep(-1.0, 1.0).doc("Add or remove magenta."),
         ParamSpec::float("yellow", 0.0).range(-1.0, 1.0).sweep(-1.0, 1.0).doc("Add or remove yellow."),
         ParamSpec::float("black", 0.0).range(-1.0, 1.0).sweep(-1.0, 1.0).doc("Add or remove black."),
-        ParamSpec::bool("relative", true).doc("Scale changes by the ink already there (gentler); False adds absolute amounts."),
+        ParamSpec::bool("relative", true)
+            .doc("Scale changes by the ink already there (gentler); False adds absolute amounts."),
     ],
     run: selective_color,
 };
@@ -1030,7 +1069,8 @@ pub const MATCH_COLOR: OpSpec = OpSpec {
     doc: "Moves this layer's colors toward a reference image's or a palette's: the mean, spread and correlation of color in OKLab are carried over with the smallest overall change.",
     params: &[
         ParamSpec::layer("reference").doc("An image whose color to take."),
-        ParamSpec::new("palette", ParamKind::Any, ANY_NONE).doc("A list of colors whose mix to take, when there is no reference image."),
+        ParamSpec::new("palette", ParamKind::Any, ANY_NONE)
+            .doc("A list of colors whose mix to take, when there is no reference image."),
         ParamSpec::bool("lightness", true).doc("Also match lightness and contrast; False matches color only."),
     ],
     run: match_color,
@@ -1093,8 +1133,12 @@ pub const TONE_MAP: OpSpec = OpSpec {
     doc: "Compresses bright light (values above 1, from glows, exposure or HDR images) into the displayable range with a film-like shoulder. Hue is kept and the brightest areas fade toward white, as on film.",
     params: &[
         ParamSpec::float("stops", 0.0).range(-20.0, 20.0).sweep(-2.0, 2.0).doc("Exposure before mapping, in stops."),
-        ParamSpec::float("white", 4.0).range(1.0, 1000.0).sweep(1.0, 16.0).doc("Linear light value that maps to white."),
-        ParamSpec::choice("method", &TONE_METHODS, "filmic").doc("filmic (S-shaped, punchy), soft (gentle shoulder) or clip."),
+        ParamSpec::float("white", 4.0)
+            .range(1.0, 1000.0)
+            .sweep(1.0, 16.0)
+            .doc("Linear light value that maps to white."),
+        ParamSpec::choice("method", &TONE_METHODS, "filmic")
+            .doc("filmic (S-shaped, punchy), soft (gentle shoulder) or clip."),
     ],
     run: tone_map,
 };
