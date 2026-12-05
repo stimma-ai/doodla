@@ -81,14 +81,21 @@ pub struct Sampler {
     phase: (f32, f32),
 }
 
+/// Plain bicubic up to this much (isotropic) shrinking: sharper than any prefilter,
+/// and the aliasing it allows is negligible.
+const BICUBIC_UP_TO: f32 = 1.25;
+
 /// How a footprint with axes `major >= minor` (pixels) is filtered: the number of
-/// lookups spread along the major axis and the footprint width of each lookup.
+/// lookups spread along the major axis and the footprint width of each lookup, or
+/// `None` for one plain bicubic lookup. The warp counts pyramid levels with the same
+/// rule the sampler uses, so a region render filters every pixel as the full one does.
 #[inline]
-fn footprint_plan(major: f32, minor: f32) -> (f32, f32) {
+fn footprint_plan(major: f32, minor: f32) -> Option<(f32, f32)> {
     let minor = minor.max(1.0);
     let ratio = major / minor;
     let n = if ratio <= 1.4 { 1.0 } else { ratio.round().clamp(2.0, MAX_ANISO) };
-    (n, (major / n).max(minor))
+    let width = (major / n).max(minor);
+    (n > 1.0 || width > BICUBIC_UP_TO).then_some((n, width))
 }
 
 #[inline]
@@ -319,10 +326,9 @@ impl Sampler {
         let la = ax * ax + ay * ay;
         let lb = bx * bx + by * by;
         let (major2, minor2, dx, dy) = if la >= lb { (la, lb, ax, ay) } else { (lb, la, bx, by) };
-        if major2 <= 1.0404 || self.levels.len() == 1 {
+        let Some((n, width)) = footprint_plan(major2.sqrt(), minor2.sqrt()).filter(|_| self.levels.len() > 1) else {
             return self.bicubic(x, y);
-        }
-        let (n, width) = footprint_plan(major2.sqrt(), minor2.sqrt());
+        };
         let lod = width.log2();
         if n <= 1.0 {
             return self.at_lod(x, y, lod);
@@ -431,7 +437,8 @@ pub fn warp_map(layer: &mut Layer, opts: WarpOpts, m: &[[f32; 2]]) {
     if w == 0 || h == 0 {
         return;
     }
-    // How far the map minifies anywhere decides how many pyramid levels are needed.
+    // How far the map minifies anywhere decides how many pyramid levels are needed
+    // (none when every pixel takes a plain bicubic lookup).
     let rows_max = par::map(h, |y| {
         let mut hi = 0.0f32;
         for x in 0..w {
@@ -439,18 +446,15 @@ pub fn warp_map(layer: &mut Layer, opts: WarpOpts, m: &[[f32; 2]]) {
                 continue;
             }
             let (a, b) = jacobian(m, w, h, x, y);
-            let la2 = a[0] * a[0] + a[1] * a[1];
-            let lb2 = b[0] * b[0] + b[1] * b[1];
-            if la2 <= 1.0404 && lb2 <= 1.0404 {
-                continue;
+            let (la, lb) = ((a[0] * a[0] + a[1] * a[1]).sqrt(), (b[0] * b[0] + b[1] * b[1]).sqrt());
+            if let Some((_, width)) = footprint_plan(la.max(lb), la.min(lb)) {
+                hi = hi.max(width);
             }
-            let (la, lb) = (la2.sqrt(), lb2.sqrt());
-            hi = hi.max(footprint_plan(la.max(lb), la.min(lb)).1);
         }
         hi
     });
-    let foot = rows_max.into_iter().fold(1.0f32, f32::max);
-    let levels = if foot <= 1.02 { 1 } else { foot.log2().ceil() as usize + 2 };
+    let foot = rows_max.into_iter().fold(0.0f32, f32::max);
+    let levels = if foot == 0.0 { 1 } else { foot.max(1.0).log2().ceil() as usize + 2 };
     let mut src = std::mem::take(&mut layer.data);
     // An image whose colors all lie within their alpha keeps that through the warp:
     // the bicubic's negative lobes must not leave color on a pixel with less alpha.

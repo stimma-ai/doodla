@@ -6,11 +6,13 @@
 //! - [`light`]: bloom, glow, halation, leaks, vignette, aberration, rays, flares.
 //! - [`styles`]: layer styles that read a layer's alpha: shadows, glows, outlines,
 //!   bevels, overlays, long shadows, neon.
+//! - [`looks`]: finished looks in one call (sticker, badge, neon sign, ...), stacks of styles.
 
 use doodla_core::op::Registry;
 
 pub mod distort;
 pub mod light;
+pub mod looks;
 pub mod reach;
 pub mod sdf;
 pub mod styles;
@@ -24,5 +26,6 @@ pub fn register(reg: &mut Registry) {
     light::register(reg);
     styles::register(reg);
     stylize::register(reg);
+    looks::register(reg);
     reach::register(reg);
 }

@@ -2,7 +2,7 @@
 
 # effects
 
-[`anamorphic_streaks`](#anamorphic_streaks) [`bevel`](#bevel) [`bloom`](#bloom) [`bulge`](#bulge) [`cartoon`](#cartoon) [`chromatic_aberration`](#chromatic_aberration) [`color_overlay`](#color_overlay) [`crt`](#crt) [`crystallize`](#crystallize) [`displace`](#displace) [`dither`](#dither) [`drop_shadow`](#drop_shadow) [`find_edges`](#find_edges) [`glitch`](#glitch) [`glow`](#glow) [`gradient_overlay`](#gradient_overlay) [`gray_emboss`](#gray_emboss) [`halation`](#halation) [`inner_glow`](#inner_glow) [`inner_shadow`](#inner_shadow) [`kaleidoscope`](#kaleidoscope) [`lens_distortion`](#lens_distortion) [`lens_flare`](#lens_flare) [`light_leak`](#light_leak) [`light_rays`](#light_rays) [`liquify`](#liquify) [`long_shadow`](#long_shadow) [`mesh_warp`](#mesh_warp) [`mirror`](#mirror) [`mosaic`](#mosaic) [`neon`](#neon) [`offset`](#offset) [`oil_paint`](#oil_paint) [`outer_glow`](#outer_glow) [`outline`](#outline) [`pattern_overlay`](#pattern_overlay) [`perspective`](#perspective) [`pinch`](#pinch) [`pixelate`](#pixelate) [`pointillize`](#pointillize) [`polar`](#polar) [`ripple`](#ripple) [`soft_focus`](#soft_focus) [`solarize`](#solarize) [`spherize`](#spherize) [`turbulent_displace`](#turbulent_displace) [`twirl`](#twirl) [`vhs`](#vhs) [`vignette`](#vignette) [`wave`](#wave)
+[`anamorphic_streaks`](#anamorphic_streaks) [`bevel`](#bevel) [`bloom`](#bloom) [`bulge`](#bulge) [`cartoon`](#cartoon) [`chromatic_aberration`](#chromatic_aberration) [`color_overlay`](#color_overlay) [`crt`](#crt) [`crystallize`](#crystallize) [`displace`](#displace) [`dither`](#dither) [`drop_shadow`](#drop_shadow) [`find_edges`](#find_edges) [`glitch`](#glitch) [`glow`](#glow) [`gradient_overlay`](#gradient_overlay) [`gray_emboss`](#gray_emboss) [`halation`](#halation) [`inner_glow`](#inner_glow) [`inner_shadow`](#inner_shadow) [`kaleidoscope`](#kaleidoscope) [`layer_style`](#layer_style) [`lens_distortion`](#lens_distortion) [`lens_flare`](#lens_flare) [`light_leak`](#light_leak) [`light_rays`](#light_rays) [`liquify`](#liquify) [`long_shadow`](#long_shadow) [`mesh_warp`](#mesh_warp) [`mirror`](#mirror) [`mosaic`](#mosaic) [`neon`](#neon) [`offset`](#offset) [`oil_paint`](#oil_paint) [`outer_glow`](#outer_glow) [`outline`](#outline) [`pattern_overlay`](#pattern_overlay) [`perspective`](#perspective) [`pinch`](#pinch) [`pixelate`](#pixelate) [`pointillize`](#pointillize) [`polar`](#polar) [`ripple`](#ripple) [`soft_focus`](#soft_focus) [`solarize`](#solarize) [`spherize`](#spherize) [`turbulent_displace`](#turbulent_displace) [`twirl`](#twirl) [`vhs`](#vhs) [`vignette`](#vignette) [`wave`](#wave)
 
 ### `anamorphic_streaks`
 
@@ -425,6 +425,25 @@ layer.kaleidoscope(segments=8, angle=0.0, source_angle=0.0, zoom=1.0, x=None, y=
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `layer_style`
+
+*filter*. Finishes type or an icon in one call with a tuned stack of layer styles: sticker (white die-cut border and soft shadow), badge (bevel, outline and shadow), neon_sign (glowing tube, best on dark), long_shadow (flat icon), embossed (raised paper; emboss in the relief family is the full material), glow_title (glow on dark). Example: title.layer_style('badge', color='#5a3a00', size=4).
+
+```python
+layer.layer_style(look='sticker', color=None, size=6.0, angle=0.7853981633974483, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `look` | `'sticker'` \| `'badge'` \| `'neon_sign'` \| `'long_shadow'` \| `'embossed'` \| `'glow_title'` | `'sticker'` |  | sticker: layer_style('sticker'); badge: layer_style('badge', color='#5a3a00'); neon_sign: layer_style('neon_sign', color='#2fe6ff'); long_shadow: layer_style('long_shadow', angle='45deg'); embossed: layer_style('embossed', color='#f3efe6'); glow_title: layer_style('glow_title', color='#ffcf5a'). |
+| `color` | color | `None` |  | The look's accent: sticker border, badge outline, neon gas, shadow, paper, or glow color. |
+| `size` | length | `6.0` | 0 to 100000 | Scale of the whole stack (outline width, bevel, shadow distance), in document units. |
+| `angle` | angle | `0.7853981633974483` |  | Direction shadows fall, in radians (default: down and to the right); light comes from the other side. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `layerStyle`.
 
 ### `lens_distortion`
 

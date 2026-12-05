@@ -56,6 +56,8 @@ TARGETS = {
     "crystallize": 60.0,
     "pointillize": 60.0,
     "vhs": 60.0,
+    # A stack of up to three layer styles.
+    "layer_style": 120.0,
 }
 OUT = ROOT / "out" / "sheets"
 DOC = 1000.0
@@ -346,6 +348,13 @@ def styles() -> Path:
         ("icon: same on dark", I().bevel(size=12, gloss=0.4).outline(6, color="#5a3a00").drop_shadow(dx=8, dy=10, blur=8, opacity=0.9), dark_bg),
         ("type: gold stack", serif().gradient_overlay(["#fff2b0", "#e0a526", "#8a5a0c"]).bevel(size=10, style="chisel", gloss=0.5).outline(5, color="#3d2606").drop_shadow(dx=8, dy=10, blur=6), light_bg),
         ("type: sticker", ink(T(), "#ff5e7e").inner_glow(radius=10, color="white", opacity=0.5).outline(14, color="white").outline(3, color="#2b2b2b").drop_shadow(dx=6, dy=8, blur=8, opacity=0.4), dark_bg),
+        # One-call looks (layer_style).
+        ("look: sticker", ink(T(), "#ff5e7e").layer_style("sticker"), (0.16, 0.5, 0.73)),
+        ("look: badge", I().layer_style("badge", color="#5a3a00"), light_bg),
+        ("look: neon_sign", script().layer_style("neon_sign", color="#2fe6ff"), (0.04, 0.03, 0.06)),
+        ("look: long_shadow", ink(I(), "#fdf6e3").layer_style("long_shadow"), (0.95, 0.35, 0.3)),
+        ("look: embossed", T().layer_style("embossed"), (0.95, 0.94, 0.9)),
+        ("look: glow_title", ink(serif(), "#fff3d6").layer_style("glow_title"), dark_bg),
     ]
     return save(sheet([(n, over(l, bg)) for n, l, bg in cells], 6, "effects: layer styles"), "styles")
 

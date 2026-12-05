@@ -8,10 +8,11 @@
 //! independent of range, followed by a 3x3 sub-pixel seed refinement. Distances are in
 //! pixels, positive outside the shape and negative inside.
 //!
-//! Kept separate from `doodla-fields::distance::layer_distance`: sharp (mitered)
-//! outlines need the nearest boundary seed index, sub-pixel crossing coordinates, and
-//! outward edge normals, which a scalar-only field does not carry; linear-crossing
-//! seeds are also more accurate on hard edges and corners than a coverage offset.
+//! TODO(consolidate): `doodla_core::distance::signed_distance_with_edges` gives the same
+//! distances, edge points and normals (with coverage-placed edges), and the mitering
+//! below ports to it directly. Measured on the effects benchmark inputs at 1024 x 1024
+//! it was slower for outline (about 14 to 16.5 ms) and neon (about 29 to 31 ms), and a
+//! little faster for bevel (about 19 to 17.5 ms); switch once it is at least as fast.
 
 use doodla_core::par;
 

@@ -104,7 +104,8 @@ STYLES = [
     ("pattern_overlay", dict(pattern="grain")),
     ("long_shadow", dict(length=60)),
     ("neon", dict(glow=12)),
-]
+] + [("layer_style", dict(look=look, size=3)) for look in
+     ("sticker", "badge", "neon_sign", "long_shadow", "embossed", "glow_title")]
 
 CASES = [(op, kw, False) for op, kw in FILTERS] + [(op, kw, True) for op, kw in STYLES]
 REGIONS = ((120, 120, 40, 30), (205, 95, 37, 41), (290, 190, 30, 30))
@@ -140,7 +141,7 @@ def test_region_matches_at_another_density():
 
 def test_every_effect_declares_its_reach():
     specs = [s for s in dd.ops() if s["family"] == "effects"]
-    assert len(specs) == 50
+    assert len(specs) == 51  # 50 effects and layer_style
     unknown = [s["name"] for s in specs if s["reach"] == "unknown"]
     assert not unknown, unknown
 
