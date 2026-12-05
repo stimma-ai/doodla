@@ -161,6 +161,7 @@ name = "doodla-growth"
 version = "0.1.0"
 dependencies = [
  "doodla-core",
+ "doodla-fields",
 ]
 
 [[package]]
