@@ -55,6 +55,13 @@ fn document(ctx: &OpCtx) -> Option<Rect> {
 }
 
 const FAMILY: &str = "marble";
+
+/// Largest coordinate, in document units, a bath accepts: far beyond any document,
+/// and small enough that positions keep sub-unit precision in single floats.
+const COORD: f64 = 1e7;
+
+/// Largest angle in radians (about 1600 turns).
+const ANGLE: f64 = 1e4;
 const OBJ: &str = "bath";
 
 /// The palette used when none is given: indigo, verdigris, madder, ochre and cream,
@@ -89,6 +96,7 @@ fn parse_palette(colors: &Value, weights: &Value, op: &str) -> Result<Option<Vec
     if items.is_empty() {
         return Err(Error::value(format!("{op}: colors is empty")));
     }
+    doodla_core::op::check_count(op, "the number of colors", items.len(), bath::MAX_INKS / 2)?;
     let mut out = Vec::with_capacity(items.len());
     for it in &items {
         match it {
@@ -96,11 +104,12 @@ fn parse_palette(colors: &Value, weights: &Value, op: &str) -> Result<Option<Vec
                 let w = pair[1].as_f64().ok_or_else(|| {
                     Error::type_(format!("{op}: a (color, weight) pair needs a number for the weight"))
                 })?;
-                out.push((parse_color(&pair[0], op)?, w.max(0.0) as f32));
+                out.push((parse_color(&pair[0], op)?, w));
             }
             v => out.push((parse_color(v, op)?, 1.0)),
         }
     }
+    let mut out: Vec<(Color, f64)> = out;
     match weights {
         Value::None => {}
         Value::List(ws) => {
@@ -112,20 +121,26 @@ fn parse_palette(colors: &Value, weights: &Value, op: &str) -> Result<Option<Vec
                 )));
             }
             for (o, w) in out.iter_mut().zip(ws) {
-                o.1 = w.as_f64().ok_or_else(|| Error::type_(format!("{op}: weights must be numbers")))?.max(0.0) as f32;
+                o.1 = w.as_f64().ok_or_else(|| Error::type_(format!("{op}: weights must be numbers")))?;
             }
         }
         Value::Array(a) if a.data.len() == out.len() => {
             for (o, w) in out.iter_mut().zip(&a.data) {
-                o.1 = w.max(0.0);
+                o.1 = *w as f64;
             }
         }
         v => return Err(Error::type_(format!("{op}: weights expects a list of numbers, got {}", v.type_name()))),
     }
-    if out.iter().all(|o| o.1 <= 0.0) {
+    if out.iter().any(|o| !o.1.is_finite()) {
+        return Err(Error::value(format!("{op}: weights must be finite numbers")));
+    }
+    // Only the proportions matter: scale them so the largest is 1, which keeps any
+    // finite weights, however large or small, exact enough in single floats.
+    let max = out.iter().map(|o| o.1).fold(0.0f64, f64::max);
+    if max <= 0.0 {
         return Err(Error::value(format!("{op}: every weight is zero")));
     }
-    Ok(Some(out))
+    Ok(Some(out.into_iter().map(|(c, w)| (c, (w.max(0.0) / max) as f32)).collect()))
 }
 
 fn default_palette() -> Vec<(Color, f32)> {
@@ -186,16 +201,26 @@ fn ink_arg(b: &mut Bath, v: &Value, op: &str) -> Result<u16> {
         }
         v => {
             let c = parse_color(v, op)?;
-            Ok(b.ink(c))
+            b.ink(c).map_err(|m| Error::value(format!("{op}: {m}")))
         }
     }
 }
 
 fn inks_arg(b: &mut Bath, colors: &Value, weights: &Value, op: &str) -> Result<Vec<(u16, f32)>> {
-    Ok(match parse_palette(colors, weights, op)? {
-        Some(list) => list.into_iter().map(|(c, w)| (b.ink(c), w)).collect(),
-        None => b.palette.clone(),
-    })
+    match parse_palette(colors, weights, op)? {
+        Some(list) => list.into_iter().map(|(c, w)| Ok((b.ink(c).map_err(|m| fail(op, m))?, w))).collect(),
+        None => Ok(b.palette.clone()),
+    }
+}
+
+/// An error from the bath's own checks, named for the op.
+fn fail(op: &str, m: String) -> Error {
+    Error::value(format!("{op}: {m}"))
+}
+
+/// Checks that one more step fits in the bath.
+fn room(b: &Bath, op: &str) -> Result<()> {
+    b.room(1).map_err(|m| fail(op, m))
 }
 
 // ---------------------------------------------------------------------------
@@ -246,8 +271,8 @@ pub const DROP: OpSpec = OpSpec {
     kind: OpKind::Method,
     doc: "Drops one disc of ink. Everything already on the bath is pushed outward around it, keeping its area.",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Center x."),
-        ParamSpec::length("y", 0.0).required().doc("Center y."),
+        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
+        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
         ParamSpec::length("radius", 0.0).required().range(0.0, 1e7).doc("Radius of the spread drop."),
         ParamSpec::new("color", ParamKind::Any, DefaultValue::None)
             .doc("A color, a palette index, or None to pick from the palette by weight. 'clear' is bare water."),
@@ -258,6 +283,7 @@ pub const DROP: OpSpec = OpSpec {
 
 fn drop_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
+        room(b, "drop")?;
         let ink = ink_arg(b, p.get("color"), "drop")?;
         b.drop(p.f("x") as f32, p.f("y") as f32, p.f("radius") as f32, ink, p.f("veins") as f32);
         Ok(())
@@ -284,8 +310,11 @@ pub const SPRINKLE: OpSpec = OpSpec {
         ParamSpec::choice("order", &["sequence", "mixed"], "sequence")
             .doc("'sequence' throws each color in turn; 'mixed' interleaves them."),
         ParamSpec::float("veins", 0.0).range(0.0, 1.5).sweep(0.0, 1.2).doc("Darker rims on these drops."),
-        ParamSpec::length("x", 0.0).optional().doc("Region left; default the whole bath plus a margin."),
-        ParamSpec::length("y", 0.0).optional().doc("Region top."),
+        ParamSpec::length("x", 0.0)
+            .optional()
+            .range(-COORD, COORD)
+            .doc("Region left; default the whole bath plus a margin."),
+        ParamSpec::length("y", 0.0).optional().range(-COORD, COORD).doc("Region top."),
         ParamSpec::length("width", 0.0).optional().range(0.0, 1e7).doc("Region width."),
         ParamSpec::length("height", 0.0).optional().range(0.0, 1e7).doc("Region height."),
         ParamSpec::seed("seed").doc("Seed; default the bath's next random stream."),
@@ -314,8 +343,8 @@ fn sprinkle_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             order,
             p.f("veins") as f32,
             &mut rng,
-        );
-        Ok(())
+        )
+        .map_err(|m| fail("sprinkle", m))
     })
 }
 
@@ -327,8 +356,8 @@ pub const RINGS: OpSpec = OpSpec {
     doc: "Drops ink again and again on one spot, cycling through colors, so earlier drops spread into \
           concentric rings: the start of suminagashi. Include 'clear' for bare rings.",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Center x."),
-        ParamSpec::length("y", 0.0).required().doc("Center y."),
+        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
+        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
         ParamSpec::int("count", 16).range(1.0, 2000.0).sweep(2.0, 40.0).doc("Number of drops."),
         ParamSpec::length("radius", 0.0).optional().range(0.0, 1e7).doc("Typical drop radius; default 0.09 inch."),
         ParamSpec::float("variation", 0.4).range(0.0, 0.95).sweep(0.0, 0.9).doc("Spread of drop sizes."),
@@ -343,12 +372,14 @@ fn rings_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
         let r = inch_len(b, p, "radius", 0.09);
         let inks: Vec<u16> = match parse_palette(p.get("colors"), &Value::None, "rings")? {
-            Some(list) => list.into_iter().map(|(c, _)| b.ink(c)).collect(),
+            Some(list) => list.into_iter().map(|(c, _)| b.ink(c)).collect::<std::result::Result<_, _>>(),
             None => {
-                let clear = b.ink(Color::TRANSPARENT);
-                b.palette.clone().into_iter().flat_map(|(i, _)| [i, clear]).collect()
+                let clear = b.ink(Color::TRANSPARENT).map_err(|m| fail("rings", m))?;
+                Ok(b.palette.clone().into_iter().flat_map(|(i, _)| [i, clear]).collect())
             }
-        };
+        }
+        .map_err(|m| fail("rings", m))?;
+        room(b, "rings")?;
         let mut rng = b.next_rng(opt_seed(p, "seed"));
         patterns::rings(
             b,
@@ -372,9 +403,11 @@ pub const TINE: OpSpec = OpSpec {
     doc: "Draws one straight tine through the whole bath along a line through (x, y). Ink at the line moves \
           `shift` along it; the pull fades with distance over about `width`.",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("A point on the line, x."),
-        ParamSpec::length("y", 0.0).required().doc("A point on the line, y."),
-        ParamSpec::angle("angle", 0.0).doc("Direction the tine moves (0 = right, '90deg' = down)."),
+        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("A point on the line, x."),
+        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("A point on the line, y."),
+        ParamSpec::angle("angle", 0.0)
+            .range(-ANGLE, ANGLE)
+            .doc("Direction the tine moves (0 = right, '90deg' = down)."),
         ParamSpec::length("shift", 0.0)
             .optional()
             .range(-1e7, 1e7)
@@ -386,6 +419,7 @@ pub const TINE: OpSpec = OpSpec {
 
 fn tine_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
+        room(b, "tine")?;
         let shift = inch_len(b, p, "shift", 1.0);
         let width = inch_len(b, p, "width", 0.15);
         b.comb(p.angle("angle") as f32, 0.0, [p.f("x") as f32, p.f("y") as f32], shift, width, 0.0, 0.0, 0.0);
@@ -401,7 +435,9 @@ pub const COMB: OpSpec = OpSpec {
     doc: "Draws a comb of parallel tines `spacing` apart across the whole bath. With `wave` the tines follow a \
           sine path (a wavy comb). Pass a negative shift to draw it back the other way.",
     params: &[
-        ParamSpec::angle("angle", 0.0).doc("Direction the comb moves (0 = right, '90deg' = down)."),
+        ParamSpec::angle("angle", 0.0)
+            .range(-ANGLE, ANGLE)
+            .doc("Direction the comb moves (0 = right, '90deg' = down)."),
         ParamSpec::length("spacing", 0.0).optional().range(0.0, 1e7).doc("Distance between tines; default 0.5 inch."),
         ParamSpec::length("shift", 0.0)
             .optional()
@@ -411,19 +447,20 @@ pub const COMB: OpSpec = OpSpec {
             .optional()
             .range(0.0, 1e7)
             .doc("Falloff distance from each tine; default a third of the spacing. Small is pointed, large is smooth."),
-        ParamSpec::length("offset", 0.0).doc("Moves the tines sideways (across the stroke)."),
+        ParamSpec::length("offset", 0.0).range(-COORD, COORD).doc("Moves the tines sideways (across the stroke)."),
         ParamSpec::length("wave", 0.0).range(0.0, 1e7).doc("Amplitude of a sine path for the tines; 0 is straight."),
         ParamSpec::length("wavelength", 0.0)
             .optional()
             .range(0.0, 1e7)
             .doc("Wavelength of the sine path; default 1 inch."),
-        ParamSpec::angle("phase", 0.0).doc("Phase of the sine path."),
+        ParamSpec::angle("phase", 0.0).range(-ANGLE, ANGLE).doc("Phase of the sine path."),
     ],
     run: comb_op,
 };
 
 fn comb_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
+        room(b, "comb")?;
         let spacing = inch_len(b, p, "spacing", 0.5);
         let shift = opt_f(p, "shift").unwrap_or(spacing);
         let width = opt_f(p, "width").unwrap_or(spacing / 3.0);
@@ -444,7 +481,9 @@ pub const BOUQUET_COMB: OpSpec = OpSpec {
     doc: "Draws a traditional two-row staggered bouquet comb across the bath, sweeping paired curls along each \
           row of tines to form closed peacock eyes or fanned bouquets.",
     params: &[
-        ParamSpec::angle("angle", 0.0).doc("Direction the bouquet comb moves (0 = right, '90deg' = down)."),
+        ParamSpec::angle("angle", 0.0)
+            .range(-ANGLE, ANGLE)
+            .doc("Direction the bouquet comb moves (0 = right, '90deg' = down)."),
         ParamSpec::length("spacing", 0.0).optional().range(0.0, 1e7).doc("Distance between tines; default 0.75 inch."),
         ParamSpec::length("wavelength", 0.0)
             .optional()
@@ -462,13 +501,14 @@ pub const BOUQUET_COMB: OpSpec = OpSpec {
             .range(-4.0, 4.0)
             .sweep(0.2, 1.2)
             .doc("Curl strength: higher closes tight peacock eyes, lower opens fanned bouquets."),
-        ParamSpec::length("offset", 0.0).doc("Moves the tines sideways (across the stroke)."),
+        ParamSpec::length("offset", 0.0).range(-COORD, COORD).doc("Moves the tines sideways (across the stroke)."),
     ],
     run: bouquet_comb_op,
 };
 
 fn bouquet_comb_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
+        room(b, "bouquet_comb")?;
         let spacing = inch_len(b, p, "spacing", 0.75).max(1e-3);
         let wl = opt_f(p, "wavelength").unwrap_or(spacing).max(1e-3);
         let radius = opt_f(p, "radius").unwrap_or(0.25 * spacing).max(1e-4);
@@ -493,8 +533,8 @@ pub const STIR: OpSpec = OpSpec {
     doc: "Stirs with a stylus around a circle of `radius` about (x, y): ink on the circle moves `shift` along it. \
           With `spacing`, concentric circles that far apart stir together (a circular comb).",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Center x."),
-        ParamSpec::length("y", 0.0).required().doc("Center y."),
+        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
+        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
         ParamSpec::length("radius", 0.0).required().range(0.0, 1e7).doc("Radius of the circle."),
         ParamSpec::length("shift", 0.0)
             .optional()
@@ -508,6 +548,7 @@ pub const STIR: OpSpec = OpSpec {
 
 fn stir_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
+        room(b, "stir")?;
         let radius = p.f("radius") as f32;
         let shift = opt_f(p, "shift").unwrap_or(radius);
         let width = inch_len(b, p, "width", 0.15);
@@ -524,19 +565,20 @@ pub const VORTEX: OpSpec = OpSpec {
     doc: "A vortex at (x, y): ink turns `turns` times at the center, less with distance, fading out by about \
           twice the radius. Makes curls and spirals.",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Center x."),
-        ParamSpec::length("y", 0.0).required().doc("Center y."),
+        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
+        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
         ParamSpec::length("radius", 0.0).required().range(0.0, 1e7).doc("Size of the vortex core."),
         ParamSpec::float("turns", 1.0)
             .range(-50.0, 50.0)
             .sweep(-2.0, 2.0)
-            .doc("Turns at the center; negative is clockwise on screen."),
+            .doc("Turns at the center; positive turns clockwise on screen (y down), negative counterclockwise."),
     ],
     run: vortex_op,
 };
 
 fn vortex_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
+        room(b, "vortex")?;
         b.vortex(p.f("x") as f32, p.f("y") as f32, p.f("radius") as f32, p.f("turns") as f32);
         Ok(())
     })
@@ -547,35 +589,43 @@ pub const STYLUS: OpSpec = OpSpec {
     name: "bath.stylus",
     family: FAMILY,
     kind: OpKind::Method,
-    doc: "Drags a stylus along a polyline. Ink near the path is pulled along it and trails behind; ink at the tip \
-          travels `carry` of the distance.",
+    doc: "Drags a stylus along a polyline. Ink near the path is pulled forward along it in short steps and trails \
+          behind; `carry` sets how far ink on the path moves at each step, so higher carries it further.",
     params: &[
         ParamSpec::new("points", ParamKind::Points, DefaultValue::Required).doc("The path, a list of (x, y)."),
         ParamSpec::length("width", 0.0).optional().range(0.0, 1e7).doc("Falloff distance; default 0.1 inch."),
         ParamSpec::float("carry", 0.8)
             .range(0.0, 1.0)
             .sweep(0.1, 1.0)
-            .doc("How much of the path ink at the tip follows."),
+            .doc("How strongly ink on the path is carried along: 1 most, 0 not at all."),
     ],
     run: stylus_op,
 };
 
-fn points_f32(p: &Params, name: &str) -> Vec<[f32; 2]> {
+fn points_f32(p: &Params, name: &str, op: &str) -> Result<Vec<[f32; 2]>> {
     match p.get(name) {
-        Value::Points(v) => v.iter().map(|q| [q[0] as f32, q[1] as f32]).collect(),
-        _ => Vec::new(),
+        Value::Points(v) => v
+            .iter()
+            .map(|q| {
+                if q.iter().all(|c| c.abs() <= COORD) {
+                    Ok([q[0] as f32, q[1] as f32])
+                } else {
+                    Err(Error::value(format!("{op}: {name} must be finite and within {COORD:e} of the origin")))
+                }
+            })
+            .collect(),
+        _ => Ok(Vec::new()),
     }
 }
 
 fn stylus_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
-        let pts = points_f32(p, "points");
+        let pts = points_f32(p, "points", "stylus")?;
         if pts.len() < 2 {
             return Err(Error::value("stylus: points needs at least two points"));
         }
         let width = inch_len(b, p, "width", 0.1);
-        b.stylus(&pts, width, p.f("carry") as f32);
-        Ok(())
+        b.stylus(&pts, width, p.f("carry") as f32).map_err(|m| fail("stylus", m))
     })
 }
 
@@ -586,15 +636,15 @@ pub const SPIRAL: OpSpec = OpSpec {
     kind: OpKind::Method,
     doc: "Drags a stylus in a spiral from (x, y) out to `radius`, winding the ink into a spiral.",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Center x."),
-        ParamSpec::length("y", 0.0).required().doc("Center y."),
+        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
+        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
         ParamSpec::length("radius", 0.0).required().range(0.0, 1e7).doc("Outer radius."),
         ParamSpec::float("turns", 3.0).range(0.1, 100.0).sweep(1.0, 6.0).doc("Number of turns."),
         ParamSpec::length("width", 0.0).optional().range(0.0, 1e7).doc("Falloff distance; default 0.1 inch."),
         ParamSpec::float("carry", 0.6)
             .range(0.0, 1.0)
             .sweep(0.1, 1.0)
-            .doc("How much of the path ink at the tip follows."),
+            .doc("How strongly ink on the path is carried along: 1 most, 0 not at all."),
         ParamSpec::bool("clockwise", false).doc("Wind clockwise on screen instead of counterclockwise."),
     ],
     run: spiral_op,
@@ -615,8 +665,7 @@ fn spiral_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 [cx + rr * a.cos(), cy + rr * a.sin()]
             })
             .collect();
-        b.stylus(&pts, width, p.f("carry") as f32);
-        Ok(())
+        b.stylus(&pts, width, p.f("carry") as f32).map_err(|m| fail("spiral", m))
     })
 }
 
@@ -636,6 +685,7 @@ pub const BLOW: OpSpec = OpSpec {
 
 fn blow_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
+        b.room(5).map_err(|m| fail("blow", m))?;
         let scale = inch_len(b, p, "scale", 2.5);
         let mut rng = b.next_rng(opt_seed(p, "seed"));
         patterns::blow(b, p.f("strength") as f32, scale, &mut rng);
@@ -651,7 +701,7 @@ pub const ROCK: OpSpec = OpSpec {
     doc: "Rocks the paper as it is laid on the bath, leaving soft undulating bands of darker and lighter ink that \
           slip a little: the Spanish wave. Applies to the whole pattern, whenever it is called.",
     params: &[
-        ParamSpec::angle("angle", std::f64::consts::FRAC_PI_4).doc("Direction across the bands."),
+        ParamSpec::angle("angle", std::f64::consts::FRAC_PI_4).range(-ANGLE, ANGLE).doc("Direction across the bands."),
         ParamSpec::length("spacing", 0.0).optional().range(0.0, 1e7).doc("Distance between bands; default 0.48 inch."),
         ParamSpec::float("strength", 0.78).range(0.0, 1.0).sweep(0.0, 1.0).doc("How strong the bands are."),
         ParamSpec::length("undulate", 0.0)
@@ -684,7 +734,7 @@ pub const PATTERN: OpSpec = OpSpec {
              spanish_wave, tiger_eye or suminagashi.",
         ),
         ParamSpec::float("scale", 1.0).range(0.05, 50.0).sweep(0.5, 2.0).doc("Size relative to a real sheet."),
-        ParamSpec::angle("angle", 0.0).doc("Turns the combing direction."),
+        ParamSpec::angle("angle", 0.0).range(-ANGLE, ANGLE).doc("Turns the combing direction."),
         ParamSpec::seed("seed").doc("Seed; default the bath's next random stream."),
     ],
     run: pattern_op,
@@ -753,7 +803,7 @@ pub const MARBLE: OpSpec = OpSpec {
         ParamSpec::bool("transparent", false)
             .doc("Leave un-inked areas transparent instead of laying them on a default paper color."),
         ParamSpec::float("scale", 1.0).range(0.05, 50.0).sweep(0.5, 2.0).doc("Pattern size relative to a real sheet."),
-        ParamSpec::angle("angle", 0.0).doc("Turns the pattern's combing direction."),
+        ParamSpec::angle("angle", 0.0).range(-ANGLE, ANGLE).doc("Turns the pattern's combing direction."),
         ParamSpec::float("veins", 0.0)
             .range(0.0, 1.5)
             .sweep(0.0, 1.2)
@@ -804,6 +854,19 @@ fn marble(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     } else {
         bath.paper.map(|c| [c.r, c.g, c.b, c.a])
     };
+    for name in ["tooth", "absorbency"] {
+        if let doodla_core::op::Scalar::Field { field, .. } = p.scalar(name) {
+            let ok = field.width > 0
+                && field.height > 0
+                && field.data.len() == field.width * field.height
+                && field.data.iter().all(|v| v.is_finite());
+            if !ok {
+                return Err(Error::value(format!(
+                    "marble: {name} must be a Field with at least one sample and only finite values"
+                )));
+            }
+        }
+    }
     let look = render::Look {
         veins: p.f("veins") as f32,
         variation: p.f("variation") as f32,

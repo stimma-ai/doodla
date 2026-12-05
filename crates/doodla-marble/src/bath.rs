@@ -1,5 +1,5 @@
-//! The bath: floating inks and the operations applied to them, each an exact,
-//! area-preserving deformation of the plane with a closed-form inverse.
+//! The bath: floating inks and the operations applied to them, each a deformation
+//! of the plane with an exact inverse. All but the stylus preserve area exactly.
 //!
 //! A bath is a list of [`Step`]s in document units. To find the color at a point
 //! of the finished pattern we walk the steps backward, undoing each one. The first
@@ -18,8 +18,9 @@
 //!   path and ink slides along it.
 //! - **Stir / vortex**: rotation about a center by an angle that depends only on
 //!   the radius.
-//! - **Stylus**: short straight pushes along a polyline, each solved exactly in its
-//!   own frame.
+//! - **Stylus**: short straight pushes along a polyline, each inverted exactly in
+//!   its own frame. The soft start and end of each push squeeze ink a little, so
+//!   these alone only nearly preserve area.
 //! - **Blow**: a few gentle sine shears in seeded directions.
 
 use doodla_core::Color;
@@ -29,6 +30,15 @@ use std::f32::consts::TAU;
 
 /// Index meaning "no step": the ground.
 pub const GROUND: u32 = u32::MAX;
+
+/// Most steps a bath may hold (each ring set counts once).
+pub const MAX_STEPS: usize = 500_000;
+
+/// Most distinct inks a bath may hold.
+pub const MAX_INKS: usize = 4096;
+
+/// Most straight pushes one stylus or spiral stroke may expand into.
+pub const MAX_PUSHES: usize = 100_000;
 
 /// Points traced together by [`Bath::trace_lanes`].
 pub const LANES: usize = 8;
@@ -518,7 +528,10 @@ impl Swirl {
         } else {
             fast_exp_neg(d.abs() * self.inv_w)
         };
-        self.amount * w / r.max(0.5 / self.inv_w)
+        // On the stirred ring itself the divisor is its radius, so ink there moves the
+        // full arc length; the floor only keeps the center of a small ring finite.
+        let floor = if self.radius > 0.0 { (0.5 / self.inv_w).min(self.radius) } else { 0.5 / self.inv_w };
+        self.amount * w / r.max(floor)
     }
 
     #[inline]
@@ -583,8 +596,13 @@ impl Push {
         let ry = p[1] - self.a[1];
         let t = -rx * self.m[1] + ry * self.m[0];
         let s = rx * self.m[0] + ry * self.m[1];
+        let k = self.k(t);
+        if k < 1e-5 {
+            // The inverse treats pushes this small as none; so does the forward map.
+            return p;
+        }
         let (w, _) = window(s, self.len, self.ramp_in, self.ramp_out);
-        let d = self.k(t) * w;
+        let d = k * w;
         [p[0] + d * self.m[0], p[1] + d * self.m[1]]
     }
 }
@@ -651,23 +669,36 @@ impl Bath {
             draws: 0,
             rocks: Vec::new(),
         };
+        // Callers keep palettes well under MAX_INKS (see `ink`), so these always fit.
         for (c, w) in palette {
-            let i = b.ink(c);
+            let i = b.ink(c).unwrap_or(0);
             b.palette.push((i, w.max(0.0)));
         }
         if let Some(g) = ground {
-            b.ground = Some(b.ink(g));
+            b.ground = b.ink(g).ok();
         }
         b
     }
 
-    /// The index of ink `c`, adding it if new.
-    pub fn ink(&mut self, c: Color) -> u16 {
+    /// The index of ink `c`, adding it if new. Fails once the bath holds
+    /// [`MAX_INKS`] distinct inks.
+    pub fn ink(&mut self, c: Color) -> Result<u16, String> {
         if let Some(i) = self.inks.iter().position(|k| *k == c) {
-            return i as u16;
+            return Ok(i as u16);
+        }
+        if self.inks.len() >= MAX_INKS {
+            return Err(format!("a bath holds at most {MAX_INKS} different inks"));
         }
         self.inks.push(c);
-        (self.inks.len() - 1) as u16
+        Ok((self.inks.len() - 1) as u16)
+    }
+
+    /// Checks that `n` more steps fit in the bath (at most [`MAX_STEPS`]).
+    pub fn room(&self, n: usize) -> Result<(), String> {
+        match self.steps.len().checked_add(n) {
+            Some(t) if t <= MAX_STEPS => Ok(()),
+            _ => Err(format!("the bath would hold more than {MAX_STEPS} steps; use fewer or larger drops and strokes")),
+        }
     }
 
     /// A fresh random stream for the next random operation.
@@ -806,10 +837,25 @@ impl Bath {
         }));
     }
 
-    /// Drags a stylus along `points`; ink at the tip travels `carry` of the way.
-    pub fn stylus(&mut self, points: &[[f32; 2]], width: f32, carry: f32) {
+    /// Drags a stylus along `points`: the path is cut into straight pushes about
+    /// 1.5 `width` long, and ink on each moves `carry` of its length. Fails, adding
+    /// nothing, when that takes more than [`MAX_PUSHES`] pushes or overfills the bath.
+    pub fn stylus(&mut self, points: &[[f32; 2]], width: f32, carry: f32) -> Result<(), String> {
         let width = width.max(1e-4);
         let piece = width * 1.5;
+        let mut pushes = 0.0f64;
+        for seg in points.windows(2) {
+            let len = (seg[1][0] as f64 - seg[0][0] as f64).hypot(seg[1][1] as f64 - seg[0][1] as f64);
+            if len > 1e-6 {
+                pushes += (len / piece as f64).ceil().max(1.0);
+            }
+        }
+        if !(pushes <= MAX_PUSHES as f64) {
+            return Err(format!(
+                "the stroke would take {pushes:.0} pushes (at most {MAX_PUSHES}); use a wider stylus or a shorter path"
+            ));
+        }
+        self.room(pushes as usize)?;
         for seg in points.windows(2) {
             let (a, b) = (seg[0], seg[1]);
             let d = [b[0] - a[0], b[1] - a[1]];
@@ -857,6 +903,7 @@ impl Bath {
                 }));
             }
         }
+        Ok(())
     }
 
     /// A sine shear.
@@ -2367,7 +2414,7 @@ mod tests {
         b.stir(60.0, 70.0, 40.0, 25.0, 8.0, 0.0);
         b.stir(60.0, 70.0, 40.0, 25.0, 8.0, 15.0);
         b.vortex(80.0, 60.0, 30.0, 1.3);
-        b.stylus(&[[0.0, 0.0], [90.0, 40.0], [150.0, 160.0]], 10.0, 0.8);
+        b.stylus(&[[0.0, 0.0], [90.0, 40.0], [150.0, 160.0]], 10.0, 0.8).unwrap();
         b.shear(0.7, 6.0, 80.0, 0.3);
         for s in b.steps.clone() {
             roundtrip(s, &pts());
@@ -2414,7 +2461,11 @@ mod tests {
                 let ys: [f32; LANES] = std::array::from_fn(|l| j as f32 * 4.7 + l as f32 * 0.7);
                 let hits = b.trace_lanes::<LANES>(xs, ys, wide);
                 for l in 0..LANES {
-                    assert_eq!(hits[l], b.trace(xs[l], ys[l]));
+                    let one = b.trace(xs[l], ys[l]);
+                    // Bit patterns, so a sign of zero or a NaN payload cannot hide a difference.
+                    assert_eq!(hits[l].step, one.step);
+                    assert_eq!(hits[l].sub, one.sub);
+                    assert_eq!(hits[l].q.map(f32::to_bits), one.q.map(f32::to_bits));
                 }
             }
         }
@@ -2503,5 +2554,33 @@ mod tests {
         assert_eq!(mismatches, 0, "{mismatches}/{total} samples landed in a different drop");
         let mean_q_err = q_err_sum / matched.max(1) as f64;
         assert!(mean_q_err < 0.01, "mean q error {mean_q_err}");
+    }
+
+    #[test]
+    fn stir_moves_its_ring_the_full_arc_and_vortex_turns_clockwise_on_screen() {
+        let mut b = bath();
+        // A small ring with a wide falloff still moves ink on it one radian.
+        b.stir(0.0, 0.0, 1.0, 1.0, 10.0, 0.0);
+        let p = b.steps[0].apply([1.0, 0.0]);
+        assert!((p[1].atan2(p[0]) - 1.0).abs() < 1e-4, "{p:?}");
+        // Positive turns send +x toward +y: clockwise with y pointing down.
+        let mut v = bath();
+        v.vortex(0.0, 0.0, 1.0, 0.25);
+        let q = v.steps[0].apply([1.0, 0.0]);
+        assert!(q[1] > 0.1, "{q:?}");
+    }
+
+    #[test]
+    fn faint_stylus_pushes_invert_exactly() {
+        let mut b = bath();
+        b.stylus(&[[0.0, 0.0], [1.0, 0.0]], 1.0, 1e-6).unwrap();
+        for x in [0.2f32, 0.5, 0.9, 1.7] {
+            let mut p = [x, 0.0];
+            for s in &b.steps {
+                p = s.apply(p);
+            }
+            let back = b.trace(p[0], p[1]).q;
+            assert!((back[0] - x).abs() < 1e-6 && back[1].abs() < 1e-6, "{x}: {back:?}");
+        }
     }
 }

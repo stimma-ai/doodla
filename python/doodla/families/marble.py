@@ -8,8 +8,13 @@
 
 from __future__ import annotations
 
+import math
+
 from .. import _native
 from .._ops import _CLASSES
+
+#: The core's limit on pixels in one raster (64 megapixels).
+_MAX_PIXELS = 64 * 1024 * 1024
 
 
 def _install() -> None:
@@ -31,6 +36,14 @@ def _install() -> None:
         if not size:
             raise ValueError("preview: the bath has no size; pass width= and height= to marble_bath()")
         w, h = size
+        if not (math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0):
+            raise ValueError(f"preview: the bath must have a positive size to preview, not {w:g} x {h:g}")
+        if isinstance(width, bool) or not isinstance(width, (int, float)) or not (math.isfinite(width) and width >= 1):
+            raise ValueError(f"preview: width must be a number of pixels, at least 1, got {width!r}")
+        px_h = width * h / w
+        if width * max(px_h, 1.0) > _MAX_PIXELS:
+            raise ValueError(f"preview: {width:g} x {px_h:.0f} pixels is more than {_MAX_PIXELS} pixels; "
+                             "pass a smaller width")
         layer = _native.Layer(w, h, density=width / w)
         return layer.marble(self, **look)
 

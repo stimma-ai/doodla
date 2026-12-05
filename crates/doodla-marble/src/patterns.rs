@@ -8,6 +8,9 @@ use doodla_core::Rect;
 use doodla_core::rng::Rng;
 use std::f32::consts::{FRAC_PI_2, PI};
 
+/// Most curls French curl may lay out.
+const MAX_CURLS: usize = 100_000;
+
 /// Every named pattern.
 pub const PATTERNS: &[&str] = &[
     "stone",
@@ -39,9 +42,35 @@ fn grow(r: Rect, margin: f32) -> Rect {
     Rect::new(r.x - m, r.y - m, r.w + 2.0 * m, r.h + 2.0 * m)
 }
 
+/// Most drops one sprinkle may add.
+pub const MAX_SPRINKLE: usize = 200_000;
+
+/// Splits `total` among `weights` in proportion, keeping the sum exactly `total`:
+/// each share is rounded down and the leftovers go to the largest remainders.
+fn apportion(total: usize, weights: &[f64]) -> Vec<usize> {
+    let wsum: f64 = weights.iter().sum();
+    if wsum <= 0.0 || !wsum.is_finite() {
+        return vec![0; weights.len()];
+    }
+    let exact: Vec<f64> = weights.iter().map(|w| total as f64 * (w / wsum)).collect();
+    let mut out: Vec<usize> = exact.iter().map(|e| e.floor() as usize).collect();
+    let mut left = total.saturating_sub(out.iter().sum());
+    let mut order: Vec<usize> = (0..weights.len()).collect();
+    order.sort_by(|&a, &b| (exact[b] - exact[b].floor()).total_cmp(&(exact[a] - exact[a].floor())).then(a.cmp(&b)));
+    for i in order {
+        if left == 0 {
+            break;
+        }
+        out[i] += 1;
+        left -= 1;
+    }
+    out
+}
+
 /// Sprinkles drops of radius about `radius` over `region` until their total area is
 /// `coverage` times the region's. `inks` are (ink, weight) pairs; each color's share
-/// of the area follows its weight, since drops never overlap.
+/// of the area follows its weight, since drops never overlap. Fails, adding
+/// nothing, when that would take more than [`MAX_SPRINKLE`] drops.
 #[allow(clippy::too_many_arguments)]
 pub fn sprinkle(
     b: &mut Bath,
@@ -53,15 +82,23 @@ pub fn sprinkle(
     order: Order,
     veins: f32,
     rng: &mut Rng,
-) {
+) -> Result<(), String> {
     if inks.is_empty() || radius <= 0.0 || coverage <= 0.0 {
-        return;
+        return Ok(());
     }
-    let v = variation.clamp(0.0, 0.95);
-    let mean_area = PI * radius * radius * (1.0 + v * v / 3.0);
-    let area = (region.w * region.h) as f32;
-    let total = (coverage * area / mean_area).round().clamp(0.0, 200_000.0) as usize;
-    let wsum: f32 = inks.iter().map(|i| i.1).sum::<f32>().max(1e-9);
+    let v = variation.clamp(0.0, 0.95) as f64;
+    let mean_area = std::f64::consts::PI * radius as f64 * radius as f64 * (1.0 + v * v / 3.0);
+    let planned = coverage as f64 * region.w * region.h / mean_area;
+    if !(planned <= MAX_SPRINKLE as f64) {
+        return Err(format!(
+            "sprinkling would take {planned:.0} drops (at most {MAX_SPRINKLE}); use a larger radius, a lower \
+             coverage or a smaller area"
+        ));
+    }
+    let total = planned.round() as usize;
+    b.room(total)?;
+    let v = v as f32;
+    let weights: Vec<f64> = inks.iter().map(|i| i.1.max(0.0) as f64).collect();
     let place = |b: &mut Bath, ink: u16, rng: &mut Rng| {
         let x = region.x as f32 + rng.f32() * region.w as f32;
         let y = region.y as f32 + rng.f32() * region.h as f32;
@@ -70,19 +107,19 @@ pub fn sprinkle(
     };
     match order {
         Order::Sequence => {
-            for &(ink, w) in inks {
-                let n = (total as f32 * w / wsum).round() as usize;
+            for (&(ink, _), n) in inks.iter().zip(apportion(total, &weights)) {
                 for _ in 0..n {
                     place(b, ink, rng);
                 }
             }
         }
         Order::Mixed => {
+            let wsum: f64 = weights.iter().sum();
             for _ in 0..total {
-                let t = rng.f32() * wsum;
-                let mut acc = 0.0;
+                let t = rng.f32() as f64 * wsum;
+                let mut acc = 0.0f64;
                 let mut ink = inks[inks.len() - 1].0;
-                for &(i, w) in inks {
+                for (&(i, _), &w) in inks.iter().zip(&weights) {
                     acc += w;
                     if t < acc {
                         ink = i;
@@ -93,6 +130,7 @@ pub fn sprinkle(
             }
         }
     }
+    Ok(())
 }
 
 /// Concentric rings at `(x, y)`: `count` drops at the same spot, cycling through
@@ -161,14 +199,15 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
         let mx = (ca * m_al + sa * m_ac + r) as f64;
         let my = (sa * m_al + ca * m_ac + r) as f64;
         let region = Rect::new(extent.x - mx, extent.y - my, extent.w + 2.0 * mx, extent.h + 2.0 * my);
-        sprinkle(b, region, r, 0.3, coverage, &inks, Order::Sequence, 0.0, rng);
+        sprinkle(b, region, r, 0.3, coverage, &inks, Order::Sequence, 0.0, rng)
     };
     // The nonpareil ground: stones raked back and forth both ways, then a fine comb.
     let nonpareil = |b: &mut Bath, rng: &mut Rng, extra: f32| {
-        stone(b, rng, 0.5 * u, 1.3 * u + extra, 0.5 * u + extra);
+        stone(b, rng, 0.5 * u, 1.3 * u + extra, 0.5 * u + extra)?;
         getgel(b, along, 0.6 * u, 0.7 * u, 0.2 * u, 0.0);
         getgel(b, across, 0.3 * u, 0.45 * u, 0.1 * u, 0.0);
         b.comb(along, 0.13 * u, [cx, cy], 0.55 * u, 0.045 * u, 0.0, 0.0, 0.0);
+        Ok::<(), String>(())
     };
     // A richly colored, horizontally banded nonpareil ground for peacock and bouquet:
     // medium-small stones with generous coverage and wide horizontal rakes stretch every
@@ -179,33 +218,34 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
         let my = (sa * (1.2 * u + extra) + ca * (1.0 * u + extra) + r) as f64;
         let region = Rect::new(extent.x - mx, extent.y - my, extent.w + 2.0 * mx, extent.h + 2.0 * my);
         let rich_cov = (coverage * 1.45).clamp(1.6, 2.6);
-        sprinkle(b, region, r, 0.3, rich_cov, &inks, Order::Sequence, 0.0, rng);
+        sprinkle(b, region, r, 0.3, rich_cov, &inks, Order::Sequence, 0.0, rng)?;
         getgel(b, across, 0.60 * u, 0.85 * u, 0.20 * u, 0.0);
         getgel(b, along, 0.32 * u, 0.70 * u, 0.11 * u, 0.0);
         b.comb(along, fine_sp, [cx, cy], 0.55 * u, 0.044 * u, 0.0, 0.0, 0.0);
+        Ok::<(), String>(())
     };
     match name {
         "stone" => {
-            stone(b, rng, 0.21 * u, 0.0, 0.0);
+            stone(b, rng, 0.21 * u, 0.0, 0.0)?;
         }
         "getgel" => {
-            stone(b, rng, 0.3 * u, 0.0, 0.9 * u);
+            stone(b, rng, 0.3 * u, 0.0, 0.9 * u)?;
             getgel(b, across, 0.5 * u, 0.85 * u, 0.2 * u, 0.0);
         }
-        "nonpareil" => nonpareil(b, rng, 0.0),
+        "nonpareil" => nonpareil(b, rng, 0.0)?,
         "chevron" => {
-            stone(b, rng, 0.4 * u, 0.7 * u, 0.7 * u);
+            stone(b, rng, 0.4 * u, 0.7 * u, 0.7 * u)?;
             getgel(b, across, 0.22 * u, 0.6 * u, 0.08 * u, 0.0);
             getgel(b, along, 0.75 * u, 0.55 * u, 0.9 * u, 0.0);
         }
         "feather" => {
-            nonpareil(b, rng, 0.3 * u);
+            nonpareil(b, rng, 0.3 * u)?;
             getgel(b, across, 0.45 * u, 0.4 * u, 0.12 * u, 0.0);
         }
         "bouquet" => {
             // Fine nonpareil, a sweeping fan comb drawn down, a staggered two-row bouquet
             // comb fanning the bands outward, then a stem comb drawn back up between them.
-            fine_nonpareil(b, rng, 0.5 * u, 0.11 * u);
+            fine_nonpareil(b, rng, 0.5 * u, 0.11 * u)?;
             let s = 0.84 * u;
             b.comb(across, s, [cx, cy], 0.58 * u, 0.25 * u, 0.0, 0.0, 0.0);
             b.bouquet_comb(across, [cx, cy], s, 0.86 * u, 0.28 * s, 0.24 * s, 0.82);
@@ -217,18 +257,27 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
             // Fine nonpareil, a gentle arch comb, a staggered two-row bouquet comb tuned
             // so the opposing curls close the bands into nested teardrop eyes, and a
             // gentle shaping comb along the eye centers.
-            fine_nonpareil(b, rng, 0.4 * u, 0.105 * u);
+            fine_nonpareil(b, rng, 0.4 * u, 0.105 * u)?;
             let s = 0.70 * u;
             b.comb(across, s, [cx, cy], 0.24 * u, 0.18 * u, 0.0, 0.0, 0.0);
             b.bouquet_comb(across, [cx, cy], s, 0.65 * u, 0.26 * s, 0.20 * s, 1.25);
             b.comb(across, 0.5 * s, [cx, cy], 0.16 * u, 0.08 * u, 0.0, 0.0, 0.0);
         }
         "french_curl" => {
-            stone(b, rng, 0.4 * u, 1.3 * u, 0.8 * u);
+            // Count the curls before adding anything.
+            let step = 1.1 * u;
+            let nf = (half_diag / step).ceil() as f64 + 1.0;
+            let curls = (2.0 * nf + 1.0) * (2.0 * nf + 1.0);
+            if !(curls <= MAX_CURLS as f64) {
+                return Err(format!(
+                    "french_curl would need {curls:.0} curls (at most {MAX_CURLS}); the canvas is too many inches \
+                     across for the pattern: pass a larger scale"
+                ));
+            }
+            let n = nf as i32;
+            stone(b, rng, 0.4 * u, 1.3 * u, 0.8 * u)?;
             getgel(b, along, 0.6 * u, 0.7 * u, 0.2 * u, 0.0);
             getgel(b, across, 0.3 * u, 0.45 * u, 0.1 * u, 0.0);
-            let step = 1.1 * u;
-            let n = (half_diag / step).ceil() as i32 + 1;
             let (s, c) = a.sin_cos();
             for j in -n..=n {
                 for i in -n..=n {
@@ -239,6 +288,7 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
                     if (x - cx).abs() > extent.w as f32 / 2.0 + step || (y - cy).abs() > extent.h as f32 / 2.0 + step {
                         continue;
                     }
+                    b.room(1)?;
                     b.vortex(x, y, 0.32 * u, 0.85 + 0.15 * rng.f32());
                 }
             }
@@ -246,18 +296,18 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
         "spanish_wave" => {
             // An ordinary medium-fine combed pattern (traditional Spanish wave is laid
             // on a getgel or shell ground) rocked gently as the sheet meets the bath.
-            stone(b, rng, 0.26 * u, 0.6 * u, 0.9 * u);
+            stone(b, rng, 0.26 * u, 0.6 * u, 0.9 * u)?;
             getgel(b, across, 0.34 * u, 0.72 * u, 0.13 * u, 0.0);
             b.comb(along, 0.22 * u, [cx, cy], 0.45 * u, 0.075 * u, 0.0, 0.0, 0.0);
             let n = [-(a + PI / 4.0).sin(), (a + PI / 4.0).cos()];
             b.rocks.push(crate::bath::Rock { n, spacing: 0.48 * u, strength: 0.78, undulate: 2.2 * u });
         }
         "tiger_eye" => {
-            stone(b, rng, 0.3 * u, 0.0, 0.0);
+            stone(b, rng, 0.3 * u, 0.0, 0.0)?;
             // A last sprinkle of thin ink with extra gall opens into small eyes with
             // dark rims.
             let light: Vec<(u16, f32)> = lightest(b, &inks, 2);
-            sprinkle(b, grow(extent, 0.2 * u), 0.075 * u, 0.5, 0.14, &light, Order::Mixed, 1.4, rng);
+            sprinkle(b, grow(extent, 0.2 * u), 0.075 * u, 0.5, 0.14, &light, Order::Mixed, 1.4, rng)?;
         }
         "suminagashi" => {
             // Default to warm kozo paper under the un-inked water rings (unless the
@@ -270,7 +320,7 @@ pub fn apply(b: &mut Bath, name: &str, extent: Rect, scale: f32, angle: f32, rng
             } else if b.paper.is_none() {
                 b.paper = Some(doodla_core::Color::parse("#f5f0e6").expect("paper color"));
             }
-            let clear = b.ink(doodla_core::Color::TRANSPARENT);
+            let clear = b.ink(doodla_core::Color::TRANSPARENT)?;
             let mut ring_inks = Vec::new();
             for &(i, _) in &inks {
                 ring_inks.push(i);

@@ -242,11 +242,13 @@ fn random_bath(seed: u64, size: f32) -> bath::Bath {
             0 => b.comb(a, size * (0.05 + 0.1 * g.f32()), [0.0, 0.0], size * 0.1, size * 0.02, 0.0, 0.0, 0.0),
             1 => b.comb(a, size * 0.08, [3.0, 1.0], size * 0.06, size * 0.03, size * 0.03, size * 0.3, 0.4),
             2 => b.vortex(size * g.f32(), size * g.f32(), size * 0.15, 0.8),
-            3 => b.stylus(
-                &[[0.1 * size, 0.2 * size], [0.6 * size, 0.7 * size], [0.9 * size, 0.3 * size]],
-                size * 0.03,
-                0.7,
-            ),
+            3 => b
+                .stylus(
+                    &[[0.1 * size, 0.2 * size], [0.6 * size, 0.7 * size], [0.9 * size, 0.3 * size]],
+                    size * 0.03,
+                    0.7,
+                )
+                .unwrap(),
             4 => b.bouquet_comb(a, [size / 2.0, size / 2.0], size * 0.2, size * 0.2, size * 0.05, size * 0.04, 0.9),
             5 => {
                 let ink = b.palette[0].0;
