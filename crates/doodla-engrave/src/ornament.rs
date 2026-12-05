@@ -184,6 +184,8 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let shape = p.s("shape");
     // Width of the strip the lines weave across (their pitch is this over the count).
     let mut strip = size;
+    // Where a certificate's corner rosettes landed: center, outer and inner radius.
+    let mut placed: Option<(Rect, Vec<(Pt, f64, f64)>)> = None;
     match shape {
         "rosette" => {
             let c = point_arg(p.get("center"), middle(canvas), "guilloche: center")?;
@@ -259,6 +261,7 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 let rw = (waves / 3).clamp(6, 24);
                 let samples = rosette_samples(r0, r1, rw, twist, tol_for(r1));
                 check_points("points", samples * (n * 4) as f64)?;
+                placed = Some((outer, cs.iter().map(|&c| (c, r1, r0)).collect()));
                 for c in cs {
                     lines.extend(rosette(c, r0, r1, n, rw, twist, samples as usize));
                     edges.push(circle(c, r1 + width * 2.5, step.min(r1 * 0.05)));
@@ -274,7 +277,29 @@ pub fn guilloche_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ink = p.color("color");
     // Lines finer than a pixel or two band-limit to their tone only where the weave
     // itself is that fine.
-    finish(layer, p, &strokes, ink, (width * 4.0).max(strip / n as f64))
+    let out = finish(layer, p, &strokes, ink, (width * 4.0).max(strip / n as f64))?;
+    match (out, placed) {
+        (Value::None, Some((outer, rosettes))) => {
+            let f = |v: f64| Value::Float((v * 1e4).round() / 1e4);
+            let list = rosettes
+                .into_iter()
+                .map(|(c, r1, r0)| {
+                    Value::Dict(vec![
+                        ("x".into(), f(c[0])),
+                        ("y".into(), f(c[1])),
+                        ("radius".into(), f(r1)),
+                        ("inner".into(), f(r0)),
+                    ])
+                })
+                .collect();
+            Ok(Value::Dict(vec![
+                ("rosettes".into(), Value::List(list)),
+                ("rect".into(), Value::List(vec![f(outer.x), f(outer.y), f(outer.w), f(outer.h)])),
+                ("strip".into(), f(size)),
+            ]))
+        }
+        (out, _) => Ok(out),
+    }
 }
 
 #[cfg(test)]

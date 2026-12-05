@@ -169,6 +169,9 @@ class Program:
         self.size_spec = size
         w, h, physical = parse_size(size)
         self.width, self.height = w, h
+        #: Whether the document has a real-world size (a size in inches, millimeters or
+        #: points, or an explicit ``inch=``), so its renders carry a print resolution.
+        self.physical = bool(physical or inch is not None)
         if inch is not None:
             self.inch = float(parse_length(inch)[0]) if isinstance(inch, str) else float(inch)
         else:

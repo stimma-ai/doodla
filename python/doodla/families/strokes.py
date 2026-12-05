@@ -72,7 +72,66 @@ def _wrap_func(op, param: str):
     return wrapped
 
 
+#: Stroke width of each medium for handwriting, as a fraction of the text size, and
+#: the options that make it read as written rather than traced.
+_HANDS = {
+    "pen": (0.055, {"nib": "pointed", "flex": 0.45, "profile": "script"}),
+    "fineliner": (0.04, {"nib": "fine"}),
+    "brush": (0.13, {"pressure": "direction", "profile": "script"}),
+    "brush_pen": (0.09, {"nib": "brush", "profile": "script"}),
+    "marker": (0.09, {}),
+    "watercolor": (0.12, {"profile": "script"}),
+    "pencil": (0.045, {}),
+    "crayon": (0.08, {}),
+    "chalk": (0.09, {}),
+}
+_HAND_OPS = {"fineliner": "pen", "brush_pen": "pen", "chalk": "pastel"}
+
+#: Capital height of the single-stroke letters for a text size (``size`` is measured
+#: like ``text_size``, the em).
+_CAP = 0.7
+
+
+def handwrite(self, text: str, x: float = 0.0, y: float = 0.0, size: float | None = None, medium: str = "pen",
+              style: str = "script", color: Any = None, align: str = "left", **options: Any):
+    """Writes ``text`` by hand: single-stroke letters (``vector_text``) drawn with a
+    real medium, ``'pen'`` (pointed dip pen), ``'fineliner'``, ``'brush'``,
+    ``'brush_pen'``, ``'marker'``, ``'watercolor'``, ``'pencil'``, ``'crayon'`` or
+    ``'chalk'``. ``(x, y)`` is the first baseline's left end (center or right end
+    with ``align``); ``size`` is measured like ``text_size`` (default the canvas's
+    text size); ``style`` is ``'script'`` (joined handwriting) or ``'block'``
+    (printed capitals). ``color`` defaults to the canvas fill; ``width`` sets the
+    stroke width (default in proportion to the size). Other keywords go to the
+    medium's op, such as ``paper=sheet``. Follows the canvas transform. Characters the letters
+    lack are swapped for the nearest (an accented letter for the plain one) or drawn
+    as a question mark, and listed in the render's warnings.
+
+    Example: ``p.handwrite("Dear Ada,", 60, 140, size=28, medium="pen")``."""
+    import doodla as dd
+
+    from .text import _state as _text_state
+
+    key = str(medium).lower().replace("-", "_").replace(" ", "_")
+    if key not in _HANDS:
+        raise ValueError(f"handwrite: medium must be one of {', '.join(_HANDS)}, got {medium!r}")
+    size = float(_text_state(self).size if size is None else size)
+    width, defaults = _HANDS[key]
+    letters = dd.vector_text(str(text), x, y, size=size * _CAP, style=style, align=align)
+    kw = dict(defaults)
+    kw["size"] = options.pop("width", width * size)
+    if color is None:
+        fill = self._paint_state().get("fill") if hasattr(self, "_paint_state") else None
+        color = fill if fill is not None else "#1d1d24"
+    kw["color"] = color
+    kw.update(options)
+    getattr(self, _HAND_OPS.get(key, key))(letters, **kw)
+    return self
+
+
 def _install(ns: dict) -> None:
+    canvas = ns.get("Canvas")
+    if canvas is not None:
+        canvas.handwrite = handwrite
     for name in _POINT_OPS:
         for alias in {name, camel(name)}:
             setattr(_Layer, alias, _wrap_method(getattr(_Layer, alias), "points"))

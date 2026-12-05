@@ -92,6 +92,8 @@ fn process_reach(p: &Params, process: Process) -> f64 {
         Process::Photocopy => wider(1.4),                    // hollow solids
         Process::Stamp => near += (0.45 + 0.55 * num("double")) * mm, // the slipped second impression
         Process::Newsprint => wider(0.3),                    // the given reverse side, soaked through
+        // The squash rim fades in with stroke width, measured over about a millimeter.
+        Process::Letterpress => near = near.max(1.1 * mm),
         _ => {}
     }
     // Relief: the impression or the ink film, its shadow and the occlusion around it.

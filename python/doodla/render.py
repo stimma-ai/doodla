@@ -44,8 +44,13 @@ class Image:
 
     def __init__(self, layer: Layer, layers: dict[str, Layer] | None = None, facts: dict | None = None,
                  timings: dict | None = None, warnings: list[str] | None = None, program: Program | None = None,
-                 props: dict | None = None, doc_size: tuple[float, float] | None = None):
+                 props: dict | None = None, doc_size: tuple[float, float] | None = None,
+                 dpi: float | None = None):
         self.layer = layer
+        #: Print resolution in pixels per inch when the render has a physical size (a
+        #: ``dpi=`` or a document sized in inches, millimeters or points), else None.
+        #: ``save()`` writes it into the file.
+        self.dpi = dpi
         self.layers = layers or {}
         self.facts = facts or {}
         self.timings = timings or {}
@@ -86,11 +91,14 @@ class Image:
         return self.layer.numpy(premultiplied=premultiplied)
 
     def save(self, path: str | os.PathLike, bits: int = 8, dither: bool = True, quality: int = 92,
-             background: Any = "white") -> Path:
+             background: Any = "white", dpi: float | None = None) -> Path:
         """Writes ``.png`` (``bits`` 8 or 16; 8-bit is dithered unless ``dither`` is
         false) or ``.jpg`` (``quality`` 1..100, transparency flattened onto
-        ``background``). Returns the path."""
-        return save_layer(self.layer, path, bits=bits, dither=dither, quality=quality, background=background)
+        ``background``). The file records the print resolution (``dpi``, default the
+        render's own ``image.dpi``) so layout and print software open it at its real
+        size. Returns the path."""
+        return save_layer(self.layer, path, bits=bits, dither=dither, quality=quality, background=background,
+                          dpi=self.dpi if dpi is None else dpi)
 
     def look(self, **kwargs):
         """Inspection view; see ``doodla.look``."""
@@ -112,15 +120,16 @@ class Image:
 
 
 def save_layer(layer: Layer, path: str | os.PathLike, bits: int = 8, dither: bool = True, quality: int = 92,
-               background: Any = "white") -> Path:
-    """Writes a layer as PNG or JPEG by extension, creating folders."""
+               background: Any = "white", dpi: float | None = None) -> Path:
+    """Writes a layer as PNG or JPEG by extension, creating folders; ``dpi`` records
+    the print resolution in the file."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     ext = path.suffix.lower()
     if ext == ".png":
-        layer.save(str(path), bits=bits, dither=dither)
+        layer.save(str(path), bits=bits, dither=dither, dpi=dpi)
     elif ext in (".jpg", ".jpeg"):
-        layer.save(str(path), quality=quality, dither=dither, background=background)
+        layer.save(str(path), quality=quality, dither=dither, background=background, dpi=dpi)
     else:
         raise ValueError(f"save() writes .png or .jpg files, not '{path.name}'")
     return path
@@ -311,10 +320,12 @@ def _px(v: float) -> int:
     return max(1, int(math.floor(v + 0.5)))
 
 
-def _resolve_density(prog: Program, width, height, dpi, density) -> float:
-    given = [x for x in (width, height, dpi, density) if x is not None]
+def _resolve_density(prog: Program, width, height, dpi, density, long_edge=None) -> float:
+    given = [x for x in (width, height, dpi, density, long_edge) if x is not None]
     if len(given) > 1 and not (width is not None and height is not None and len(given) == 2):
-        raise ValueError("give one of width=, height=, dpi= or density=")
+        raise ValueError("give one of long_edge=, width=, height=, dpi= or density=")
+    if long_edge is not None:
+        return float(long_edge) / max(prog.width, prog.height)
     if density is not None:
         return float(density)
     if dpi is not None:
@@ -372,13 +383,16 @@ inspect_VARKW = 0x08
 
 def render(program: Program | str | os.PathLike, props: dict | None = None, *, width: int | None = None,
            height: int | None = None, dpi: float | None = None, density: float | None = None,
-           seed: int | None = None, t: float | None = None, region: tuple | None = None, only: str | None = None,
+           long_edge: int | None = None, seed: int | None = None, t: float | None = None, region: tuple | None = None, only: str | None = None,
            expand: bool = False, facts: bool = True) -> Image:
     """Renders a program (or a path ``"card.py"`` / ``"card.py:name"``) and returns
     an ``Image``.
 
-    Size: ``width=`` and/or ``height=`` in pixels, ``dpi=``, or ``density=``
-    (pixels per document unit); by default the long edge is 1024 pixels.
+    Size: ``long_edge=`` (pixels on the longer side, whatever the orientation),
+    ``width=`` and/or ``height=`` in pixels, ``dpi=``, or ``density=`` (pixels per
+    document unit); by default the long edge is 1024 pixels. A render with a
+    physical size (``dpi=``, or a document sized in inches, mm or points) records
+    its resolution as ``image.dpi``, and ``save()`` writes it into the file.
     ``seed`` and ``t``, when given, override the props of those names.
     ``region=(x, y, w, h)`` in document units renders only that rectangle, with
     exactly the pixels the same area of a full render has: ops that spread (blur,
@@ -394,7 +408,7 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     """
     t_start = time.perf_counter()
     prog = load_program(program)
-    d = _resolve_density(prog, width, height, dpi, density)
+    d = _resolve_density(prog, width, height, dpi, density, long_edge)
     if not (d > 0 and math.isfinite(d)):
         raise ValueError(f"density must be a positive finite number, got {d}")
     values = prog.resolve(props, seed=seed, t=t)
@@ -493,7 +507,8 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     if facts:
         facts_out["timings"] = timings
         facts_out["warnings"] = warnings
-    return Image(out, layers_out, facts_out, timings, warnings, prog, values, prog.size)
+    print_dpi = d * prog.inch if (dpi is not None or prog.physical) else None
+    return Image(out, layers_out, facts_out, timings, warnings, prog, values, prog.size, dpi=print_dpi)
 
 
 def _fresh_props(values: dict) -> dict:

@@ -82,11 +82,16 @@ _MIX_PARAMS = [
      "choices": None, "varying": True, "doc": "Mix with the original, 0..1, a number or a Field."},
 ]
 
-#: Keywords field ops accept to say which canvas grid to fill.
+#: Keywords field ops accept to say which canvas grid to fill, and the reserved
+#: argument each sets. ``grid_size`` and ``grid_density`` always work; the short
+#: spellings ``size`` and ``density`` work for ops without a parameter of that name.
 _GRID_PARAMS = [
-    ("like", "A Layer whose size and density the field takes."),
-    ("size", "(width, height) in document units, when there is no layer to copy."),
-    ("density", "Pixels per document unit with size=."),
+    ("like", "_like", "A Layer (or canvas) whose size and density the field takes. Inside a program the "
+                      "canvas is used by default."),
+    ("grid_size", "_size", "(width, height) of the grid in document units, when there is no layer to copy."),
+    ("grid_density", "_density", "Pixels per document unit of the grid, with grid_size=."),
+    ("size", "_size", "Same as grid_size=."),
+    ("density", "_density", "Same as grid_density=."),
 ]
 
 
@@ -213,7 +218,7 @@ def _function(spec: dict):
     grid = spec["kind"] == "field"
     own = set(names)
     grid_params = [g for g in _GRID_PARAMS if g[0] not in own] if grid else []
-    grid_keys = tuple((g, f"_{g}") for g, _ in grid_params)
+    grid_keys = tuple((g, ug) for g, ug, _ in grid_params)
     call_op = _native.call_op
     env_get = ENV.get
     timer_get = TIMER.get
@@ -226,7 +231,7 @@ def _function(spec: dict):
                     v = kwargs.pop(g)
                     if v is not None:
                         kwargs[ug] = v
-                        if g == "size":
+                        if ug == "_size":
                             explicit_size = True
         _bind_into(name, names, args, kwargs)
         e = env_get()
@@ -249,10 +254,10 @@ def _function(spec: dict):
                 return _wrap(timer(into, lambda: call_op(name, None, **kwargs)))
         return _wrap(call_op(name, None, **kwargs))
 
-    params = _sig_params(spec) + [_P(g, _P.KEYWORD_ONLY, default=None) for g, _ in grid_params]
+    params = _sig_params(spec) + [_P(g, _P.KEYWORD_ONLY, default=None) for g, _, _ in grid_params]
     function.__signature__ = inspect.Signature(params)
     extra = [{"name": g, "kind": "keyword", "default": None, "required": False, "range": None,
-              "choices": None, "varying": False, "doc": d} for g, d in grid_params]
+              "choices": None, "varying": False, "doc": d} for g, _, d in grid_params]
     function.__doc__ = _docstring(spec, extra)
     return function
 

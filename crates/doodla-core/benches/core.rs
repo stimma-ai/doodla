@@ -332,11 +332,11 @@ fn main() {
     // 8. PNG & JPEG encode/decode
     let png8_bytes: BTreeMap<usize, Vec<u8>> = SIZES
         .iter()
-        .map(|&s| (s, image::encode_png(&mixed[&s], PngOptions { bits: 8, dither: true }).unwrap()))
+        .map(|&s| (s, image::encode_png(&mixed[&s], PngOptions { bits: 8, dither: true, dpi: None }).unwrap()))
         .collect();
     let png16_bytes: BTreeMap<usize, Vec<u8>> = SIZES
         .iter()
-        .map(|&s| (s, image::encode_png(&mixed[&s], PngOptions { bits: 16, dither: false }).unwrap()))
+        .map(|&s| (s, image::encode_png(&mixed[&s], PngOptions { bits: 16, dither: false, dpi: None }).unwrap()))
         .collect();
     let jpg_bytes: BTreeMap<usize, Vec<u8>> =
         SIZES.iter().map(|&s| (s, image::encode_jpeg(&opaque[&s], JpegOptions::default()).unwrap())).collect();
@@ -347,7 +347,7 @@ fn main() {
             3,
             || (),
             |_| {
-                std::hint::black_box(image::encode_png(base, PngOptions { bits: 8, dither: true }).unwrap());
+                std::hint::black_box(image::encode_png(base, PngOptions { bits: 8, dither: true, dpi: None }).unwrap());
             },
         )
     });
@@ -357,7 +357,7 @@ fn main() {
             3,
             || (),
             |_| {
-                std::hint::black_box(image::encode_png(base, PngOptions { bits: 8, dither: false }).unwrap());
+                std::hint::black_box(image::encode_png(base, PngOptions { bits: 8, dither: false, dpi: None }).unwrap());
             },
         )
     });
@@ -367,7 +367,7 @@ fn main() {
             3,
             || (),
             |_| {
-                std::hint::black_box(image::encode_png(base, PngOptions { bits: 16, dither: false }).unwrap());
+                std::hint::black_box(image::encode_png(base, PngOptions { bits: 16, dither: false, dpi: None }).unwrap());
             },
         )
     });
@@ -398,7 +398,7 @@ fn main() {
             || (),
             |_| {
                 std::hint::black_box(
-                    image::encode_jpeg(base, JpegOptions { quality: 92, background: Color::WHITE, dither: true })
+                    image::encode_jpeg(base, JpegOptions { quality: 92, background: Color::WHITE, dither: true, dpi: None })
                         .unwrap(),
                 );
             },
@@ -411,7 +411,7 @@ fn main() {
             || (),
             |_| {
                 std::hint::black_box(
-                    image::encode_jpeg(base, JpegOptions { quality: 80, background: Color::WHITE, dither: true })
+                    image::encode_jpeg(base, JpegOptions { quality: 80, background: Color::WHITE, dither: true, dpi: None })
                         .unwrap(),
                 );
             },

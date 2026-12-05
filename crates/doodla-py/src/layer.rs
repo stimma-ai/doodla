@@ -16,12 +16,12 @@ pub struct PyLayer {
     pub inner: Arc<Layer>,
 }
 
-fn save_png(layer: &Layer, path: &str, bits: u8, dither: bool) -> PyResult<()> {
+fn save_png(layer: &Layer, path: &str, bits: u8, dither: bool, dpi: Option<f64>) -> PyResult<()> {
     let lower = path.to_ascii_lowercase();
     if !lower.ends_with(".png") {
         return Err(PyValueError::new_err(format!("save() writes .png or .jpg files; '{path}' is neither")));
     }
-    let bytes = image::encode_png(layer, PngOptions { bits, dither }).map_err(to_pyerr)?;
+    let bytes = image::encode_png(layer, PngOptions { bits, dither, dpi }).map_err(to_pyerr)?;
     std::fs::write(path, bytes)?;
     Ok(())
 }
@@ -110,7 +110,9 @@ impl PyLayer {
 
     /// Writes a PNG (`bits` 8, blue-noise dithered unless `dither` is false, or 16)
     /// or, for `.jpg`/`.jpeg`, a JPEG at `quality` flattened onto `background`.
-    #[pyo3(signature = (path, bits = 8, dither = true, quality = 92, background = None))]
+    /// `dpi` records the physical resolution (pixels per inch) in the file.
+    #[pyo3(signature = (path, bits = 8, dither = true, quality = 92, background = None, dpi = None))]
+    #[allow(clippy::too_many_arguments)]
     fn save(
         &self,
         py: Python<'_>,
@@ -119,12 +121,18 @@ impl PyLayer {
         dither: bool,
         quality: u8,
         background: Option<&Bound<'_, PyAny>>,
+        dpi: Option<f64>,
     ) -> PyResult<()> {
+        if let Some(d) = dpi {
+            if !(d.is_finite() && d > 0.0) {
+                return Err(PyValueError::new_err(format!("dpi must be a positive number, got {d}")));
+            }
+        }
         let layer = self.inner.clone();
         let path = path.to_string_lossy().into_owned();
         let lower = path.to_ascii_lowercase();
         if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-            let mut opts = JpegOptions { quality, dither, ..Default::default() };
+            let mut opts = JpegOptions { quality, dither, dpi, ..Default::default() };
             if let Some(bg) = background {
                 opts.background = to_color(&crate::convert::to_value(bg)?).map_err(to_pyerr)?;
             }
@@ -134,7 +142,7 @@ impl PyLayer {
                 Ok(())
             });
         }
-        py.detach(move || save_png(&layer, &path, bits, dither))
+        py.detach(move || save_png(&layer, &path, bits, dither, dpi))
     }
 
     /// An independent copy.
@@ -249,7 +257,7 @@ impl PyField {
             for (px, &v) in l.data.chunks_exact_mut(4).zip(&f.data) {
                 px.copy_from_slice(&[v, v, v, 1.0]);
             }
-            save_png(&l, &path, bits, true)
+            save_png(&l, &path, bits, true, None)
         })
     }
 

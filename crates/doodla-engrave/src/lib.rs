@@ -335,7 +335,7 @@ pub const GUILLOCHE: OpSpec = OpSpec {
     name: "guilloche",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Guilloche ornament, the interlaced line patterns of banknotes and certificates: a rosette, a straight band, a frame running around a rectangle, or a certificate border (a frame with corner rosettes). Examples: `layer.guilloche(shape=\"certificate\")` borders the whole layer; `layer.guilloche(center=(300, 200), radius=\"1in\")` is one rosette.",
+    doc: "Guilloche ornament, the interlaced line patterns of banknotes and certificates: a rosette, a straight band, a frame running around a rectangle, or a certificate border (a frame with corner rosettes). A certificate returns where its rosettes are, so medallions or numerals can go in them: a dict {'rosettes': [{'x', 'y', 'radius', 'inner'}, ...] (top left, top right, bottom left, bottom right), 'rect': [x, y, w, h] of the outer edge, 'strip': its width} (other shapes return the layer). Examples: `layer.guilloche(shape=\"certificate\")` borders the whole layer; `layer.guilloche(center=(300, 200), radius=\"1in\")` is one rosette.",
     params: &[
         ParamSpec::choice("shape", &["rosette", "band", "frame", "certificate"], "rosette").doc(
             "rosette: a ring of woven waves around center; band: a straight strip across rect; frame: a strip running around rect's border; certificate: a frame with a rosette over each corner, for a certificate or bond border.",

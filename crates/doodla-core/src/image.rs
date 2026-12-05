@@ -12,12 +12,22 @@ pub struct PngOptions {
     pub bits: u8,
     /// Blue-noise dither on 8-bit export, to stop banding in smooth gradients.
     pub dither: bool,
+    /// Physical resolution in pixels per inch, written as a `pHYs` chunk (in pixels
+    /// per meter, as PNG stores it). None writes no physical size.
+    pub dpi: Option<f64>,
 }
 
 impl Default for PngOptions {
     fn default() -> Self {
-        Self { bits: 8, dither: true }
+        Self { bits: 8, dither: true, dpi: None }
     }
+}
+
+/// Pixels per meter for a resolution in pixels per inch, as PNG stores it; None for
+/// a resolution that is not a positive finite number.
+pub fn dpi_to_ppm(dpi: f64) -> Option<u32> {
+    let ppm = (dpi / 0.0254).round();
+    (dpi.is_finite() && dpi > 0.0 && ppm >= 1.0 && ppm <= u32::MAX as f64).then_some(ppm as u32)
 }
 
 /// Side of the tiled blue-noise threshold map.
@@ -118,11 +128,14 @@ pub struct JpegOptions {
     pub background: Color,
     /// Blue-noise dither before quantizing to 8 bits.
     pub dither: bool,
+    /// Physical resolution in pixels per inch, written in the JFIF header (rounded to
+    /// a whole number). None leaves the header's density unspecified.
+    pub dpi: Option<f64>,
 }
 
 impl Default for JpegOptions {
     fn default() -> Self {
-        Self { quality: 92, background: Color::rgba(1.0, 1.0, 1.0, 1.0), dither: true }
+        Self { quality: 92, background: Color::rgba(1.0, 1.0, 1.0, 1.0), dither: true, dpi: None }
     }
 }
 
@@ -181,6 +194,10 @@ pub fn encode_jpeg(layer: &Layer, opts: JpegOptions) -> Result<Vec<u8>> {
     }
     let mut out = Vec::with_capacity((w * h) / 2);
     let mut enc = jpeg_encoder::Encoder::new(&mut out, opts.quality);
+    if let Some(dpi) = opts.dpi.filter(|d| d.is_finite() && *d >= 0.5) {
+        let d = dpi.round().min(u16::MAX as f64) as u16;
+        enc.set_density(jpeg_encoder::PixelDensity::dpi(d));
+    }
     enc.set_sampling_factor(if opts.quality >= 90 {
         jpeg_encoder::SamplingFactor::R_4_4_4
     } else {
@@ -285,6 +302,9 @@ pub fn encode_png(layer: &Layer, opts: PngOptions) -> Result<Vec<u8>> {
         enc.set_depth(if bpc == 1 { png::BitDepth::Eight } else { png::BitDepth::Sixteen });
         enc.set_compression(png::Compression::Fast);
         enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        if let Some(ppm) = opts.dpi.and_then(dpi_to_ppm) {
+            enc.set_pixel_dims(Some(png::PixelDimensions { xppu: ppm, yppu: ppm, unit: png::Unit::Meter }));
+        }
         let mut wr = enc.write_header().map_err(|e| Error::io(format!("PNG encode failed: {e}")))?;
         wr.write_image_data(&raw).map_err(|e| Error::io(format!("PNG encode failed: {e}")))?;
         wr.finish().map_err(|e| Error::io(format!("PNG encode failed: {e}")))?;
@@ -532,6 +552,28 @@ mod tests {
             }
         }
         assert!(num / den < -0.2, "neighbor correlation {}", num / den);
+    }
+
+    #[test]
+    fn png_and_jpeg_carry_the_resolution() {
+        let l = Layer::new(8, 6, 1.0);
+        for dpi in [150.0, 300.0] {
+            let png_bytes = encode_png(&l, PngOptions { dpi: Some(dpi), ..Default::default() }).unwrap();
+            let dec = png::Decoder::new(std::io::Cursor::new(&png_bytes[..]));
+            let r = dec.read_info().unwrap();
+            let pd = r.info().pixel_dims.expect("pHYs chunk");
+            assert_eq!(pd.unit, png::Unit::Meter);
+            assert_eq!(pd.xppu, dpi_to_ppm(dpi).unwrap());
+            assert!((pd.xppu as f64 * 0.0254 - dpi).abs() < 0.02);
+            let jpg = encode_jpeg(&l, JpegOptions { dpi: Some(dpi), ..Default::default() }).unwrap();
+            // JFIF APP0: "JFIF\0", version, unit 1 (inches), then x and y density.
+            let at = jpg.windows(5).position(|w| w == b"JFIF\0").unwrap();
+            assert_eq!(jpg[at + 7], 1);
+            assert_eq!(u16::from_be_bytes([jpg[at + 8], jpg[at + 9]]), dpi as u16);
+        }
+        let plain = encode_png(&l, PngOptions::default()).unwrap();
+        let r = png::Decoder::new(std::io::Cursor::new(&plain[..])).read_info().unwrap();
+        assert!(r.info().pixel_dims.is_none());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 """The ``doodla`` command line.
 
-    doodla render program.py -p key=value ... [--width N] [-o out.png] [--facts f.json]
+    doodla render program.py -p key=value ... [--long-edge N | --dpi N] [-o out.png] [--facts f.json]
     doodla props program.py
     doodla help [op]
     doodla ops [family]
@@ -42,10 +42,11 @@ def _cmd_render(a) -> int:
     from .render import render
 
     img = render(a.program, _parse_props(a.prop), width=a.width, height=a.height, dpi=a.dpi, density=a.density,
-                 seed=a.seed, t=a.t, region=_floats(a.region, 4, "--region"), only=a.only)
+                 long_edge=a.long_edge, seed=a.seed, t=a.t, region=_floats(a.region, 4, "--region"), only=a.only)
     out = a.output or str(Path(a.program.split(":")[0]).with_suffix(".png").name)
     img.save(out, bits=a.bits, quality=a.quality)
-    print(f"{out}  {img.width}x{img.height} px  {img.timings['total_ms']:.0f} ms")
+    res = f"  {img.dpi:g} dpi" if img.dpi else ""
+    print(f"{out}  {img.width}x{img.height} px{res}  {img.timings['total_ms']:.0f} ms")
     for w in img.warnings:
         print(f"warning: {w}")
     if a.facts:
@@ -72,7 +73,7 @@ def _cmd_look(a) -> int:
     if target.split(":")[0].endswith(".py"):
         from .render import render
 
-        target = render(target, _parse_props(a.prop), width=a.width)
+        target = render(target, _parse_props(a.prop), width=a.width, long_edge=a.long_edge)
     elif a.density:
         from ._native import load_image
 
@@ -142,13 +143,21 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="doodla", description="A drawing library for agents.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("render", help="render a program to PNG or JPEG")
+    s = sub.add_parser(
+        "render", help="render a program to PNG or JPEG",
+        description="Render a program. Pick the size with one of --long-edge, --width, --height, --dpi or "
+                    "--density; by default the long edge is 1024 px. Preview with --long-edge 1024, print with "
+                    "--dpi 300 (the file then records 300 dpi).")
     s.add_argument("program", help="program.py, or program.py:name when the file has several")
     s.add_argument("-p", "--prop", action="append", metavar="NAME=VALUE", help="set a prop (repeatable)")
     s.add_argument("-o", "--output", help="output .png or .jpg (default: <program>.png)")
-    s.add_argument("--width", type=int)
-    s.add_argument("--height", type=int)
-    s.add_argument("--dpi", type=float)
+    s.add_argument("--long-edge", type=int, metavar="PX",
+                   help="pixels on the longer side, portrait or landscape (default 1024)")
+    s.add_argument("--width", type=int, metavar="PX", help="width in pixels (the height follows the document)")
+    s.add_argument("--height", type=int, metavar="PX", help="height in pixels (the width follows the document)")
+    s.add_argument("--dpi", type=float,
+                   help="print resolution in pixels per inch, for documents sized in inches, mm or points; "
+                        "the file records it")
     s.add_argument("--density", type=float, help="pixels per document unit")
     s.add_argument("--seed", type=int)
     s.add_argument("--t", type=float, help="time in seconds (default: the program's t prop)")
@@ -175,6 +184,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--facts", action="store_true", help="outline ink boxes and clear space (programs only)")
     s.add_argument("-p", "--prop", action="append", metavar="NAME=VALUE")
     s.add_argument("--width", type=int, help="render width for a program")
+    s.add_argument("--long-edge", type=int, metavar="PX", help="render a program with this many pixels on its "
+                   "longer side")
     s.set_defaults(fn=_cmd_look)
 
     s = sub.add_parser("gallery", help="out/gallery/index.html with every sheet and benchmark")

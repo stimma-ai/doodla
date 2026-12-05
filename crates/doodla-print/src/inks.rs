@@ -37,10 +37,17 @@ fn hex(rgb: u32) -> Color {
     Color::from_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255)
 }
 
-/// The named ink, if `name` is one.
+/// The named ink, if `name` is one. "fluorescent pink" (and the like) name the
+/// bright spot inks a risograph prints with: pink, orange and yellow.
 pub fn named(name: &str) -> Option<Color> {
     let key = name.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    let key = key.strip_prefix("fluorescent_").or_else(|| key.strip_prefix("fluoro_")).unwrap_or(&key);
     SPOT_INKS.iter().chain(PROCESS_INKS.iter()).find(|(n, _)| *n == key).map(|&(_, v)| hex(v))
+}
+
+/// Every ink name, for error messages.
+pub fn names() -> Vec<&'static str> {
+    SPOT_INKS.iter().chain(PROCESS_INKS.iter()).map(|(n, _)| *n).collect()
 }
 
 /// The four process inks in printing order (C, M, Y, K).
@@ -54,6 +61,14 @@ pub fn color(v: &Value) -> Result<Color> {
         if let Some(c) = named(s) {
             return Ok(c);
         }
+        return to_color(v).map_err(|_| {
+            let all = names();
+            let hint = doodla_core::op::did_you_mean(&s.trim().to_ascii_lowercase(), all.iter().copied());
+            Error::value(format!(
+                "'{s}' is not an ink name or a color.{hint} Inks: {}; or any color name or '#hex'.",
+                all.join(", ")
+            ))
+        });
     }
     to_color(v)
 }

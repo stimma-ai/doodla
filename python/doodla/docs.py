@@ -9,11 +9,13 @@ registry and the Python surface.
 
 from __future__ import annotations
 
+import ast
 import inspect
+import re
 from pathlib import Path
 
 from . import _native
-from ._ops import _MIX_PARAMS, camel
+from ._ops import _GRID_PARAMS, _MIX_PARAMS, camel
 from .inputs import ROOT
 
 DOCS = ROOT / "docs" / "api"
@@ -51,8 +53,91 @@ def _call(spec: dict) -> str:
     if spec["kind"] == "method":
         obj, _, meth = spec["name"].partition(".")
         return f"{obj}.{meth}({', '.join(args)})"
-    extra = ", *, like=None, size=None, density=None" if spec["kind"] == "field" else ""
+    own = {p["name"] for p in spec["params"]}
+    grid = [g for g, _, _ in _GRID_PARAMS if g not in own and g not in ("size", "density")]
+    extra = ", *, " + ", ".join(f"{g}=None" for g in grid) if spec["kind"] == "field" else ""
     return f"dd.{spec['name']}({', '.join(args)}{extra})"
+
+
+#: Names the op-doc examples may use without defining them: the canvas ``p`` (also
+#: called ``layer``), a photo ``photo``, the time ``t`` and the frame number ``frame``.
+EXAMPLE_NAMES = ("dd", "p", "layer", "photo", "t", "frame", "np")
+_CALL_START = re.compile(r"^(?:[a-z_][a-z0-9_]* = )?(?:dd|p|layer|photo|np)\.[a-z_]+\(")
+
+
+def examples(spec: dict) -> list[str]:
+    """The runnable code examples in an op's documentation: backtick spans and lines
+    after ``Example:``/``Examples:`` that start with a call on ``dd``, ``p``,
+    ``layer`` or ``photo``. Each must run with only :data:`EXAMPLE_NAMES` defined."""
+    found: list[str] = []
+    for doc in [spec["doc"]] + [p["doc"] for p in spec["params"]]:
+        for span in re.findall(r"`([^`]+)`", doc):
+            if _CALL_START.match(span.strip()):
+                found.append(span.strip())
+        m = re.search(r"Examples?:\s*\n(.*)", doc, re.S)
+        if m:
+            for line in m.group(1).splitlines():
+                line = line.strip()
+                if _CALL_START.match(line):
+                    found.append(line)
+    out = []
+    for code in found:
+        try:
+            ast.parse(code)
+        except SyntaxError:
+            continue
+        if code not in out:
+            out.append(code)
+    return out
+
+
+#: An introduction at the top of a family's page, for what cuts across its ops.
+FAMILY_NOTES = {
+    "text": (
+        "**Handwriting and brush lettering.** `text()` sets type from fonts. For letters written with a pen, "
+        "brush, marker or watercolor, use single-stroke letters: `p.handwrite('Dear Ada', 40, 120, "
+        "medium='pen')` in one call, or pass `dd.vector_text(text, x, y, size=, style='script')` to `p.pen()`, "
+        "`p.brush()`, `p.marker()` or `p.watercolor()`. `text_paths()` gives hollow letter outlines (good for "
+        "`wash()` and `hatch()` fills), not a pen's path.\n\n"
+        "**Outlines.** On a canvas, text is outlined only after the program calls `stroke()`: unlike p5, the "
+        "untouched default stroke (black, weight 1) does not outline text, so `fill(color); text(...)` comes out "
+        "exactly that color. After `stroke()` text is outlined as in p5, and `no_stroke()` turns it off. The raw "
+        "op on a plain layer (`layer.text(...)`) outlines only with `stroke=`.\n\n"
+        "**Measuring.** `text_layout()` returns a dict: `bounds`, `ink`, `size`, `leading`, `ascent`, `descent`, "
+        "`overflow`, `lines` and `glyphs`. `leading` takes a length or a proportion of the size (`'1.1em'`, "
+        "`'110%'`), which keeps working when `fit=` chooses the size. With `width=` the box starts at `x` "
+        "whatever `align` says: right-aligned text in a box ends at `x + width`."
+    ),
+    "strokes": (
+        "**Lettering.** For handwriting and brush lettering use single-stroke letters: `p.handwrite(text, x, "
+        "y, medium='pen' | 'brush' | 'marker' | 'watercolor' | 'pencil')`, or pass `dd.vector_text(text, x, y, "
+        "size=, style='script')` as `points`. `dd.text_paths()` outlines suit `wash()` and `hatch()`.\n\n"
+        "**Transforms.** Every stroke op called on a canvas follows its transform (`translate`, `rotate`, "
+        "`scale`, `push`/`pop`), as p5 shapes do: points move, nib and hatch angles turn, sizes scale."
+    ),
+    "relief": (
+        "**Transforms.** A shape given as a Layer or canvas is drawn through the canvas transform first, as "
+        "`image()` would draw it; a Field shape is used as it is."
+    ),
+}
+
+
+def transforms_note() -> str:
+    """Which ops follow the canvas transform, for the p5 page."""
+    from . import _transform
+
+    placed = sorted(s["name"] for s in _native.ops()
+                    if s["kind"] in ("filter", "material") and _transform.roles(s) is not None)
+    return ("## Transforms and ops\n\n"
+            "`translate`, `rotate`, `scale`, `shear_x`, `shear_y`, `apply_matrix` and `push`/`pop` apply to the "
+            "p5 shapes, to `image()`, to text, and to these ops called on the canvas: "
+            + ", ".join(f"`{n}`" for n in placed)
+            + ". For them, points and paths are mapped through the transform, `x`/`y` positions move, "
+              "orientation angles (a nib, a hatch, a photo's tilt) turn, lengths scale, and a shape given as a "
+              "Layer is redrawn through the transform. Ops that work on the whole layer (blur, paper, tone, "
+              "distortions such as `twirl` or `bulge`) ignore the transform: give them document coordinates. "
+              "An op that has no angle of its own (a nixie tube, a glass panel) moves with the transform but "
+              "does not turn, and `guilloche(rect=)` is not transformed.\n")
 
 
 def op_markdown(spec: dict) -> str:
@@ -76,6 +161,9 @@ def op_markdown(spec: dict) -> str:
 def family_markdown(family: str, specs: list[dict]) -> str:
     """The reference page for one family."""
     lines = [HEADER + f"# {family}", ""]
+    note = FAMILY_NOTES.get(family)
+    if note:
+        lines += [note, ""]
     kinds = {}
     for s in specs:
         kinds.setdefault(s["kind"], []).append(s)
@@ -155,6 +243,12 @@ def p5_markdown() -> str:
         lines += ["", "## Constants", "",
                   "Available as `p.NAME` and `dd.NAME`, as in p5.", "",
                   ", ".join(f"`{c}`" for c in constants)]
+    lines += ["", "## Text and the stroke", "",
+              "Text on a canvas is outlined only after the program calls `stroke()`. This differs from p5, where "
+              "the default black stroke outlines text too: here `fill(color); text(...)` draws exactly that color. "
+              "After an explicit `stroke()`, `text`, `text_on_path` and `text_on_circle` are outlined as in p5; "
+              "`no_stroke()` turns it off.", ""]
+    lines += [transforms_note()]
     lines += ["", "## Program extras", "",
               "| | |", "|---|---|",
               "| `p.layer(name, blend='normal', opacity=1.0)` | A named layer, composited over the canvas in "
@@ -186,23 +280,27 @@ def index_markdown(families: dict[str, list[dict]]) -> str:
     return "\n".join(lines)
 
 
-def write(out: Path = DOCS) -> list[Path]:
-    """Writes every page and returns their paths: one per family with ops, the p5
-    page and the index. The output depends only on the registry and the Python
-    surface, so running it twice gives no diff. Generated pages for families that no
-    longer have ops are removed."""
-    out.mkdir(parents=True, exist_ok=True)
+def pages() -> dict[str, str]:
+    """Every generated page by file name: one per family with ops, the p5 page and
+    the index. Depends only on the registry and the Python surface."""
     families: dict[str, list[dict]] = {}
     for s in sorted(_native.ops(), key=lambda s: s["name"]):
         families.setdefault(s["family"], []).append(s)
     families = dict(sorted(families.items()))
+    out = {f"{fam}.md": family_markdown(fam, specs) for fam, specs in families.items()}
+    out["p5.md"] = p5_markdown()
+    out["README.md"] = index_markdown(families)
+    return {name: text.rstrip("\n") + "\n" for name, text in out.items()}
+
+
+def write(out: Path = DOCS) -> list[Path]:
+    """Writes every page and returns their paths: one per family with ops, the p5
+    page and the index. Running it twice gives no diff. Generated pages for families
+    that no longer have ops are removed."""
+    out.mkdir(parents=True, exist_ok=True)
     written = []
-    pages = {f"{fam}.md": family_markdown(fam, specs) for fam, specs in families.items()}
-    pages["p5.md"] = p5_markdown()
-    pages["README.md"] = index_markdown(families)
-    for name, text in pages.items():
+    for name, text in pages().items():
         p = out / name
-        text = text.rstrip("\n") + "\n"
         # Write only changed pages, so running twice leaves no diff and no new mtimes.
         if not p.is_file() or p.read_text() != text:
             p.write_text(text)

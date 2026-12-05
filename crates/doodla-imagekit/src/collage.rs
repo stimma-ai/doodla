@@ -550,6 +550,9 @@ pub const PASTE: OpSpec = OpSpec {
         ParamSpec::choice("shadow", &SHADOWS, "none").doc("none, drop, contact or lifted."),
         ParamSpec::color("shadow_color", "black").doc("Shadow color."),
         ParamSpec::bool("linear", true).doc("Resample in linear light (true), so fine detail keeps its brightness."),
+        ParamSpec::choice("blend", &doodla_core::BlendMode::NAMES, "normal")
+            .doc("How the picture combines with the layer: normal, multiply (grime, shadows, ink), screen (light), overlay, and the other standard modes."),
+        ParamSpec::float("opacity", 1.0).range(0.0, 1.0).sweep(0.0, 1.0).doc("Opacity of the pasted picture, 0..1."),
     ],
     run: paste_op,
 };
@@ -563,7 +566,19 @@ fn paste_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let cy = if p.is_set("y") { p.f("y") } else { e.y + 0.5 * e.h };
     let pl = Placement { cx, cy, scale, angle: p.angle("angle") };
     let sh = shadow_choice(p, "shadow", p.color("shadow_color"));
-    place(ctx.layer()?, &img, &pl, sh, p.b("linear"))?;
+    let mode = doodla_core::BlendMode::parse(p.s("blend"))?;
+    let opacity = p.f("opacity") as f32;
+    let dst = ctx.layer()?;
+    if mode == doodla_core::BlendMode::Normal && opacity >= 1.0 {
+        place(dst, &img, &pl, sh, p.b("linear"))?;
+        return Ok(Value::None);
+    }
+    // Place on a clear copy of the grid, then blend that onto the layer.
+    let mut tmp = Layer::new(dst.width, dst.height, dst.density);
+    tmp.origin = dst.origin;
+    place(&mut tmp, &img, &pl, sh, p.b("linear"))?;
+    let opts = doodla_core::blend::Composite { mode, opacity, ..Default::default() };
+    doodla_core::blend::composite(dst, &tmp, &opts);
     Ok(Value::None)
 }
 

@@ -215,6 +215,39 @@ fn sample_art(art: &Field, x: f64, y: f64) -> f32 {
     if v > 0.0 { v.min(1.0) } else { 0.0 }
 }
 
+/// How fully each pixel's feature takes the squashed-ink rim, 0..1, from the width of
+/// the stroke it belongs to. Squeezing ink into a darker bead needs a body of ink to
+/// squeeze: a hairline or a small letter's stem holds too little, so on real presses
+/// small type stays crisp while large type and solids show the rim. Widths are local
+/// stroke widths (twice the deepest point within reach of the pixel), in pixels;
+/// `thin` and `full` (pixels) are the widths where the rim starts and is complete.
+fn rim_strength(cov: &[f32], w: usize, h: usize, thin: f32, full: f32) -> Vec<f32> {
+    let sd = doodla_core::distance::signed_distance(cov, w, h, doodla_core::distance::Edge::Coverage);
+    let depth: Vec<f32> = sd.iter().map(|&d| if d.is_finite() { (-d).max(0.0) } else if d < 0.0 { 1e6 } else { 0.0 }).collect();
+    // The deepest point within half the full width: a stroke's middle, seen from its edges.
+    let r = (0.5 * full).ceil().max(1.0) as usize;
+    let mut rows = vec![0.0f32; w * h];
+    par::rows_mut(&mut rows, w, |y, row| {
+        let src = &depth[y * w..(y + 1) * w];
+        for (x, o) in row.iter_mut().enumerate() {
+            let (a, b) = (x.saturating_sub(r), (x + r).min(w - 1));
+            *o = src[a..=b].iter().fold(0.0f32, |m, &v| m.max(v));
+        }
+    });
+    let mut out = vec![0.0f32; w * h];
+    par::rows_mut(&mut out, w, |y, row| {
+        let (a, b) = (y.saturating_sub(r), (y + r).min(h - 1));
+        for (x, o) in row.iter_mut().enumerate() {
+            let mut m = 0.0f32;
+            for yy in a..=b {
+                m = m.max(rows[yy * w + x]);
+            }
+            *o = smoothstep(thin, full, 2.0 * m);
+        }
+    });
+    out
+}
+
 /// `src` blurred, for a buffer whose first pixel is document pixel `at`, so a region
 /// render blurs exactly like the full render.
 fn blurred(src: &[f32], w: usize, h: usize, at: (f64, f64), sigma: f64) -> Vec<f32> {
@@ -662,6 +695,11 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     // halftone dot, whose rims only a loupe resolves (and a preview cannot).
     let rim_src: &[f32] = if screened { edge_src } else { &cov };
     let near = (ring_sigma > 0.3).then(|| blurred(rim_src, w, h, (ox, oy), ring_sigma));
+    // Thin strokes (small type, hairlines, fine rules) hold too little ink to squash a
+    // rim: the rim, and the extra reach it gives, fade in with the stroke's width,
+    // from a hairline (0.12 mm) to a stroke a little wider than the rim itself (0.7 mm).
+    let rim_k = (near.is_some() && !screened && p.process == Process::Letterpress)
+        .then(|| rim_strength(&cov, w, h, (0.12 * mm) as f32, (0.7 * mm) as f32));
     let prox = (p.x.chatter > 0.0 && matches!(p.process, Process::Woodblock | Process::Linocut))
         .then(|| blurred(&cov, w, h, (ox, oy), 1.6 * mm));
     let hollow = (p.process == Process::Photocopy && p.x.hollow > 0.0).then(|| blurred(&cov, w, h, (ox, oy), 1.4 * mm));
@@ -791,7 +829,10 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
             // Edge bead factor used both for contact (squashed rim bridges paper tooth)
             // and film thickness.
             let (nb_val, ring) = match &near {
-                Some(nb) => (nb[i], (rim_src[i] - nb[i]).max(0.0) * 2.0),
+                Some(nb) => {
+                    let k = rim_k.as_ref().map_or(1.0, |rk| rk[i]);
+                    (nb[i] * k, (rim_src[i] - nb[i]).max(0.0) * 2.0 * k)
+                }
                 None => (0.0, 0.0),
             };
 
