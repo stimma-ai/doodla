@@ -238,10 +238,9 @@ pub const EXPOSURE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Photographic exposure: multiplies light by 2^stops in linear light, then adds offset and applies gamma. Values above 1 are kept (see tone_map).",
     params: &[
-        ParamSpec::float("stops", 0.0)
-            .range(-20.0, 20.0)
-            .sweep(-2.0, 2.0)
-            .doc("Exposure change in stops; +1 doubles the light."),
+        ParamSpec::float("stops", 0.0).varying().range(-20.0, 20.0).sweep(-2.0, 2.0).doc(
+            "Exposure change in stops; +1 doubles the light. A Field exposes each place differently (dodge and burn).",
+        ),
         ParamSpec::float("offset", 0.0)
             .range(-1.0, 1.0)
             .sweep(-0.05, 0.05)
@@ -255,10 +254,24 @@ pub const EXPOSURE: OpSpec = OpSpec {
 };
 
 fn exposure(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let k = 2f32.powf(p.f("stops") as f32);
+    let stops = p.scalar("stops");
     let off = p.f("offset") as f32;
     let g = 1.0 / p.f("gamma") as f32;
     let layer = ctx.layer()?;
+    let Some(stops) = stops.constant() else {
+        // Stops that vary per pixel.
+        let f = stops.on_grid_of(layer);
+        let w = layer.width;
+        util::map_rgb_xy(layer, |x, y, c| {
+            let k = 2f32.powf(f[y * w + x].clamp(-20.0, 20.0));
+            c.map(|v| {
+                let e = linear_to_srgb(srgb_to_linear(v) * k + off);
+                if g == 1.0 { e } else { e.max(0.0).powf(g) }
+            })
+        });
+        return Ok(Value::None);
+    };
+    let k = 2f32.powf(stops as f32);
     if k == 1.0 && off == 0.0 && g == 1.0 {
         return Ok(Value::None);
     }

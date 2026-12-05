@@ -214,9 +214,10 @@ pub const ADD_NOISE: OpSpec = OpSpec {
     doc: "Adds digital noise, independent at every pixel. For sized, photographic noise use grain.",
     params: &[
         ParamSpec::float("strength", 0.08)
+            .varying()
             .range(0.0, 2.0)
             .sweep(0.0, 0.3)
-            .doc("Standard deviation of the noise (0..1 of full range)."),
+            .doc("Standard deviation of the noise (0..1 of full range), or a Field of them."),
         ParamSpec::choice("distribution", &DISTRIBUTIONS, "gaussian").doc("gaussian or uniform."),
         ParamSpec::bool("monochrome", false).doc("The same noise in every channel (gray noise) instead of colored."),
         ParamSpec::seed("seed").doc("Noise pattern; defaults to the program seed."),
@@ -225,11 +226,27 @@ pub const ADD_NOISE: OpSpec = OpSpec {
 };
 
 fn add_noise(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
-    let s = p.f("strength") as f32;
+    let strength = p.scalar("strength");
     let uniform = p.s("distribution") == "uniform";
     let mono = p.b("monochrome");
     let seed = p.seed("seed");
     let layer = ctx.layer()?;
+    let Some(s) = strength.constant() else {
+        // Strength that varies per pixel.
+        let f = strength.on_grid_of(layer);
+        let (ox, oy) = doc_pixel(layer);
+        let w = layer.width;
+        let draw = move |hsh: u64| if uniform { (unit_f32(hsh) * 2.0 - 1.0) * 3f32.sqrt() } else { normal(hsh) };
+        util::map_rgb_xy(layer, |x, y, c| {
+            let s = f[y * w + x].max(0.0);
+            let base = hash2(seed, x as i64 + ox, y as i64 + oy);
+            let n: [f32; 3] =
+                std::array::from_fn(|k| draw(rng::mix64(base ^ ((if mono { 0 } else { k } as u64 + 1) * 0x9e37_79b9))));
+            in_range(c, [c[0] + s * n[0], c[1] + s * n[1], c[2] + s * n[2]])
+        });
+        return Ok(Value::None);
+    };
+    let s = s as f32;
     if s == 0.0 {
         return Ok(Value::None);
     }

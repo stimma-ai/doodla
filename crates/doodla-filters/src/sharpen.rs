@@ -77,9 +77,10 @@ pub const SHARPEN: OpSpec = OpSpec {
     doc: "Unsharp mask: exaggerates the difference between the image and a blurred copy, crisping detail at the scale of the radius. threshold leaves low-contrast texture (skin, sky noise) alone.",
     params: &[
         ParamSpec::float("strength", 1.0)
+            .varying()
             .range(0.0, 20.0)
             .sweep(0.0, 3.0)
-            .doc("How much to boost detail; 1 doubles it."),
+            .doc("How much to boost detail; 1 doubles it. A Field sharpens some places more than others."),
         ParamSpec::length("radius", 1.0)
             .range(0.0, 1.0e4)
             .sweep(0.3, 6.0)
@@ -95,15 +96,21 @@ pub const SHARPEN: OpSpec = OpSpec {
 };
 
 fn sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
-    let s = p.f("strength") as f32;
+    let strength = p.scalar("strength");
     let r = p.len("radius") as f32;
     let t = p.f("threshold") as f32;
     let lum = p.b("luminance");
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
+    // A Field of strengths: sharpen at full strength 1, then scale each pixel's change.
+    let (s, field) = match strength.constant() {
+        Some(v) => (v as f32, None),
+        None => (1.0, Some(strength.on_grid_of(layer))),
+    };
     if r <= 0.0 || s == 0.0 || w == 0 || h == 0 {
         return Ok(Value::None);
     }
+    let before = field.as_ref().map(|_| layer.data.clone());
     let gate = move |d: f32| if t > 0.0 { d * smoothstep(t * 0.5, t, d.abs()) } else { d };
     if lum {
         let l = luma_plane(layer);
@@ -173,6 +180,18 @@ fn sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                     px[0] = (c[0] + s * gate(c[0] - bc[0])) * a;
                     px[1] = (c[1] + s * gate(c[1] - bc[1])) * a;
                     px[2] = (c[2] + s * gate(c[2] - bc[2])) * a;
+                }
+            }
+        });
+    }
+    if let (Some(f), Some(b)) = (field, before) {
+        par::chunks_mut(&mut layer.data, CHUNK_PX * 4, |ci, ch| {
+            let base = ci * CHUNK_PX;
+            for (k, px) in ch.chunks_exact_mut(4).enumerate() {
+                let k0 = f[base + k].max(0.0);
+                let o = (base + k) * 4;
+                for c in 0..3 {
+                    px[c] = b[o + c] + (px[c] - b[o + c]) * k0;
                 }
             }
         });

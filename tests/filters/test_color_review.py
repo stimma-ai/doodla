@@ -90,3 +90,24 @@ def test_zero_size_dust_leaves_no_mark():
     x.dust(size=0, scratches=0, seed=1)
     assert x.numpy()[..., 0].max() == 0
 
+
+
+@pytest.mark.parametrize(
+    "op,name,lo,hi,extra",
+    [
+        ("exposure", "stops", -1.0, 1.5, {}),
+        ("add_noise", "strength", 0.0, 0.2, {"seed": 2}),
+        ("sharpen", "strength", 0.5, 3.0, {"radius": 2}),
+    ],
+)
+def test_field_controls_match_the_number_on_each_side(op, name, lo, hi, extra):
+    a = np.random.default_rng(5).random((24, 32, 4), dtype=np.float32)
+    a[..., 3] = 1
+    f = np.full((24, 32), lo, np.float32)
+    f[:, 16:] = hi
+    x = layer(a)
+    getattr(x, op)(**{name: dd.Field(f)}, **extra)
+    for v, cols in ((lo, slice(0, 16)), (hi, slice(16, 32))):
+        y = layer(a)
+        getattr(y, op)(**{name: v}, **extra)
+        assert np.allclose(x.numpy()[4:20, cols][:, 3:-3], y.numpy()[4:20, cols][:, 3:-3], atol=1e-3), (op, v)
