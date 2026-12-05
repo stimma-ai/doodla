@@ -80,31 +80,99 @@ fn dt1(f: &[f32], d: &mut [f32], arg: &mut [u32], v: &mut Vec<usize>, z: &mut Ve
 /// Exact Euclidean distance transform: for every pixel, the squared distance to the
 /// nearest seed pixel and that pixel's index (`u32::MAX` when there are no seeds).
 pub(crate) fn edt(seed: &[bool], w: usize, h: usize) -> (Vec<f32>, Vec<u32>) {
-    // Columns: distance down each column to the nearest seed in it.
-    let cols = par::map(w, |x| {
-        let f: Vec<f32> = (0..h).map(|y| if seed[y * w + x] { 0.0 } else { INF }).collect();
-        let mut d = vec![0.0f32; h];
-        let mut a = vec![0u32; h];
-        dt1(&f, &mut d, &mut a, &mut Vec::new(), &mut Vec::new());
-        (d, a)
+    if w == 0 || h == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let n = w * h;
+    let mut col_d2 = vec![INF; n];
+    let mut col_qy = vec![u32::MAX; n];
+
+    // Pass 1 (columns): binary 1D distance transform is a 2-pass linear scan.
+    // Process strips of 64 columns in parallel so reads/writes stay contiguous.
+    const STRIP: usize = 64;
+    let cd_ptr = col_d2.as_mut_ptr() as usize;
+    let cq_ptr = col_qy.as_mut_ptr() as usize;
+    let mut strips: Vec<usize> = (0..w).step_by(STRIP).collect();
+    par::chunks_mut(&mut strips, 1, |_, si| {
+        let x0 = si[0];
+        let len = STRIP.min(w - x0);
+        let mut last_y = [u32::MAX; STRIP];
+        for y in 0..h {
+            let row_off = y * w + x0;
+            let srow = &seed[row_off..row_off + len];
+            let drow = unsafe { std::slice::from_raw_parts_mut((cd_ptr as *mut f32).add(row_off), len) };
+            let qrow = unsafe { std::slice::from_raw_parts_mut((cq_ptr as *mut u32).add(row_off), len) };
+            let yu = y as u32;
+            for k in 0..len {
+                if srow[k] {
+                    last_y[k] = yu;
+                    drow[k] = 0.0;
+                    qrow[k] = yu;
+                } else {
+                    let ly = last_y[k];
+                    if ly != u32::MAX {
+                        let dy = (yu - ly) as f32;
+                        drow[k] = dy * dy;
+                        qrow[k] = ly;
+                    }
+                }
+            }
+        }
+        let mut next_y = [u32::MAX; STRIP];
+        for y in (0..h).rev() {
+            let row_off = y * w + x0;
+            let srow = &seed[row_off..row_off + len];
+            let drow = unsafe { std::slice::from_raw_parts_mut((cd_ptr as *mut f32).add(row_off), len) };
+            let qrow = unsafe { std::slice::from_raw_parts_mut((cq_ptr as *mut u32).add(row_off), len) };
+            let yu = y as u32;
+            for k in 0..len {
+                if srow[k] {
+                    next_y[k] = yu;
+                } else {
+                    let ny = next_y[k];
+                    if ny != u32::MAX {
+                        let dy = (ny - yu) as f32;
+                        let d2 = dy * dy;
+                        if d2 < drow[k] {
+                            drow[k] = d2;
+                            qrow[k] = ny;
+                        }
+                    }
+                }
+            }
+        }
     });
-    let mut dist = vec![0.0f32; w * h];
-    let mut near = vec![0u32; w * h];
-    let pair: Vec<(&mut [f32], &mut [u32])> = dist.chunks_mut(w).zip(near.chunks_mut(w)).collect();
-    let mut pair = pair;
-    par::chunks_mut(&mut pair, 1, |y, item| {
-        let (drow, nrow) = &mut item[0];
-        let f: Vec<f32> = (0..w).map(|x| cols[x].0[y]).collect();
-        let mut a = vec![0u32; w];
-        dt1(&f, drow, &mut a, &mut Vec::new(), &mut Vec::new());
-        for x in 0..w {
-            let qx = a[x];
-            nrow[x] = if qx == u32::MAX || drow[x] >= INF {
-                u32::MAX
-            } else {
-                let qy = cols[qx as usize].1[y];
-                qy * w as u32 + qx
-            };
+
+    // Pass 2 (rows): parabola envelope on contiguous rows, reusing scratch per thread.
+    let mut dist = vec![0.0f32; n];
+    let mut near = vec![u32::MAX; n];
+    let dist_ptr = dist.as_mut_ptr() as usize;
+    let near_ptr = near.as_mut_ptr() as usize;
+    let mut bands: Vec<usize> = (0..h).step_by(16).collect();
+    let cd_ref = &col_d2;
+    let cq_ref = &col_qy;
+    par::chunks_mut(&mut bands, 1, |_, bi| {
+        let y0 = bi[0];
+        let y1 = (y0 + 16).min(h);
+        let mut v = Vec::with_capacity(w);
+        let mut z = Vec::with_capacity(w + 1);
+        let mut arg = vec![0u32; w];
+        for y in y0..y1 {
+            let off = y * w;
+            let f = &cd_ref[off..off + w];
+            let qys = &cq_ref[off..off + w];
+            let drow = unsafe { std::slice::from_raw_parts_mut((dist_ptr as *mut f32).add(off), w) };
+            let nrow = unsafe { std::slice::from_raw_parts_mut((near_ptr as *mut u32).add(off), w) };
+            dt1(f, drow, &mut arg, &mut v, &mut z);
+            for x in 0..w {
+                let qx = arg[x];
+                nrow[x] = if qx == u32::MAX || drow[x] >= INF {
+                    u32::MAX
+                } else {
+                    let qy = qys[qx as usize];
+                    qy * w as u32 + qx
+                };
+            }
         }
     });
     (dist, near)
@@ -138,106 +206,135 @@ fn coverage_distance(a: f32, gx: f32, gy: f32) -> f32 {
 /// edge pixel places a point of the edge from its coverage and alpha gradient; other
 /// pixels measure to the nearest such point along its normal, rounding off past the
 /// end of its edge segment, so curves stay smooth and corners stay round. Also
-/// returns, for every pixel, the nearest inside pixel.
-fn signed_distance(l: &Layer) -> (Vec<f32>, Vec<u32>) {
+/// returns, for every pixel, the nearest inside pixel and the local alpha plateau.
+fn signed_distance(l: &Layer) -> (Vec<f32>, Vec<u32>, Vec<f32>) {
     let (w, h) = (l.width, l.height);
-    let alpha: Vec<f32> = l.data.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
+    let n = w * h;
+    let mut alpha = vec![0.0f32; n];
+    par::bands_mut(&mut alpha, w, 16, |y0, band| {
+        let base = y0 * w;
+        for (k, a) in band.iter_mut().enumerate() {
+            *a = l.data[(base + k) * 4 + 3].clamp(0.0, 1.0);
+        }
+    });
     // The alpha of solid areas nearby (largest in a 5 x 5 window), so a shape drawn at
     // 80% opacity has its edge at 40%.
     let plateau = crate::morph::max_filter1(&alpha, w, h, 2);
-    let cov: Vec<f32> =
-        alpha.iter().zip(&plateau).map(|(&a, &p)| if p > 0.0 { (a / p).min(1.0) } else { 0.0 }).collect();
-    let inside: Vec<bool> = cov.iter().map(|&c| c >= 0.5).collect();
+    let mut cov = vec![0.0f32; n];
+    let mut inside = vec![false; n];
+    {
+        let cov_ptr = cov.as_mut_ptr() as usize;
+        let in_ptr = inside.as_mut_ptr() as usize;
+        let mut bands: Vec<usize> = (0..h).step_by(16).collect();
+        par::chunks_mut(&mut bands, 1, |_, bi| {
+            let y0 = bi[0];
+            let y1 = (y0 + 16).min(h);
+            let start = y0 * w;
+            let len = (y1 - y0) * w;
+            let cs = unsafe { std::slice::from_raw_parts_mut((cov_ptr as *mut f32).add(start), len) };
+            let ins = unsafe { std::slice::from_raw_parts_mut((in_ptr as *mut bool).add(start), len) };
+            for i in 0..len {
+                let p = plateau[start + i];
+                let c = if p > 0.0 { (alpha[start + i] / p).min(1.0) } else { 0.0 };
+                cs[i] = c;
+                ins[i] = c >= 0.5;
+            }
+        });
+    }
     let (_, near_in) = edt(&inside, w, h);
     let at = |x: isize, y: isize| cov[y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize];
     // Edge pixels: partly covered, or with a 4-neighbor on the other side.
-    let mut edge = vec![false; w * h];
+    let mut edge = vec![false; n];
     // Edge point (x, y) and outward normal per edge pixel.
-    let mut pts = vec![[0.0f32; 4]; w * h];
-    let pair: Vec<(&mut [bool], &mut [[f32; 4]])> = edge.chunks_mut(w).zip(pts.chunks_mut(w)).collect();
-    let mut pair = pair;
-    par::chunks_mut(&mut pair, 1, |y, item| {
-        let (erow, prow) = &mut item[0];
-        let yi = y as isize;
-        for x in 0..w {
-            let xi = x as isize;
-            let c = at(xi, yi);
-            if c <= 0.0 || c >= 1.0 {
-                // A pixel-aligned step: the edge is the border shared with a neighbor
-                // that is fully on the other side.
-                let target = if c >= 1.0 { 0.0 } else { 1.0 };
-                let mut n = (0.0f32, 0.0f32);
-                for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
-                    if at(xi + dx, yi + dy) == target
-                        && xi + dx >= 0
-                        && yi + dy >= 0
-                        && ((xi + dx) as usize) < w
-                        && ((yi + dy) as usize) < h
-                    {
-                        n.0 += dx as f32;
-                        n.1 += dy as f32;
+    let mut pts = vec![[0.0f32; 4]; n];
+    {
+        let edge_ptr = edge.as_mut_ptr() as usize;
+        let pts_ptr = pts.as_mut_ptr() as usize;
+        let mut bands: Vec<usize> = (0..h).step_by(16).collect();
+        par::chunks_mut(&mut bands, 1, |_, bi| {
+            let y0 = bi[0];
+            let y1 = (y0 + 16).min(h);
+            for y in y0..y1 {
+                let erow = unsafe { std::slice::from_raw_parts_mut((edge_ptr as *mut bool).add(y * w), w) };
+                let prow = unsafe { std::slice::from_raw_parts_mut((pts_ptr as *mut [f32; 4]).add(y * w), w) };
+                let yi = y as isize;
+                for x in 0..w {
+                    let xi = x as isize;
+                    let c = at(xi, yi);
+                    if c <= 0.0 || c >= 1.0 {
+                        let target = if c >= 1.0 { 0.0 } else { 1.0 };
+                        let mut n = (0.0f32, 0.0f32);
+                        for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                            if xi + dx >= 0
+                                && yi + dy >= 0
+                                && ((xi + dx) as usize) < w
+                                && ((yi + dy) as usize) < h
+                                && at(xi + dx, yi + dy) == target
+                            {
+                                n.0 += dx as f32;
+                                n.1 += dy as f32;
+                            }
+                        }
+                        let len = n.0.hypot(n.1);
+                        if len == 0.0 {
+                            continue;
+                        }
+                        let (nx, ny) = if c >= 1.0 { (n.0 / len, n.1 / len) } else { (-n.0 / len, -n.1 / len) };
+                        let f = if c >= 1.0 { -0.5 } else { 0.5 };
+                        erow[x] = true;
+                        prow[x] = [x as f32 + 0.5 - f * nx, y as f32 + 0.5 - f * ny, nx, ny];
+                        continue;
                     }
+                    let me = c >= 0.5;
+                    let mut crosses = false;
+                    for dy in -1..=1isize {
+                        for dx in -1..=1isize {
+                            crosses |= (at(xi + dx, yi + dy) >= 0.5) != me;
+                        }
+                    }
+                    if !crosses {
+                        continue;
+                    }
+                    let r2 = std::f32::consts::SQRT_2;
+                    let gx = (at(xi + 1, yi - 1) + r2 * at(xi + 1, yi) + at(xi + 1, yi + 1))
+                        - (at(xi - 1, yi - 1) + r2 * at(xi - 1, yi) + at(xi - 1, yi + 1));
+                    let gy = (at(xi - 1, yi + 1) + r2 * at(xi, yi + 1) + at(xi + 1, yi + 1))
+                        - (at(xi - 1, yi - 1) + r2 * at(xi, yi - 1) + at(xi + 1, yi - 1));
+                    let g = gx.hypot(gy);
+                    if g < 1e-6 {
+                        continue;
+                    }
+                    let (nx, ny) = (-gx / g, -gy / g);
+                    let f = coverage_distance(c, nx, ny);
+                    erow[x] = true;
+                    prow[x] = [x as f32 + 0.5 - f * nx, y as f32 + 0.5 - f * ny, nx, ny];
                 }
-                let len = n.0.hypot(n.1);
-                if len == 0.0 {
+            }
+        });
+    }
+    let (_, near_edge) = edt(&edge, w, h);
+    let mut s = vec![0.0f32; n];
+    par::bands_mut(&mut s, w, 16, |y0, band| {
+        for (dy, row) in band.chunks_exact_mut(w).enumerate() {
+            let y = y0 + dy;
+            for x in 0..w {
+                let i = y * w + x;
+                let q = near_edge[i];
+                let sign = if inside[i] { -1.0 } else { 1.0 };
+                if q == u32::MAX {
+                    row[x] = sign * 1.0e6;
                     continue;
                 }
-                // Outward normal: toward empty neighbors from a full pixel, away from
-                // full neighbors for an empty one.
-                let (nx, ny) = if c >= 1.0 { (n.0 / len, n.1 / len) } else { (-n.0 / len, -n.1 / len) };
-                let f = if c >= 1.0 { -0.5 } else { 0.5 };
-                erow[x] = true;
-                prow[x] = [x as f32 + 0.5 - f * nx, y as f32 + 0.5 - f * ny, nx, ny];
-                continue;
+                let [ex, ey, nx, ny] = pts[q as usize];
+                let (vx, vy) = (x as f32 + 0.5 - ex, y as f32 + 0.5 - ey);
+                let proj = vx * nx + vy * ny;
+                let tang = (-vx * ny + vy * nx).abs();
+                let d = proj.hypot((tang - 0.5).max(0.0));
+                row[x] = if edge[i] { proj } else { sign * d };
             }
-            // A partly covered pixel holds an edge only when the 0.5 crossing passes
-            // next to it; the inside of a translucent shape does not.
-            let me = c >= 0.5;
-            let mut crosses = false;
-            for dy in -1..=1isize {
-                for dx in -1..=1isize {
-                    crosses |= (at(xi + dx, yi + dy) >= 0.5) != me;
-                }
-            }
-            if !crosses {
-                continue;
-            }
-            let r2 = std::f32::consts::SQRT_2;
-            let gx = (at(xi + 1, yi - 1) + r2 * at(xi + 1, yi) + at(xi + 1, yi + 1))
-                - (at(xi - 1, yi - 1) + r2 * at(xi - 1, yi) + at(xi - 1, yi + 1));
-            let gy = (at(xi - 1, yi + 1) + r2 * at(xi, yi + 1) + at(xi + 1, yi + 1))
-                - (at(xi - 1, yi - 1) + r2 * at(xi, yi - 1) + at(xi + 1, yi - 1));
-            let g = gx.hypot(gy);
-            if g < 1e-6 {
-                continue;
-            }
-            // Outward normal points down the alpha slope.
-            let (nx, ny) = (-gx / g, -gy / g);
-            let f = coverage_distance(c, nx, ny);
-            erow[x] = true;
-            prow[x] = [x as f32 + 0.5 - f * nx, y as f32 + 0.5 - f * ny, nx, ny];
         }
     });
-    let (_, near_edge) = edt(&edge, w, h);
-    let mut s = vec![0.0f32; w * h];
-    par::rows_mut(&mut s, w, |y, row| {
-        for x in 0..w {
-            let i = y * w + x;
-            let q = near_edge[i];
-            let sign = if inside[i] { -1.0 } else { 1.0 };
-            if q == u32::MAX {
-                row[x] = sign * 1.0e6;
-                continue;
-            }
-            let [ex, ey, nx, ny] = pts[q as usize];
-            let (vx, vy) = (x as f32 + 0.5 - ex, y as f32 + 0.5 - ey);
-            let proj = vx * nx + vy * ny;
-            let tang = (-vx * ny + vy * nx).abs();
-            let d = proj.hypot((tang - 0.5).max(0.0));
-            row[x] = if edge[i] { proj } else { sign * d };
-        }
-    });
-    (s, near_in)
+    (s, near_in, plateau)
 }
 
 /// Grow.
@@ -272,31 +369,35 @@ fn grow(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     if dist <= 0.0 {
         return Ok(Value::None);
     }
-    let (s, near) = signed_distance(layer);
-    let src = layer.data.clone();
-    let alpha: Vec<f32> = src.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
-    let plateau = crate::morph::max_filter1(&alpha, layer.width, layer.height, 2);
+    let (s, near, plateau) = signed_distance(layer);
     let w = layer.width;
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let i = y * w + x;
-            let cov = (0.5 - (s[i] - dist)).clamp(0.0, 1.0);
-            let px = &mut row[x * 4..x * 4 + 4];
-            let (own, oa) = unpremul(&src[i * 4..i * 4 + 4]);
-            if near[i] == u32::MAX {
-                continue;
+    let src = &layer.data;
+    let mut out = vec![0.0f32; src.len()];
+    par::bands_mut(&mut out, w * 4, 16, |y0, band| {
+        for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
+            let y = y0 + dy;
+            for x in 0..w {
+                let i = y * w + x;
+                let px = &mut row[x * 4..x * 4 + 4];
+                if near[i] == u32::MAX {
+                    px.copy_from_slice(&src[i * 4..i * 4 + 4]);
+                    continue;
+                }
+                let cov = (0.5 - (s[i] - dist)).clamp(0.0, 1.0);
+                let (own, oa) = unpremul(&src[i * 4..i * 4 + 4]);
+                let q = near[i] as usize;
+                let (nc, _) = unpremul(&src[q * 4..q * 4 + 4]);
+                let full = plateau[q];
+                let c = if oa >= 0.5 * full { own } else { nc };
+                let na = (cov * full).max(oa);
+                px[0] = c[0] * na;
+                px[1] = c[1] * na;
+                px[2] = c[2] * na;
+                px[3] = na;
             }
-            let q = near[i] as usize;
-            let (nc, _) = unpremul(&src[q * 4..q * 4 + 4]);
-            let full = plateau[q];
-            let c = if oa >= 0.5 * full { own } else { nc };
-            let na = (cov * full).max(oa);
-            px[0] = c[0] * na;
-            px[1] = c[1] * na;
-            px[2] = c[2] * na;
-            px[3] = na;
         }
     });
+    layer.data = out;
     Ok(Value::None)
 }
 
@@ -306,21 +407,23 @@ fn shrink(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     if dist <= 0.0 {
         return Ok(Value::None);
     }
-    let (s, _) = signed_distance(layer);
+    let (s, _, plateau) = signed_distance(layer);
     let w = layer.width;
-    let alpha: Vec<f32> = layer.data.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect();
-    let plateau = crate::morph::max_filter1(&alpha, w, layer.height, 2);
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let cov = (0.5 - (s[y * w + x] + dist)).clamp(0.0, 1.0);
-            let px = &mut row[x * 4..x * 4 + 4];
-            let (c, oa) = unpremul(px);
-            // Partly transparent interiors keep their own alpha, only edges move.
-            let na = oa.min(cov * plateau[y * w + x]);
-            px[0] = c[0] * na;
-            px[1] = c[1] * na;
-            px[2] = c[2] * na;
-            px[3] = na;
+    par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
+        for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
+            let y = y0 + dy;
+            for x in 0..w {
+                let i = y * w + x;
+                let cov = (0.5 - (s[i] + dist)).clamp(0.0, 1.0);
+                let px = &mut row[x * 4..x * 4 + 4];
+                let (c, oa) = unpremul(px);
+                // Partly transparent interiors keep their own alpha, only edges move.
+                let na = oa.min(cov * plateau[i]);
+                px[0] = c[0] * na;
+                px[1] = c[1] * na;
+                px[2] = c[2] * na;
+                px[3] = na;
+            }
         }
     });
     Ok(Value::None)
@@ -676,11 +779,103 @@ pub const DEFRINGE: OpSpec = OpSpec {
     run: defringe,
 };
 
+fn dial_propagate(
+    seed: &mut [u32],
+    dist: &mut [u16],
+    allowed: &[bool],
+    w: usize,
+    h: usize,
+    max_cost: u16,
+) {
+    let mut buckets: [Vec<u32>; 4] = Default::default();
+    const DIRS: [(isize, isize, u16); 8] = [
+        (-1, 0, 2),
+        (1, 0, 2),
+        (0, -1, 2),
+        (0, 1, 2),
+        (-1, -1, 3),
+        (1, -1, 3),
+        (-1, 1, 3),
+        (1, 1, 3),
+    ];
+    let mut remaining = 0usize;
+    for y in 0..h {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(h - 1);
+        let row = y * w;
+        for x in 0..w {
+            let i = row + x;
+            if seed[i] == u32::MAX || dist[i] != 0 {
+                continue;
+            }
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w - 1);
+            let mut has_frontier = false;
+            'nb: for ny in y0..=y1 {
+                let ro = ny * w;
+                for nx in x0..=x1 {
+                    let ni = ro + nx;
+                    if allowed[ni] && dist[ni] > 0 {
+                        has_frontier = true;
+                        break 'nb;
+                    }
+                }
+            }
+            if has_frontier {
+                buckets[0].push(i as u32);
+                remaining += 1;
+            }
+        }
+    }
+    let mut d: u16 = 0;
+    while d < max_cost && remaining > 0 {
+        let b = (d & 3) as usize;
+        if buckets[b].is_empty() {
+            d += 1;
+            continue;
+        }
+        let cur = std::mem::take(&mut buckets[b]);
+        remaining -= cur.len();
+        for idx in cur {
+            let i = idx as usize;
+            if dist[i] != d {
+                continue;
+            }
+            let s = seed[i];
+            let x = (i % w) as isize;
+            let y = (i / w) as isize;
+            for &(dx, dy, step) in &DIRS {
+                let nd = d + step;
+                if nd > max_cost {
+                    continue;
+                }
+                let nx = x + dx;
+                let ny = y + dy;
+                if nx < 0 || nx >= w as isize || ny < 0 || ny >= h as isize {
+                    continue;
+                }
+                let ni = ny as usize * w + nx as usize;
+                if !allowed[ni] || nd >= dist[ni] {
+                    continue;
+                }
+                dist[ni] = nd;
+                seed[ni] = s;
+                buckets[(nd & 3) as usize].push(ni as u32);
+                remaining += 1;
+            }
+        }
+        d += 1;
+    }
+}
+
 fn defringe(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let width = p.len("width") as f32;
     let matte = if p.is_set("matte") { Some(p.color("matte")) } else { None };
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 {
+        return Ok(Value::None);
+    }
     if let Some(m) = matte {
         let mc = [m.r, m.g, m.b];
         crate::util::map_px(layer, |_, _, px| {
@@ -693,32 +888,220 @@ fn defringe(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         });
         return Ok(Value::None);
     }
-    // Distance into the shape from its outside.
-    let outside: Vec<bool> = layer.data.chunks_exact(4).map(|p| p[3] < 0.5).collect();
+    if width <= 0.0 {
+        return Ok(Value::None);
+    }
+    let n = w * h;
+    let mut alpha = vec![0.0f32; n];
+    par::bands_mut(&mut alpha, w, 16, |y0, band| {
+        let base = y0 * w;
+        for (k, a) in band.iter_mut().enumerate() {
+            *a = layer.data[(base + k) * 4 + 3].clamp(0.0, 1.0);
+        }
+    });
+    // Local full alpha so uniform translucent shapes (e.g. 80% opaque fills) also
+    // defringe cleanly while feathered alpha ramps do not seed false interiors.
+    let plateau = crate::morph::max_filter1(&alpha, w, h, 2);
+
+    let mut outside = vec![false; n];
+    let mut core_mask = vec![false; n];
+    let mut visible_mask = vec![false; n];
+    par::bands_mut(&mut outside, w, 16, |y0, band| {
+        let base = y0 * w;
+        for (k, o) in band.iter_mut().enumerate() {
+            *o = alpha[base + k] < 0.5;
+        }
+    });
+    par::bands_mut(&mut core_mask, w, 16, |y0, band| {
+        let base = y0 * w;
+        for (k, m) in band.iter_mut().enumerate() {
+            let i = base + k;
+            let pl = plateau[i];
+            *m = pl >= 0.5 && alpha[i] >= 0.90 * pl;
+        }
+    });
+    par::bands_mut(&mut visible_mask, w, 16, |y0, band| {
+        let base = y0 * w;
+        for (k, m) in band.iter_mut().enumerate() {
+            *m = alpha[base + k] > 0.0;
+        }
+    });
+
     let (d_in, _) = edt(&outside, w, h);
-    // Clean color comes from solid pixels deeper than the fringe.
-    let solid: Vec<bool> =
-        layer.data.chunks_exact(4).zip(&d_in).map(|(p, &d)| p[3] >= 0.98 && d.sqrt() > width + 0.5).collect();
-    let (d_solid, near) = edt(&solid, w, h);
-    let src = layer.data.clone();
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let i = y * w + x;
-            let px = &mut row[x * 4..x * 4 + 4];
-            let (c, a) = unpremul(px);
-            // Only the fringe of a solid area: soft shapes far from one are left alone.
-            if a <= 0.0 || near[i] == u32::MAX || solid[i] || d_solid[i].sqrt() > 2.0 * width + 1.5 {
-                continue;
-            }
-            let depth = d_in[i].sqrt();
-            let t = 1.0 - smoothstep(width - 0.5, width + 0.5, depth);
-            let n = near[i] as usize * 4;
-            let (nc, _) = unpremul(&src[n..n + 4]);
-            for k in 0..3 {
-                px[k] = (c[k] + (nc[k] - c[k]) * t) * a;
+
+    // Primary clean seeds: interior pixels at full local opacity whose 4 cardinal
+    // neighbors are also at full opacity (zero alpha gradient, so free of edge spill),
+    // either deeper than the fringe band or on the medial ridge of a thin stroke.
+    let deep2 = (width + 1.0) * (width + 1.0);
+    let mut solid = vec![false; n];
+    par::bands_mut(&mut solid, w, 16, |y0, band| {
+        for (dy, srow) in band.chunks_exact_mut(w).enumerate() {
+            let y = y0 + dy;
+            let y_lo = y.saturating_sub(1);
+            let y_hi = (y + 1).min(h - 1);
+            for x in 0..w {
+                let i = y * w + x;
+                let pl = plateau[i];
+                let thresh = 0.98 * pl;
+                if pl < 0.5 || alpha[i] < thresh {
+                    continue;
+                }
+                let x_lo = x.saturating_sub(1);
+                let x_hi = (x + 1).min(w - 1);
+                if alpha[y * w + x_lo] < thresh
+                    || alpha[y * w + x_hi] < thresh
+                    || alpha[y_lo * w + x] < thresh
+                    || alpha[y_hi * w + x] < thresh
+                {
+                    continue;
+                }
+                let d = d_in[i];
+                if d > deep2 {
+                    srow[x] = true;
+                    continue;
+                }
+                if d >= 2.0 {
+                    let mut is_ridge = true;
+                    'nb: for ny in y_lo..=y_hi {
+                        let ro = ny * w;
+                        for nx in x_lo..=x_hi {
+                            if d_in[ro + nx] > d {
+                                is_ridge = false;
+                                break 'nb;
+                            }
+                        }
+                    }
+                    if is_ridge {
+                        srow[x] = true;
+                    }
+                }
             }
         }
     });
+
+    // Phase A: propagate clean interior seeds along connected full-opacity cores
+    // (never jumping across transparent gaps or into soft feathered gradients).
+    let mut seed = vec![u32::MAX; n];
+    let mut dist = vec![u16::MAX; n];
+    for i in 0..n {
+        if solid[i] {
+            seed[i] = i as u32;
+            dist[i] = 0;
+        }
+    }
+    let stroke_cost = ((width + 512.0).ceil() as u16).saturating_mul(2).min(2048);
+    dial_propagate(&mut seed, &mut dist, &core_mask, w, h, stroke_cost);
+
+    // Phase A2: fallback for isolated ultra-thin strokes (1-2 px wide) whose entire
+    // connected component has no pixel with d_in >= 2. Seed from their cleanest
+    // full-opacity core pixels (minimal local alpha gradient) and propagate along
+    // the stroke.
+    let mut any_unseeded_full = false;
+    for i in 0..n {
+        let pl = plateau[i];
+        if seed[i] == u32::MAX && pl >= 0.5 && alpha[i] >= 0.98 * pl {
+            any_unseeded_full = true;
+            break;
+        }
+    }
+    if any_unseeded_full {
+        let mut grad = vec![f32::INFINITY; n];
+        for y in 0..h {
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(h - 1);
+            for x in 0..w {
+                let i = y * w + x;
+                let pl = plateau[i];
+                if seed[i] != u32::MAX || pl < 0.5 || alpha[i] < 0.98 * pl {
+                    continue;
+                }
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(w - 1);
+                let gx = alpha[y * w + x1] - alpha[y * w + x0];
+                let gy = alpha[y1 * w + x] - alpha[y0 * w + x];
+                grad[i] = gx * gx + gy * gy;
+            }
+        }
+        let mut new_seeds = Vec::new();
+        for y in 0..h {
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(h - 1);
+            for x in 0..w {
+                let i = y * w + x;
+                let g = grad[i];
+                if !g.is_finite() {
+                    continue;
+                }
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(w - 1);
+                let mut best = true;
+                'nb: for ny in y0..=y1 {
+                    let ro = ny * w;
+                    for nx in x0..=x1 {
+                        if grad[ro + nx] + 1e-4 < g {
+                            best = false;
+                            break 'nb;
+                        }
+                    }
+                }
+                if best {
+                    new_seeds.push(i);
+                }
+            }
+        }
+        if !new_seeds.is_empty() {
+            let mut dist2 = vec![u16::MAX; n];
+            for &i in &new_seeds {
+                seed[i] = i as u32;
+                dist2[i] = 0;
+            }
+            dial_propagate(&mut seed, &mut dist2, &core_mask, w, h, stroke_cost);
+        }
+    }
+
+    // Phase B: extend every seeded core color outward across the antialiased border.
+    let mut halo_dist = vec![u16::MAX; n];
+    for i in 0..n {
+        if seed[i] != u32::MAX {
+            halo_dist[i] = 0;
+        }
+    }
+    let halo_cost = ((width + 1.5).ceil() as u16).saturating_mul(2).min(200);
+    dial_propagate(&mut seed, &mut halo_dist, &visible_mask, w, h, halo_cost);
+
+    let src = &layer.data;
+    let mut out = vec![0.0f32; src.len()];
+    par::bands_mut(&mut out, w * 4, 16, |y0, band| {
+        for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
+            let y = y0 + dy;
+            for x in 0..w {
+                let i = y * w + x;
+                let sp = &src[i * 4..i * 4 + 4];
+                let px = &mut row[x * 4..x * 4 + 4];
+                px.copy_from_slice(sp);
+                let (c, a) = unpremul(sp);
+                let q = seed[i];
+                if a <= 0.0 || solid[i] || q == u32::MAX || q as usize == i {
+                    continue;
+                }
+                let depth = if !core_mask[i] {
+                    halo_dist[i] as f32 * 0.5 - 1.0
+                } else {
+                    d_in[i].sqrt()
+                };
+                let t = 1.0 - smoothstep(width, width + 1.0, depth.max(0.0));
+                if t <= 0.0 {
+                    continue;
+                }
+                let qi = q as usize * 4;
+                let (nc, _) = unpremul(&src[qi..qi + 4]);
+                for k in 0..3 {
+                    px[k] = (c[k] + (nc[k] - c[k]) * t) * a;
+                }
+            }
+        }
+    });
+    layer.data = out;
     Ok(Value::None)
 }
 
@@ -744,41 +1127,112 @@ pub(crate) fn pull_push(src: &[f32], w: usize, h: usize) -> Vec<f32> {
     }
     let (rw, rh) = (w.div_ceil(2), h.div_ceil(2));
     let mut small = vec![0.0f32; rw * rh * 4];
-    par::rows_mut(&mut small, rw * 4, |j, row| {
-        for i in 0..rw {
-            let mut acc = [0.0f32; 4];
-            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                let (x, y) = (2 * i + dx, 2 * j + dy);
-                if x < w && y < h {
-                    let k = (y * w + x) * 4;
+    let inner_w = w / 2;
+    let inner_h = h / 2;
+    let stride = w * 4;
+    par::bands_mut(&mut small, rw * 4, 16, |j0, band| {
+        for (dj, row) in band.chunks_exact_mut(rw * 4).enumerate() {
+            let j = j0 + dj;
+            if j < inner_h {
+                let r0 = &src[(2 * j) * stride..(2 * j + 1) * stride];
+                let r1 = &src[(2 * j + 1) * stride..(2 * j + 2) * stride];
+                for i in 0..inner_w {
+                    let p = 2 * i * 4;
+                    let q = p + 4;
+                    let a0 = r0[p] + r0[q] + r1[p] + r1[q];
+                    let a1 = r0[p + 1] + r0[q + 1] + r1[p + 1] + r1[q + 1];
+                    let a2 = r0[p + 2] + r0[q + 2] + r1[p + 2] + r1[q + 2];
+                    let a3 = r0[p + 3] + r0[q + 3] + r1[p + 3] + r1[q + 3];
+                    let k = if a3 > 1.0 { 1.0 / a3 } else { 1.0 };
+                    let d = i * 4;
+                    row[d] = a0 * k;
+                    row[d + 1] = a1 * k;
+                    row[d + 2] = a2 * k;
+                    row[d + 3] = a3 * k;
+                }
+                for i in inner_w..rw {
+                    let mut acc = [0.0f32; 4];
+                    for dx in 0..2 {
+                        let x = 2 * i + dx;
+                        if x < w {
+                            let p = x * 4;
+                            for c in 0..4 {
+                                acc[c] += r0[p + c] + r1[p + c];
+                            }
+                        }
+                    }
+                    let k = if acc[3] > 1.0 { 1.0 / acc[3] } else { 1.0 };
                     for c in 0..4 {
-                        acc[c] += src[k + c];
+                        row[i * 4 + c] = acc[c] * k;
                     }
                 }
-            }
-            // Coverage saturates at one, color keeps its average over what is covered.
-            let a = acc[3];
-            let k = if a > 1.0 { 1.0 / a } else { 1.0 };
-            for c in 0..4 {
-                row[i * 4 + c] = acc[c] * k;
+            } else {
+                for i in 0..rw {
+                    let mut acc = [0.0f32; 4];
+                    for dy in 0..2 {
+                        let y = 2 * j + dy;
+                        if y < h {
+                            for dx in 0..2 {
+                                let x = 2 * i + dx;
+                                if x < w {
+                                    let p = (y * w + x) * 4;
+                                    for c in 0..4 {
+                                        acc[c] += src[p + c];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let k = if acc[3] > 1.0 { 1.0 / acc[3] } else { 1.0 };
+                    for c in 0..4 {
+                        row[i * 4 + c] = acc[c] * k;
+                    }
+                }
             }
         }
     });
     let coarse = pull_push(&small, rw, rh);
     let mut out = vec![0.0f32; w * h * 4];
-    par::rows_mut(&mut out, w * 4, |y, row| {
-        for x in 0..w {
-            let up =
-                crate::util::sample4(&coarse, rw, rh, (x as f32 + 0.5) * 0.5, (y as f32 + 0.5) * 0.5, Edge::Extend);
-            let k = (y * w + x) * 4;
-            let a = src[k + 3].clamp(0.0, 1.0);
-            // The coarse level is normalized to full coverage where it has any.
-            let ua = up[3];
-            let norm = if ua > 0.0 { 1.0 / ua } else { 0.0 };
-            for c in 0..3 {
-                row[x * 4 + c] = src[k + c] + (1.0 - a) * up[c] * norm;
+    let max_rx = (rw - 1) as isize;
+    let max_ry = (rh - 1) as isize;
+    let tx: Vec<(usize, usize, f32)> = (0..w)
+        .map(|x| {
+            let u = (x as f32 + 0.5) * 0.5 - 0.5;
+            let i0 = u.floor();
+            ((i0 as isize).clamp(0, max_rx) as usize, (i0 as isize + 1).clamp(0, max_rx) as usize, u - i0)
+        })
+        .collect();
+    let ty: Vec<(usize, usize, f32)> = (0..h)
+        .map(|y| {
+            let v = (y as f32 + 0.5) * 0.5 - 0.5;
+            let j0 = v.floor();
+            ((j0 as isize).clamp(0, max_ry) as usize, (j0 as isize + 1).clamp(0, max_ry) as usize, v - j0)
+        })
+        .collect();
+    let rstride = rw * 4;
+    par::bands_mut(&mut out, stride, 16, |y0, band| {
+        for (dy, row) in band.chunks_exact_mut(stride).enumerate() {
+            let y = y0 + dy;
+            let (r0, r1, t) = ty[y];
+            let omt = 1.0 - t;
+            let c0 = &coarse[r0 * rstride..(r0 + 1) * rstride];
+            let c1 = &coarse[r1 * rstride..(r1 + 1) * rstride];
+            let srow = &src[y * stride..(y + 1) * stride];
+            for (x, &(i0, i1, s)) in tx.iter().enumerate() {
+                let oms = 1.0 - s;
+                let (w00, w01, w10, w11) = (oms * omt, s * omt, oms * t, s * t);
+                let (p0, p1, d) = (i0 * 4, i1 * 4, x * 4);
+                let ua = w00 * c0[p0 + 3] + w01 * c0[p1 + 3] + w10 * c1[p0 + 3] + w11 * c1[p1 + 3];
+                let a = srow[d + 3].clamp(0.0, 1.0);
+                let norm = if ua > 0.0 { (1.0 - a) / ua } else { 0.0 };
+                let u0 = w00 * c0[p0] + w01 * c0[p1] + w10 * c1[p0] + w11 * c1[p1];
+                let u1 = w00 * c0[p0 + 1] + w01 * c0[p1 + 1] + w10 * c1[p0 + 1] + w11 * c1[p1 + 1];
+                let u2 = w00 * c0[p0 + 2] + w01 * c0[p1 + 2] + w10 * c1[p0 + 2] + w11 * c1[p1 + 2];
+                row[d] = srow[d] + u0 * norm;
+                row[d + 1] = srow[d + 1] + u1 * norm;
+                row[d + 2] = srow[d + 2] + u2 * norm;
+                row[d + 3] = if ua > 0.0 || a > 0.0 { 1.0 } else { 0.0 };
             }
-            row[x * 4 + 3] = if ua > 0.0 || a > 0.0 { 1.0 } else { 0.0 };
         }
     });
     out
@@ -790,28 +1244,32 @@ fn fill_transparent(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let (w, h) = (layer.width, layer.height);
     let filled = pull_push(&layer.data, w, h);
     let reach: Option<Vec<f32>> = limit.map(|lim| {
-        let (s, _) = signed_distance(layer);
+        let (s, _, _) = signed_distance(layer);
         s.iter().map(|&d| (0.5 - (d - lim)).clamp(0.0, 1.0)).collect()
     });
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let i = y * w + x;
-            let k = match &reach {
-                Some(r) => r[i],
-                None => 1.0,
-            };
-            let px = &mut row[x * 4..x * 4 + 4];
-            let a = px[3].clamp(0.0, 1.0);
-            let fa = filled[i * 4 + 3];
-            if fa <= 0.0 {
-                continue;
+    par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
+        for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
+            let y = y0 + dy;
+            for x in 0..w {
+                let i = y * w + x;
+                let k = match &reach {
+                    Some(r) => r[i],
+                    None => 1.0,
+                };
+                let px = &mut row[x * 4..x * 4 + 4];
+                let a = px[3].clamp(0.0, 1.0);
+                let fa = filled[i * 4 + 3];
+                if fa <= 0.0 {
+                    continue;
+                }
+                // Original over the fill, the fill limited to `k` coverage.
+                let cover = k * (1.0 - a);
+                let inv_fa = cover / fa;
+                px[0] += filled[i * 4] * inv_fa;
+                px[1] += filled[i * 4 + 1] * inv_fa;
+                px[2] += filled[i * 4 + 2] * inv_fa;
+                px[3] = a + cover;
             }
-            // Original over the fill, the fill limited to `k` coverage.
-            let cover = k * (1.0 - a);
-            for c in 0..3 {
-                px[c] += filled[i * 4 + c] / fa * cover;
-            }
-            px[3] = a + cover;
         }
     });
     Ok(Value::None)

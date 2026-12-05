@@ -678,6 +678,7 @@ pub fn box_planes_in_place<const C: usize>(
 // Fused transpose-free self-guided filter
 
 /// Scratch buffers for [`guided_into`], reusable across multiple guided passes.
+#[derive(Default)]
 pub struct GuidedScratch {
     buf_a: Vec<f32>,
     buf_b: Vec<f32>,
@@ -686,20 +687,25 @@ pub struct GuidedScratch {
 }
 
 impl GuidedScratch {
-    /// Allocates scratch buffers sized for `len` floats (`w * h * C`).
-    pub fn new(len: usize) -> Self {
-        Self {
-            buf_a: vec![0.0f32; len],
-            buf_b: vec![0.0f32; len],
-            tmp_a: vec![0.0f32; len],
-            tmp_b: vec![0.0f32; len],
+    /// Creates an empty scratch holder; buffers are sized lazily on first use.
+    pub fn new(_len: usize) -> Self {
+        Self::default()
+    }
+
+    fn ensure(&mut self, len: usize) {
+        if self.buf_a.len() < len {
+            self.buf_a.resize(len, 0.0);
+            self.buf_b.resize(len, 0.0);
+            self.tmp_a.resize(len, 0.0);
+            self.tmp_b.resize(len, 0.0);
         }
     }
 }
 
 /// Self-guided filter on `src` (`w x h x C`), writing to `dst` using reusable `sc`.
-/// Fuses `(mean, mean_sq)` and `(ma, mb)` passes so `src` and intermediates are read
-/// half as many times with zero transposes.
+/// Uses He & Sun's Fast Guided Filter (subsampled linear coefficients applied at
+/// full resolution so edges stay sharp) for larger radii, and exact full-resolution
+/// fused box passes for small radii or small images.
 pub fn guided_into<const C: usize>(
     src: &[f32],
     dst: &mut [f32],
@@ -715,6 +721,347 @@ pub fn guided_into<const C: usize>(
         dst[..n].copy_from_slice(&src[..n]);
         return;
     }
+    let s = if r >= 12 && w >= 256 && h >= 256 {
+        4
+    } else if r >= 3 && w >= 128 && h >= 128 {
+        2
+    } else {
+        1
+    };
+    if s > 1 {
+        guided_fast_into::<C>(src, dst, w, h, r, eps, s, sc);
+        return;
+    }
+    guided_exact_into::<C>(src, dst, w, h, r, eps, sc);
+}
+
+fn guided_fast_into<const C: usize>(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    h: usize,
+    r: usize,
+    eps: f32,
+    s: usize,
+    sc: &mut GuidedScratch,
+) {
+    let (small, rw, rh) = reduce_f::<C>(src, w, h, s, Edge::Extend);
+    let r_sub = (r / s).max(1);
+    guided_coeffs_into::<C>(&small, rw, rh, r_sub, eps, sc);
+    // sc.buf_a holds ma, sc.buf_b holds mb on (rw, rh).
+    expand_apply_guided::<C>(src, &sc.buf_a[..rw * rh * C], &sc.buf_b[..rw * rh * C], rw, rh, s, dst, w, h);
+}
+
+fn guided_coeffs_into<const C: usize>(
+    src: &[f32],
+    w: usize,
+    h: usize,
+    r: usize,
+    eps: f32,
+    sc: &mut GuidedScratch,
+) {
+    let stride = w * C;
+    let n = h * stride;
+    sc.ensure(n);
+    let inv = 1.0 / (2 * r + 1) as f64;
+    let ri = r as isize;
+    let band_h = (2 * r).clamp(16, 64);
+    const TILE: usize = 64;
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = simd::has_avx2_fma();
+
+    // Pass 1 (H): h_mean (tmp_a) and h_sq (tmp_b)
+    {
+        let ta_ptr = sc.tmp_a.as_mut_ptr() as usize;
+        let tb_ptr = sc.tmp_b.as_mut_ptr() as usize;
+        let mut band_indices: Vec<usize> = (0..h).step_by(16).collect();
+        par::chunks_mut(&mut band_indices, 1, |_, bi| {
+            let y0 = bi[0];
+            let y1 = (y0 + 16).min(h);
+            for y in y0..y1 {
+                let off = y * stride;
+                let srow = &src[off..off + stride];
+                let (da, db) = unsafe {
+                    (
+                        std::slice::from_raw_parts_mut((ta_ptr as *mut f32).add(off), stride),
+                        std::slice::from_raw_parts_mut((tb_ptr as *mut f32).add(off), stride),
+                    )
+                };
+                box_h_row_pair_sq::<C>(srow, da, db, w, r, inv);
+            }
+        });
+    }
+
+    // Pass 2 (V + a, b): -> buf_a, buf_b
+    {
+        let ta = &sc.tmp_a[..n];
+        let tb = &sc.tmp_b[..n];
+        let ba_ptr = sc.buf_a.as_mut_ptr() as usize;
+        let bb_ptr = sc.buf_b.as_mut_ptr() as usize;
+        let mut band_indices: Vec<usize> = (0..h).step_by(band_h).collect();
+        par::chunks_mut(&mut band_indices, 1, |_, bi| {
+            let y0 = bi[0];
+            let y1 = (y0 + band_h).min(h);
+            let rows = y1 - y0;
+            let mut acc_m = [0.0f64; TILE];
+            let mut acc_s = [0.0f64; TILE];
+            for j0 in (0..stride).step_by(TILE) {
+                let len = TILE.min(stride - j0);
+                acc_m[..len].fill(0.0);
+                acc_s[..len].fill(0.0);
+                for dy in -ri..=ri {
+                    let sy = (y0 as isize + dy).clamp(0, h as isize - 1) as usize;
+                    let off = sy * stride + j0;
+                    let ra = &ta[off..off + len];
+                    let rb = &tb[off..off + len];
+                    #[cfg(target_arch = "x86_64")]
+                    if use_avx2 {
+                        unsafe {
+                            avx2_sep::acc_add_f32(&mut acc_m[..len], ra);
+                            avx2_sep::acc_add_f32(&mut acc_s[..len], rb);
+                        }
+                        continue;
+                    }
+                    for k in 0..len {
+                        acc_m[k] += ra[k] as f64;
+                        acc_s[k] += rb[k] as f64;
+                    }
+                }
+                for dy in 0..rows {
+                    let y = (y0 + dy) as isize;
+                    let doff = (y0 + dy) * stride + j0;
+                    let (oa, ob) = unsafe {
+                        (
+                            std::slice::from_raw_parts_mut((ba_ptr as *mut f32).add(doff), len),
+                            std::slice::from_raw_parts_mut((bb_ptr as *mut f32).add(doff), len),
+                        )
+                    };
+                    #[cfg(target_arch = "x86_64")]
+                    if use_avx2 {
+                        unsafe { avx2_sep::store_guided_ab(&acc_m[..len], &acc_s[..len], inv, eps, oa, ob) };
+                    } else {
+                        for k in 0..len {
+                            let m = (acc_m[k] * inv) as f32;
+                            let ms = (acc_s[k] * inv) as f32;
+                            let var = (ms - m * m).max(0.0);
+                            let a = var / (var + eps);
+                            oa[k] = a;
+                            ob[k] = m - a * m;
+                        }
+                    }
+                    #[cfg(not(target_arch = "x86_64"))]
+                    for k in 0..len {
+                        let m = (acc_m[k] * inv) as f32;
+                        let ms = (acc_s[k] * inv) as f32;
+                        let var = (ms - m * m).max(0.0);
+                        let a = var / (var + eps);
+                        oa[k] = a;
+                        ob[k] = m - a * m;
+                    }
+                    if dy + 1 < rows {
+                        let ay = (y + ri + 1).clamp(0, h as isize - 1) as usize;
+                        let sy = (y - ri).clamp(0, h as isize - 1) as usize;
+                        if ay != sy {
+                            let aoff = ay * stride + j0;
+                            let soff = sy * stride + j0;
+                            #[cfg(target_arch = "x86_64")]
+                            if use_avx2 {
+                                unsafe {
+                                    avx2_sep::acc_add_sub_f32(&mut acc_m[..len], &ta[aoff..aoff + len], &ta[soff..soff + len]);
+                                    avx2_sep::acc_add_sub_f32(&mut acc_s[..len], &tb[aoff..aoff + len], &tb[soff..soff + len]);
+                                }
+                                continue;
+                            }
+                            for k in 0..len {
+                                acc_m[k] += ta[aoff + k] as f64 - ta[soff + k] as f64;
+                                acc_s[k] += tb[aoff + k] as f64 - tb[soff + k] as f64;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Pass 3 (H): h_ma (tmp_a) and h_mb (tmp_b)
+    {
+        let ba = &sc.buf_a[..n];
+        let bb = &sc.buf_b[..n];
+        let ta_ptr = sc.tmp_a.as_mut_ptr() as usize;
+        let tb_ptr = sc.tmp_b.as_mut_ptr() as usize;
+        let mut band_indices: Vec<usize> = (0..h).step_by(16).collect();
+        par::chunks_mut(&mut band_indices, 1, |_, bi| {
+            let y0 = bi[0];
+            let y1 = (y0 + 16).min(h);
+            for y in y0..y1 {
+                let off = y * stride;
+                let (da, db) = unsafe {
+                    (
+                        std::slice::from_raw_parts_mut((ta_ptr as *mut f32).add(off), stride),
+                        std::slice::from_raw_parts_mut((tb_ptr as *mut f32).add(off), stride),
+                    )
+                };
+                if w > 2 * r + 2 {
+                    box_h_row_extend_int::<C>(&ba[off..off + stride], da, w, r, inv);
+                    box_h_row_extend_int::<C>(&bb[off..off + stride], db, w, r, inv);
+                } else {
+                    box_h_row_general::<C>(&ba[off..off + stride], da, w, r, 0.0, inv, Edge::Extend);
+                    box_h_row_general::<C>(&bb[off..off + stride], db, w, r, 0.0, inv, Edge::Extend);
+                }
+            }
+        });
+    }
+
+    // Pass 4 (V): ma -> buf_a, mb -> buf_b
+    {
+        let ta = &sc.tmp_a[..n];
+        let tb = &sc.tmp_b[..n];
+        let ba_ptr = sc.buf_a.as_mut_ptr() as usize;
+        let bb_ptr = sc.buf_b.as_mut_ptr() as usize;
+        let mut band_indices: Vec<usize> = (0..h).step_by(band_h).collect();
+        par::chunks_mut(&mut band_indices, 1, |_, bi| {
+            let y0 = bi[0];
+            let y1 = (y0 + band_h).min(h);
+            let rows = y1 - y0;
+            let mut acc_a = [0.0f64; TILE];
+            let mut acc_b = [0.0f64; TILE];
+            for j0 in (0..stride).step_by(TILE) {
+                let len = TILE.min(stride - j0);
+                acc_a[..len].fill(0.0);
+                acc_b[..len].fill(0.0);
+                for dy in -ri..=ri {
+                    let sy = (y0 as isize + dy).clamp(0, h as isize - 1) as usize;
+                    let off = sy * stride + j0;
+                    #[cfg(target_arch = "x86_64")]
+                    if use_avx2 {
+                        unsafe {
+                            avx2_sep::acc_add_f32(&mut acc_a[..len], &ta[off..off + len]);
+                            avx2_sep::acc_add_f32(&mut acc_b[..len], &tb[off..off + len]);
+                        }
+                        continue;
+                    }
+                    for k in 0..len {
+                        acc_a[k] += ta[off + k] as f64;
+                        acc_b[k] += tb[off + k] as f64;
+                    }
+                }
+                for dy in 0..rows {
+                    let y = (y0 + dy) as isize;
+                    let doff = (y0 + dy) * stride + j0;
+                    let (oa, ob) = unsafe {
+                        (
+                            std::slice::from_raw_parts_mut((ba_ptr as *mut f32).add(doff), len),
+                            std::slice::from_raw_parts_mut((bb_ptr as *mut f32).add(doff), len),
+                        )
+                    };
+                    #[cfg(target_arch = "x86_64")]
+                    if use_avx2 {
+                        unsafe {
+                            avx2_sep::store_scaled_f64(&acc_a[..len], inv, oa);
+                            avx2_sep::store_scaled_f64(&acc_b[..len], inv, ob);
+                        }
+                    } else {
+                        for k in 0..len {
+                            oa[k] = (acc_a[k] * inv) as f32;
+                            ob[k] = (acc_b[k] * inv) as f32;
+                        }
+                    }
+                    #[cfg(not(target_arch = "x86_64"))]
+                    for k in 0..len {
+                        oa[k] = (acc_a[k] * inv) as f32;
+                        ob[k] = (acc_b[k] * inv) as f32;
+                    }
+                    if dy + 1 < rows {
+                        let ay = (y + ri + 1).clamp(0, h as isize - 1) as usize;
+                        let sy = (y - ri).clamp(0, h as isize - 1) as usize;
+                        if ay != sy {
+                            let aoff = ay * stride + j0;
+                            let soff = sy * stride + j0;
+                            #[cfg(target_arch = "x86_64")]
+                            if use_avx2 {
+                                unsafe {
+                                    avx2_sep::acc_add_sub_f32(&mut acc_a[..len], &ta[aoff..aoff + len], &ta[soff..soff + len]);
+                                    avx2_sep::acc_add_sub_f32(&mut acc_b[..len], &tb[aoff..aoff + len], &tb[soff..soff + len]);
+                                }
+                                continue;
+                            }
+                            for k in 0..len {
+                                acc_a[k] += ta[aoff + k] as f64 - ta[soff + k] as f64;
+                                acc_b[k] += tb[aoff + k] as f64 - tb[soff + k] as f64;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Fused bilinear upsampling of `(ma, mb)` from `(rw, rh)` and application
+/// `dst = ma * src + mb` at full resolution `(w, h)`.
+fn expand_apply_guided<const C: usize>(
+    src: &[f32],
+    ma: &[f32],
+    mb: &[f32],
+    rw: usize,
+    rh: usize,
+    f: usize,
+    dst: &mut [f32],
+    w: usize,
+    h: usize,
+) {
+    let taps = |n: usize, rn: usize| -> Vec<(usize, usize, f32)> {
+        let max_i = (rn - 1) as isize;
+        (0..n)
+            .map(|x| {
+                let u = (x as f32 + 0.5) / f as f32 - 0.5;
+                let i0 = u.floor();
+                let a = (i0 as isize).clamp(0, max_i) as usize;
+                let b = (i0 as isize + 1).clamp(0, max_i) as usize;
+                (a, b, u - i0)
+            })
+            .collect()
+    };
+    let tx = taps(w, rw);
+    let ty = taps(h, rh);
+    let stride = w * C;
+    let rstride = rw * C;
+    par::bands_mut(&mut dst[..h * stride], stride, 16, |y0, band| {
+        for (dy, drow) in band.chunks_exact_mut(stride).enumerate() {
+            let y = y0 + dy;
+            let (r0, r1, t) = ty[y];
+            let omt = 1.0 - t;
+            let srow = &src[y * stride..(y + 1) * stride];
+            let ma0 = &ma[r0 * rstride..(r0 + 1) * rstride];
+            let ma1 = &ma[r1 * rstride..(r1 + 1) * rstride];
+            let mb0 = &mb[r0 * rstride..(r0 + 1) * rstride];
+            let mb1 = &mb[r1 * rstride..(r1 + 1) * rstride];
+            for (x, &(i0, i1, s)) in tx.iter().enumerate() {
+                let oms = 1.0 - s;
+                let (w00, w01, w10, w11) = (oms * omt, s * omt, oms * t, s * t);
+                let (k0, k1, d) = (i0 * C, i1 * C, x * C);
+                for c in 0..C {
+                    let a = w00 * ma0[k0 + c] + w01 * ma0[k1 + c] + w10 * ma1[k0 + c] + w11 * ma1[k1 + c];
+                    let b = w00 * mb0[k0 + c] + w01 * mb0[k1 + c] + w10 * mb1[k0 + c] + w11 * mb1[k1 + c];
+                    drow[d + c] = a * srow[d + c] + b;
+                }
+            }
+        }
+    });
+}
+
+fn guided_exact_into<const C: usize>(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    h: usize,
+    r: usize,
+    eps: f32,
+    sc: &mut GuidedScratch,
+) {
+    let stride = w * C;
+    let n = h * stride;
+    sc.ensure(n);
     let inv = 1.0 / (2 * r + 1) as f64;
     let ri = r as isize;
     let band_h = (2 * r).clamp(16, 64);
@@ -1442,6 +1789,39 @@ mod tests {
                 let err = fast.iter().zip(&ref_l.data).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
                 assert!(err < 1e-4, "1-pass rad={rad} edge={edge:?} err={err}");
             }
+        }
+    }
+
+    #[test]
+    fn fast_guided_matches_exact_on_edges_and_smooth() {
+        let (w, h) = (256, 256);
+        let mut r = doodla_core::rng::rng(23, 0);
+        let mut data = vec![0.0f32; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let base = if x >= 128 { 0.85 } else { 0.15 };
+                let noise = (r.f32() - 0.5) * 0.04;
+                let v = (base + noise).clamp(0.0, 1.0);
+                let i = (y * w + x) * 4;
+                data[i..i + 4].copy_from_slice(&[v, v * 0.8, 1.0 - v * 0.5, 1.0]);
+            }
+        }
+        for &rad in &[6usize, 12] {
+            let mut exact = vec![0.0f32; data.len()];
+            let mut fast = vec![0.0f32; data.len()];
+            let mut sc = GuidedScratch::default();
+            guided_exact_into::<4>(&data, &mut exact, w, h, rad, 0.01, &mut sc);
+            guided_into::<4>(&data, &mut fast, w, h, rad, 0.01, &mut sc);
+            let mut sq_sum = 0.0f64;
+            for (&a, &b) in exact.iter().zip(&fast) {
+                sq_sum += ((a - b) as f64).powi(2);
+            }
+            let rms = (sq_sum / data.len() as f64).sqrt();
+            assert!(rms < 0.012, "rad={rad} rms={rms}");
+            // Sharp edge preserved on both sides.
+            let left = fast[(128 * w + 126) * 4];
+            let right = fast[(128 * w + 129) * 4];
+            assert!(left < 0.25 && right > 0.75, "rad={rad} left={left} right={right}");
         }
     }
 }

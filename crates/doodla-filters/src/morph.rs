@@ -92,52 +92,156 @@ fn convolve(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let layer = ctx.layer()?;
     let edge = edge_for(layer, p.s("edges"));
     let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 {
+        return Ok(Value::None);
+    }
     // Work on straight color unless alpha is convolved too.
     let src: Vec<f32> = if with_alpha {
         layer.data.clone()
     } else {
-        layer
-            .data
-            .chunks_exact(4)
-            .flat_map(|px| {
-                let (c, a) = unpremul(px);
-                [c[0], c[1], c[2], a]
-            })
-            .collect()
+        let mut s = vec![0.0f32; layer.data.len()];
+        par::bands_mut(&mut s, w * 4, 16, |y0, band| {
+            let base = y0 * w * 4;
+            for (k, dst) in band.chunks_exact_mut(4).enumerate() {
+                let (c, a) = unpremul(&layer.data[base + k * 4..base + k * 4 + 4]);
+                dst[0] = c[0];
+                dst[1] = c[1];
+                dst[2] = c[2];
+                dst[3] = a;
+            }
+        });
+        s
     };
+    let rx = kw / 2;
+    let ry = kh / 2;
     let taps: Vec<(isize, isize, f32)> = (0..kh)
         .flat_map(|j| (0..kw).map(move |i| (i, j)))
         .filter_map(|(i, j)| {
             let wgt = k[j * kw + i] / div;
-            (wgt != 0.0).then_some((i as isize - (kw / 2) as isize, j as isize - (kh / 2) as isize, wgt))
+            (wgt != 0.0).then_some((i as isize - rx as isize, j as isize - ry as isize, wgt))
         })
         .collect();
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let mut acc = [0.0f32; 4];
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = crate::simd::has_avx2_fma();
+    let stride = w * 4;
+    let left_end = rx.min(w);
+    let right_start = w.saturating_sub(rx).max(left_end);
+    par::bands_mut(&mut layer.data, stride, 16, |y0, band| {
+        let mut row_taps: Vec<(usize, isize, f32)> = Vec::with_capacity(taps.len());
+        for (dy_band, row) in band.chunks_exact_mut(stride).enumerate() {
+            let y = y0 + dy_band;
+            row_taps.clear();
             for &(dx, dy, wgt) in &taps {
-                if let (Some(sx), Some(sy)) = (idx(x as isize + dx, w, edge), idx(y as isize + dy, h, edge)) {
-                    let i = (sy * w + sx) * 4;
-                    for c in 0..4 {
-                        acc[c] += wgt * src[i + c];
-                    }
+                if let Some(sy) = idx(y as isize + dy, h, edge) {
+                    row_taps.push((sy * stride, dx, wgt));
                 }
             }
-            let px = &mut row[x * 4..x * 4 + 4];
-            if with_alpha {
-                for c in 0..3 {
-                    px[c] = acc[c] + bias * acc[3].clamp(0.0, 1.0);
+            // Left border
+            for x in 0..left_end {
+                convolve_px(&src, &row_taps, w, y, x, edge, bias, with_alpha, &mut row[x * 4..x * 4 + 4]);
+            }
+            // Interior: zero x-clamping
+            if right_start > left_end {
+                #[cfg(target_arch = "x86_64")]
+                if use_avx2 {
+                    unsafe {
+                        avx2_morph::convolve_interior(
+                            &src,
+                            &row_taps,
+                            y * stride,
+                            left_end,
+                            right_start,
+                            bias,
+                            with_alpha,
+                            row,
+                        );
+                    }
+                } else {
+                    convolve_interior_scalar(&src, &row_taps, y * stride, left_end, right_start, bias, with_alpha, row);
                 }
-                px[3] = acc[3].clamp(0.0, 1.0);
-            } else {
-                let a = src[(y * w + x) * 4 + 3];
-                for c in 0..3 {
-                    px[c] = (acc[c] + bias) * a;
-                }
+                #[cfg(not(target_arch = "x86_64"))]
+                convolve_interior_scalar(&src, &row_taps, y * stride, left_end, right_start, bias, with_alpha, row);
+            }
+            // Right border
+            for x in right_start..w {
+                convolve_px(&src, &row_taps, w, y, x, edge, bias, with_alpha, &mut row[x * 4..x * 4 + 4]);
             }
         }
     });
     Ok(Value::None)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn convolve_px(
+    src: &[f32],
+    row_taps: &[(usize, isize, f32)],
+    w: usize,
+    y: usize,
+    x: usize,
+    edge: doodla_core::blur::Edge,
+    bias: f32,
+    with_alpha: bool,
+    px: &mut [f32],
+) {
+    let mut acc = [0.0f32; 4];
+    for &(sy_off, dx, wgt) in row_taps {
+        if let Some(sx) = idx(x as isize + dx, w, edge) {
+            let i = sy_off + sx * 4;
+            acc[0] += wgt * src[i];
+            acc[1] += wgt * src[i + 1];
+            acc[2] += wgt * src[i + 2];
+            acc[3] += wgt * src[i + 3];
+        }
+    }
+    if with_alpha {
+        let a = acc[3].clamp(0.0, 1.0);
+        px[0] = acc[0] + bias * a;
+        px[1] = acc[1] + bias * a;
+        px[2] = acc[2] + bias * a;
+        px[3] = a;
+    } else {
+        let a = src[(y * w + x) * 4 + 3];
+        px[0] = (acc[0] + bias) * a;
+        px[1] = (acc[1] + bias) * a;
+        px[2] = (acc[2] + bias) * a;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convolve_interior_scalar(
+    src: &[f32],
+    row_taps: &[(usize, isize, f32)],
+    row_off: usize,
+    x0: usize,
+    x1: usize,
+    bias: f32,
+    with_alpha: bool,
+    row: &mut [f32],
+) {
+    for x in x0..x1 {
+        let mut acc = [0.0f32; 4];
+        for &(sy_off, dx, wgt) in row_taps {
+            let i = sy_off + (x as isize + dx) as usize * 4;
+            acc[0] += wgt * src[i];
+            acc[1] += wgt * src[i + 1];
+            acc[2] += wgt * src[i + 2];
+            acc[3] += wgt * src[i + 3];
+        }
+        let px = &mut row[x * 4..x * 4 + 4];
+        if with_alpha {
+            let a = acc[3].clamp(0.0, 1.0);
+            px[0] = acc[0] + bias * a;
+            px[1] = acc[1] + bias * a;
+            px[2] = acc[2] + bias * a;
+            px[3] = a;
+        } else {
+            let a = src[row_off + x * 4 + 3];
+            px[0] = (acc[0] + bias) * a;
+            px[1] = (acc[1] + bias) * a;
+            px[2] = (acc[2] + bias) * a;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -153,14 +257,30 @@ fn element(r: usize, shape: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Running maximum over windows `2 * half + 1` wide of a padded row of `C`-value
+#[inline]
+fn minmax_f32<const MIN: bool>(a: f32, b: f32) -> f32 {
+    if MIN { a.min(b) } else { a.max(b) }
+}
+
+/// Running min/max over windows `2 * half + 1` wide of a padded row of `C`-value
 /// pixels (van Herk / Gil-Werman: three comparisons per value whatever the width).
-fn window_max<const C: usize>(src: &[f32], half: usize, out: &mut [f32], g: &mut Vec<f32>, hbuf: &mut Vec<f32>) {
+fn window_minmax<const C: usize, const MIN: bool>(
+    src: &[f32],
+    half: usize,
+    out: &mut [f32],
+    g: &mut Vec<f32>,
+    hbuf: &mut Vec<f32>,
+) {
     let n = src.len() / C;
     let k = 2 * half + 1;
     let m = out.len() / C;
     if half == 0 {
         out.copy_from_slice(&src[..m * C]);
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if half <= 4 && crate::simd::has_avx2_fma() {
+        unsafe { avx2_morph::window_minmax_small::<C, MIN>(src, half, out) };
         return;
     }
     g.resize(n * C, 0.0);
@@ -170,81 +290,360 @@ fn window_max<const C: usize>(src: &[f32], half: usize, out: &mut [f32], g: &mut
         g[b * C..b * C + C].copy_from_slice(&src[b * C..b * C + C]);
         for i in b + 1..e {
             for c in 0..C {
-                g[i * C + c] = g[(i - 1) * C + c].max(src[i * C + c]);
+                g[i * C + c] = minmax_f32::<MIN>(g[(i - 1) * C + c], src[i * C + c]);
             }
         }
         hbuf[(e - 1) * C..e * C].copy_from_slice(&src[(e - 1) * C..e * C]);
         for i in (b..e - 1).rev() {
             for c in 0..C {
-                hbuf[i * C + c] = hbuf[(i + 1) * C + c].max(src[i * C + c]);
+                hbuf[i * C + c] = minmax_f32::<MIN>(hbuf[(i + 1) * C + c], src[i * C + c]);
             }
         }
     }
-    // Output pixel x covers padded samples x .. x + k - 1.
     for x in 0..m {
         for c in 0..C {
-            out[x * C + c] = hbuf[x * C + c].max(g[(x + k - 1) * C + c]);
+            out[x * C + c] = minmax_f32::<MIN>(hbuf[x * C + c], g[(x + k - 1) * C + c]);
         }
     }
 }
 
-/// Grayscale dilation (per-channel max) over a structuring element of radius `r`.
-fn dilate_buf<const C: usize>(src: &[f32], w: usize, h: usize, r: usize, shape: &str) -> Vec<f32> {
-    if r == 0 {
-        return src.to_vec();
+#[inline]
+fn pad_row_extend<const C: usize>(srow: &[f32], padded: &mut [f32], w: usize, half: usize) {
+    let first = &srow[..C];
+    let last = &srow[(w - 1) * C..w * C];
+    for i in 0..half {
+        padded[i * C..i * C + C].copy_from_slice(first);
+        let ro = (half + w + i) * C;
+        padded[ro..ro + C].copy_from_slice(last);
     }
-    let el = element(r, shape);
+    padded[half * C..(half + w) * C].copy_from_slice(srow);
+}
+
+#[inline]
+fn combine_minmax<const MIN: bool>(dst: &mut [f32], src: &[f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::has_avx2_fma() {
+        unsafe { avx2_morph::combine_minmax::<MIN>(dst, src) };
+        return;
+    }
+    for (o, &v) in dst.iter_mut().zip(src.iter()) {
+        *o = minmax_f32::<MIN>(*o, v);
+    }
+}
+
+/// Separable square dilation/erosion: one horizontal pass per row + transpose-free
+/// tiled vertical pass.
+fn morph_square<const C: usize, const MIN: bool>(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let stride = w * C;
+    let mut tmp = vec![0.0f32; src.len()];
+    // Pass 1: Horizontal
+    par::bands_mut(&mut tmp, stride, 16, |y0, band| {
+        let mut padded = vec![0.0f32; (w + 2 * r) * C];
+        let mut g = Vec::new();
+        let mut hb = Vec::new();
+        for (dy, drow) in band.chunks_exact_mut(stride).enumerate() {
+            let y = y0 + dy;
+            pad_row_extend::<C>(&src[y * stride..(y + 1) * stride], &mut padded, w, r);
+            window_minmax::<C, MIN>(&padded, r, drow, &mut g, &mut hb);
+        }
+    });
+    // Pass 2: Vertical (transpose-free column tiling)
     let mut out = vec![0.0f32; src.len()];
-    let pad = r;
-    par::rows_mut_init(
-        &mut out,
-        w * C,
-        || (vec![0.0f32; (w + 2 * pad) * C], vec![0.0f32; w * C], Vec::new(), Vec::new()),
-        |(padded, line, g, hb), y, row| {
-            row.fill(f32::NEG_INFINITY);
-            for (k, &half) in el.iter().enumerate() {
-                let yy = (y as isize + k as isize - r as isize).clamp(0, h as isize - 1) as usize;
-                let srow = &src[yy * w * C..(yy + 1) * w * C];
-                // Pad by the element's own half width, edges extended.
-                let n = w + 2 * half;
-                let pr = &mut padded[..n * C];
-                for i in 0..n {
-                    let sx = (i as isize - half as isize).clamp(0, w as isize - 1) as usize;
-                    pr[i * C..i * C + C].copy_from_slice(&srow[sx * C..sx * C + C]);
-                }
-                window_max::<C>(pr, half, line, g, hb);
-                for (o, v) in row.iter_mut().zip(line.iter()) {
-                    *o = o.max(*v);
+    let band_h = (2 * r).clamp(16, 64);
+    let hi = h as isize - 1;
+    let ri = r as isize;
+    if r <= 4 {
+        par::bands_mut(&mut out, stride, band_h, |y0, band| {
+            let rows = band.len() / stride;
+            for dy in 0..rows {
+                let y = (y0 + dy) as isize;
+                let drow = &mut band[dy * stride..(dy + 1) * stride];
+                let r0 = (y - ri).clamp(0, hi) as usize * stride;
+                drow.copy_from_slice(&tmp[r0..r0 + stride]);
+                for d in (-ri + 1)..=ri {
+                    let sy = (y + d).clamp(0, hi) as usize * stride;
+                    combine_minmax::<MIN>(drow, &tmp[sy..sy + stride]);
                 }
             }
-        },
-    );
+        });
+    } else {
+        // Van Herk vertical over L1-resident column tiles (128 floats = 512 bytes/row).
+        const TILE: usize = 128;
+        let k = 2 * r + 1;
+        par::bands_mut(&mut out, stride, band_h, |y0, band| {
+            let rows = band.len() / stride;
+            let n = rows + 2 * r;
+            let mut g = vec![0.0f32; n * TILE];
+            let mut hb = vec![0.0f32; n * TILE];
+            for j0 in (0..stride).step_by(TILE) {
+                let len = TILE.min(stride - j0);
+                // Block-wise prefix (g) and suffix (hb) over the n padded rows.
+                for b in (0..n).step_by(k) {
+                    let e = (b + k).min(n);
+                    let sy_b = (y0 as isize + b as isize - ri).clamp(0, hi) as usize;
+                    g[b * TILE..b * TILE + len].copy_from_slice(&tmp[sy_b * stride + j0..sy_b * stride + j0 + len]);
+                    for i in b + 1..e {
+                        let sy = (y0 as isize + i as isize - ri).clamp(0, hi) as usize;
+                        let srow = &tmp[sy * stride + j0..sy * stride + j0 + len];
+                        let (prev_slice, cur_slice) = g.split_at_mut(i * TILE);
+                        let prev = &prev_slice[(i - 1) * TILE..(i - 1) * TILE + len];
+                        let cur = &mut cur_slice[..len];
+                        cur.copy_from_slice(prev);
+                        combine_minmax::<MIN>(cur, srow);
+                    }
+                    let sy_e = (y0 as isize + (e - 1) as isize - ri).clamp(0, hi) as usize;
+                    hb[(e - 1) * TILE..(e - 1) * TILE + len]
+                        .copy_from_slice(&tmp[sy_e * stride + j0..sy_e * stride + j0 + len]);
+                    for i in (b..e - 1).rev() {
+                        let sy = (y0 as isize + i as isize - ri).clamp(0, hi) as usize;
+                        let srow = &tmp[sy * stride + j0..sy * stride + j0 + len];
+                        let (left_slice, right_slice) = hb.split_at_mut((i + 1) * TILE);
+                        let next = &right_slice[..len];
+                        let cur = &mut left_slice[i * TILE..i * TILE + len];
+                        cur.copy_from_slice(next);
+                        combine_minmax::<MIN>(cur, srow);
+                    }
+                }
+                for dy in 0..rows {
+                    let dslice = &mut band[dy * stride + j0..dy * stride + j0 + len];
+                    dslice.copy_from_slice(&hb[dy * TILE..dy * TILE + len]);
+                    combine_minmax::<MIN>(dslice, &g[(dy + k - 1) * TILE..(dy + k - 1) * TILE + len]);
+                }
+            }
+        });
+    }
+    out
+}
+
+/// Grayscale dilation (`MIN == false`) or erosion (`MIN == true`) over a structuring
+/// element of radius `r`. Uses separable passes for squares (and `r == 1`), and groups
+/// rows by unique half-width inside L1-resident row bands for discs.
+fn morph_buf<const C: usize, const MIN: bool>(src: &[f32], w: usize, h: usize, r: usize, shape: &str) -> Vec<f32> {
+    if r == 0 || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    if shape == "square" || r == 1 {
+        return morph_square::<C, MIN>(src, w, h, r);
+    }
+    let el = element(r, shape);
+    // Group row offsets `dy` by unique horizontal half-width `hw`.
+    let mut groups: Vec<(usize, Vec<isize>)> = Vec::new();
+    for (k, &hw) in el.iter().enumerate() {
+        let dy = k as isize - r as isize;
+        if let Some((_, dys)) = groups.iter_mut().find(|(h0, _)| *h0 == hw) {
+            dys.push(dy);
+        } else {
+            groups.push((hw, vec![dy]));
+        }
+    }
+    let stride = w * C;
+    let init = if MIN { f32::INFINITY } else { f32::NEG_INFINITY };
+    let mut out = vec![0.0f32; src.len()];
+    let hi = h as isize - 1;
+    const BAND: usize = 32;
+    par::bands_mut(&mut out, stride, BAND, |y0, band| {
+        let rows = band.len() / stride;
+        band.fill(init);
+        let mut padded = vec![0.0f32; (w + 2 * r) * C];
+        let mut line = vec![0.0f32; stride];
+        let mut g = Vec::new();
+        let mut hb = Vec::new();
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for (hw, dys) in &groups {
+            pairs.clear();
+            for dy_out in 0..rows {
+                let y = (y0 + dy_out) as isize;
+                for &dy in dys {
+                    let sy = (y + dy).clamp(0, hi) as usize;
+                    pairs.push((sy, dy_out));
+                }
+            }
+            pairs.sort_unstable();
+            pairs.dedup();
+            let mut idx_p = 0;
+            while idx_p < pairs.len() {
+                let sy = pairs[idx_p].0;
+                let srow = &src[sy * stride..(sy + 1) * stride];
+                let hline: &[f32] = if *hw == 0 {
+                    srow
+                } else {
+                    let pr = &mut padded[..(w + 2 * *hw) * C];
+                    pad_row_extend::<C>(srow, pr, w, *hw);
+                    window_minmax::<C, MIN>(pr, *hw, &mut line, &mut g, &mut hb);
+                    &line
+                };
+                while idx_p < pairs.len() && pairs[idx_p].0 == sy {
+                    let dy_out = pairs[idx_p].1;
+                    combine_minmax::<MIN>(&mut band[dy_out * stride..(dy_out + 1) * stride], hline);
+                    idx_p += 1;
+                }
+            }
+        }
+    });
     out
 }
 
 /// Disc maximum of a single-channel buffer (used to grow masks).
 pub(crate) fn max_filter1(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    dilate_buf::<1>(src, w, h, r, "disc")
+    morph_buf::<1, false>(src, w, h, r, "disc")
 }
 
-/// Dilation with a fractional radius: a blend of the two whole radii around it, so
-/// results change smoothly with the radius.
-fn dilate_frac(src: &[f32], w: usize, h: usize, r: f32, shape: &str) -> Vec<f32> {
+/// Dilation (`MIN == false`) or erosion (`MIN == true`) with a fractional radius: a
+/// blend of the two whole radii around it, so results change smoothly with the radius.
+fn morph_frac<const MIN: bool>(src: &[f32], w: usize, h: usize, r: f32, shape: &str) -> Vec<f32> {
     // Within a tenth of a pixel of a whole radius the blend is invisible; skip it.
     let rr = if (r - r.round()).abs() < 0.1 { r.round() } else { r };
     let r0 = rr.floor().max(0.0) as usize;
     let t = rr - r0 as f32;
-    let a = dilate_buf::<4>(src, w, h, r0, shape);
+    let mut a = morph_buf::<4, MIN>(src, w, h, r0, shape);
     if t < 1e-3 {
         return a;
     }
-    let b = dilate_buf::<4>(src, w, h, r0 + 1, shape);
-    a.iter().zip(&b).map(|(x, y)| x + (y - x) * t).collect()
+    let b = morph_buf::<4, MIN>(src, w, h, r0 + 1, shape);
+    par::chunks_mut(&mut a, 4 * 4096, |ci, ch| {
+        let base = ci * 4 * 4096;
+        for (i, x) in ch.iter_mut().enumerate() {
+            *x += (b[base + i] - *x) * t;
+        }
+    });
+    a
 }
 
-fn erode_frac(src: &[f32], w: usize, h: usize, r: f32, shape: &str) -> Vec<f32> {
-    let neg: Vec<f32> = src.iter().map(|v| -v).collect();
-    dilate_frac(&neg, w, h, r, shape).into_iter().map(|v| -v).collect()
+#[cfg(target_arch = "x86_64")]
+mod avx2_morph {
+    use std::arch::x86_64::*;
+
+    #[allow(clippy::too_many_arguments)]
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn convolve_interior(
+        src: &[f32],
+        row_taps: &[(usize, isize, f32)],
+        row_off: usize,
+        x0: usize,
+        x1: usize,
+        bias: f32,
+        with_alpha: bool,
+        row: &mut [f32],
+    ) {
+        unsafe {
+            let sptr = src.as_ptr();
+            let dptr = row.as_mut_ptr();
+            let zero = _mm256_setzero_ps();
+            let one = _mm256_set1_ps(1.0);
+            let vbias = _mm256_set1_ps(bias);
+            let mut x = x0;
+            while x + 2 <= x1 {
+                let mut acc = zero;
+                for &(sy_off, dx, wgt) in row_taps {
+                    let vw = _mm256_set1_ps(wgt);
+                    let idx = sy_off + (x as isize + dx) as usize * 4;
+                    acc = _mm256_fmadd_ps(vw, _mm256_loadu_ps(sptr.add(idx)), acc);
+                }
+                if with_alpha {
+                    // Broadcast each pixel's alpha across its 4 lanes, clamp to [0, 1],
+                    // add bias * a to rgb, keep a in lane 3/7.
+                    let a = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_shuffle_ps(acc, acc, 0xff)));
+                    let rgb = _mm256_fmadd_ps(vbias, a, acc);
+                    let res = _mm256_blend_ps(rgb, a, 0x88);
+                    _mm256_storeu_ps(dptr.add(x * 4), res);
+                } else {
+                    let orig = _mm256_loadu_ps(sptr.add(row_off + x * 4));
+                    let a = _mm256_shuffle_ps(orig, orig, 0xff);
+                    let rgb = _mm256_mul_ps(_mm256_add_ps(acc, vbias), a);
+                    let res = _mm256_blend_ps(rgb, a, 0x88);
+                    _mm256_storeu_ps(dptr.add(x * 4), res);
+                }
+                x += 2;
+            }
+            if x < x1 {
+                super::convolve_interior_scalar(src, row_taps, row_off, x, x1, bias, with_alpha, row);
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn window_minmax_small<const C: usize, const MIN: bool>(padded: &[f32], half: usize, out: &mut [f32]) {
+        unsafe {
+            let n = out.len();
+            let p = padded.as_ptr();
+            let dp = out.as_mut_ptr();
+            let k = 2 * half + 1;
+            let mut j = 0usize;
+            while j + 16 <= n {
+                let mut a0 = _mm256_loadu_ps(p.add(j));
+                let mut a1 = _mm256_loadu_ps(p.add(j + 8));
+                for d in 1..k {
+                    let off = d * C;
+                    let b0 = _mm256_loadu_ps(p.add(j + off));
+                    let b1 = _mm256_loadu_ps(p.add(j + 8 + off));
+                    if MIN {
+                        a0 = _mm256_min_ps(a0, b0);
+                        a1 = _mm256_min_ps(a1, b1);
+                    } else {
+                        a0 = _mm256_max_ps(a0, b0);
+                        a1 = _mm256_max_ps(a1, b1);
+                    }
+                }
+                _mm256_storeu_ps(dp.add(j), a0);
+                _mm256_storeu_ps(dp.add(j + 8), a1);
+                j += 16;
+            }
+            while j + 8 <= n {
+                let mut a0 = _mm256_loadu_ps(p.add(j));
+                for d in 1..k {
+                    let b0 = _mm256_loadu_ps(p.add(j + d * C));
+                    a0 = if MIN { _mm256_min_ps(a0, b0) } else { _mm256_max_ps(a0, b0) };
+                }
+                _mm256_storeu_ps(dp.add(j), a0);
+                j += 8;
+            }
+            while j < n {
+                let mut a = *p.add(j);
+                for d in 1..k {
+                    let b = *p.add(j + d * C);
+                    a = if MIN { a.min(b) } else { a.max(b) };
+                }
+                *dp.add(j) = a;
+                j += 1;
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn combine_minmax<const MIN: bool>(dst: &mut [f32], src: &[f32]) {
+        unsafe {
+            let n = dst.len();
+            let dp = dst.as_mut_ptr();
+            let sp = src.as_ptr();
+            let mut j = 0usize;
+            while j + 16 <= n {
+                let a0 = _mm256_loadu_ps(dp.add(j));
+                let a1 = _mm256_loadu_ps(dp.add(j + 8));
+                let b0 = _mm256_loadu_ps(sp.add(j));
+                let b1 = _mm256_loadu_ps(sp.add(j + 8));
+                if MIN {
+                    _mm256_storeu_ps(dp.add(j), _mm256_min_ps(a0, b0));
+                    _mm256_storeu_ps(dp.add(j + 8), _mm256_min_ps(a1, b1));
+                } else {
+                    _mm256_storeu_ps(dp.add(j), _mm256_max_ps(a0, b0));
+                    _mm256_storeu_ps(dp.add(j + 8), _mm256_max_ps(a1, b1));
+                }
+                j += 16;
+            }
+            while j + 8 <= n {
+                let a0 = _mm256_loadu_ps(dp.add(j));
+                let b0 = _mm256_loadu_ps(sp.add(j));
+                _mm256_storeu_ps(dp.add(j), if MIN { _mm256_min_ps(a0, b0) } else { _mm256_max_ps(a0, b0) });
+                j += 8;
+            }
+            while j < n {
+                let a = *dp.add(j);
+                let b = *sp.add(j);
+                *dp.add(j) = if MIN { a.min(b) } else { a.max(b) };
+                j += 1;
+            }
+        }
+    }
 }
 
 const MORPH_PARAMS: [ParamSpec; 2] = [
@@ -302,7 +701,7 @@ fn morph(ctx: &mut OpCtx, p: &Params, steps: &[bool]) -> doodla_core::Result<Val
     let (w, h) = (layer.width, layer.height);
     let mut d = std::mem::take(&mut layer.data);
     for &dil in steps {
-        d = if dil { dilate_frac(&d, w, h, r, &shape) } else { erode_frac(&d, w, h, r, &shape) };
+        d = if dil { morph_frac::<false>(&d, w, h, r, &shape) } else { morph_frac::<true>(&d, w, h, r, &shape) };
     }
     layer.data = d;
     Ok(Value::None)
@@ -328,13 +727,18 @@ mod tests {
     #[test]
     fn window_max_matches_brute_force() {
         let src: Vec<f32> = (0..50).map(|i| ((i * 37) % 23) as f32).collect();
-        for half in 0..6 {
+        for half in 0..8 {
             let m = src.len() - 2 * half;
             let mut out = vec![0.0; m];
-            window_max::<1>(&src, half, &mut out, &mut Vec::new(), &mut Vec::new());
+            window_minmax::<1, false>(&src, half, &mut out, &mut Vec::new(), &mut Vec::new());
             for x in 0..m {
                 let want = src[x..x + 2 * half + 1].iter().cloned().fold(f32::MIN, f32::max);
-                assert_eq!(out[x], want, "half {half} x {x}");
+                assert_eq!(out[x], want, "max half {half} x {x}");
+            }
+            window_minmax::<1, true>(&src, half, &mut out, &mut Vec::new(), &mut Vec::new());
+            for x in 0..m {
+                let want = src[x..x + 2 * half + 1].iter().cloned().fold(f32::MAX, f32::min);
+                assert_eq!(out[x], want, "min half {half} x {x}");
             }
         }
     }
@@ -344,9 +748,45 @@ mod tests {
         let (w, h) = (21, 21);
         let mut d = vec![0.0f32; w * h];
         d[10 * w + 10] = 1.0;
-        let o = dilate_buf::<1>(&d, w, h, 3, "disc");
+        let o = morph_buf::<1, false>(&d, w, h, 3, "disc");
         assert_eq!(o[10 * w + 13], 1.0);
         assert_eq!(o[7 * w + 10], 1.0);
         assert_eq!(o[7 * w + 7], 0.0);
+    }
+
+    #[test]
+    fn morph_matches_brute_force_disc_and_square() {
+        let (w, h) = (45, 37);
+        let mut rng = doodla_core::rng::rng(67, 0);
+        let src: Vec<f32> = (0..w * h * 4).map(|_| rng.f32()).collect();
+        for shape in ["disc", "square"] {
+            for r in [1usize, 2, 6] {
+                let el = element(r, shape);
+                let d_got = morph_buf::<4, false>(&src, w, h, r, shape);
+                let e_got = morph_buf::<4, true>(&src, w, h, r, shape);
+                for y in 0..h {
+                    for x in 0..w {
+                        let mut mx = [f32::NEG_INFINITY; 4];
+                        let mut mn = [f32::INFINITY; 4];
+                        for (k, &hw) in el.iter().enumerate() {
+                            let yy = (y as isize + k as isize - r as isize).clamp(0, h as isize - 1) as usize;
+                            for dx in -(hw as isize)..=(hw as isize) {
+                                let xx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
+                                let o = (yy * w + xx) * 4;
+                                for c in 0..4 {
+                                    mx[c] = mx[c].max(src[o + c]);
+                                    mn[c] = mn[c].min(src[o + c]);
+                                }
+                            }
+                        }
+                        let o = (y * w + x) * 4;
+                        for c in 0..4 {
+                            assert_eq!(d_got[o + c], mx[c], "dilate {shape} r={r} ({x},{y}) c={c}");
+                            assert_eq!(e_got[o + c], mn[c], "erode {shape} r={r} ({x},{y}) c={c}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

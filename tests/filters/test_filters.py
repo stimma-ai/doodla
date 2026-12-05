@@ -169,6 +169,43 @@ def test_alpha_ops_keep_premultiplied_valid():
         assert (p[..., :3] <= p[..., 3:4] + 1e-4).all(), op
 
 
+def test_defringe_cleans_thin_strokes_and_translucent_shapes():
+    # Thin 2px dark stroke + 80% translucent teal box separated by transparency, both fringed green.
+    n = 64
+    base = np.zeros((n, n, 4), np.float32)
+    # 2px vertical stroke with antialiased 1px flanks
+    base[8:56, 14, :3] = (0.1, 0.1, 0.25)
+    base[8:56, 14, 3] = 0.4
+    base[8:56, 15:17, :3] = (0.1, 0.1, 0.25)
+    base[8:56, 15:17, 3] = 1.0
+    base[8:56, 17, :3] = (0.1, 0.1, 0.25)
+    base[8:56, 17, 3] = 0.4
+    # Uniform 80% translucent box
+    base[12:52, 32:54, :3] = (0.15, 0.55, 0.55)
+    base[12:52, 32:54, 3] = 0.8
+    # Green fringe on partial-alpha and outer border pixels
+    fr = base.copy()
+    gy, gx = np.gradient(base[..., 3])
+    edge = np.clip(np.hypot(gx, gy) * 2.5, 0, 1)[..., None]
+    green = np.array([0.1, 0.95, 0.2], np.float32)
+    fr[..., :3] = fr[..., :3] * (1 - 0.85 * edge) + green * 0.85 * edge
+    # Clean core inside the 2px stroke at the bottom junction (a 4px base serif)
+    fr[50:56, 13:19, :3] = (0.1, 0.1, 0.25)
+    fr[50:56, 13:19, 3] = 1.0
+    base[50:56, 13:19, :3] = (0.1, 0.1, 0.25)
+    base[50:56, 13:19, 3] = 1.0
+
+    out = dd.Layer.from_numpy(fr, density=1.0).defringe(width=1.5).numpy()
+    # Antialiased flanks of the 2px stroke should lose their green spill.
+    flank_before = np.abs(fr[20:40, 14, 1] - base[20:40, 14, 1]).mean()
+    flank_after = np.abs(out[20:40, 14, 1] - base[20:40, 14, 1]).mean()
+    assert flank_after < 0.2 * flank_before
+    # Translucent 80% box border should lose its green spill.
+    box_before = np.abs(fr[12, 34:52, 1] - base[12, 34:52, 1]).mean()
+    box_after = np.abs(out[12, 34:52, 1] - base[12, 34:52, 1]).mean()
+    assert box_after < 0.2 * box_before
+
+
 def test_errors_are_specific():
     with pytest.raises(ValueError, match="odd"):
         scene().convolve(kernel=[[1, 1], [1, 1]])
