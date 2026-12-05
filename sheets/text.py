@@ -430,19 +430,40 @@ def sheet():
                 notes="Every cell is drawn by doodla text ops at its final pixel size; the cells are not resampled.")
 
 
-# Bench arguments: a 500-word paragraph wrapped on the standard 1000-unit input, and a
-# headline as a distance field.
 _WORDS500 = " ".join((WORDS.split() * 20)[:500])
+
+
+@dd.program(size=(1000, 1000))
+def paragraph500(p, seed: int = 1):
+    """A 500-word justified paragraph set with the p5 text verbs."""
+    p.text_font("serif")
+    p.text_size(14)
+    p.text_align("justify")
+    p.text(_WORDS500, 40, 40, 920)
+
+
+@dd.program(size=(1000, 1000))
+def headline_field(p, seed: int = 1):
+    """A headline as a signed distance field on the canvas grid."""
+    p.text_font("Playfair Display")
+    p.text_weight(900)
+    p.text_field("Doodla", 60, 700, size=300, kind="distance")
+
+
+# Sweeps and op benchmarks share these arguments: readable on the standard input.
 ARGS = {
-    "text": {"text": _WORDS500, "x": 40, "y": 40, "width": 920, "size": 14, "font": "serif", "align": "justify"},
+    "text": {"text": WORDS, "x": 60, "y": 60, "width": 880, "size": 34, "font": "serif", "fill": "white"},
     "text_layout": {"text": _WORDS500, "x": 40, "y": 40, "width": 920, "size": 14},
     "text_paths": {"text": "Outline", "x": 60, "y": 600, "size": 240},
     "text_field": {"text": "Doodla", "x": 60, "y": 700, "size": 300, "kind": "distance"},
-    "text_on_path": {"text": "along a curving path the letters ride", "size": 40},
-    "text_on_circle": {"text": "AROUND THE WHOLE CIRCLE OF TYPE", "cx": 500, "cy": 500, "radius": 300, "size": 48},
+    "text_on_path": {"text": "along a curving path the letters ride", "size": 40, "fill": "white"},
+    "text_on_circle": {"text": "AROUND THE WHOLE CIRCLE OF TYPE", "cx": 500, "cy": 500, "radius": 300, "size": 48,
+                       "fill": "white", "weight": 700},
     "register_font": {"data": np.frombuffer(
         (Path(__file__).resolve().parents[1] / "assets/fonts/greatvibes/GreatVibes-Regular.ttf").read_bytes(), np.uint8)},
 }
+#: 1024 x 1024 targets: drawing and laying out a 500-word paragraph under 30 ms, a
+#: distance field under 50 ms.
 TARGETS = {"text": 30.0, "text_field": 50.0, "text_layout": 30.0, "text_on_path": 30.0, "text_on_circle": 30.0}
-INPUTS = {"text": "scene"}
+PROGRAMS = {"paragraph500": paragraph500, "headline_field": headline_field}
 SKIP_SWEEP = ("register_font", "fonts", "font", "text_layout", "text_paths")

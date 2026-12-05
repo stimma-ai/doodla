@@ -62,7 +62,8 @@ const STYLE: [ParamSpec; 9] = [
 /// Parameters placing a block of text.
 const LAYOUT: [ParamSpec; 9] = [
     ParamSpec::length("x", 0.0).doc("Anchor x, or the box's left edge when width is given."),
-    ParamSpec::length("y", 0.0).doc("Anchor y (see valign), or the box's top edge when width is given."),
+    ParamSpec::length("y", 0.0)
+        .doc("Anchor y, placed as valign says; with a box (width and height) the box's top edge."),
     ParamSpec::length("width", 0.0).optional().range(0.0, 1e9).doc("Box width: lines wrap to it."),
     ParamSpec::length("height", 0.0).optional().range(0.0, 1e9).doc("Box height: lines that do not fit are dropped."),
     ParamSpec::choice("align", &["left", "center", "right", "justify"], "left").doc("Horizontal alignment."),
@@ -71,6 +72,7 @@ const LAYOUT: [ParamSpec; 9] = [
     ParamSpec::length("leading", 0.0)
         .optional()
         .range(0.0, 1e6)
+        .sweep(10.0, 60.0)
         .doc("Distance between baselines in document units (default 1.25 x size)."),
     ParamSpec::choice("wrap", &["word", "char", "none"], "word").doc("Where lines may break in a box."),
     ParamSpec::choice("fit", &["none", "width", "box", "shrink"], "none").doc(
