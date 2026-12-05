@@ -17,7 +17,8 @@
 //! Everything here works in pixels on the layer's grid, in linear light.
 
 use doodla_core::blur::{self, Edge};
-use doodla_core::{Layer, color, par};
+use doodla_core::op::{MAX_BYTES, check_alloc};
+use doodla_core::{Layer, Result, color, par};
 use doodla_relief::surface::Environment;
 
 /// How the glass bends, scatters, tints and reflects light. Lengths are in pixels.
@@ -79,6 +80,48 @@ pub struct Optics {
     /// Whether high surface curvature smears the refracted view (false for water so pool
     /// caustics stay razor-sharp).
     pub smear: bool,
+    /// Where the layer sits in the whole document, so the reflection camera and other
+    /// document-wide geometry are the same in a region render as in a full one.
+    pub frame: Frame,
+    /// Scattered light takes its color from the blurred scene around each pixel:
+    /// `haze color = scene * haze_scene[0] + haze_scene[1]` (linear). `None` uses
+    /// [`Self::haze_color`] everywhere.
+    pub haze_scene: Option<[f32; 2]>,
+    /// Work in linear light (true for every glass; false treats the sRGB values as light).
+    pub linear: bool,
+    /// Name of the op, for error messages.
+    pub op: &'static str,
+}
+
+/// The layer's place in the document, in pixels: its offset from the document's
+/// top-left corner and the document's size. `cw <= 0` means the layer is the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Frame {
+    /// Offset of the layer's left edge from the document's, pixels.
+    pub ox: f64,
+    /// Offset of the layer's top edge from the document's, pixels.
+    pub oy: f64,
+    /// Document width, pixels.
+    pub cw: f64,
+    /// Document height, pixels.
+    pub ch: f64,
+}
+
+impl Frame {
+    /// The frame of a layer that is the whole document.
+    pub fn whole(w: usize, h: usize) -> Self {
+        Self { ox: 0.0, oy: 0.0, cw: w as f64, ch: h as f64 }
+    }
+
+    /// The document size, falling back to the layer's when unset.
+    pub fn size(&self, w: usize, h: usize) -> (f64, f64) {
+        if self.cw > 0.0 && self.ch > 0.0 { (self.cw, self.ch) } else { (w as f64, h as f64) }
+    }
+
+    /// The whole-pixel offset (`ox`, `oy` rounded): anchors lattices to the document.
+    pub fn offset_px(&self) -> (i64, i64) {
+        (self.ox.round() as i64, self.oy.round() as i64)
+    }
 }
 
 impl Default for Optics {
@@ -109,6 +152,10 @@ impl Default for Optics {
             rim_glow: 0.0,
             drop_caustic: 0.0,
             smear: true,
+            frame: Frame::default(),
+            haze_scene: None,
+            linear: true,
+            op: "glass",
         }
     }
 }
@@ -140,6 +187,24 @@ fn shoulder(c: f32) -> f32 {
         let d = c - 0.8;
         0.8 + 0.2 * d / (0.2 + d)
     }
+}
+
+/// `base` (what shows through) plus added light `add`, rolled off by the shoulder
+/// without ever darkening what shows through (white stays white).
+#[inline(always)]
+fn lighten(base: f32, add: f32) -> f32 {
+    shoulder(base + add).max(base.min(1.0))
+}
+
+/// Builds one valid premultiplied pixel from color channels that were sampled along
+/// different rays (dispersion): `c[k]` came with coverage `a[k]`. The result's
+/// coverage is the mean of the rays', and each channel keeps its own ray's color.
+#[inline(always)]
+fn merge_rays(c: [f32; 4], ar: f32, ab: f32) -> [f32; 4] {
+    let ag = c[3];
+    let a = (ar + ag + ab) * (1.0 / 3.0);
+    let unpre = |v: f32, av: f32| if av > 1e-6 { v * (a / av) } else { 0.0 };
+    [unpre(c[0], ar), unpre(c[1], ag), unpre(c[2], ab), a]
 }
 
 /// Fast `exp(x)` for `x <= 0.0`; returns `0.0` for `x <= -12.0`.
@@ -517,7 +582,10 @@ struct MipBuf {
 impl MipBuf {
     /// Builds a Gaussian-blurred copy of `src` (`w x h` RGBA) at reduced resolution when
     /// `sigma` allows it, avoiding full-resolution blur and expansion passes.
-    fn blurred(src: &[f32], w: usize, h: usize, sigma: f32) -> Self {
+    ///
+    /// Reduced cells sit on the document's pixel grid: `phase` is the layer's offset in
+    /// the document modulo 4 (any reduction factor divides 4).
+    fn blurred(src: &[f32], w: usize, h: usize, sigma: f32, phase: (usize, usize)) -> Self {
         let f: usize = if sigma >= 4.5 && w >= 8 && h >= 8 {
             4
         } else if sigma >= 1.45 && w >= 4 && h >= 4 {
@@ -530,8 +598,9 @@ impl MipBuf {
             blur::gaussian_planes::<4>(&mut data, w, h, sigma, sigma, Edge::Extend);
             return Self { data, w, h, inv_fx: 1.0, inv_fy: 1.0, off_x: 0.0, off_y: 0.0 };
         }
-        let (rw, rh) = (w.div_ceil(f), h.div_ceil(f));
-        let mut data = box_reduce_rgba(src, w, h, f, f);
+        let (sx, sy) = (phase.0 % f, phase.1 % f);
+        let (rw, rh) = ((sx + w).div_ceil(f), (sy + h).div_ceil(f));
+        let mut data = box_reduce_rgba(src, w, h, f, (sx, sy));
         // Box averaging of width `f` adds variance (f^2 - 1) / 12; bilinear sampling on
         // the reduced grid adds ~f^2 / 12. Subtract both before blurring at reduced scale.
         let f2 = (f * f) as f32;
@@ -541,17 +610,27 @@ impl MipBuf {
             blur::gaussian_planes::<4>(&mut data, rw, rh, s_rem, s_rem, Edge::Extend);
         }
         let off = 0.5 * (f - 1) as f32;
-        Self { data, w: rw, h: rh, inv_fx: 1.0 / f as f32, inv_fy: 1.0 / f as f32, off_x: off, off_y: off }
+        Self {
+            data,
+            w: rw,
+            h: rh,
+            inv_fx: 1.0 / f as f32,
+            inv_fy: 1.0 / f as f32,
+            off_x: off - sx as f32,
+            off_y: off - sy as f32,
+        }
     }
 
-    /// Fast 1D horizontal blur (~sigma 2.5 px) at quarter horizontal resolution, zero vertical blur.
-    fn blur_x_half(src: &[f32], w: usize, h: usize) -> Self {
+    /// Fast 1D horizontal blur (~sigma 2.5 px) at quarter horizontal resolution, zero
+    /// vertical blur. Cells start on document columns (`sx` is the offset modulo 4).
+    fn blur_x_half(src: &[f32], w: usize, h: usize, sx: usize) -> Self {
         if w < 8 {
             let mut data = src.to_vec();
             blur::gaussian_planes::<4>(&mut data, w, h, 2.5, 0.0, Edge::Extend);
             return Self { data, w, h, inv_fx: 1.0, inv_fy: 1.0, off_x: 0.0, off_y: 0.0 };
         }
-        let rw = w.div_ceil(4);
+        let sx = sx % 4;
+        let rw = (sx + w).div_ceil(4);
         let mut data = vec![0.0f32; rw * h * 4];
         // Fused 4x horizontal box-reduce (var 1.25) + 3-tap [1, 6, 1]/8 (var 4.0)
         // + bilinear at stride 4 (var ~1.33) => sigma ~2.56 px, 4x less memory.
@@ -561,25 +640,17 @@ impl MipBuf {
             || vec![0.0f32; rw * 4],
             |tmp, y, dst| {
                 let srow = &src[y * w * 4..(y + 1) * w * 4];
-                let full = w / 4;
-                for i in 0..full {
-                    let a = i * 16;
+                for i in 0..rw {
                     let o = i * 4;
-                    for c in 0..4 {
-                        tmp[o + c] = 0.25 * (srow[a + c] + srow[a + 4 + c] + srow[a + 8 + c] + srow[a + 12 + c]);
-                    }
-                }
-                if rw > full {
-                    let start = full * 4;
-                    let rem = w - start;
-                    let inv = 1.0 / rem as f32;
-                    let o = full * 4;
-                    for c in 0..4 {
-                        let mut acc = 0.0;
-                        for k in 0..rem {
-                            acc += srow[(start + k) * 4 + c];
+                    let mut acc = [0.0f32; 4];
+                    for a in 0..4 {
+                        let x = (i * 4 + a).saturating_sub(sx).min(w - 1) * 4;
+                        for c in 0..4 {
+                            acc[c] += srow[x + c];
                         }
-                        tmp[o + c] = acc * inv;
+                    }
+                    for c in 0..4 {
+                        tmp[o + c] = 0.25 * acc[c];
                     }
                 }
                 let last = rw - 1;
@@ -594,27 +665,26 @@ impl MipBuf {
                 }
             },
         );
-        Self { data, w: rw, h, inv_fx: 0.25, inv_fy: 1.0, off_x: 1.5, off_y: 0.0 }
+        Self { data, w: rw, h, inv_fx: 0.25, inv_fy: 1.0, off_x: 1.5 - sx as f32, off_y: 0.0 }
     }
 
-    /// Fast 1D vertical blur (~sigma 2.5 px) at quarter vertical resolution, zero horizontal blur.
-    fn blur_y_half(src: &[f32], w: usize, h: usize) -> Self {
+    /// Fast 1D vertical blur (~sigma 2.5 px) at quarter vertical resolution, zero
+    /// horizontal blur. Cells start on document rows (`sy` is the offset modulo 4).
+    fn blur_y_half(src: &[f32], w: usize, h: usize, sy: usize) -> Self {
         if h < 8 {
             let mut data = src.to_vec();
             blur::gaussian_planes::<4>(&mut data, w, h, 0.0, 2.5, Edge::Extend);
             return Self { data, w, h, inv_fx: 1.0, inv_fy: 1.0, off_x: 0.0, off_y: 0.0 };
         }
-        let rh = h.div_ceil(4);
+        let sy = sy % 4;
+        let rh = (sy + h).div_ceil(4);
         let mut tmp = vec![0.0f32; w * rh * 4];
         par::rows_mut(&mut tmp, w * 4, |j, dst| {
-            let y0 = (j * 4).min(h - 1);
-            let y1 = (j * 4 + 1).min(h - 1);
-            let y2 = (j * 4 + 2).min(h - 1);
-            let y3 = (j * 4 + 3).min(h - 1);
-            let r0 = &src[y0 * w * 4..(y0 + 1) * w * 4];
-            let r1 = &src[y1 * w * 4..(y1 + 1) * w * 4];
-            let r2 = &src[y2 * w * 4..(y2 + 1) * w * 4];
-            let r3 = &src[y3 * w * 4..(y3 + 1) * w * 4];
+            let row = |k: usize| {
+                let y = (j * 4 + k).saturating_sub(sy).min(h - 1);
+                &src[y * w * 4..(y + 1) * w * 4]
+            };
+            let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
             for k in 0..w * 4 {
                 dst[k] = 0.25 * (r0[k] + r1[k] + r2[k] + r3[k]);
             }
@@ -629,7 +699,7 @@ impl MipBuf {
                 dst[k] = (r_m1[k] + 6.0 * r_0[k] + r_p1[k]) * 0.125;
             }
         });
-        Self { data, w, h: rh, inv_fx: 1.0, inv_fy: 0.25, off_x: 0.0, off_y: 1.5 }
+        Self { data, w, h: rh, inv_fx: 1.0, inv_fy: 0.25, off_x: 0.0, off_y: 1.5 - sy as f32 }
     }
 
     #[inline]
@@ -706,35 +776,36 @@ impl MipBuf {
     }
 }
 
-fn box_reduce_rgba(src: &[f32], w: usize, h: usize, fx: usize, fy: usize) -> Vec<f32> {
-    let (rw, rh) = (w.div_ceil(fx), h.div_ceil(fy));
+/// Box-averages `f x f` cells of RGBA; the first cell starts `phase` pixels before the
+/// grid (edge pixels repeat to fill it).
+fn box_reduce_rgba(src: &[f32], w: usize, h: usize, f: usize, phase: (usize, usize)) -> Vec<f32> {
+    let (sx, sy) = phase;
+    let (rw, rh) = ((sx + w).div_ceil(f), (sy + h).div_ceil(f));
     let mut out = vec![0.0f32; rw * rh * 4];
-    let norm = 1.0 / (fx * fy) as f32;
+    let norm = 1.0 / (f * f) as f32;
     par::rows_mut(&mut out, rw * 4, |j, row| {
-        for b in 0..fy {
-            let y = (j * fy + b).min(h - 1);
+        for b in 0..f {
+            let y = (j * f + b).saturating_sub(sy).min(h - 1);
             let srow = &src[y * w * 4..(y + 1) * w * 4];
-            let full = w / fx;
-            for i in 0..full {
-                let base = i * fx * 4;
+            // Interior cells need no clamping.
+            let first = sx.div_ceil(f);
+            let full_end = (sx + w) / f;
+            for i in 0..rw {
                 let mut acc = [0.0f32; 4];
-                for a in 0..fx {
-                    let p = base + a * 4;
-                    for c in 0..4 {
-                        acc[c] += srow[p + c];
+                if i >= first && i < full_end {
+                    let base = (i * f - sx) * 4;
+                    for a in 0..f {
+                        let p = base + a * 4;
+                        for c in 0..4 {
+                            acc[c] += srow[p + c];
+                        }
                     }
-                }
-                let o = i * 4;
-                for c in 0..4 {
-                    row[o + c] += acc[c] * norm;
-                }
-            }
-            for i in full..rw {
-                let mut acc = [0.0f32; 4];
-                for a in 0..fx {
-                    let x = (i * fx + a).min(w - 1) * 4;
-                    for c in 0..4 {
-                        acc[c] += srow[x + c];
+                } else {
+                    for a in 0..f {
+                        let x = (i * f + a).saturating_sub(sx).min(w - 1) * 4;
+                        for c in 0..4 {
+                            acc[c] += srow[x + c];
+                        }
                     }
                 }
                 let o = i * 4;
@@ -954,7 +1025,7 @@ fn splat(acc: &mut [f32], w: usize, rows: usize, lo: isize, lx: f32, ly: f32, wt
 /// it lands on the floor, using adaptive per-cell sub-sampling from the cell's four
 /// landing corners (1x1 where rays converge into sharp caustic lines, 2x2..4x4 where
 /// they diverge across smooth cells) with no post-blur so caustic lines stay sharp.
-pub fn caustic_map(grad: &[[f32; 2]], cover: Option<&[f32]>, w: usize, h: usize, o: &Optics) -> Vec<f32> {
+pub fn caustic_map(grad: &[[f32; 2]], cover: Option<&[f32]>, w: usize, h: usize, o: &Optics) -> Result<Vec<f32>> {
     let (sa, ca) = o.light_angle.sin_cos();
     let (se, ce) = o.light_elevation.clamp(0.05, std::f32::consts::FRAC_PI_2).sin_cos();
     let d = [-ca * ce, -sa * ce, -se];
@@ -995,6 +1066,10 @@ pub fn caustic_map(grad: &[[f32; 2]], cover: Option<&[f32]>, w: usize, h: usize,
     const BAND: usize = 128;
     let src_h = h + 2 * margin;
     let bands = src_h.div_ceil(BAND);
+    // Every band keeps its own accumulation rows until the reduction: bound the total.
+    let band_rows = (BAND + 2 * margin + 4).min(h);
+    let total = bands.checked_mul(band_rows).and_then(|n| n.checked_mul(w)).unwrap_or(usize::MAX);
+    check_alloc(o.op, "caustic buffers", total, std::mem::size_of::<f32>(), MAX_BYTES)?;
     let wi = w as isize;
     let hi_max = h as isize;
     let mi = margin as isize;
@@ -1133,7 +1208,7 @@ pub fn caustic_map(grad: &[[f32; 2]], cover: Option<&[f32]>, w: usize, h: usize,
             }
         }
     });
-    light
+    Ok(light)
 }
 
 /// Scalar refraction factor for a vertical downward ray `[0, 0, -1]` entering a surface
@@ -1158,12 +1233,14 @@ fn exit_share_sin(s: f32, ior: f32) -> f32 {
 }
 
 /// Renders the glass over `layer` in place.
-pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
+pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) -> Result<()> {
     let (w, h) = (layer.width, layer.height);
     if w == 0 || h == 0 {
-        return;
+        return Ok(());
     }
-    color::to_linear_premul(&mut layer.data);
+    if o.linear {
+        color::to_linear_premul(&mut layer.data);
+    }
 
     // Apply cast shadow onto the layer beneath (in linear light, before refraction).
     if let Some(sh) = pane.shadow {
@@ -1184,8 +1261,8 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
     let grad = gradients(pane.height, w, h);
 
     // Caustics change the light on the layer beneath before we look through.
-    let lit = (o.caustics > 0.0).then(|| {
-        let light = caustic_map(&grad, pane.cover, w, h, o);
+    let light = if o.caustics > 0.0 { Some(caustic_map(&grad, pane.cover, w, h, o)?) } else { None };
+    let lit = light.map(|light| {
         let k = o.caustics;
         let mut src = layer.data.clone();
         par::rows_mut(&mut src, w * 4, |y, row| {
@@ -1195,21 +1272,48 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                 // stand out crisply against soft dimmer cells; gently roll off extreme peaks.
                 let l = lrow[x];
                 let l = if l > 1.0 { 1.0 + (l - 1.0) / (1.0 + 0.12 * (l - 1.0)) } else { l };
-                let f = (1.0 + k * (l - 1.0)).max(0.0);
                 let p = &mut row[x * 4..x * 4 + 3];
-                p[0] *= f;
-                p[1] *= f;
-                p[2] *= f;
+                if l > 1.0 {
+                    // Focused light has passed through the glass, so it carries the tint.
+                    for c in 0..3 {
+                        p[c] *= 1.0 + k * (l - 1.0) * o.tint[c];
+                    }
+                } else {
+                    let f = (1.0 + k * (l - 1.0)).max(0.0);
+                    p[0] *= f;
+                    p[1] *= f;
+                    p[2] *= f;
+                }
             }
         });
         src
     });
     let src: &[f32] = lit.as_deref().unwrap_or(&layer.data);
+    // Where everything beneath is opaque, rays of different colors all see full coverage.
+    let opaque = {
+        let chunks = 16usize.min(h);
+        let rows = h.div_ceil(chunks);
+        par::map(chunks, |c| {
+            let y0 = (c * rows).min(h);
+            let y1 = (y0 + rows).min(h);
+            src[y0 * w * 4..y1 * w * 4].chunks_exact(4).all(|p| p[3] >= 0.9999)
+        })
+        .into_iter()
+        .all(|b| b)
+    };
 
+    // Reduced-resolution buffers line up with the document's pixel grid.
+    let phase4 = {
+        let (ox, oy) = o.frame.offset_px();
+        (ox.rem_euclid(4) as usize, oy.rem_euclid(4) as usize)
+    };
     // Frosting: reduced-resolution mip buffers sampled directly (no expand pass).
     let frost = o.frost.max(0.0);
     let (mid, far) = if frost > 0.3 {
-        (pane.frost.map(|_| MipBuf::blurred(src, w, h, frost * 0.35)), Some(MipBuf::blurred(src, w, h, frost)))
+        (
+            pane.frost.map(|_| MipBuf::blurred(src, w, h, frost * 0.35, phase4)),
+            Some(MipBuf::blurred(src, w, h, frost, phase4)),
+        )
     } else {
         (None, None)
     };
@@ -1222,49 +1326,43 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
     let (need_x, need_y) = if !o.smear || use_far || bend <= 1e-4 {
         (false, false)
     } else {
-        let mut nx = false;
-        let mut ny = false;
-        let step_y = (h / 128).clamp(1, 4);
-        let step_x = (w / 128).clamp(1, 4);
-        let thresh2 = (1.15f32 / bend).powi(2);
-        let mut y = 0;
-        while y < h && !(nx && ny) {
-            let ym = y.saturating_sub(1);
-            let yp = (y + 1).min(h - 1);
-            let r_up = &grad[ym * w..(ym + 1) * w];
-            let r_mid = &grad[y * w..(y + 1) * w];
-            let r_dn = &grad[yp * w..(yp + 1) * w];
-            let mut x = 0;
-            while x < w {
-                let xm = x.saturating_sub(1);
-                let xp = (x + 1).min(w - 1);
-                let g = r_mid[x];
-                let r2 = 1.0 + g[0] * g[0] + g[1] * g[1];
-                if !nx {
+        // Exact scan, so the decision depends only on what the pixels need (a region
+        // sees the same buffers wherever its pixels need them).
+        let thresh2 = (1.1f32 / bend).powi(2);
+        let chunks = 16usize.min(h);
+        let rows = h.div_ceil(chunks);
+        let found = par::map(chunks, |c| {
+            let (mut nx, mut ny) = (false, false);
+            for y in (c * rows).min(h)..((c + 1) * rows).min(h) {
+                let ym = y.saturating_sub(1);
+                let yp = (y + 1).min(h - 1);
+                let r_up = &grad[ym * w..(ym + 1) * w];
+                let r_mid = &grad[y * w..(y + 1) * w];
+                let r_dn = &grad[yp * w..(yp + 1) * w];
+                for x in 0..w {
+                    let xm = x.saturating_sub(1);
+                    let xp = (x + 1).min(w - 1);
+                    let g = r_mid[x];
+                    let lim = thresh2 * (1.0 + g[0] * g[0] + g[1] * g[1]);
                     let hxx = 0.5 * (r_mid[xp][0] - r_mid[xm][0]);
                     let hxy = 0.5 * (r_mid[xp][1] - r_mid[xm][1]);
-                    if hxx * hxx + hxy * hxy > thresh2 * r2 {
-                        nx = true;
-                    }
-                }
-                if !ny {
+                    nx |= hxx * hxx + hxy * hxy > lim;
                     let hyx = 0.5 * (r_dn[x][0] - r_up[x][0]);
                     let hyy = 0.5 * (r_dn[x][1] - r_up[x][1]);
-                    if hyx * hyx + hyy * hyy > thresh2 * r2 {
-                        ny = true;
-                    }
+                    ny |= hyx * hyx + hyy * hyy > lim;
                 }
                 if nx && ny {
                     break;
                 }
-                x += step_x;
             }
-            y += step_y;
-        }
+            (nx, ny)
+        });
+        let nx = found.iter().any(|f| f.0);
+        let ny = found.iter().any(|f| f.1);
         (nx, ny)
     };
-    let wide_x_owned = need_x.then(|| MipBuf::blur_x_half(src, w, h));
-    let wide_y_owned = need_y.then(|| MipBuf::blur_y_half(src, w, h));
+    let wide_x_owned = need_x.then(|| MipBuf::blur_x_half(src, w, h, phase4.0));
+    let wide_y_owned = need_y.then(|| MipBuf::blur_y_half(src, w, h, phase4.1));
     let wide_x: Option<&MipBuf> = if !o.smear {
         None
     } else if use_far {
@@ -1295,9 +1393,15 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
     let f0 = if o.fresnel { ((o.ior - 1.0) / (o.ior + 1.0)).powi(2) } else { 0.0 };
     let reflect = o.reflection > 0.0 && o.fresnel;
     let rot = (o.light_angle + 2.356).sin_cos();
-    let env_prep = GlassEnv::new(&o.env, o.roughness, rot, reflect && w * h >= 16384);
-    let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
-    let view_d = 1.6 * w.max(h) as f32;
+    // Always the same lookup tables, so a small region shades exactly like the full render.
+    let env_prep = GlassEnv::new(&o.env, o.roughness, rot, reflect);
+    // The viewer looks down on the middle of the document from 1.6 document widths up.
+    let (doc_w, doc_h) = o.frame.size(w, h);
+    let (cx, cy) = ((doc_w * 0.5 - o.frame.ox) as f32, (doc_h * 0.5 - o.frame.oy) as f32);
+    let view_d = (1.6 * doc_w.max(doc_h)) as f32;
+    // Interpolation spans start on document columns, so a region sees the same spans.
+    let span_phase = o.frame.offset_px().0.rem_euclid(16) as usize;
+    let haze_scene = o.haze_scene.filter(|_| o.haze > 0.0);
     let view_d2 = view_d * view_d;
     let (sa, ca) = o.light_angle.sin_cos();
     let (se, ce) = o.light_elevation.sin_cos();
@@ -1314,9 +1418,18 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
     let has_mid = mid.is_some();
     let has_haze = o.haze > 0.0;
     let glint_scale = o.glints * 12.0 * (o.glint_power / 4000.0).sqrt();
-    let orig = &layer.data;
     let mut out = vec![0.0f32; w * h * 4];
 
+    // Color of the light a frosted or misted face scatters toward the viewer: the scene
+    // seen through that pixel (already blurred by the frost), lightened.
+    let haze_color = |col: &[f32; 4], haze: f32| -> [f32; 3] {
+        let Some([m, add]) = haze_scene else { return o.haze_color };
+        if haze <= 0.0 {
+            return o.haze_color;
+        }
+        let inv = 1.0 / col[3].max(1e-4);
+        [0, 1, 2].map(|k| (col[k] * inv).clamp(0.0, 1.0) * m + add)
+    };
     const SPAN: usize = 16;
     let eval_vh = |fx: f32, vy: f32, vy2_vd2: f32| -> ([f32; 3], [f32; 3]) {
         let vx = cx - fx;
@@ -1351,7 +1464,7 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
         let mut x0 = 0;
         let (mut v_cur, mut h_cur) = eval_vh(0.0, vy, vy2_vd2);
         while x0 < w {
-            let x1 = (x0 + SPAN).min(w);
+            let x1 = if x0 == 0 && span_phase > 0 { SPAN - span_phase } else { x0 + SPAN }.min(w);
             let (v_next, h_next) = eval_vh(x1 as f32, vy, vy2_vd2);
             let inv_span = 1.0 / (x1 - x0) as f32;
             let dv = [
@@ -1372,7 +1485,7 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                 let p = &mut row[x * 4..x * 4 + 4];
                 let cov = pane.cover.map_or(1.0, |c| c[i].clamp(0.0, 1.0));
                 if cov <= 0.0 {
-                    p.copy_from_slice(&orig[i * 4..i * 4 + 4]);
+                    p.copy_from_slice(&src[i * 4..i * 4 + 4]);
                     v = [v[0] + dv[0], v[1] + dv[1], v[2] + dv[2]];
                     hv = [hv[0] + dh[0], hv[1] + dh[1], hv[2] + dh[2]];
                     continue;
@@ -1435,16 +1548,19 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                     let a = col[3];
                     let env_l = lights * o.env_light_gain;
                     let refl_base = o.reflection * fres;
+                    let hc = haze_color(&col, haze);
+                    let mut refl_max = 0.0f32;
                     for k in 0..3 {
                         let through = col[k] * o.tint[k] * trans;
-                        let scattered = through * (1.0 - haze) + haze * o.haze_color[k] * a.max(0.3);
+                        let scattered = through * (1.0 - haze) + haze * hc[k] * a.max(0.3);
                         let refl = refl_base * (room[k] + env_l) + spec_add;
-                        p[k] = shoulder(scattered + refl);
+                        refl_max = refl_max.max(refl);
+                        p[k] = lighten(scattered, refl);
                     }
-                    let refl_a = (refl_base * env_l + spec_add).clamp(0.0, 1.0);
-                    p[3] = a + (1.0 - a) * refl_a.max(haze * 0.5);
+                    // Reflected light covers what it lights, even over transparency.
+                    p[3] = a + (1.0 - a) * refl_max.clamp(0.0, 1.0).max(haze * 0.5);
                     if cov < 1.0 {
-                        let q = &orig[i * 4..i * 4 + 4];
+                        let q = &src[i * 4..i * 4 + 4];
                         for k in 0..4 {
                             p[k] = q[k] + (p[k] - q[k]) * cov;
                         }
@@ -1532,6 +1648,11 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                             sample_ch_src(src, w, h, bfx, bfy, 2),
                             tg.read(src, 3),
                         ];
+                        if !opaque {
+                            let ar = sample_ch_src(src, w, h, rfx, rfy, 3);
+                            let ab = sample_ch_src(src, w, h, bfx, bfy, 3);
+                            c = merge_rays(c, ar, ab);
+                        }
                         if use_wx {
                             let wv = wide_x.unwrap().sample_rgba(tg.fx, tg.fy);
                             for k in 0..4 {
@@ -1635,7 +1756,8 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                         let rfy = mirror_coord(fy + shift_y * disp_r, h);
                         let bfx = mirror_coord(fx + shift_x * disp_b, w);
                         let bfy = mirror_coord(fy + shift_y * disp_b, h);
-                        [fetch_ch(rfx, rfy, 0), g_v, fetch_ch(bfx, bfy, 2), a_v]
+                        let c = [fetch_ch(rfx, rfy, 0), g_v, fetch_ch(bfx, bfy, 2), a_v];
+                        if opaque { c } else { merge_rays(c, fetch_ch(rfx, rfy, 3), fetch_ch(bfx, bfy, 3)) }
                     }
                 };
 
@@ -1729,16 +1851,18 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                 let a = col[3];
                 let env_l = lights * o.env_light_gain;
                 let refl_base = o.reflection * fres;
+                let hc = haze_color(&col, haze);
+                let mut refl_max = 0.0f32;
                 for k in 0..3 {
                     let through = col[k] * absorb[k] * trans;
-                    let scattered = through * (1.0 - haze) + haze * o.haze_color[k] * a.max(0.3);
+                    let scattered = through * (1.0 - haze) + haze * hc[k] * a.max(0.3);
                     let refl = refl_base * (room[k] + env_l) + spec_add + rim_add + drop_glow * absorb[k];
-                    p[k] = shoulder(scattered + refl);
+                    refl_max = refl_max.max(refl);
+                    p[k] = lighten(scattered, refl);
                 }
-                let refl_a = (refl_base * env_l + spec_add + rim_add + drop_glow).clamp(0.0, 1.0);
-                p[3] = a + (1.0 - a) * refl_a.max(haze * 0.5);
+                p[3] = a + (1.0 - a) * refl_max.clamp(0.0, 1.0).max(haze * 0.5);
                 if cov < 1.0 {
-                    let q = &orig[i * 4..i * 4 + 4];
+                    let q = &src[i * 4..i * 4 + 4];
                     for k in 0..4 {
                         p[k] = q[k] + (p[k] - q[k]) * cov;
                     }
@@ -1751,9 +1875,12 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
             x0 = x1;
         }
         // Encode to sRGB while the row is still hot in L1 cache.
-        color::to_srgb_premul(row);
+        if o.linear {
+            color::to_srgb_premul(row);
+        }
     });
     layer.data = out;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1780,7 +1907,7 @@ mod tests {
         let orig = l.clone();
         let hgt = vec![0.0; 256];
         let o = Optics { reflection: 0.0, ..Default::default() };
-        render(&mut l, &Pane { height: &hgt, ..Default::default() }, &o);
+        render(&mut l, &Pane { height: &hgt, ..Default::default() }, &o).unwrap();
         // Only the Fresnel loss (4 %) remains.
         for (a, b) in l.data.iter().zip(&orig.data) {
             assert!((a - b).abs() < 0.05, "{a} {b}");
@@ -1798,7 +1925,7 @@ mod tests {
         }
         let g = gradients(&hgt, w, h);
         let o = Optics { caustic_distance: 10.0, light_elevation: 1.5, ..Default::default() };
-        let m = caustic_map(&g, None, w, h, &o);
+        let m = caustic_map(&g, None, w, h, &o).unwrap();
         let mean = m.iter().sum::<f32>() / m.len() as f32;
         let max = m.iter().fold(0.0f32, |a, &b| a.max(b));
         assert!((mean - 1.0).abs() < 0.1, "{mean}");

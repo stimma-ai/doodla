@@ -144,7 +144,12 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
     const STEP: usize = 8;
     const INV_STEP: f32 = 1.0 / STEP as f32;
     let warped = irr > 0.0 && !matches!(kind, Kind::Clear | Kind::Frosted);
-    let (gw, gh) = (w / STEP + 2, h / STEP + 2);
+    // The lattice sits on document pixels, so a region samples the same nodes; `(sx, sy)`
+    // is the grid's first pixel within its cell.
+    let (ox, oy) = ((extent.x * density).round() as i64, (extent.y * density).round() as i64);
+    let (i0, j0) = (ox.div_euclid(STEP as i64), oy.div_euclid(STEP as i64));
+    let (sx, sy) = ((ox - i0 * STEP as i64) as usize, (oy - j0 * STEP as i64) as usize);
+    let (gw, gh) = ((sx + w) / STEP + 2, (sy + h) / STEP + 2);
     let inv_d_scale = 1.0 / (density * scale);
     let du_x = c * inv_d_scale;
     let dv_x = -s * inv_d_scale;
@@ -156,9 +161,11 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
     let needs_v_warp = !matches!(kind, Kind::Reeded | Kind::Prism);
     let warp_grid: Vec<[f32; 2]> = if warped {
         par::map(gw * gh, |k| {
-            let (gx, gy) = ((k % gw) * STEP, (k / gw) * STEP);
-            let u = u_origin + gx as f64 * du_x + gy as f64 * du_y;
-            let v = v_origin + gx as f64 * dv_x + gy as f64 * dv_y;
+            // The node's position relative to the grid's first pixel.
+            let gx = ((k % gw) * STEP) as f64 - sx as f64;
+            let gy = ((k / gw) * STEP) as f64 - sy as f64;
+            let u = u_origin + gx * du_x + gy * du_y;
+            let v = v_origin + gx * dv_x + gy * dv_y;
             let wf = 0.23;
             let amp = (irr * 0.3) as f32;
             let wu = amp * warp.fbm2(NoiseKind::Simplex, u * wf, v * wf, 2.0, 0.5);
@@ -206,18 +213,18 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
                     *o = ((r2 - af * af).max(0.0).sqrt() - r_sub_sag) * sign_scale;
                 }
             } else {
-                let (gy, ty) = (y / STEP, (y % STEP) as f32 * INV_STEP);
+                let (gy, ty) = ((y + sy) / STEP, ((y + sy) % STEP) as f32 * INV_STEP);
                 let ity = 1.0 - ty;
                 let wr0 = &warp_grid[gy * gw..(gy + 1) * gw];
                 let wr1 = &warp_grid[(gy + 1) * gw..(gy + 2) * gw];
-                let mut gx = 0;
                 let mut x = 0;
                 while x < w {
-                    let x1 = (x + STEP).min(w);
+                    let gx = (x + sx) / STEP;
+                    let x1 = ((gx + 1) * STEP - sx).min(w);
                     let w_left = wr0[gx][0] * ity + wr1[gx][0] * ty;
                     let w_right = wr0[gx + 1][0] * ity + wr1[gx + 1][0] * ty;
                     let dw = (w_right - w_left) * INV_STEP;
-                    let mut wu = w_left;
+                    let mut wu = w_left + dw * ((x + sx) % STEP) as f32;
                     for (xi, o) in row[x..x1].iter_mut().enumerate() {
                         let u = u0 + (x + xi) as f64 * du_x + wu as f64;
                         let mut af = ((u - u.floor()) as f32 - 0.5).abs();
@@ -229,7 +236,6 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
                         *o = ((r2 - af * af).max(0.0).sqrt() - r_sub_sag) * sign_scale;
                         wu += dw;
                     }
-                    gx += 1;
                     x = x1;
                 }
             }
@@ -245,7 +251,7 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
             let mut mrow = vec![0.0f32; w];
             let u0 = u_origin + y as f64 * du_y;
             let v0 = v_origin + y as f64 * dv_y;
-            let (gy, ty) = (y / STEP, (y % STEP) as f32 * INV_STEP);
+            let (gy, ty) = ((y + sy) / STEP, ((y + sy) % STEP) as f32 * INV_STEP);
             let (wr0, wr1) = if warped {
                 (&warp_grid[gy * gw..(gy + 1) * gw], &warp_grid[(gy + 1) * gw..(gy + 2) * gw])
             } else {
@@ -255,8 +261,8 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
                 let mut u = u0 + x as f64 * du_x;
                 let mut v = v0 + x as f64 * dv_x;
                 if warped {
-                    let gx = x / STEP;
-                    let tx = (x % STEP) as f32 * INV_STEP;
+                    let gx = (x + sx) / STEP;
+                    let tx = ((x + sx) % STEP) as f32 * INV_STEP;
                     let (a, b, cc, d) = (wr0[gx], wr0[gx + 1], wr1[gx], wr1[gx + 1]);
                     let wu = (a[0] + (b[0] - a[0]) * tx) * (1.0 - ty) + (cc[0] + (d[0] - cc[0]) * tx) * ty;
                     let wv = (a[1] + (b[1] - a[1]) * tx) * (1.0 - ty) + (cc[1] + (d[1] - cc[1]) * tx) * ty;
@@ -279,7 +285,7 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
     par::rows_mut(&mut out.data, w, |y, row| {
         let u0 = u_origin + y as f64 * du_y;
         let v0 = v_origin + y as f64 * dv_y;
-        let (gy, ty) = (y / STEP, (y % STEP) as f32 * INV_STEP);
+        let (gy, ty) = ((y + sy) / STEP, ((y + sy) % STEP) as f32 * INV_STEP);
         let (wr0, wr1) = if warped {
             (&warp_grid[gy * gw..(gy + 1) * gw], &warp_grid[(gy + 1) * gw..(gy + 2) * gw])
         } else {
@@ -289,8 +295,8 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
             let mut u = u0 + x as f64 * du_x;
             let mut v = v0 + x as f64 * dv_x;
             if warped {
-                let gx = x / STEP;
-                let tx = (x % STEP) as f32 * INV_STEP;
+                let gx = (x + sx) / STEP;
+                let tx = ((x + sx) % STEP) as f32 * INV_STEP;
                 let (a, b, cc, d) = (wr0[gx], wr0[gx + 1], wr1[gx], wr1[gx + 1]);
                 let wu = (a[0] + (b[0] - a[0]) * tx) * (1.0 - ty) + (cc[0] + (d[0] - cc[0]) * tx) * ty;
                 let wv = (a[1] + (b[1] - a[1]) * tx) * (1.0 - ty) + (cc[1] + (d[1] - cc[1]) * tx) * ty;

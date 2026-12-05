@@ -27,25 +27,28 @@ pub struct WaterSpec {
     pub t: f32,
     /// Seed.
     pub seed: u64,
+    /// Offset of the grid's top-left pixel from the document's, so the waves stay
+    /// put in document space when only part of it is rendered.
+    pub origin: [f32; 2],
 }
 
 const N_WAVES: usize = 12;
 
-/// Heights of a water surface.
-///
-/// Wind waves are a multi-directional spectrum of crossing gravity/capillary waves
-/// calibrated so their curvature focuses sunlight into a sharp cellular web of
-/// caustics on the bottom rather than over-focused blobs. Evaluated with row-wise
-/// angle-addition stepping (zero trig calls in the inner pixel loop) and
-/// band-limited for preview fidelity.
-pub fn water_height(spec: &WaterSpec, w: usize, h: usize) -> Vec<f32> {
+/// The wind waves: wave vectors, phases at time `t`, amplitudes and the per-pixel
+/// rotation steps along x.
+struct Spectrum {
+    kx: [f32; N_WAVES],
+    ky: [f32; N_WAVES],
+    ph_t: [f32; N_WAVES],
+    amp: [f32; N_WAVES],
+    dcx: [f32; N_WAVES],
+    dsx: [f32; N_WAVES],
+}
+
+fn spectrum(spec: &WaterSpec) -> Spectrum {
     let scale = spec.scale.max(1.0);
     let t = spec.t;
     let waves = spec.waves.max(0.0);
-
-    // Build a 12-component crossing wave spectrum. Directions span all angles with a
-    // mild wind bias so crests intersect at varied angles, producing natural cellular
-    // caustic networks instead of parallel bars or round noise blobs.
     let mut kx = [0.0f32; N_WAVES];
     let mut ky = [0.0f32; N_WAVES];
     let mut ph_t = [0.0f32; N_WAVES];
@@ -92,7 +95,9 @@ pub fn water_height(spec: &WaterSpec, w: usize, h: usize) -> Vec<f32> {
             let (ds, dc) = kx[k].sin_cos();
             dsx[k] = ds;
             dcx[k] = dc;
-            ph_t[k] = u2 * std::f32::consts::TAU - omega * t;
+            // In f64 and folded into one turn, so late frames keep their precision.
+            let tau = std::f64::consts::TAU;
+            ph_t[k] = ((u2 as f64) * tau - omega as f64 * t as f64).rem_euclid(tau) as f32;
         }
         // Calibrate RMS curvature so peak wave crests sit right at the fold-caustic focus
         // (alpha * D * kappa_rms ~ 0.45 at default waves=0.55, depth=140mm, scale=60mm):
@@ -108,6 +113,41 @@ pub fn water_height(spec: &WaterSpec, w: usize, h: usize) -> Vec<f32> {
         }
     }
 
+    Spectrum { kx, ky, ph_t, amp, dcx, dsx }
+}
+
+/// The steepest slope the surface can have with `n_points` ring centers.
+pub fn water_max_slope(spec: &WaterSpec, n_points: usize) -> f32 {
+    let sp = spectrum(spec);
+    let mut s = 0.0f32;
+    for k in 0..N_WAVES {
+        s += sp.amp[k].abs() * sp.kx[k].hypot(sp.ky[k]);
+    }
+    let rh = spec.ripple_height.max(0.0);
+    if n_points > 0 && rh > 0.0 {
+        let rl = spec.ripple.max(1.0);
+        let ring_amp = rh * rl * 0.075;
+        s += n_points as f32 * ring_amp * (std::f32::consts::TAU / rl + 2.5 / rl);
+    }
+    s
+}
+
+/// Heights of a water surface.
+///
+/// Wind waves are a multi-directional spectrum of crossing gravity/capillary waves
+/// calibrated so their curvature focuses sunlight into a sharp cellular web of
+/// caustics on the bottom rather than over-focused blobs. Evaluated with row-wise
+/// angle-addition stepping (zero trig calls in the inner pixel loop) and
+/// band-limited for preview fidelity.
+pub fn water_height(spec: &WaterSpec, w: usize, h: usize) -> Vec<f32> {
+    let t = spec.t;
+    let waves = spec.waves.max(0.0);
+
+    // Build a 12-component crossing wave spectrum. Directions span all angles with a
+    // mild wind bias so crests intersect at varied angles, producing natural cellular
+    // caustic networks instead of parallel bars or round noise blobs.
+    let Spectrum { kx, ky, ph_t, amp, dcx, dsx } = spectrum(spec);
+
     let rings: Vec<[f32; 2]> = spec.points.clone();
     let rl = spec.ripple.max(1.0);
     let rk = std::f32::consts::TAU / rl;
@@ -117,7 +157,7 @@ pub fn water_height(spec: &WaterSpec, w: usize, h: usize) -> Vec<f32> {
     let ramp = rl * 2.0;
     let inv_ramp = 1.0 / ramp;
     let inv_settle2 = 1.0 / (rl * 1.2).powi(2);
-    let ring_phase = rk * speed * t;
+    let ring_phase = ((rk * speed) as f64 * t as f64).rem_euclid(std::f64::consts::TAU) as f32;
     let rh = spec.ripple_height.max(0.0);
     let ring_amp = rh * rl * 0.075;
     let has_rings = !rings.is_empty() && rh > 0.0;
@@ -128,17 +168,21 @@ pub fn water_height(spec: &WaterSpec, w: usize, h: usize) -> Vec<f32> {
     }
 
     const BLOCK: usize = 64;
+    // Waves live in document pixels; blocks start on document columns.
+    let (ox, oy) = (spec.origin[0].round() as i64, spec.origin[1].round() as i64);
+    let phase = ox.rem_euclid(BLOCK as i64) as usize;
     par::rows_mut(&mut out, w, |y, row| {
         let fy = y as f32 + 0.5;
         if waves > 0.0 {
+            let wy = (y as i64 + oy) as f32 + 0.5;
             let mut row_ph = [0.0f32; N_WAVES];
             for k in 0..N_WAVES {
-                row_ph[k] = ky[k] * fy + ph_t[k];
+                row_ph[k] = ky[k] * wy + ph_t[k];
             }
             let mut x0 = 0;
             while x0 < w {
-                let x1 = (x0 + BLOCK).min(w);
-                let fx0 = x0 as f32 + 0.5;
+                let x1 = if x0 == 0 && phase > 0 { BLOCK - phase } else { x0 + BLOCK }.min(w);
+                let fx0 = (x0 as i64 + ox) as f32 + 0.5;
                 let mut sv = [0.0f32; N_WAVES];
                 let mut cv = [0.0f32; N_WAVES];
                 for k in 0..N_WAVES {
@@ -202,6 +246,10 @@ pub struct HazeSpec {
     pub t: f32,
     /// Seed.
     pub seed: u64,
+    /// Offset of the grid's top-left pixel from the document's.
+    pub origin: [f32; 2],
+    /// Size of the document in pixels: the heat rises from its edge.
+    pub canvas: [f32; 2],
 }
 
 /// A height field whose slopes are about one (so a refracting thickness of `d`
@@ -211,7 +259,12 @@ pub fn haze_height(spec: &HazeSpec, w: usize, h: usize) -> Vec<f32> {
     let noise = Noise::new(spec.seed ^ 0x4ea7);
     let (s, c) = spec.rise.sin_cos();
     let t = spec.t;
-    let corners = [(0.0f32, 0.0f32), (w as f32, 0.0), (0.0, h as f32), (w as f32, h as f32)];
+    let (cw, ch) = if spec.canvas[0] > 0.0 && spec.canvas[1] > 0.0 {
+        (spec.canvas[0], spec.canvas[1])
+    } else {
+        (w as f32, h as f32)
+    };
+    let corners = [(0.0f32, 0.0f32), (cw, 0.0), (0.0, ch), (cw, ch)];
     let along: Vec<f32> = corners.iter().map(|&(x, y)| x * c + y * s).collect();
     let lo = along.iter().fold(f32::MAX, |a, &b| a.min(b));
     let hi = along.iter().fold(f32::MIN, |a, &b| a.max(b));
@@ -224,12 +277,16 @@ pub fn haze_height(spec: &HazeSpec, w: usize, h: usize) -> Vec<f32> {
     let step: usize = if scale >= 16.0 { 4 } else { 2 };
     let step_f = step as f32;
     let inv_step = 1.0 / step_f;
-    let (cw, ch) = (w / step + 2, h / step + 2);
-    let mut coarse = vec![0.0f32; cw * ch];
-    par::rows_mut(&mut coarse, cw, |y, row| {
-        let fy = step_f * y as f32 + 0.5;
+    // The coarse grid sits on document pixels, so a region samples the same nodes.
+    let (ox, oy) = (spec.origin[0].round() as i64, spec.origin[1].round() as i64);
+    let (i0, j0) = (ox.div_euclid(step as i64), oy.div_euclid(step as i64));
+    let (sx, sy) = ((ox - i0 * step as i64) as usize, (oy - j0 * step as i64) as usize);
+    let (gw, gh) = ((sx + w) / step + 2, (sy + h) / step + 2);
+    let mut coarse = vec![0.0f32; gw * gh];
+    par::rows_mut(&mut coarse, gw, |y, row| {
+        let fy = ((j0 + y as i64) * step as i64) as f32 + 0.5;
         for (x, o) in row.iter_mut().enumerate() {
-            let fx = step_f * x as f32 + 0.5;
+            let fx = ((i0 + x as i64) * step as i64) as f32 + 0.5;
             let a = fx * c + fy * s;
             let b = -fx * s + fy * c;
             let n = noise.fbm3(
@@ -247,13 +304,13 @@ pub fn haze_height(spec: &HazeSpec, w: usize, h: usize) -> Vec<f32> {
     });
     let mut out = vec![0.0f32; w * h];
     par::rows_mut(&mut out, w, |y, row| {
-        let j = y / step;
-        let ty = (y % step) as f32 * inv_step;
-        let r0 = &coarse[j * cw..(j + 1) * cw];
-        let r1 = &coarse[(j + 1) * cw..(j + 2) * cw];
+        let j = (y + sy) / step;
+        let ty = ((y + sy) % step) as f32 * inv_step;
+        let r0 = &coarse[j * gw..(j + 1) * gw];
+        let r1 = &coarse[(j + 1) * gw..(j + 2) * gw];
         for (x, o) in row.iter_mut().enumerate() {
-            let i = x / step;
-            let tx = (x % step) as f32 * inv_step;
+            let i = (x + sx) / step;
+            let tx = ((x + sx) % step) as f32 * inv_step;
             let top = r0[i] + (r0[i + 1] - r0[i]) * tx;
             let bot = r1[i] + (r1[i + 1] - r1[i]) * tx;
             *o = top + (bot - top) * ty;
@@ -277,6 +334,7 @@ mod tests {
             ripple_height: 1.0,
             t: 0.0,
             seed: 1,
+            origin: [0.0; 2],
         };
         let a = water_height(&spec, 64, 64);
         let b = water_height(&WaterSpec { t: 0.5, ..spec.clone() }, 64, 64);
@@ -288,7 +346,15 @@ mod tests {
 
     #[test]
     fn haze_is_strongest_at_the_source() {
-        let spec = HazeSpec { scale: 12.0, rise: -std::f32::consts::FRAC_PI_2, falloff: 1.0, t: 0.0, seed: 2 };
+        let spec = HazeSpec {
+            scale: 12.0,
+            rise: -std::f32::consts::FRAC_PI_2,
+            falloff: 1.0,
+            t: 0.0,
+            seed: 2,
+            origin: [0.0; 2],
+            canvas: [64.0; 2],
+        };
         let hgt = haze_height(&spec, 64, 64);
         let energy = |rows: std::ops::Range<usize>| {
             rows.map(|y| (0..64).map(|x| hgt[y * 64 + x].abs()).sum::<f32>()).sum::<f32>()

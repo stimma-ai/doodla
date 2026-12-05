@@ -393,7 +393,26 @@ def any_field(px):
     return grid(cells, labels, cols=6, cell=px, title="Any Field is glass")
 
 
+def jobs(px):
+    """The common jobs, one call each with the defaults."""
+    cells, labels = [], []
+    cells.append(glass(photo("pearl-earring", px), surface="frosted"))
+    labels.append('glass(surface="frosted")')
+    cells.append(glass(photo("pearl-earring", px)))
+    labels.append("glass(): reeded")
+    cells.append(glass(inputs.scene(px), "wet_glass"))
+    labels.append("wet_glass()")
+    cells.append(glass(busy(px), "glass_panel", x=120, y=300, w=760, h=400, frost="2mm", text="Hello"))
+    labels.append('glass_panel(..., text="Hello")')
+    cells.append(glass(photo("pearl-earring", px), "glass_panel", x=150, y=120, w=700, h=760, surface="reeded"))
+    labels.append('glass_panel(..., surface="reeded")')
+    cells.append(glass(photo("pearl-earring", px), "glass_shape", shape="Glass"))
+    labels.append('glass_shape("Glass")')
+    return grid(cells, labels, cols=6, cell=px, title="One call each")
+
+
 SECTIONS = {
+    "jobs": jobs,
     "surfaces": surfaces,
     "type": type_behind,
     "wet": wet,

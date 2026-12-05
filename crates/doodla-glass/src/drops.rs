@@ -14,8 +14,10 @@
 //!
 //! All lengths are in pixels.
 
-use crate::optics::smoothstep;
+use crate::optics::{Frame, smoothstep};
+use doodla_core::Result;
 use doodla_core::noise::{Noise, NoiseKind};
+use doodla_core::op::{MAX_BYTES, MAX_PIXELS, check_alloc, check_count_f64, check_grid};
 use doodla_core::par;
 use doodla_core::rng::{hash2, rng, unit_f32};
 
@@ -50,13 +52,16 @@ struct Drop {
     cos_p: f32,
     sin_p2: f32,
     cos_p2: f32,
+    /// How present the drop is, 0..1: drops fade as a runner absorbs them and beads
+    /// fade in behind it, so nothing pops between frames.
+    fade: f32,
 }
 
 impl Drop {
     fn new(x: f32, y: f32, r: f32, sag: f32, phase: f32, wobble: f32) -> Self {
         let (sin_p, cos_p) = phase.sin_cos();
         let (sin_p2, cos_p2) = (-1.7 * phase).sin_cos();
-        Self { x, y, r, inv_sag: 1.0 / sag, sag, wobble, sin_p, cos_p, sin_p2, cos_p2 }
+        Self { x, y, r, inv_sag: 1.0 / sag, sag, wobble, sin_p, cos_p, sin_p2, cos_p2, fade: 1.0 }
     }
 
     #[inline]
@@ -65,7 +70,8 @@ impl Drop {
     }
 }
 
-/// A drop that has run down the glass.
+/// A drop that has run down the glass. Positions are document pixels, except the
+/// per-row tables, which are on the target grid.
 #[derive(Clone, Debug)]
 struct Runner {
     x: f32,
@@ -74,7 +80,7 @@ struct Runner {
     y1: f32,
     r: f32,
     seed: u64,
-    /// Precomputed center x and half-width per image row `0..h`.
+    /// Center x (target grid) and half-width of the trail per target row `0..h`.
     row_cx: Vec<f32>,
     row_half: Vec<f32>,
 }
@@ -94,10 +100,16 @@ impl Runner {
                 )
     }
 
+    /// Center of the trail in the document row holding `y`.
     #[inline]
-    fn cx_for_y(&self, y: f32, h: usize, noise: &Noise) -> f32 {
-        let yi = y.floor() as isize;
-        if yi >= 0 && (yi as usize) < h { self.row_cx[yi as usize] } else { self.x_at(y, noise) }
+    fn cx_for_y(&self, y: f32, noise: &Noise) -> f32 {
+        self.x_at(y.floor() + 0.5, noise)
+    }
+
+    /// Farthest the trail's center wanders from `x`.
+    #[inline]
+    fn wander(&self) -> f32 {
+        self.r * 0.9 * 1.3
     }
 }
 
@@ -111,14 +123,28 @@ pub struct Wet {
     pub fog: Vec<f32>,
 }
 
-/// Lays out the drops and renders heights, drop coverage and condensation.
-pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
+/// Lays out the drops and renders heights, drop coverage and condensation on a
+/// `w x h` grid that is the whole window.
+pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Result<Wet> {
+    wet_window_in(spec, w, h, Frame::whole(w, h))
+}
+
+/// The same, for a `w x h` grid placed at `frame` in a larger window: the drops are
+/// laid out over the whole window, so every part of it shows the same drops.
+pub fn wet_window_in(spec: &WetSpec, w: usize, h: usize, frame: Frame) -> Result<Wet> {
+    const OP: &str = "wet_glass";
     let size = spec.size.max(0.5);
     let amount = spec.drops.clamp(0.0, 1.0);
     let noise = Noise::new(spec.seed ^ 0x7a11);
     let mut drops: Vec<Drop> = Vec::new();
     let mut runners: Vec<Runner> = Vec::new();
     let (wf, hf) = (w as f32, h as f32);
+    let (ox, oy) = frame.offset_px();
+    let (oxf, oyf) = (ox as f32, oy as f32);
+    let (cw, ch) = frame.size(w, h);
+    let (cwf, chf) = (cw as f32, ch as f32);
+    // Drops below this document row never reach the grid.
+    let bottom = chf.max(oyf + hf);
 
     // Tiers of drops from large to small, each on a jittered grid; finer tiers are
     // denser. A drop is kept with a probability set by `drops`.
@@ -129,13 +155,23 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
         (0.95, 0.13, 0.28, 1.0),
         (0.5, 0.06, 0.13, 0.85),
     ];
+    let mut candidates = 0usize;
+    for &(cell, rlo, _, _) in &tiers {
+        if rlo * size >= 0.6 {
+            let cell_px = (cell * size) as f64;
+            let nx = check_count_f64(OP, "drop columns", (cw / cell_px).ceil() + 2.0, MAX_PIXELS)?;
+            let ny = check_count_f64(OP, "drop rows", (ch / cell_px).ceil() + 2.0, MAX_PIXELS)?;
+            candidates = candidates.saturating_add(check_grid(OP, "drop grid", nx, ny, MAX_PIXELS)?);
+        }
+    }
+    check_alloc(OP, "drops", candidates, std::mem::size_of::<Drop>(), MAX_BYTES)?;
     for (ti, &(cell, rlo, rhi, pk)) in tiers.iter().enumerate() {
         let cell_px = cell * size;
         if rlo * size < 0.6 {
             continue;
         }
-        let nx = (wf / cell_px).ceil() as i64 + 1;
-        let ny = (hf / cell_px).ceil() as i64 + 1;
+        let nx = (cwf / cell_px).ceil() as i64 + 1;
+        let ny = (chf / cell_px).ceil() as i64 + 1;
         let tseed = spec.seed.wrapping_add(ti as u64 * 0x9e37);
         for j in -1..ny {
             for i in -1..nx {
@@ -164,22 +200,23 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
     if spec.trails > 0.0 {
         let film_noise = Noise::new(spec.seed ^ 0xf11);
         let mut g = rng(spec.seed ^ 0x5eed_7a11, 1);
-        let n = ((wf / (size * 7.0)) * spec.trails.clamp(0.0, 1.0) * (0.4 + amount)).round() as usize;
+        let count = ((cwf / (size * 7.0)) * spec.trails.clamp(0.0, 1.0) * (0.4 + amount)).round();
+        let n = check_count_f64(OP, "running drops", count as f64, 1_000_000)?;
         for k in 0..n {
-            let x = (k as f32 + 0.2 + 0.6 * g.f32()) * wf / n.max(1) as f32;
-            let len = hf * (0.25 + 0.7 * g.f32());
-            let start = -0.15 * hf + g.f32() * (hf - len * 0.6);
+            let x = (k as f32 + 0.2 + 0.6 * g.f32()) * cwf / n.max(1) as f32;
+            let len = chf * (0.25 + 0.7 * g.f32());
+            let start = -0.15 * chf + g.f32() * (chf - len * 0.6);
             let speed = size * (10.0 + 14.0 * g.f32());
             let end = start + len + speed * spec.t.max(0.0);
             let r = size * (0.8 + 0.5 * g.f32());
             let seed = g.next_u64();
             let mut rn = Runner { x, y0: start, y1: end, r, seed, row_cx: Vec::new(), row_half: Vec::new() };
-            let mut row_cx = vec![x; h];
+            let mut row_cx = vec![x - oxf; h];
             let mut row_half = vec![0.0f32; h];
             for y in 0..h {
-                let yf = y as f32 + 0.5;
+                let yf = (y as i64 + oy) as f32 + 0.5;
                 if yf >= start - r && yf <= end + r {
-                    row_cx[y] = rn.x_at(yf, &noise);
+                    row_cx[y] = rn.x_at(yf, &noise) - oxf;
                     if yf >= start && yf <= end {
                         let st = smoothstep(0.0, r * 6.0, yf - start).sqrt();
                         row_half[y] = st
@@ -195,8 +232,12 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
             runners.push(rn);
         }
     }
+    // Beads a runner leaves: one per 1.2 radii at least, down to the bottom of the grid.
+    let beads: f64 = runners.iter().map(|rn| ((bottom - rn.y0.max(-rn.r)).max(0.0) / (1.2 * rn.r)) as f64 + 2.0).sum();
+    check_count_f64(OP, "beads", beads, MAX_PIXELS)?;
 
-    // Big drops gather the drops around them; runners sweep their paths clean.
+    // Big drops gather the drops around them (a layout that does not depend on time);
+    // then runners sweep their paths clean.
     drops.sort_unstable_by(|a, b| {
         b.r.total_cmp(&a.r).then_with(|| a.y.total_cmp(&b.y)).then_with(|| a.x.total_cmp(&b.x))
     });
@@ -206,21 +247,14 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
         // is <= 2.0 * size; a cell of 2.0 * size guarantees a 3x3 neighborhood is exact.
         let cell = (size * 2.0).max(4.0);
         let inv_cell = 1.0 / cell;
-        let gw = (wf * inv_cell).ceil() as i64 + 4;
-        let gh = (hf * inv_cell).ceil() as i64 + 4;
+        let gw = (cwf * inv_cell).ceil() as i64 + 4;
+        let gh = (chf * inv_cell).ceil() as i64 + 4;
+        check_grid(OP, "drop lookup grid", gw as usize, gh as usize, MAX_PIXELS)?;
         let mut grid: Vec<Vec<[f32; 3]>> = vec![Vec::new(); (gw * gh) as usize];
         let key = |x: f32, y: f32| -> (i64, i64) {
             (((x * inv_cell).floor() as i64 + 2).clamp(0, gw - 1), ((y * inv_cell).floor() as i64 + 2).clamp(0, gh - 1))
         };
         'next: for d in drops {
-            for rn in &runners {
-                if d.y > rn.y0 - rn.r && d.y < rn.y1 + rn.r {
-                    let cx = rn.cx_for_y(d.y, h, &noise);
-                    if (d.x - cx).abs() < rn.r * 1.3 + d.r {
-                        continue 'next;
-                    }
-                }
-            }
             let (gx, gy) = key(d.x, d.y);
             let y_lo = (gy - 1).max(0);
             let y_hi = (gy + 1).min(gh - 1);
@@ -253,39 +287,82 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
             kept.push(d);
         }
     }
+    // A runner takes up the drops in its path: they are gone above its head and fade as
+    // the head comes within a few radii of them.
+    if !runners.is_empty() {
+        kept.retain_mut(|d| {
+            for rn in &runners {
+                if d.y <= rn.y0 - rn.r {
+                    continue;
+                }
+                let near = rn.r * 1.3 + d.r;
+                if (d.x - rn.x).abs() >= near + rn.wander() {
+                    continue;
+                }
+                let gap = d.y - rn.y1;
+                if gap >= rn.r * 2.5 {
+                    continue;
+                }
+                if (d.x - rn.cx_for_y(d.y, &noise)).abs() < near {
+                    d.fade = d.fade.min(smoothstep(rn.r * 0.4, rn.r * 2.5, gap));
+                }
+            }
+            d.fade > 0.0
+        });
+    }
 
-    // Beads left along each trail, and the runner itself at the bottom.
+    // Beads left along each trail, and the runner itself at the bottom. Beads past the
+    // bottom of the grid are never seen, so the string stops there (late frames have
+    // runners far below the window).
     for rn in &runners {
         let mut g = rng(rn.seed, 2);
         let mut y = rn.y0.max(-rn.r);
+        let stop = (rn.y1 - rn.r * 1.5).min(bottom + rn.r * 4.0);
         while y < rn.y1 - rn.r * 2.0 {
             y += rn.r * (1.2 + 2.6 * g.f32());
-            if y >= rn.y1 - rn.r * 1.5 {
+            if y >= stop {
                 break;
             }
             let rr = rn.r * (0.12 + 0.28 * g.f32() * g.f32());
-            kept.push(Drop::new(
-                rn.cx_for_y(y, h, &noise) + (g.f32() - 0.5) * rn.r * 0.4,
+            let mut bead = Drop::new(
+                rn.cx_for_y(y, &noise) + (g.f32() - 0.5) * rn.r * 0.4,
                 y,
                 rr,
                 1.05,
                 g.f32() * std::f32::consts::TAU,
                 0.04,
-            ));
+            );
+            // A bead is left behind gradually as the head moves on.
+            bead.fade = smoothstep(rn.r * 1.5, rn.r * 3.0, rn.y1 - y);
+            kept.push(bead);
         }
-        kept.push(Drop::new(rn.cx_for_y(rn.y1, h, &noise), rn.y1, rn.r, 1.45, g.f32() * std::f32::consts::TAU, 0.1));
+        if rn.y1 < bottom + rn.r * 4.0 {
+            kept.push(Drop::new(rn.cx_for_y(rn.y1, &noise), rn.y1, rn.r, 1.45, g.f32() * std::f32::consts::TAU, 0.1));
+        }
+    }
+    // From document pixels to the grid.
+    for d in &mut kept {
+        d.x -= oxf;
+        d.y -= oyf;
+    }
+    for rn in &mut runners {
+        rn.y0 -= oyf;
+        rn.y1 -= oyf;
     }
 
     // Coarse-grid condensation mist (wavelength is 6 * size, smooth over many pixels).
     let fog_amt = spec.fog.clamp(0.0, 1.0);
     const MIST_STEP: usize = 4;
     const INV_MIST_STEP: f32 = 1.0 / MIST_STEP as f32;
-    let (mgw, mgh) = (w / MIST_STEP + 2, h / MIST_STEP + 2);
+    // The mist grid sits on document pixels: `(mx, my)` is the grid's offset in it.
+    let (mi0, mj0) = (ox.div_euclid(MIST_STEP as i64), oy.div_euclid(MIST_STEP as i64));
+    let (mx, my) = ((ox - mi0 * MIST_STEP as i64) as usize, (oy - mj0 * MIST_STEP as i64) as usize);
+    let (mgw, mgh) = ((mx + w) / MIST_STEP + 2, (my + h) / MIST_STEP + 2);
     let mist_grid: Vec<f32> = if fog_amt > 0.0 {
         let inv_scale = 1.0 / (size as f64 * 6.0);
         par::map(mgw * mgh, |k| {
-            let gx = (k % mgw) * MIST_STEP;
-            let gy = (k / mgw) * MIST_STEP;
+            let gx = (mi0 + (k % mgw) as i64) * MIST_STEP as i64;
+            let gy = (mj0 + (k / mgw) as i64) * MIST_STEP as i64;
             0.8 + 0.2 * noise.fbm2(NoiseKind::Simplex, gx as f64 * inv_scale, gy as f64 * inv_scale, 3.0, 0.5)
         })
     } else {
@@ -369,7 +446,7 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
                     let i = row_off + x;
                     if has_fog {
                         let t = ((dist - dry_lo) * inv_dry_span).clamp(0.0, 1.0);
-                        let dr = 1.0 - t * t * (3.0 - 2.0 * t);
+                        let dr = (1.0 - t * t * (3.0 - 2.0 * t)) * d.fade;
                         if dr > dd[i] {
                             dd[i] = dr;
                         }
@@ -390,7 +467,7 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
                         let wob = (s2 * d.cos_p + c2 * d.sin_p) * 0.65 + (s3 * d.cos_p2 + c3 * d.sin_p2) * 0.35;
                         d.r * (1.0 + d.wobble * wob)
                     };
-                    let cov = (edge - dist + 0.55).clamp(0.0, 1.0);
+                    let cov = (edge - dist + 0.55).clamp(0.0, 1.0) * d.fade;
                     if cov <= 0.0 {
                         continue;
                     }
@@ -399,7 +476,7 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
                     let foot_in = (edge - 1.25).max(edge * 0.42);
                     let foot = smoothstep(edge + 0.55, foot_in, dist);
                     let rho = if round_fast { dist.min(r_max) } else { (dist / edge * d.r).min(r_max) };
-                    let cap = ((sphere2 - rho * rho).max(0.0).sqrt() - base).max(0.0) * foot;
+                    let cap = ((sphere2 - rho * rho).max(0.0).sqrt() - base).max(0.0) * foot * d.fade;
                     // Smooth union with what is there, so touching drops merge.
                     let a = hh[i];
                     if a == 0.0 {
@@ -449,16 +526,16 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
                 let y = y0 + ly;
                 let base_i = ly * w;
                 if has_fog {
-                    let gy = y / MIST_STEP;
-                    let ty = (y % MIST_STEP) as f32 * INV_MIST_STEP;
+                    let gy = (y + my) / MIST_STEP;
+                    let ty = ((y + my) % MIST_STEP) as f32 * INV_MIST_STEP;
                     let mr0 = &mist_grid[gy * mgw..(gy + 1) * mgw];
                     let mr1 = &mist_grid[(gy + 1) * mgw..(gy + 2) * mgw];
                     for x in 0..w {
                         let i = base_i + x;
                         let t = tr[i];
                         let wiped = t.min(1.0);
-                        let gx = x / MIST_STEP;
-                        let tx = (x % MIST_STEP) as f32 * INV_MIST_STEP;
+                        let gx = (x + mx) / MIST_STEP;
+                        let tx = ((x + mx) % MIST_STEP) as f32 * INV_MIST_STEP;
                         let mist = (mr0[gx] + (mr0[gx + 1] - mr0[gx]) * tx) * (1.0 - ty)
                             + (mr1[gx] + (mr1[gx + 1] - mr1[gx]) * tx) * ty;
                         ff[i] = fog_amt * mist * (1.0 - dd[i]) * (1.0 - wiped) * (1.0 - ww[i]);
@@ -483,14 +560,14 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
             for ly in 0..rows {
                 let y = y0 + ly;
                 let base_i = ly * w;
-                let gy = y / MIST_STEP;
-                let ty = (y % MIST_STEP) as f32 * INV_MIST_STEP;
+                let gy = (y + my) / MIST_STEP;
+                let ty = ((y + my) % MIST_STEP) as f32 * INV_MIST_STEP;
                 let mr0 = &mist_grid[gy * mgw..(gy + 1) * mgw];
                 let mr1 = &mist_grid[(gy + 1) * mgw..(gy + 2) * mgw];
                 for x in 0..w {
                     let i = base_i + x;
-                    let gx = x / MIST_STEP;
-                    let tx = (x % MIST_STEP) as f32 * INV_MIST_STEP;
+                    let gx = (x + mx) / MIST_STEP;
+                    let tx = ((x + mx) % MIST_STEP) as f32 * INV_MIST_STEP;
                     let mist = (mr0[gx] + (mr0[gx + 1] - mr0[gx]) * tx) * (1.0 - ty)
                         + (mr1[gx] + (mr1[gx + 1] - mr1[gx]) * tx) * ty;
                     ff[i] = fog_amt * mist * (1.0 - dd[i]) * (1.0 - ww[i]);
@@ -527,7 +604,7 @@ pub fn wet_window(spec: &WetSpec, w: usize, h: usize) -> Wet {
             );
         },
     );
-    Wet { height, wet, fog }
+    Ok(Wet { height, wet, fog })
 }
 
 #[cfg(test)]
@@ -537,14 +614,14 @@ mod tests {
     #[test]
     fn drops_cover_some_of_the_glass_and_are_deterministic() {
         let spec = WetSpec { size: 6.0, drops: 0.7, fog: 0.6, trails: 0.6, seed: 3, t: 0.0 };
-        let a = wet_window(&spec, 96, 80);
-        let b = doodla_core::par::with_threads(1, || wet_window(&spec, 96, 80));
+        let a = wet_window(&spec, 96, 80).unwrap();
+        let b = doodla_core::par::with_threads(1, || wet_window(&spec, 96, 80)).unwrap();
         assert_eq!(a.height, b.height);
         assert_eq!(a.fog, b.fog);
         let wet = a.wet.iter().sum::<f32>() / a.wet.len() as f32;
         assert!(wet > 0.1 && wet < 0.9, "{wet}");
         assert!(a.height.iter().all(|v| v.is_finite() && *v >= 0.0));
-        let later = wet_window(&WetSpec { t: 2.0, ..spec }, 96, 80);
+        let later = wet_window(&WetSpec { t: 2.0, ..spec }, 96, 80).unwrap();
         assert_ne!(a.height, later.height, "running drops move with t");
     }
 }
