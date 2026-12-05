@@ -1,0 +1,360 @@
+"""Glass: a photograph through every patterned glass, type behind reeded and
+frosted glass, a wet window with running drops, water with ripples and caustics,
+heat shimmer, glass panels and a magnifier over a busy picture, and glass letters."""
+
+import math
+
+import numpy as np
+from _common import dd, grid, inputs
+from PIL import Image
+
+from doodla.sheets import INCH, call
+
+TITLE = "glass"
+
+# ---------------------------------------------------------------------------
+# Benchmark and sweep inputs: the standard 1000-unit document (10 inches).
+
+_DOC = dd.Layer(1000.0, 1000.0, density=1.024)
+_WORD = dd.text_field("Glass", x=500, y=620, size=340, align="center", font="display", like=_DOC)
+
+INPUTS = {
+    "glass": "pearl-earring",
+    "glass_panel": "pearl-earring",
+    "glass_shape": "pearl-earring",
+    "magnifier": "pearl-earring",
+}
+ARGS = {
+    "glass_shape": {"shape": _WORD},
+    "glass_panel": {"x": 150, "y": 300, "w": 700, "h": 400},
+    "water": {"points": [(300, 300), (700, 650)]},
+}
+TARGETS = {
+    "glass": 80.0,
+    "glass_surface": 30.0,
+    "glass_panel": 80.0,
+    "glass_shape": 120.0,
+    "magnifier": 80.0,
+    "wet_glass": 300.0,
+    "water": 150.0,
+    "heat_haze": 60.0,
+}
+
+# ---------------------------------------------------------------------------
+# Inputs
+
+
+def photo(name: str, px: int) -> dd.Layer:
+    return inputs.photo(name, px)
+
+
+def _straight(rgb: np.ndarray, px: int) -> dd.Layer:
+    a = np.ones((rgb.shape[0], rgb.shape[1], 4), np.float32)
+    a[..., :3] = np.clip(rgb, 0, 1)
+    return dd.Layer.from_numpy(a, density=px / 1000.0)
+
+
+def _rgb(h: str) -> np.ndarray:
+    h = h.lstrip("#")
+    return np.array([int(h[i : i + 2], 16) / 255 for i in (0, 2, 4)], np.float32)
+
+
+def type_card(px: int, words=("OPEN", "late"), ground="#f4efe4") -> dd.Layer:
+    """A card of bold colored type and rules: the thing seen behind the glass."""
+    lay = dd.Layer(1000.0, 1000.0, density=px / 1000.0, background=ground)
+    lay.text(words[0], 500, 400, size=300, font="Inter", weight=900, align="center", valign="center", fill="#d2382b")
+    lay.text(words[1], 500, 690, size=230, font="Playfair Display", style="italic", weight=700, align="center",
+             valign="center", fill="#1f3a6b")
+    a = lay.numpy()
+    n = a.shape[0]
+    for y0, col in ((0.1, "#e2a92b"), (0.88, "#2a7a5a")):
+        a[int(y0 * n) : int((y0 + 0.025) * n), int(0.1 * n) : int(0.9 * n), :3] = _rgb(col)
+    return dd.Layer.from_numpy(a, density=lay.density)
+
+
+def busy(px: int) -> dd.Layer:
+    """A busy picture: bright diagonal bands, scattered dots and big type."""
+    n = px
+    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    pal = np.stack([_rgb(c) for c in ("#f25f5c", "#ffe066", "#247ba0", "#70c1b3", "#50514f", "#f7a072")])
+    band = np.floor((x + y) * 7).astype(int) % len(pal)
+    img = pal[band]
+    rng = np.random.default_rng(5)
+    for _ in range(60):
+        cx, cy, r = rng.random(), rng.random(), 0.015 + 0.05 * rng.random() ** 2
+        m = (x - cx) ** 2 + (y - cy) ** 2 < r * r
+        img[m] = pal[rng.integers(len(pal))] * 0.6 + 0.4
+    lay = _straight(img, px)
+    lay.text("glass", 500, 520, size=330, font="Inter", weight=900, align="center", valign="center", fill="#ffffff")
+    lay.text("over everything", 500, 760, size=80, font="Inter", weight=700, align="center", valign="center",
+             fill="#1b1b2a")
+    return lay
+
+
+def pool(px: int) -> dd.Layer:
+    """The bottom of a swimming pool: pale tiles, grout lines and a lane stripe."""
+    n = px
+    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    tile = 1 / 14
+    gx = np.abs(((x / tile) % 1) - 0.5)
+    gy = np.abs(((y / tile) % 1) - 0.5)
+    grout = np.clip((np.maximum(gx, gy) - 0.44) / 0.02, 0, 1)
+    rng = np.random.default_rng(3)
+    shade = rng.random((15, 15)).astype(np.float32)
+    var = shade[(y / tile).astype(int) % 15, (x / tile).astype(int) % 15][..., None]
+    base = _rgb("#7fd0dc") * (0.93 + 0.1 * var)
+    img = base * (1 - grout[..., None]) + _rgb("#e9f4f2") * grout[..., None]
+    lane = (np.abs(x - 0.62) < 0.035) & (y > 0.08)
+    img[lane] = _rgb("#1c3f7a")
+    return _straight(img, px)
+
+
+def stripes(px: int) -> dd.Layer:
+    """Fine black and white stripes with a colored band: shows bending plainly."""
+    n = px
+    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    s = (np.sin(2 * np.pi * (x * 18 + 0.3 * y)) > 0).astype(np.float32)
+    img = np.stack([s, s, s], -1) * 0.9 + 0.05
+    img[(y > 0.42) & (y < 0.58)] *= _rgb("#ff9f43")
+    return _straight(img, px)
+
+
+def words(lay: dd.Layer, text: str, size: float, font: str = "display", dy: float = 0.0, **kw) -> dd.Field:
+    """Coverage of centered type on the layer's grid; size in document units."""
+    return dd.text_field(text, x=500, y=500 + dy, size=size, align="center", valign="center", font=font, like=lay,
+                         **kw)
+
+
+def glass(lay: dd.Layer, op: str = "glass", **kw) -> dd.Layer:
+    call(op, lay, inch=INCH, **kw)
+    return lay
+
+
+def crop(lay: dd.Layer, x: float, y: float, w: float, h: float) -> np.ndarray:
+    """A fractional crop of a layer (for close-ups)."""
+    a = lay.numpy()
+    H, W = a.shape[:2]
+    return a[int(y * H) : int((y + h) * H), int(x * W) : int((x + w) * W)]
+
+
+# ---------------------------------------------------------------------------
+# Sections
+
+
+def surfaces(px):
+    cells, labels = [], []
+    for s, kw, lab in (
+        ("clear", {}, "clear, window reflected"),
+        ("frosted", {}, "frosted"),
+        ("reeded", {}, "reeded"),
+        ("reeded", {"depth": -0.8}, "fluted (depth -0.8)"),
+        ("reeded", {"angle": "45deg", "scale": "5mm"}, "fine reeds at 45°"),
+        ("dimpled", {}, "dimpled"),
+        ("hammered", {}, "hammered"),
+        ("pebbled", {}, "pebbled"),
+        ("seeded", {}, "seeded (antique, bubbles)"),
+        ("blocks", {}, "glass blocks"),
+        ("prism", {}, "prisms"),
+        ("hammered", {"tint": "#8fc9a8", "irregularity": 0.6}, "green cathedral glass"),
+    ):
+        lay = glass(photo("pearl-earring", px), surface=s, **kw)
+        cells.append(lay)
+        labels.append(lab)
+    return grid(cells, labels, cols=6, cell=px, title="A photograph through every glass")
+
+
+def type_behind(px):
+    cells, labels = [], []
+    for kw, lab in (
+        ({"surface": "reeded"}, "reeded, 9 mm"),
+        ({"surface": "reeded", "scale": "4mm"}, "reeded, 4 mm"),
+        ({"surface": "reeded", "angle": "90deg", "scale": "6mm"}, "reeds across"),
+        ({"surface": "reeded", "frost": "0.6mm"}, "reeded, lightly frosted"),
+        ({"surface": "frosted"}, "frosted"),
+        ({"surface": "frosted", "frost": "0.5mm"}, "light acid etch"),
+    ):
+        lay = glass(type_card(px), **kw)
+        cells.append(lay)
+        labels.append(lab)
+    # Frost that varies: a Field fades it in, or leaves a clear band.
+    lay = type_card(px)
+    ramp = dd.ramp(like=lay, angle=0.0)
+    glass(lay, surface="frosted", frost=(ramp**2) * 25.0)
+    cells.append(lay)
+    labels.append("frost fading in (a Field)")
+    lay = type_card(px)
+    band = dd.Field(np.where(np.abs(np.linspace(-1, 1, lay.size[1]) + 0.2)[:, None] < 0.17, 0.0, 1.0)
+                    * np.ones((1, lay.size[0])), extent=lay.extent).blur(4)
+    glass(lay, surface="frosted", frost=band * 16.0)
+    cells.append(lay)
+    labels.append("frosted with a clear band")
+    lay = type_card(px)
+    glass(lay, surface="pebbled")
+    cells.append(lay)
+    labels.append("pebbled")
+    lay = type_card(px)
+    glass(lay, surface="seeded")
+    cells.append(lay)
+    labels.append("seeded")
+    lay = type_card(px)
+    glass(lay, surface="reeded", caustics=1.0, thickness="12mm")
+    cells.append(lay)
+    labels.append("reeds casting caustics")
+    lay = type_card(px)
+    glass(lay, surface="blocks", scale="250", frost="0.3mm")
+    cells.append(lay)
+    labels.append("glass blocks")
+    return grid(cells, labels, cols=6, cell=px, title="Type behind reeded and frosted glass")
+
+
+def wet(px):
+    cells, labels = [], []
+    lay = glass(inputs.scene(px), "wet_glass")
+    cells.append(lay)
+    labels.append("rain on a window")
+    lay = glass(photo("pearl-earring", px), "wet_glass", size="5mm", fog=0.7)
+    cells.append(lay)
+    labels.append("big drops, misted")
+    lay = glass(inputs.scene(px), "wet_glass", drops=0.25, fog=1.0, trails=0.7, seed=3)
+    cells.append(lay)
+    labels.append("condensation, drips")
+    for t in (0.0, 1.0, 2.0):
+        lay = glass(inputs.scene(px), "wet_glass", trails=1.0, drops=0.5, t=t, seed=7)
+        cells.append(lay)
+        labels.append(f"running drops, t={t:g}")
+    sec = grid(cells, labels, cols=6, cell=px, title="A wet window")
+    # Close-ups: each drop is a small upside-down view.
+    big = glass(inputs.scene(px * 3), "wet_glass", seed=2)
+    big2 = glass(photo("pearl-earring", px * 3), "wet_glass", fog=0.8, trails=0.6, seed=4)
+    close = grid([crop(big, 0.25, 0.1, 0.35, 0.35), crop(big, 0.5, 0.45, 0.35, 0.35),
+                  crop(big2, 0.3, 0.12, 0.35, 0.35)],
+                 ["drops: the scene upside down", "drops over hills and a house", "a trail through the mist"],
+                 cols=3, cell=2 * px)
+    return [sec, close]
+
+
+def water(px):
+    cells, labels = [], []
+    lay = glass(pool(px), "water")
+    cells.append(lay)
+    labels.append("pool: waves and caustics")
+    lay = glass(pool(px), "water", waves=0.15, points=[(320, 340), (690, 640)])
+    cells.append(lay)
+    labels.append("rings from two drops")
+    lay = glass(pool(px), "water", waves=0.9, depth="120mm")
+    cells.append(lay)
+    labels.append("choppy, deeper")
+    for t in (0.0, 0.5, 1.0):
+        lay = glass(pool(px), "water", waves=0.35, points=[(500, 500)], t=t)
+        cells.append(lay)
+        labels.append(f"a ring spreading, t={t:g}")
+    lay = glass(photo("pearl-earring", px), "water", waves=0.5, points=[(560, 420)], caustics=0.5)
+    cells.append(lay)
+    labels.append("a painting under water")
+    lay = glass(inputs.scene(px), "water", waves=0.4, tint="#9fc7b8", murk=0.25)
+    cells.append(lay)
+    labels.append("green, murky")
+    lay = glass(inputs.scene(px), "heat_haze", strength="4mm")
+    cells.append(lay)
+    labels.append("heat haze over a landscape")
+    lay = glass(stripes(px), "heat_haze", strength="2mm")
+    cells.append(lay)
+    labels.append("heat haze on stripes")
+    lay = glass(stripes(px), "heat_haze", strength="2mm", t=0.5)
+    cells.append(lay)
+    labels.append("heat haze, t=0.5")
+    lay = glass(stripes(px), "heat_haze", strength="2.5mm", falloff=0.0, dispersion=1.0, blur=0.5)
+    cells.append(lay)
+    labels.append("even shimmer, fringed")
+    return grid(cells, labels, cols=6, cell=px, title="Water, ripples, caustics and heat shimmer")
+
+
+def panels(px):
+    cells, labels = [], []
+    lay = glass(busy(px), "glass_panel", x=120, y=300, w=760, h=400)
+    cells.append(lay)
+    labels.append("clear panel")
+    lay = glass(busy(px), "glass_panel", x=120, y=300, w=760, h=400, frost="2mm")
+    cells.append(lay)
+    labels.append("frosted panel")
+    lay = glass(busy(px), "glass_panel", x=120, y=300, w=760, h=400, frost="1.5mm", tint="#bcd6ff")
+    cells.append(lay)
+    labels.append("frosted, tinted blue")
+    lay = busy(px)
+    for i, xx in enumerate((90, 380, 670)):
+        glass(lay, "glass_panel", x=xx, y=420, w=240, h=160, radius=80, bezel=40)
+    cells.append(lay)
+    labels.append("pill buttons")
+    lay = glass(busy(px), "magnifier", x=520, y=540, radius=230, power=2.2, rim="10")
+    cells.append(lay)
+    labels.append("magnifier, 2.2x")
+    lay = glass(busy(px), "magnifier", x=500, y=500, radius=280, power=0.5, rim="6", rim_color="#b08d57")
+    cells.append(lay)
+    labels.append("reducing lens, brass rim")
+    return grid(cells, labels, cols=6, cell=px, title="Glass panels and lenses over a busy picture")
+
+
+def letters(px):
+    cells, labels = [], []
+    lay = photo("pearl-earring", px)
+    glass(lay, "glass_shape", shape=words(lay, "Glass", 330, font="Inter", weight=900))
+    cells.append(lay)
+    labels.append("glass letters on a painting")
+    lay = stripes(px)
+    glass(lay, "glass_shape", shape=words(lay, "Lens", 380, font="Inter", weight=800))
+    cells.append(lay)
+    labels.append("on stripes")
+    lay = type_card(px, ("abc", "xyz"))
+    glass(lay, "glass_shape", shape=words(lay, "&", 700, font="serif"))
+    cells.append(lay)
+    labels.append("on type")
+    lay = dd.Layer(1000.0, 1000.0, density=px / 1000.0, background="#f3efe6")
+    glass(lay, "glass_shape", shape=words(lay, "Aa", 520, font="serif", weight=700), tint="#5fae7a", caustics=1.0)
+    cells.append(lay)
+    labels.append("green glass, caustics")
+    lay = busy(px)
+    glass(lay, "glass_shape", shape=words(lay, "ice", 420, font="Inter", weight=900), profile="round", frost="1mm")
+    cells.append(lay)
+    labels.append("frosted, round profile")
+    lay = photo("blue-marble", px)
+    glass(lay, "glass_shape", shape=words(lay, "Earth", 300, font="Inter", weight=900), profile="chisel",
+          tint="#a9d4ff")
+    cells.append(lay)
+    labels.append("chiseled, pale blue")
+    return grid(cells, labels, cols=6, cell=px, title="Glass letterforms")
+
+
+SECTIONS = {
+    "surfaces": surfaces,
+    "type": type_behind,
+    "wet": wet,
+    "water": water,
+    "panels": panels,
+    "letters": letters,
+}
+
+
+def sheet(only=None, px=400):
+    parts = []
+    for name, fn in SECTIONS.items():
+        if only and name not in only:
+            continue
+        r = fn(px)
+        parts += r if isinstance(r, list) else [r]
+    w = max(s.width for s in parts)
+    h = sum(s.height for s in parts)
+    out = Image.new("RGB", (w, h), (244, 242, 238))
+    y = 0
+    for s in parts:
+        out.paste(s, (0, y))
+        y += s.height
+    return out
+
+
+if __name__ == "__main__":
+    import sys
+
+    only = sys.argv[1:] or None
+    path = "out/sheets/glass.png" if not only else f"out/sheets/glass-{'-'.join(only)}.png"
+    sheet(only).save(path)
+    print(path)
