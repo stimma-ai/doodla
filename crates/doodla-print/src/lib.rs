@@ -50,7 +50,7 @@ const DEG: f64 = std::f64::consts::PI / 180.0;
 
 const fn art() -> ParamSpec {
     ParamSpec::new("art", ParamKind::Any, DefaultValue::Required).doc(
-        "What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none).",
+        "What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it.",
     )
 }
 

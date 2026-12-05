@@ -35,7 +35,7 @@ layer.letterpress(art, ink='auto', screen='solid', lpi=100.0, angle=0.7853981633
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `art` | any | required |  | What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none). |
+| `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
 | `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
 | `lpi` | float | `100.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
@@ -73,7 +73,7 @@ layer.linocut(art, ink='auto', screen='solid', lpi=40.0, angle=0.785398163397448
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `art` | any | required |  | What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none). |
+| `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
 | `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
 | `lpi` | float | `40.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
@@ -110,7 +110,7 @@ layer.newsprint(art, ink='auto', screen='halftone', lpi=75.0, angle=0.7853981633
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `art` | any | required |  | What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none). |
+| `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': process black; a color image prints in CMYK. |
 | `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'halftone'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
 | `lpi` | float | `75.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
@@ -147,7 +147,7 @@ layer.offset_print(art, ink='auto', screen='halftone', lpi=150.0, angle=0.785398
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `art` | any | required |  | What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none). |
+| `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': process black; a color image prints in CMYK. |
 | `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'halftone'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
 | `lpi` | float | `150.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
@@ -184,7 +184,7 @@ layer.photocopy(art, ink='auto', screen='stochastic', lpi=85.0, angle=0.78539816
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `art` | any | required |  | What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none). |
+| `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
 | `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'stochastic'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
 | `lpi` | float | `85.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
@@ -223,7 +223,7 @@ layer.riso(art, ink='auto', screen='stochastic', lpi=60.0, angle=0.7853981633974
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `art` | any | required |  | What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none). |
+| `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': blue; a color image is split into the two inks that suit it best. |
 | `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'stochastic'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
 | `lpi` | float | `60.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
@@ -258,7 +258,7 @@ layer.screenprint(art, ink='auto', screen='solid', lpi=45.0, angle=0.39269908169
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `art` | any | required |  | What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none). |
+| `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black; a color image is split into three spot inks. |
 | `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
 | `lpi` | float | `45.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
@@ -312,7 +312,7 @@ layer.stamp(art, ink='auto', screen='solid', lpi=60.0, angle=0.7853981633974483,
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `art` | any | required |  | What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none). |
+| `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': red. |
 | `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
 | `lpi` | float | `60.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
@@ -349,7 +349,7 @@ layer.woodblock(art, ink='auto', screen='solid', lpi=40.0, angle=0.7853981633974
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `art` | any | required |  | What to print: a Field of ink coverage (0..1), or a Layer read as camera-ready art (dark is ink, white or clear is none). |
+| `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
 | `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
 | `screen` | `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'solid'` |  | How tones print: solid (line art), halftone (dots), lines, stochastic (grain) or continuous. |
 | `lpi` | float | `40.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
