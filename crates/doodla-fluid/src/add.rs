@@ -1,0 +1,382 @@
+//! Ways to put liquid on the sheet: drops, flung splatter, pours along a path,
+//! brush strokes, and filled regions.
+//!
+//! Every addition works in document units and millimeters, never pixels, so a
+//! preview and a final render get the same liquid. Droplets smaller than about a
+//! grid cell are kept as exact shapes ([`Dot`]) and drawn at full resolution.
+
+use crate::sim::{Dot, Sim};
+use doodla_core::Field;
+use doodla_core::noise::Noise;
+use doodla_core::rng::Rng;
+use std::f64::consts::TAU;
+
+/// Droplets narrower than this many cells are kept as shapes.
+const DOT_CELLS: f64 = 2.5;
+
+/// A path with arc length, in document units.
+pub struct Polyline {
+    pts: Vec<[f64; 2]>,
+    acc: Vec<f64>,
+}
+
+impl Polyline {
+    /// Builds a polyline (duplicate points removed).
+    pub fn new(points: &[[f64; 2]]) -> Self {
+        let mut pts: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+        for p in points {
+            if pts.last().is_none_or(|q| (q[0] - p[0]).hypot(q[1] - p[1]) > 1e-9) {
+                pts.push(*p);
+            }
+        }
+        let mut acc = vec![0.0];
+        for w in pts.windows(2) {
+            acc.push(acc.last().unwrap() + (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]));
+        }
+        Self { pts, acc }
+    }
+
+    /// Total length.
+    pub fn length(&self) -> f64 {
+        *self.acc.last().unwrap_or(&0.0)
+    }
+
+    /// Point and unit direction at arc length `s`.
+    pub fn at(&self, s: f64) -> ([f64; 2], [f64; 2]) {
+        if self.pts.len() < 2 {
+            return (self.pts.first().copied().unwrap_or([0.0, 0.0]), [1.0, 0.0]);
+        }
+        let s = s.clamp(0.0, self.length());
+        let i = self.acc.partition_point(|&a| a <= s).clamp(1, self.pts.len() - 1);
+        let (a, b) = (self.pts[i - 1], self.pts[i]);
+        let seg = self.acc[i] - self.acc[i - 1];
+        let t = if seg > 0.0 { (s - self.acc[i - 1]) / seg } else { 0.0 };
+        let d = [(b[0] - a[0]) / seg.max(1e-12), (b[1] - a[1]) / seg.max(1e-12)];
+        ([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], d)
+    }
+
+    /// Distance from `(x, y)` to the path, the arc length of the closest point and
+    /// the side (positive to the left of travel).
+    pub fn closest(&self, x: f64, y: f64) -> (f64, f64, f64) {
+        if self.pts.len() < 2 {
+            let p = self.pts.first().copied().unwrap_or([0.0, 0.0]);
+            return ((x - p[0]).hypot(y - p[1]), 0.0, 0.0);
+        }
+        let mut best = (f64::MAX, 0.0, 0.0);
+        for i in 1..self.pts.len() {
+            let (a, b) = (self.pts[i - 1], self.pts[i]);
+            let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = vx * vx + vy * vy;
+            let t = (((x - a[0]) * vx + (y - a[1]) * vy) / l2.max(1e-12)).clamp(0.0, 1.0);
+            let (px, py) = (a[0] + vx * t, a[1] + vy * t);
+            let d = (x - px).hypot(y - py);
+            if d < best.0 {
+                let side = vx * (y - a[1]) - vy * (x - a[0]);
+                best = (d, self.acc[i - 1] + t * l2.sqrt(), side.signum());
+            }
+        }
+        best
+    }
+
+    /// Bounding box `(x0, y0, x1, y1)`.
+    pub fn bounds(&self) -> (f64, f64, f64, f64) {
+        self.pts.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| {
+            (b.0.min(p[0]), b.1.min(p[1]), b.2.max(p[0]), b.3.max(p[1]))
+        })
+    }
+}
+
+impl Sim {
+    /// A fresh random stream for the next addition.
+    pub fn next_rng(&mut self, seed: Option<u64>) -> Rng {
+        self.adds += 1;
+        Rng::new(seed.unwrap_or(self.seed) ^ 0x51ab_c3d7, self.adds)
+    }
+
+    /// Deposits a dome of liquid: an ellipse `r` document units across its long
+    /// axis (`elong` times longer than wide, along `angle`), `h0` mm thick at the
+    /// center. Small ones become [`Dot`]s.
+    pub fn deposit(&mut self, x: f64, y: f64, r: f64, elong: f64, angle: f64, h0: f32, liquid: u16) {
+        if r <= 0.0 || h0 <= 0.0 {
+            return;
+        }
+        let elong = elong.max(1.0);
+        let minor = r / elong;
+        if minor < DOT_CELLS * 0.5 * self.cell {
+            self.dots.push(Dot { x, y, r, elong, angle, h0, liquid });
+            return;
+        }
+        let q = self.palette[liquid as usize].q;
+        let (ca, sa) = angle.sin_cos();
+        let (gx, gy) = self.to_grid(x, y);
+        let rc = r / self.cell + 1.0;
+        let (i0, i1) = ((gx - rc).floor().max(0.0) as usize, ((gx + rc).ceil() as usize + 1).min(self.nx));
+        let (j0, j1) = ((gy - rc).floor().max(0.0) as usize, ((gy + rc).ceil() as usize + 1).min(self.ny));
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let (cx, cy) = self.cell_center(i, j);
+                let (dx, dy) = (cx - x, cy - y);
+                let u = (dx * sa + dy * ca) / r;
+                let v = (-dx * ca + dy * sa) / minor;
+                let q2 = u * u + v * v;
+                if q2 < 1.0 {
+                    self.add_cell(j * self.nx + i, h0 * (1.0 - q2) as f32, &q);
+                }
+            }
+        }
+    }
+
+    /// One drop `size` document units across where it lands.
+    pub fn drop_at(&mut self, x: f64, y: f64, size: f64, liquid: u16) {
+        let r = 0.5 * size;
+        let h0 = self.palette[liquid as usize].liquid.cap_height(r * self.mm) as f32;
+        self.deposit(x, y, r, 1.0, 0.0, h0, liquid);
+    }
+
+    /// Flung paint: a body where it hits, rim fingers ending in beads, satellite
+    /// droplets that elongate into streaks further out. `size` is the reach
+    /// (diameter) in document units, `energy` 0..1, `angle` the direction of throw
+    /// (`None`: straight down onto the sheet), `spread` the fan half-angle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn splatter(
+        &mut self,
+        x: f64,
+        y: f64,
+        size: f64,
+        energy: f64,
+        angle: Option<f64>,
+        spread: f64,
+        amount: f64,
+        liquid: u16,
+        rng: &mut Rng,
+    ) {
+        let e = energy.clamp(0.0, 1.0);
+        let reach = 0.5 * size;
+        let core = reach * (0.13 + 0.12 * (1.0 - e)) * amount.sqrt().clamp(0.3, 2.0);
+        let l = self.palette[liquid as usize].liquid;
+        let mm = self.mm;
+        let cap = |r: f64| l.cap_height(r * mm) as f32;
+        let (dirx, diry) = angle.map_or((0.0, 0.0), |a| (a.cos(), a.sin()));
+        let pick_angle = |rng: &mut Rng, wide: f64| match angle {
+            Some(a) => a + rng.normal() * spread * wide,
+            None => rng.range(0.0, TAU),
+        };
+        // The body: a few overlapping domes, pushed along the throw.
+        let n_core = 3 + (4.0 * e) as usize;
+        for _ in 0..n_core {
+            let a = rng.range(0.0, TAU);
+            let d = core * 0.35 * rng.f64().sqrt();
+            let push = core * 0.5 * rng.f64();
+            let (cx, cy) = (x + d * a.cos() + push * dirx, y + d * a.sin() + push * diry);
+            let r = core * rng.range(0.45, 0.8);
+            let el = if angle.is_some() { 1.0 + 0.6 * e * rng.f64() } else { 1.0 + 0.15 * rng.f64() };
+            let ang = angle.unwrap_or(a);
+            self.deposit(cx, cy, r * el.sqrt(), el, ang, cap(r) * 0.9, liquid);
+        }
+        // Fingers from the rim, ending in a bead.
+        let n_f = (5.0 + 22.0 * e * amount.sqrt().min(1.5)) as usize;
+        for _ in 0..n_f {
+            let phi = pick_angle(rng, 0.7);
+            let (c, s) = (phi.cos(), phi.sin());
+            let len = core * (0.25 + 2.0 * e * rng.f64().powf(1.4));
+            let w0 = core * rng.range(0.08, 0.2);
+            let start = core * rng.range(0.55, 0.8);
+            let steps = ((len / (0.6 * w0)).ceil() as usize).clamp(2, 60);
+            for k in 0..=steps {
+                let t = k as f64 / steps as f64;
+                let rr = w0 * (1.0 - 0.6 * t);
+                let d = start + len * t;
+                self.deposit(x + d * c, y + d * s, rr * 1.3, 1.6, phi, cap(rr) * 0.8, liquid);
+            }
+            if rng.f64() < 0.7 {
+                let gap = if rng.f64() < 0.4 { w0 * rng.range(1.0, 3.0) } else { 0.0 };
+                let d = start + len + gap + w0 * 0.6;
+                let rb = w0 * rng.range(0.7, 1.3);
+                self.deposit(x + d * c, y + d * s, rb, 1.0 + 0.4 * e, phi, cap(rb), liquid);
+            }
+        }
+        // Satellites: many small droplets, elongated into streaks the further and
+        // faster they fly, with a thin tail pointing back at the impact.
+        let n_s = ((20.0 + 280.0 * e) * amount.clamp(0.2, 3.0)) as usize;
+        for _ in 0..n_s {
+            let phi = pick_angle(rng, 1.0);
+            let u = rng.f64();
+            let dist = core * 1.05 + (reach - core).max(0.0) * u.powf(1.7 - 0.9 * e);
+            let rel = (dist / reach).min(1.0);
+            let r0 = core * 0.16 * rng.f64().powf(2.6) * (1.0 - 0.55 * rel) + 0.06 / mm;
+            let el = 1.0 + 4.0 * e * rel * rel * rng.f64();
+            let (c, s) = (phi.cos(), phi.sin());
+            let (cx, cy) = (x + dist * c, y + dist * s);
+            self.deposit(cx, cy, r0 * el.sqrt(), el, phi, cap(r0) * rng.range(0.6, 1.0) as f32, liquid);
+            if el > 2.2 {
+                let n_t = 2 + (el as usize).min(4);
+                for k in 1..=n_t {
+                    let back = r0 * el.sqrt() * (0.9 + 0.9 * k as f64);
+                    let rt = r0 * 0.35 * (1.0 - k as f64 / (n_t + 1) as f64);
+                    self.deposit(cx - back * c, cy - back * s, rt * 1.5, 2.5, phi, cap(rt), liquid);
+                }
+            }
+        }
+    }
+
+    /// A stroke of a loaded brush: ridged by the bristles, thinning as the brush
+    /// unloads, breaking up where it runs dry.
+    pub fn brush(&mut self, points: &[[f64; 2]], size: f64, load: f64, liquid: u16, rng: &mut Rng) {
+        let path = Polyline::new(points);
+        let len = path.length();
+        if len <= 0.0 || size <= 0.0 {
+            return;
+        }
+        let q = self.palette[liquid as usize].q;
+        let l = self.palette[liquid as usize].liquid;
+        let half = 0.5 * size;
+        let mm = self.mm;
+        // A loaded brush lays about a third of a millimeter of paint and runs out
+        // over a distance proportional to its load.
+        let h_full = (0.12 + 0.45 * load) * (0.6 + 0.4 * (l.viscosity / 0.5).clamp(0.0, 1.5));
+        let reach = (25.0 + 220.0 * load * load) / mm;
+        let n = Noise::new(rng.next_u64());
+        let (bx0, by0, bx1, by1) = path.bounds();
+        let (gx0, gy0) = self.to_grid(bx0 - half, by0 - half);
+        let (gx1, gy1) = self.to_grid(bx1 + half, by1 + half);
+        let (i0, i1) = (gx0.floor().max(0.0) as usize, (gx1.ceil() as usize + 1).min(self.nx));
+        let (j0, j1) = (gy0.floor().max(0.0) as usize, (gy1.ceil() as usize + 1).min(self.ny));
+        let bristle = 0.6 / mm;
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let (x, y) = self.cell_center(i, j);
+                let (d, s, side) = path.closest(x, y);
+                if d >= half {
+                    continue;
+                }
+                let u = side * d / half; // -1..1 across
+                let across = (1.0 - u.powi(6)).max(0.0);
+                let ridges = 0.65 + 0.7 * (0.5 + 0.5 * n.gradient2(u * half / bristle, s / (12.0 * bristle)) as f64);
+                let deplete = (-s / reach).exp();
+                // Dry brush: the bristles skip once the load runs low.
+                let skip = n.gradient2(u * half / bristle + 31.0, s / (3.0 * bristle)) as f64 * 0.5 + 0.5;
+                let dry = ((deplete - 0.35 * skip) / 0.15).clamp(0.0, 1.0);
+                // Touch-down and lift-off.
+                let ends = ((s / (0.6 * half)).min((len - s) / (0.3 * half))).clamp(0.0, 1.0);
+                let h = h_full * across * ridges * deplete * dry * (0.5 + 0.5 * ends);
+                if h > 0.0 {
+                    self.add_cell(j * self.nx + i, h as f32, &q);
+                }
+            }
+        }
+    }
+
+    /// Fills cells by a coverage function `cov(i, j)` (0..1) with `depth` mm.
+    pub fn fill_with(&mut self, depth: f64, liquid: u16, cov: impl Fn(usize, usize) -> f32) {
+        let q = self.palette[liquid as usize].q;
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let c = cov(i, j).clamp(0.0, 1.0);
+                if c > 0.0 {
+                    self.add_cell(j * self.nx + i, c * depth as f32, &q);
+                }
+            }
+        }
+    }
+
+    /// Fills by a field (0..1) with `depth` mm.
+    pub fn fill_field(&mut self, field: &Field, depth: f64, liquid: u16) {
+        let (nx, cell, ox, oy) = (self.nx, self.cell, self.origin.0, self.origin.1);
+        let vals: Vec<f32> = (0..self.ny * nx)
+            .map(|k| field.sample(ox + ((k % nx) as f64 + 0.5) * cell, oy + ((k / nx) as f64 + 0.5) * cell))
+            .collect();
+        self.fill_with(depth, liquid, |i, j| vals[j * nx + i]);
+    }
+
+    /// Pours `ml` milliliters along `points` (or at one point) over `duration`
+    /// seconds, in a stream `width` document units wide, letting the sheet flow
+    /// meanwhile. `liquids` cycle `cycles` times through the pour, like a cup filled
+    /// with layers of color.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pour(
+        &mut self,
+        points: &[[f64; 2]],
+        width: f64,
+        ml: f64,
+        duration: f64,
+        liquids: &[u16],
+        cycles: usize,
+        rng: &mut Rng,
+    ) {
+        if liquids.is_empty() || ml <= 0.0 {
+            return;
+        }
+        let path = Polyline::new(points);
+        let duration = duration.max(1e-3);
+        // The cup's layers: each color pours for a jittered share of each cycle.
+        let mut schedule: Vec<(f64, u16)> = Vec::new();
+        let cycles = cycles.max(1);
+        let mut t = 0.0;
+        let per = duration / cycles as f64;
+        for _ in 0..cycles {
+            let w: Vec<f64> = liquids.iter().map(|_| rng.range(0.55, 1.45)).collect();
+            let tot: f64 = w.iter().sum();
+            for (k, &l) in liquids.iter().enumerate() {
+                t += per * w[k] / tot;
+                schedule.push((t, l));
+            }
+        }
+        let wobble = Noise::new(rng.next_u64());
+        let vol = ml * 1000.0; // mm^3
+        let sigma = (0.5 * width).max(self.cell); // document units
+        let dx2 = self.dx() * self.dx();
+        let len = path.length();
+        self.advance(duration, |sim, t0, dt| {
+            let tm = (t0 + 0.5 * dt).min(duration);
+            let idx = schedule.iter().find(|s| s.0 >= tm).map_or(liquids[liquids.len() - 1], |s| s.1);
+            let q = sim.palette[idx as usize].q;
+            let (p, _) = path.at(len * tm / duration);
+            let wob = 0.35 * sigma;
+            let (x, y) = (
+                p[0] + wob * wobble.gradient2(tm * 0.9, 0.0) as f64,
+                p[1] + wob * wobble.gradient2(0.0, tm * 0.9) as f64,
+            );
+            let v = vol * dt.min(duration - t0) / duration;
+            let (gx, gy) = sim.to_grid(x, y);
+            let rc = 2.0 * sigma / sim.cell + 1.0;
+            let (i0, i1) = ((gx - rc).floor().max(0.0) as usize, ((gx + rc).ceil() as usize + 1).min(sim.nx));
+            let (j0, j1) = ((gy - rc).floor().max(0.0) as usize, ((gy + rc).ceil() as usize + 1).min(sim.ny));
+            let mut wts = Vec::with_capacity((i1 - i0) * (j1 - j0));
+            let mut sum = 0.0;
+            for j in j0..j1 {
+                for i in i0..i1 {
+                    let (cx, cy) = sim.cell_center(i, j);
+                    let r2 = ((cx - x).powi(2) + (cy - y).powi(2)) / (sigma * sigma);
+                    let w = if r2 < 4.0 { (1.0 - r2 / 4.0).powi(2) } else { 0.0 };
+                    sum += w;
+                    wts.push(w);
+                }
+            }
+            if sum <= 0.0 {
+                return;
+            }
+            // The stream pushes what is under it aside: the core of the impact holds
+            // only fresh paint, which keeps the cup's layers apart as rings.
+            let mut k = 0;
+            for j in j0..j1 {
+                for i in i0..i1 {
+                    let w = wts[k];
+                    k += 1;
+                    if w > 0.0 {
+                        let c = j * sim.nx + i;
+                        sim.add_cell(c, (v * w / sum / dx2) as f32, &q);
+                        if w > 0.4 {
+                            sim.recolor(c, &q, ((w - 0.4) / 0.4).min(1.0) as f32);
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Points of a single drop or a list of drops: `x` and `y` numbers or equal-length
+/// lists.
+pub fn spots(x: &[f64], y: &[f64]) -> Vec<[f64; 2]> {
+    x.iter().zip(y).map(|(a, b)| [*a, *b]).collect()
+}

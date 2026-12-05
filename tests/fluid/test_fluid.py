@@ -1,0 +1,85 @@
+import numpy as np
+import pytest
+
+import doodla as dd
+
+
+@dd.program(size=(200, 200), inch=100)
+def one_drop(p, seed: int = 1, dry: bool = True):
+    p.background(255)
+    f = dd.fluid(absorbency=0.3)
+    f.drop(100, 100, size=40, color="#1b2d6b")
+    f.run(1)
+    out = p.draw_fluid(f, dry=dry)
+    assert set(out) == {"height", "coverage"}
+
+
+@dd.program(size=(200, 200), inch=100)
+def mixed(p, seed: int = 2):
+    p.background(250, 248, 240)
+    f = dd.fluid(absorbency=0, tilt="60deg")
+    f.splatter(60, 60, size=90, energy=0.6)
+    f.pour([[100, 40], [150, 60]], amount=0.4, duration=1.0, color=["#c0392b", "#2e6fb7"])
+    f.brush(np.array([[30, 160], [170, 150]], float), size=14, liquid="enamel", color="#2a9d8f")
+    f.run(4)
+    p.draw_fluid(f)
+
+
+def test_a_drop_darkens_only_where_it_lands():
+    img = dd.render(one_drop, width=200).numpy()
+    assert img[100, 100, :3].mean() < 0.5
+    assert img[10, 10, :3].min() > 0.99
+    # A rounded spot about 40 units across.
+    dark = img[..., :3].mean(-1) < 0.8
+    ys, xs = np.nonzero(dark)
+    assert 30 < xs.max() - xs.min() < 60 and 30 < ys.max() - ys.min() < 60
+
+
+def test_wet_and_dry_differ():
+    wet = dd.render(one_drop, props={"dry": False}, width=160).numpy()
+    dry = dd.render(one_drop, props={"dry": True}, width=160).numpy()
+    assert np.abs(wet - dry).mean() > 1e-3
+
+
+def test_renders_are_deterministic():
+    a = dd.render(mixed, width=160).numpy()
+    b = dd.render(mixed, width=160).numpy()
+    assert np.array_equal(a, b)
+
+
+def test_preview_matches_final():
+    small = dd.render(mixed, width=128).numpy()[..., :3]
+    big = dd.render(mixed, width=512).numpy()[..., :3]
+    down = big.reshape(128, 4, 128, 4, 3).mean((1, 3))
+    assert np.abs(small - down).mean() < 0.03
+
+
+def test_simulation_state_fields_and_volume():
+    layer = dd.Layer(200, 200, density=1, background=255)
+    f = dd.fluid(canvas=layer, absorbency=0)
+    f.drop(100, 100, size=50, liquid="acrylic")
+    h0 = f.field("thickness")
+    f.run(2)
+    h1 = f.field("thickness")
+    assert isinstance(h1, dd.Field)
+    v0, v1 = np.asarray(h0.numpy()).sum(), np.asarray(h1.numpy()).sum()
+    assert v0 > 0 and abs(v1 - v0) / v0 < 0.05
+
+
+def test_tilt_runs_paint_downhill():
+    layer = dd.Layer(200, 200, density=1, background=255)
+    f = dd.fluid(canvas=layer, absorbency=0)
+    f.fill(np.array([[40, 20], [160, 20], [160, 40], [40, 40]], float), depth="2.5mm", liquid="enamel")
+    f.run(15, tilt="90deg")
+    h = np.asarray(f.field("thickness").numpy())
+    rows = np.nonzero(h.sum(1) > 0)[0]
+    assert rows.max() > 0.3 * h.shape[0]
+
+
+def test_helpful_errors():
+    layer = dd.Layer(100, 100, density=1)
+    f = dd.fluid(canvas=layer)
+    with pytest.raises(ValueError, match="Did you mean 'enamel'"):
+        f.drop(50, 50, liquid="enamle")
+    with pytest.raises(TypeError, match="needs a canvas"):
+        dd.fluid()

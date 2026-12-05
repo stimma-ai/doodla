@@ -7,6 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 doodla-core.workspace = true
+doodla-relief = { path = "../doodla-relief" }
+doodla-strokes = { path = "../doodla-strokes" }
 
 [lints]
 workspace = true

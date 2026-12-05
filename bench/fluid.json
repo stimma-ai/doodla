@@ -1,0 +1,52 @@
+{
+  "family": "fluid",
+  "ops": {
+    "draw_fluid": {
+      "kind": "material",
+      "ms": {
+        "1024": 92.01,
+        "2048": 343.11
+      },
+      "target_ms": 500.0
+    },
+    "fluid": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 11.44,
+        "2048": 11.75
+      },
+      "target_ms": 150.0
+    }
+  },
+  "programs": {
+    "drip_composition": {
+      "kind": "program",
+      "ms": {
+        "1024": 196.31,
+        "2048": 409.11
+      },
+      "target_ms": 2000.0
+    },
+    "full_pour": {
+      "kind": "program",
+      "ms": {
+        "1024": 947.31,
+        "2048": 1231.17
+      },
+      "target_ms": 2000.0
+    },
+    "splatter_composition": {
+      "kind": "program",
+      "ms": {
+        "1024": 261.99,
+        "2048": 772.52
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}

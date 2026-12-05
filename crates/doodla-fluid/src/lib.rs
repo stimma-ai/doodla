@@ -1,8 +1,64 @@
-//! The `fluid` family of doodla ops. See `docs/DESIGN.md` for what this crate owns.
+//! The `fluid` family: liquid on a surface. Ink dropped on wet paper, paint poured
+//! and tilted, enamel beading into glossy drops, splatters and drips.
+//!
+//! A [`sim::Sim`] holds a thin layer of liquid with a thickness and carried
+//! properties (pigment, viscosity, surface tension, wetting, gloss, solids) on a
+//! grid fixed in document units. Liquid is added as drops, flung splatter, pours,
+//! brush strokes or filled regions ([`add`]); it flows under gravity and a tilt,
+//! levels, pins at its edges, soaks into absorbent paper and evaporates ([`sim`]);
+//! and it is drawn wet or dried, with Kubelka-Munk color that deepens with
+//! thickness, edge rings, granulation, stain, and glossy relief lit by the relief
+//! family ([`render`]).
+//!
+//! Ops: `fluid` (constructor of a `Fluid` object), its methods `drop`, `splatter`,
+//! `pour`, `brush`, `fill`, `run` and `field`, and the `draw_fluid` material.
+
+pub mod add;
+pub mod liquid;
+mod ops;
+pub mod render;
+pub mod sim;
+
+pub use liquid::Liquid;
+pub use render::{DrawOpts, Drawn, draw};
+pub use sim::Sim;
 
 use doodla_core::op::Registry;
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
-    let _ = reg;
+    for op in ops::OPS {
+        reg.add(op);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doodla_core::op::{Env, Target, Value};
+    use doodla_core::{Color, Layer, Rect};
+
+    fn env(w: f64) -> Env {
+        Env { density: 2.0, inch: 100.0, extent: Rect::new(0.0, 0.0, w, w), canvas: Rect::new(0.0, 0.0, w, w), seed: 3 }
+    }
+
+    #[test]
+    fn registers_and_draws_a_drop() {
+        let mut reg = Registry::new();
+        register(&mut reg);
+        let f = reg.call("fluid", Target::None, vec![], env(100.0)).unwrap();
+        let Value::Object(obj) = f else { panic!("not an object") };
+        let args = vec![("x".to_string(), Value::Float(50.0)), ("y".to_string(), Value::Float(50.0))];
+        reg.call("fluid.drop", Target::Object(&obj), args, env(100.0)).unwrap();
+        reg.call("fluid.run", Target::Object(&obj), vec![("time".into(), Value::Float(1.0))], env(100.0)).unwrap();
+        let mut layer = Layer::filled(200, 200, 2.0, Color::WHITE);
+        let out = reg
+            .call("draw_fluid", Target::Layer(&mut layer), vec![("fluid".into(), Value::Object(obj))], env(100.0))
+            .unwrap();
+        assert!(matches!(out, Value::Dict(_)));
+        let c = layer.pixel(100, 100);
+        assert!(c[0] < 0.6, "the drop is dark: {c:?}");
+        let far = layer.pixel(10, 10);
+        assert!(far[0] > 0.99, "paper stays white: {far:?}");
+    }
 }
