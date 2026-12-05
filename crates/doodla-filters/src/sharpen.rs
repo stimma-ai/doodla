@@ -42,6 +42,33 @@ fn luma_plane(l: &Layer) -> Vec<f32> {
     out
 }
 
+/// Gives every empty pixel of a per-pixel plane the value `f` takes on the color
+/// spread smoothly into it from the visible pixels around, so blurs of the plane see
+/// no dark rim around cutouts. Does nothing on a layer without empty pixels.
+fn fill_empty_plane(plane: &mut [f32], l: &Layer, f: impl Fn([f32; 3]) -> f32 + Sync) {
+    if !l.data.chunks_exact(4).any(|p| p[3] <= 0.0) {
+        return;
+    }
+    let filled = crate::alpha::pull_push(&l.data, l.width, l.height);
+    par::chunks_mut(plane, CHUNK_PX, |ci, ch| {
+        let base = ci * CHUNK_PX;
+        for (k, v) in ch.iter_mut().enumerate() {
+            let i = (base + k) * 4;
+            let fa = filled[i + 3];
+            if l.data[i + 3] <= 0.0 && fa > 0.0 {
+                *v = f([filled[i] / fa, filled[i + 1] / fa, filled[i + 2] / fa]);
+            }
+        }
+    });
+}
+
+/// Straight encoded luma, with empty pixels filled from their neighbors.
+fn luma_plane_filled(l: &Layer) -> Vec<f32> {
+    let mut p = luma_plane(l);
+    fill_empty_plane(&mut p, l, luma);
+    p
+}
+
 /// Unsharp mask.
 pub const SHARPEN: OpSpec = OpSpec {
     name: "sharpen",
@@ -79,7 +106,7 @@ fn sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     }
     let gate = move |d: f32| if t > 0.0 { d * smoothstep(t * 0.5, t, d.abs()) } else { d };
     if lum {
-        let l = luma_plane(layer);
+        let l = luma_plane_filled(layer);
         let mut b = vec![0.0f32; l.len()];
         let mut tmp = vec![0.0f32; l.len()];
         sep::gauss_planes_into::<1>(&l, &mut b, &mut tmp, w, h, r, Edge::Extend);
@@ -214,7 +241,7 @@ fn clarity(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     if w == 0 || h == 0 || s == 0.0 {
         return Ok(Value::None);
     }
-    let l = luma_plane(layer);
+    let l = luma_plane_filled(layer);
     // Edge-aware base: strong edges belong to the base, so the detail layer (and the
     // boost) carries no halo around them.
     let base = guided1(&l, w, h, r, 0.012);
@@ -296,6 +323,13 @@ fn smart_sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         }
     });
 
+    fill_empty_plane(&mut y, layer, |c| {
+        (LUMA[0] * srgb_to_linear_fast(c[0])
+            + LUMA[1] * srgb_to_linear_fast(c[1])
+            + LUMA[2] * srgb_to_linear_fast(c[2]))
+        .max(0.0)
+            + 1e-4
+    });
     let mut u = y.clone();
     let mut est = vec![0.0f32; npix];
     let mut corr = vec![0.0f32; npix];

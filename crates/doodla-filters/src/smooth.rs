@@ -80,8 +80,44 @@ fn surface_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let eps = t * t;
     let mut sc = GuidedScratch::new(len);
     let mut once = vec![0.0f32; len];
+    // On artwork with transparency, smooth straight color (empty pixels take the color
+    // spread from their neighbors) and alpha each on their own, then premultiply, so
+    // a shape painted in one color keeps exactly that color.
+    let straight = layer.data.chunks_exact(4).any(|p| p[3] < 1.0);
+    if straight {
+        let filled = crate::alpha::pull_push(&layer.data, w, h);
+        par::chunks_mut(&mut layer.data, 4 * 4096, |ci, ch| {
+            let base = ci * 4 * 4096;
+            for (k, px) in ch.chunks_exact_mut(4).enumerate() {
+                let a = px[3];
+                if a > 0.0 {
+                    px[0] /= a;
+                    px[1] /= a;
+                    px[2] /= a;
+                } else {
+                    let f = &filled[base + k * 4..base + k * 4 + 4];
+                    let fa = if f[3] > 0.0 { 1.0 / f[3] } else { 0.0 };
+                    px[0] = f[0] * fa;
+                    px[1] = f[1] * fa;
+                    px[2] = f[2] * fa;
+                    px[3] = 0.0;
+                }
+            }
+        });
+    }
     sep::guided_into::<4>(&layer.data, &mut once, w, h, r, eps, &mut sc);
     sep::guided_into::<4>(&once, &mut layer.data, w, h, (r / 2).max(1), eps * 0.5, &mut sc);
+    if straight {
+        par::chunks_mut(&mut layer.data, 4 * 4096, |_, ch| {
+            for px in ch.chunks_exact_mut(4) {
+                let a = px[3].clamp(0.0, 1.0);
+                px[0] *= a;
+                px[1] *= a;
+                px[2] *= a;
+                px[3] = a;
+            }
+        });
+    }
     Ok(Value::None)
 }
 
@@ -306,12 +342,55 @@ pub(crate) fn median4(src: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     let max_hw = half_u.iter().copied().max().unwrap_or(0);
     let hi_y = h as isize - 1;
     let wi = w as isize;
-    let use_u16 = count < 60000;
-    par::rows_mut_init(
-        &mut out,
-        w * 4,
-        || (vec![0u32; NB], vec![0u32; COARSE_NB], vec![0usize; half_u.len()]),
-        |(fine, coarse, row_offs), y, row| {
+    // Vertical reach of the disc in each column offset `dx` (index `dx + ri`).
+    let vext: Vec<isize> =
+        (-ri..=ri).map(|dx| (-ri..=ri).filter(|&dy| half[(dy + ri) as usize] >= dx.abs()).max().unwrap_or(0)).collect();
+    // The histogram of the disc at x = 0 for the band's current row, per channel. The
+    // first row of a band seeds it in full; each later row moves it down one row by
+    // trading the disc's top boundary for its new bottom one.
+    let seed_bands = |y: usize, prev: Option<usize>, c: usize, sf: &mut [u32], sc: &mut [u32]| {
+        let bp = planes[c];
+        let at = |sy: isize, dx: isize| -> usize {
+            let sy = sy.clamp(0, hi_y) as usize;
+            let sx = dx.clamp(0, wi - 1) as usize;
+            unsafe { *bp.get_unchecked(sy * w + sx) as usize }
+        };
+        let yi = y as isize;
+        match prev {
+            Some(py) if py + 1 == y => {
+                for dx in -ri..=ri {
+                    let v = vext[(dx + ri) as usize];
+                    let bo = at(yi - 1 - v, dx);
+                    let bn = at(yi + v, dx);
+                    sf[bo] -= 1;
+                    sc[bo >> COARSE_SHIFT] -= 1;
+                    sf[bn] += 1;
+                    sc[bn >> COARSE_SHIFT] += 1;
+                }
+            }
+            _ => {
+                sf.fill(0);
+                sc.fill(0);
+                for (k, &hw) in half.iter().enumerate() {
+                    for dx in -hw..=hw {
+                        let b = at(yi + k as isize - ri, dx);
+                        sf[b] += 1;
+                        sc[b >> COARSE_SHIFT] += 1;
+                    }
+                }
+            }
+        }
+    };
+    let stride = w * 4;
+    par::bands_mut(&mut out, stride, 16, |y0, band| {
+        let mut fine = vec![0u32; NB];
+        let mut coarse = vec![0u32; COARSE_NB];
+        let mut row_offs = vec![0usize; half_u.len()];
+        let mut seed_f = vec![vec![0u32; NB]; 4];
+        let mut seed_c = vec![vec![0u32; COARSE_NB]; 4];
+        let mut prev: Option<usize> = None;
+        for (dy_band, row) in band.chunks_exact_mut(stride).enumerate() {
+            let y = y0 + dy_band;
             let yi = y as isize;
             for (k, ro) in row_offs.iter_mut().enumerate() {
                 *ro = (yi + k as isize - ri).clamp(0, hi_y) as usize * w;
@@ -325,18 +404,10 @@ pub(crate) fn median4(src: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
                     continue;
                 }
                 let bp = planes[c];
-                fine.fill(0);
-                coarse.fill(0);
-                // Seed histogram at x = 0.
-                for (k, &hw) in half.iter().enumerate() {
-                    let ro = row_offs[k];
-                    for dx in -hw..=hw {
-                        let sx = dx.clamp(0, wi - 1) as usize;
-                        let b = unsafe { *bp.get_unchecked(ro + sx) as usize };
-                        fine[b] += 1;
-                        coarse[b >> COARSE_SHIFT] += 1;
-                    }
-                }
+                seed_bands(y, prev, c, &mut seed_f[c], &mut seed_c[c]);
+                fine.copy_from_slice(&seed_f[c]);
+                coarse.copy_from_slice(&seed_c[c]);
+                let (fine, coarse, row_offs) = (&mut fine[..], &mut coarse[..], &row_offs[..]);
                 let query = |fine: &[u32], coarse: &[u32]| -> f32 {
                     let mut acc = 0usize;
                     let mut cb = 0usize;
@@ -363,7 +434,6 @@ pub(crate) fn median4(src: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
                     lo[c]
                 };
                 row[c] = query(fine, coarse);
-                let _ = use_u16;
                 let left_end = (max_hw + 1).min(w);
                 for x in 1..left_end {
                     let xi = x as isize;
@@ -416,8 +486,9 @@ pub(crate) fn median4(src: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
                     row[x * 4 + c] = query(fine, coarse);
                 }
             }
-        },
-    );
+            prev = Some(y);
+        }
+    });
     out
 }
 
@@ -1124,9 +1195,12 @@ fn denoise(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
             for (k, px) in band.chunks_exact_mut(4).enumerate() {
                 let o = base + k * 4;
                 let l = chroma[o + 3];
-                px[0] = sm[o] + l;
-                px[1] = sm[o + 1] + l;
-                px[2] = sm[o + 2] + l;
+                // Smoothed chroma lands in proportion to the pixel's coverage, so no
+                // color spreads into empty pixels.
+                let a = px[3].clamp(0.0, 1.0);
+                px[0] = chroma[o] + (sm[o] - chroma[o]) * a + l;
+                px[1] = chroma[o + 1] + (sm[o + 1] - chroma[o + 1]) * a + l;
+                px[2] = chroma[o + 2] + (sm[o + 2] - chroma[o + 2]) * a + l;
             }
         });
     }
@@ -1161,6 +1235,10 @@ fn remove_dust(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let t = p.f("threshold") as f32;
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
+    // No speck is smaller than nothing.
+    if !(r > 0.0) || w == 0 || h == 0 {
+        return Ok(Value::None);
+    }
     let med = median4(&layer.data, w, h, r.max(1.0));
     // A pixel is dust where it differs from the median; grow that decision by one
     // pixel so speck edges go too.
@@ -1194,6 +1272,44 @@ fn remove_dust(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn brute_median(src: &[f32], w: usize, h: usize, ri: isize) -> Vec<f32> {
+        let rr = (ri as f32 + 0.5).powi(2);
+        let mut out = vec![0.0f32; src.len()];
+        for y in 0..h as isize {
+            for x in 0..w as isize {
+                for c in 0..4 {
+                    let mut v = Vec::new();
+                    for dy in -ri..=ri {
+                        let hw = ((rr - (dy * dy) as f32).max(0.0)).sqrt().floor() as isize;
+                        for dx in -hw..=hw {
+                            let sx = (x + dx).clamp(0, w as isize - 1) as usize;
+                            let sy = (y + dy).clamp(0, h as isize - 1) as usize;
+                            v.push(src[(sy * w + sx) * 4 + c]);
+                        }
+                    }
+                    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                    out[((y as usize) * w + x as usize) * 4 + c] = v[v.len() / 2];
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn median_matches_brute_force_at_every_radius_and_width() {
+        for &(w, h) in &[(37usize, 23usize), (1, 9), (9, 1), (17, 40)] {
+            let mut r = doodla_core::rng::rng(3, 0);
+            let src: Vec<f32> = (0..w * h * 4).map(|_| r.f32()).collect();
+            for ri in 1..=6isize {
+                let got = median4(&src, w, h, ri as f32);
+                let want = brute_median(&src, w, h, ri);
+                // The histogram resolves values to a 1024th of the range.
+                let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                assert!(err < 2.5 / 1024.0, "{w}x{h} r={ri} err={err}");
+            }
+        }
+    }
 
     #[test]
     fn median_removes_a_speck_and_keeps_an_edge() {
