@@ -1,0 +1,558 @@
+//! Op specs and their functions. Every op reads its parameters, builds the
+//! matching Rust structs and calls the public API.
+
+use crate::height::{self, HeightSpec, Profile};
+use crate::light::{Light, ReliefShading, shade_relief};
+use crate::surface::{self, Environment, FINISH_NAMES, FINISHES, Foil, Gloss, METAL_NAMES, METALS, Surface};
+use doodla_core::color::srgb_to_linear;
+use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Registry, Value};
+use doodla_core::{Color, Error, Field, Layer, Result};
+use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::Arc;
+
+pub(crate) fn register(reg: &mut Registry) {
+    reg.add(RELIEF);
+    reg.add(RELIEF_HEIGHT);
+    reg.add(EMBOSS);
+    reg.add(DEBOSS);
+    reg.add(FOIL);
+    reg.add(SPOT_GLOSS);
+}
+
+// ---------------------------------------------------------------------------
+// Shared parameters
+
+const P_SHAPE: ParamSpec = ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required)
+    .doc("The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance.");
+const P_ANGLE: ParamSpec = ParamSpec::angle("light_angle", -0.75 * PI)
+    .sweep(-PI, PI)
+    .doc("Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left.");
+const P_ELEV: ParamSpec = ParamSpec::angle("light_elevation", 35.0 * PI / 180.0)
+    .range(0.0, FRAC_PI_2)
+    .sweep(0.15, 1.4)
+    .doc("Height of the light above the page: small values graze, '90deg' is straight overhead.");
+const P_POS: ParamSpec = ParamSpec::new("light_position", ParamKind::Any, DefaultValue::None)
+    .doc("A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation.");
+const P_LCOLOR: ParamSpec = ParamSpec::color("light_color", "white").doc("Color of the key light.");
+const P_SOURCE: ParamSpec = ParamSpec::choice("source", &["auto", "coverage", "distance"], "auto").doc(
+    "How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values.",
+);
+
+macro_rules! with_light {
+    ($($p:expr),* $(,)?) => { &[$($p,)* P_ANGLE, P_ELEV, P_POS, P_LCOLOR] };
+}
+
+fn lin(c: Color) -> [f32; 3] {
+    [srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b)]
+}
+
+/// Document units per millimeter.
+fn mm(ctx: &OpCtx) -> f64 {
+    ctx.inch / 25.4
+}
+
+/// A length in document units, or `default` when the optional parameter is unset.
+fn len_or(p: &Params, name: &str, default: f64) -> f64 {
+    if p.is_set(name) { p.f(name) } else { default }
+}
+
+fn read_light(p: &Params, ctx: &OpCtx) -> Result<Light> {
+    let mut light = Light::directional(p.angle("light_angle"), p.angle("light_elevation"));
+    light.color = lin(p.color("light_color"));
+    if p.is_set("light_position") {
+        let nums: Option<Vec<f64>> = match p.get("light_position") {
+            Value::List(items) => items.iter().map(Value::as_f64).collect(),
+            Value::Points(pts) if pts.len() == 1 => Some(vec![pts[0][0], pts[0][1]]),
+            Value::Array(a) => Some(a.data.iter().map(|&v| v as f64).collect()),
+            _ => None,
+        };
+        let e = ctx.extent;
+        match nums.as_deref() {
+            Some([x, y]) => light.position = Some([*x, *y, 0.35 * e.w.max(e.h).max(1.0)]),
+            Some([x, y, z]) => light.position = Some([*x, *y, *z]),
+            _ => return Err(Error::type_("light_position expects (x, y) or (x, y, z) in document units")),
+        }
+    }
+    Ok(light)
+}
+
+/// The shape as coverage 0..1 on `layer`'s grid.
+fn coverage_on(v: &Value, layer: &Layer, source: &str) -> Result<Field> {
+    match v {
+        Value::Layer(l) => Ok(Field::from_alpha(l).on_grid_of(layer)),
+        Value::Field(f) => {
+            let g = f.on_grid_of(layer);
+            if is_distance(f, source) {
+                let d = layer.density as f32;
+                Ok(Field { data: g.data.iter().map(|s| (0.5 - s * d).clamp(0.0, 1.0)).collect(), ..g })
+            } else {
+                Ok(g)
+            }
+        }
+        v => Err(Error::type_(format!("shape expects a Layer or a Field, got {}", v.type_name()))),
+    }
+}
+
+fn is_distance(f: &Field, source: &str) -> bool {
+    match source {
+        "distance" => true,
+        "coverage" => false,
+        _ => {
+            let (lo, hi) = f.min_max();
+            lo < -0.01 || hi > 1.01
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// relief
+
+/// Lights a layer by a height field.
+pub const RELIEF: OpSpec = OpSpec {
+    name: "relief",
+    family: "relief",
+    kind: OpKind::Filter,
+    doc: "Lights the layer as if its surface had the given heights: diffuse light, highlights, soft cast shadows and shading in the valleys. Flat areas keep their color unless keep_flat=False.",
+    params: with_light![
+        ParamSpec::field("height").required().doc("Heights in document units, e.g. from relief_height()."),
+        ParamSpec::float("strength", 1.0).range(0.0, 100.0).sweep(0.25, 4.0).doc("Multiplies the heights."),
+        ParamSpec::float("ambient", 0.35)
+            .range(0.0, 1.0)
+            .sweep(0.0, 0.9)
+            .doc("Share of light from everywhere; the rest comes from the key light."),
+        ParamSpec::color("ambient_color", "white").doc("Color of the ambient light."),
+        ParamSpec::float("intensity", 1.0).range(0.0, 10.0).sweep(0.5, 2.0).doc("Brightness of the key light."),
+        ParamSpec::float("specular", 0.15).range(0.0, 4.0).sweep(0.0, 1.0).doc("Highlight strength."),
+        ParamSpec::float("gloss", 0.35)
+            .range(0.0, 1.0)
+            .sweep(0.0, 1.0)
+            .doc("Highlight tightness: 0 broad and dull, 1 small and glassy."),
+        ParamSpec::float("shadow", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkness of shadows cast by the relief."),
+        ParamSpec::length("shadow_softness", 0.0)
+            .optional()
+            .range(0.0, 1.0e5)
+            .doc("Penumbra width; default about 0.3 mm."),
+        ParamSpec::float("occlusion", 0.3)
+            .range(0.0, 1.0)
+            .sweep(0.0, 1.0)
+            .doc("Darkening of valleys and inside corners."),
+        ParamSpec::length("occlusion_radius", 0.0)
+            .optional()
+            .range(0.0, 1.0e5)
+            .doc("Size of the valleys that darken; default about 1 mm."),
+        ParamSpec::bool("keep_flat", true)
+            .doc("Keep flat areas exactly their own color (True), or light everything absolutely (False)."),
+        ParamSpec::bool("linear", true).doc("Light in linear light, like the real thing."),
+    ],
+    run: relief_op,
+};
+
+fn relief_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let mm = mm(ctx);
+    let light = {
+        let mut l = read_light(p, ctx)?;
+        l.intensity = p.f("intensity") as f32;
+        l
+    };
+    let s = ReliefShading {
+        strength: p.f("strength") as f32,
+        ambient: p.f("ambient") as f32,
+        ambient_color: lin(p.color("ambient_color")),
+        specular: p.f("specular") as f32,
+        gloss: p.f("gloss") as f32,
+        shadow: p.f("shadow") as f32,
+        shadow_softness: len_or(p, "shadow_softness", 0.3 * mm),
+        occlusion: p.f("occlusion") as f32,
+        occlusion_radius: len_or(p, "occlusion_radius", 1.0 * mm),
+        keep_flat: p.b("keep_flat"),
+        linear: p.b("linear"),
+    };
+    let height = p.field("height").cloned().ok_or_else(|| Error::type_("relief: height is required"))?;
+    let layer = ctx.layer()?;
+    shade_relief(layer, &height, &light, &s);
+    Ok(Value::None)
+}
+
+// ---------------------------------------------------------------------------
+// relief_height
+
+/// Raises a shape into a height field.
+pub const RELIEF_HEIGHT: OpSpec = OpSpec {
+    name: "relief_height",
+    family: "relief",
+    kind: OpKind::Constructor,
+    doc: "Makes a height Field from a shape: a profile laid across its edge, rising over `width` to `depth`. Pass the result to relief(), or use emboss()/deboss() directly.",
+    params: &[
+        P_SHAPE,
+        ParamSpec::choice("profile", &Profile::NAMES, "flat").doc(
+            "Edge cross-section: flat (soft shoulders, flat top), round (quarter round), chisel (straight bevel, sharp ridge), pillow (inflated dome), ridge (raised line along the outline), cove (concave).",
+        ),
+        ParamSpec::length("width", 0.0).optional().range(0.0, 1.0e5).doc("How far in from the edge the full height is reached; default about 1.2 mm."),
+        ParamSpec::length("depth", 0.0).optional().range(-1.0e5, 1.0e5).doc("Full height; negative pushes down. Default about 0.4 mm."),
+        ParamSpec::length("soften", 0.0).range(0.0, 1.0e5).sweep(0.0, 4.0).doc("Extra Gaussian softening of the heights."),
+        ParamSpec::length("offset", 0.0).range(-1.0e5, 1.0e5).doc("Grow (positive) or shrink (negative) the shape before raising it."),
+        P_SOURCE,
+    ],
+    run: relief_height_op,
+};
+
+fn relief_height_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let mm = mm(ctx);
+    let spec = HeightSpec {
+        profile: Profile::from_name(p.s("profile")).unwrap_or_default(),
+        width: len_or(p, "width", 1.2 * mm),
+        depth: len_or(p, "depth", 0.4 * mm),
+        soften: p.f("soften"),
+        offset: p.f("offset"),
+    };
+    let out = match p.get("shape") {
+        Value::Layer(l) => height::height_from_alpha(l, &spec),
+        Value::Field(f) => {
+            if is_distance(f, p.s("source")) {
+                height::height_from_distance(f, &spec)
+            } else {
+                height::height_from_coverage(f, &spec)
+            }
+        }
+        v => {
+            return Err(Error::type_(format!(
+                "relief_height: shape expects a Layer or a Field, got {}",
+                v.type_name()
+            )));
+        }
+    };
+    Ok(Value::Field(Arc::new(out)))
+}
+
+// ---------------------------------------------------------------------------
+// emboss / deboss
+
+macro_rules! press_params {
+    ($depth_doc:expr) => {
+        with_light![
+            P_SHAPE,
+            ParamSpec::length("depth", 0.0).optional().range(0.0, 1.0e5).doc($depth_doc),
+            ParamSpec::length("width", 0.0)
+                .optional()
+                .range(0.0, 1.0e5)
+                .doc("Width of the sloped shoulder; default about 0.8 mm."),
+            ParamSpec::choice("profile", &Profile::NAMES, "flat").doc("Shoulder cross-section (see relief_height)."),
+            ParamSpec::length("soften", 0.0)
+                .optional()
+                .range(0.0, 1.0e5)
+                .doc("Softening of the die edge; default about 0.12 mm."),
+            ParamSpec::float("shadow", 0.35).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkness of the faint cast shadow."),
+            ParamSpec::float("occlusion", 0.25).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkening in the creases."),
+            ParamSpec::float("sheen", 0.06)
+                .range(0.0, 2.0)
+                .sweep(0.0, 0.5)
+                .doc("Highlight where pressed paper is burnished."),
+            ParamSpec::float("strength", 1.0).range(0.0, 20.0).sweep(0.25, 3.0).doc("Exaggerates the relief."),
+            P_SOURCE,
+        ]
+    };
+}
+
+/// Blind emboss: the sheet pushed up.
+pub const EMBOSS: OpSpec = OpSpec {
+    name: "emboss",
+    family: "relief",
+    kind: OpKind::Material,
+    doc: "Blind emboss: pushes the sheet up in the shape, with no ink, as a die would; soft shoulders and a faint shadow.",
+    params: press_params!("How far the sheet is raised; default about 0.3 mm."),
+    run: emboss_op,
+};
+
+/// Blind deboss: the sheet pushed down.
+pub const DEBOSS: OpSpec = OpSpec {
+    name: "deboss",
+    family: "relief",
+    kind: OpKind::Material,
+    doc: "Blind deboss: presses the shape down into the sheet, with no ink; soft shoulders and a faint shadow inside the far wall.",
+    params: press_params!("How far the sheet is pressed in; default about 0.3 mm."),
+    run: deboss_op,
+};
+
+fn emboss_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    press(ctx, p, 1.0)
+}
+
+fn deboss_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    press(ctx, p, -1.0)
+}
+
+fn press(ctx: &mut OpCtx, p: &Params, sign: f64) -> Result<Value> {
+    let mm = mm(ctx);
+    let light = read_light(p, ctx)?;
+    let spec = HeightSpec {
+        profile: Profile::from_name(p.s("profile")).unwrap_or_default(),
+        width: len_or(p, "width", 0.8 * mm),
+        depth: sign * len_or(p, "depth", 0.3 * mm),
+        soften: len_or(p, "soften", 0.12 * mm),
+        offset: 0.0,
+    };
+    let s = ReliefShading {
+        strength: p.f("strength") as f32,
+        ambient: 0.4,
+        specular: p.f("sheen") as f32,
+        gloss: 0.25,
+        shadow: p.f("shadow") as f32,
+        shadow_softness: 0.25 * mm,
+        occlusion: p.f("occlusion") as f32,
+        occlusion_radius: 0.6 * mm,
+        ..Default::default()
+    };
+    let shape = p.get("shape").clone();
+    let source = p.s("source").to_string();
+    let layer = ctx.layer()?;
+    let cov = coverage_on(&shape, layer, &source)?;
+    let hf = height::height_from_coverage(&cov, &spec);
+    shade_relief(layer, &hf, &light, &s);
+    Ok(Value::None)
+}
+
+// ---------------------------------------------------------------------------
+// foil
+
+const ENV_DOC: &str = "Surroundings seen in the reflection: studio, softbox, window, dark or sky.";
+
+/// Foil stamping.
+pub const FOIL: OpSpec = OpSpec {
+    name: "foil",
+    family: "relief",
+    kind: OpKind::Material,
+    doc: "Foil stamping: metal foil pressed into the sheet in the shape, reflecting a studio, with fine surface texture, a slight deboss, bright edges and optional wear.",
+    params: with_light![
+        P_SHAPE,
+        ParamSpec::choice("metal", &METAL_NAMES, "gold")
+            .doc("The metal: gold, silver, rose_gold, copper, bronze or pewter."),
+        ParamSpec::color("color", "black").optional().doc("A colored metallic foil of this color instead of a metal."),
+        ParamSpec::choice("finish", &FINISH_NAMES, "bright").doc("Surface finish: mirror, bright, satin or matte."),
+        ParamSpec::float("texture", 1.0)
+            .range(0.0, 4.0)
+            .sweep(0.0, 2.0)
+            .doc("Fine surface texture from the paper under the foil."),
+        ParamSpec::length("deboss", 0.0)
+            .optional()
+            .range(0.0, 1.0e5)
+            .doc("How far the die presses the foil in; default about 0.05 mm."),
+        ParamSpec::float("wear", 0.0)
+            .range(0.0, 1.0)
+            .sweep(0.0, 1.0)
+            .doc("Imperfect adhesion: foil missing at the edges and in pinholes."),
+        ParamSpec::float("edge", 0.6).range(0.0, 4.0).sweep(0.0, 2.0).doc("Light catching the stamped edges."),
+        ParamSpec::choice("environment", &Environment::NAMES, "studio").doc(ENV_DOC),
+        ParamSpec::angle("sheen_angle", 0.0).sweep(-PI, PI).doc("Turns the studio, moving the sheen across the foil."),
+        ParamSpec::seed("seed").doc("Seed for texture and wear."),
+        P_SOURCE,
+    ],
+    run: foil_op,
+};
+
+fn foil_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let mm = mm(ctx);
+    let light = read_light(p, ctx)?;
+    let (_, rough, diffuse, tex_gain) = FINISHES.iter().copied().find(|f| f.0 == p.s("finish")).unwrap_or(FINISHES[1]);
+    let metal = METALS.iter().find(|m| m.0 == p.s("metal")).map(|m| m.1).unwrap_or(METALS[0].1);
+    let (f0, clearcoat) = if p.is_set("color") {
+        // Dyed lacquer over aluminum: the reflection takes the color, a clear top coat stays white.
+        let c = lin(p.color("color"));
+        ([c[0] * 0.92 + 0.02, c[1] * 0.92 + 0.02, c[2] * 0.92 + 0.02], 0.5)
+    } else {
+        (metal, 0.0)
+    };
+    let surface = Surface {
+        f0,
+        base: Some(f0.map(|c| c * 0.5)),
+        diffuse,
+        roughness: rough,
+        env: Environment::named(p.s("environment")).unwrap_or(surface::STUDIO),
+        env_strength: 1.0,
+        specular: 0.25,
+        clearcoat,
+        coat_roughness: 0.03 + rough * 0.5,
+        edge: p.f("edge") as f32,
+        iridescence: 0.0,
+        sheen_angle: p.angle("sheen_angle") as f32,
+    };
+    let foil = Foil {
+        surface,
+        texture: p.f("texture") as f32 * tex_gain,
+        deboss: len_or(p, "deboss", 0.05 * mm),
+        wear: p.f("wear") as f32,
+        mm,
+        seed: p.seed("seed"),
+        paper: ReliefShading {
+            ambient: 0.4,
+            specular: 0.04,
+            gloss: 0.25,
+            shadow: 0.4,
+            shadow_softness: 0.12 * mm,
+            occlusion: 0.3,
+            occlusion_radius: 0.3 * mm,
+            ..Default::default()
+        },
+    };
+    let shape = p.get("shape").clone();
+    let source = p.s("source").to_string();
+    let layer = ctx.layer()?;
+    let cov = coverage_on(&shape, layer, &source)?;
+    surface::stamp_foil(layer, &cov, &foil, &light);
+    Ok(Value::None)
+}
+
+// ---------------------------------------------------------------------------
+// spot gloss
+
+/// Spot gloss varnish.
+pub const SPOT_GLOSS: OpSpec = OpSpec {
+    name: "spot_gloss",
+    family: "relief",
+    kind: OpKind::Material,
+    doc: "Spot gloss: a clear, raised, glossy varnish over the print in the shape; deepens the colors under it and reflects the studio.",
+    params: with_light![
+        P_SHAPE,
+        ParamSpec::length("thickness", 0.0)
+            .optional()
+            .range(0.0, 1.0e5)
+            .doc("Height of the raised coat; default about 0.05 mm."),
+        ParamSpec::length("edge_width", 0.0)
+            .optional()
+            .range(0.0, 1.0e5)
+            .doc("Width of the coat's rounded edge; default about 0.3 mm."),
+        ParamSpec::float("shine", 1.0).range(0.0, 4.0).sweep(0.0, 2.0).doc("Strength of the reflection."),
+        ParamSpec::float("roughness", 0.04)
+            .range(0.0, 1.0)
+            .sweep(0.0, 0.5)
+            .doc("0 a mirror gloss, higher a softer satin varnish."),
+        ParamSpec::float("deepen", 0.8)
+            .range(0.0, 1.0)
+            .sweep(0.0, 1.0)
+            .doc("How much the coat deepens the colors under it."),
+        ParamSpec::choice("environment", &Environment::NAMES, "studio").doc(ENV_DOC),
+        ParamSpec::angle("sheen_angle", 0.0).sweep(-PI, PI).doc("Turns the studio, moving the sheen."),
+        P_SOURCE,
+    ],
+    run: spot_gloss_op,
+};
+
+fn spot_gloss_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    let mm = mm(ctx);
+    let light = read_light(p, ctx)?;
+    let surface = Surface {
+        f0: [0.0; 3],
+        base: None,
+        diffuse: 1.0,
+        roughness: p.f("roughness") as f32,
+        env: Environment::named(p.s("environment")).unwrap_or(surface::STUDIO),
+        env_strength: p.f("shine") as f32,
+        specular: 0.8,
+        clearcoat: 1.0,
+        coat_roughness: p.f("roughness") as f32,
+        edge: 0.0,
+        iridescence: 0.0,
+        sheen_angle: p.angle("sheen_angle") as f32,
+    };
+    let gloss = Gloss {
+        surface,
+        thickness: len_or(p, "thickness", 0.05 * mm),
+        edge_width: len_or(p, "edge_width", 0.3 * mm),
+        deepen: p.f("deepen") as f32,
+        shading: ReliefShading {
+            ambient: 0.45,
+            specular: 0.0,
+            shadow: 0.25,
+            shadow_softness: 0.1 * mm,
+            occlusion: 0.0,
+            ..Default::default()
+        },
+    };
+    let shape = p.get("shape").clone();
+    let source = p.s("source").to_string();
+    let layer = ctx.layer()?;
+    let cov = coverage_on(&shape, layer, &source)?;
+    surface::spot_gloss(layer, &cov, &gloss, &light);
+    Ok(Value::None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doodla_core::op::{Env, Target};
+
+    fn reg() -> Registry {
+        let mut r = Registry::new();
+        register(&mut r);
+        r
+    }
+
+    fn disc_layer(n: usize) -> Layer {
+        let mut l = Layer::new(n, n, 1.0);
+        let c = n as f32 / 2.0;
+        for y in 0..n {
+            for x in 0..n {
+                let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
+                let a = (n as f32 * 0.3 - d + 0.5).clamp(0.0, 1.0);
+                l.set_pixel(x, y, [a, a, a, a]);
+            }
+        }
+        l
+    }
+
+    fn args(a: Vec<(&str, Value)>) -> Vec<(String, Value)> {
+        a.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    #[test]
+    fn every_op_runs() {
+        let r = reg();
+        let n = 64;
+        let shape = Arc::new(disc_layer(n));
+        let env = Env { inch: 254.0, ..Default::default() };
+        let h = r.call("relief_height", Target::None, args(vec![("shape", Value::Layer(shape.clone()))]), env).unwrap();
+        let Value::Field(hf) = h else { panic!("relief_height must return a Field") };
+        assert!(hf.min_max().1 > 3.5, "{:?}", hf.min_max());
+        for (name, extra) in [
+            ("relief", vec![("height", Value::Field(hf.clone()))]),
+            ("emboss", vec![("shape", Value::Layer(shape.clone()))]),
+            ("deboss", vec![("shape", Value::Layer(shape.clone()))]),
+            ("foil", vec![("shape", Value::Layer(shape.clone())), ("wear", Value::Float(0.5))]),
+            ("spot_gloss", vec![("shape", Value::Layer(shape.clone()))]),
+        ] {
+            let mut l = Layer::filled(n, n, 1.0, Color::rgb(0.9, 0.88, 0.82));
+            r.call(name, Target::Layer(&mut l), args(extra), env).unwrap();
+            assert!(l.data.iter().all(|v| v.is_finite()), "{name}");
+            let corner = l.pixel(1, 1);
+            assert!((corner[0] - 0.9).abs() < 0.01, "{name} changed a flat corner: {corner:?}");
+            let mid = l.pixel(n / 2, n / 2);
+            if name == "foil" {
+                assert!(mid[0] > mid[2] + 0.1, "gold foil should be warm: {mid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn positioned_light_and_bad_position() {
+        let r = reg();
+        let shape = Arc::new(disc_layer(32));
+        let mut l = Layer::filled(32, 32, 1.0, Color::rgb(0.5, 0.5, 0.5));
+        let pos = Value::List(vec![Value::Float(0.0), Value::Float(0.0)]);
+        r.call(
+            "emboss",
+            Target::Layer(&mut l),
+            args(vec![("shape", Value::Layer(shape.clone())), ("light_position", pos)]),
+            Env::default(),
+        )
+        .unwrap();
+        let bad = Value::List(vec![Value::Float(0.0)]);
+        let e = r
+            .call(
+                "emboss",
+                Target::Layer(&mut l),
+                args(vec![("shape", Value::Layer(shape)), ("light_position", bad)]),
+                Env::default(),
+            )
+            .unwrap_err();
+        assert!(e.message.contains("light_position"), "{}", e.message);
+    }
+}

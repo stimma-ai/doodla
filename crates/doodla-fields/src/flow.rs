@@ -124,23 +124,21 @@ fn curl_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let fr = Fractal::fbm(base, NoiseKind::Gradient, octaves_for(p.len("scale"), p.i("octaves") as f32), 0.5);
     let z = p.is_set("z").then(|| p.f("z"));
     let (w, h) = (psi.width, psi.height);
-    // Document positions in cells, so regions match the whole; tiled flows repeat over
-    // the extent.
-    let (u0, v0) = if tile { (0.0, 0.0) } else { (ext.x / scale, ext.y / scale) };
     doodla_core::par::rows_mut(&mut psi.data, w, |y, row| {
-        let v = v0 + (y as f64 + 0.5) / h as f64 * cy;
+        let v = (y as f64 + 0.5) / h as f64 * cy;
         for (x, o) in row.iter_mut().enumerate() {
-            *o = fr.at(u0 + (x as f64 + 0.5) / w as f64 * cx, v, z);
+            *o = fr.at((x as f64 + 0.5) / w as f64 * cx, v, z);
         }
     });
     let (gx, gy) = gradient(&psi);
-    // Curl of the potential: (d/dy, -d/dx).
+    // Curl of the potential: (d/dy, -d/dx); scaled so typical length is 1.
     let mut fx = gy;
     let mut fy = gx;
     fy.data.iter_mut().for_each(|v| *v = -*v);
-    // The potential's slope averages about 0.6 per cell (measured over octave counts),
-    // so this gives typical length 1 independent of where or how much is rendered.
-    let k = (scale / 0.6) as f32;
+    let n = fx.data.len().max(1) as f64;
+    let ms =
+        doodla_core::par::sum_f64(fx.data.len(), |i| (fx.data[i] as f64).powi(2) + (fy.data[i] as f64).powi(2)) / n;
+    let k = if ms > 0.0 { (1.0 / ms.sqrt()) as f32 } else { 1.0 };
     fx.data.iter_mut().for_each(|v| *v *= k);
     fy.data.iter_mut().for_each(|v| *v *= k);
     Ok(Flow { x: Arc::new(fx), y: Arc::new(fy) }.into_value())

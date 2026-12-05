@@ -69,33 +69,12 @@ pub struct Fractal {
     style: Style,
     octaves: f32,
     gain: f32,
-    /// Per octave: cos, sin of a turn and an offset in cells. Turning and shifting each
-    /// octave keeps the lattices of different octaves from lining up, which otherwise
-    /// shows as straight creases in ridged, billow and turbulence noise.
-    xf: [[f64; 4]; 17],
-}
-
-/// Per-octave turns (golden-angle steps; none when tiling, which needs the lattice
-/// axes) and offsets (any offset keeps the period).
-fn octave_frames(seed: u64, tiled: bool) -> [[f64; 4]; 17] {
-    let mut out = [[1.0, 0.0, 0.0, 0.0]; 17];
-    for (o, f) in out.iter_mut().enumerate().skip(1) {
-        let h = mix64(seed ^ 0xa5a5 ^ (o as u64).wrapping_mul(0x2545_f491_4f6c_dd1d));
-        let a = if tiled { 0.0 } else { o as f64 * 2.399_963_229_728_653 };
-        *f = [a.cos(), a.sin(), unit_f32(h) as f64 * 17.0, unit_f32(h.rotate_left(29)) as f64 * 17.0];
-    }
-    out
 }
 
 impl Fractal {
     /// Plain fBm of `kind` over `base`.
     pub fn fbm(base: Noise, kind: NoiseKind, octaves: f32, gain: f32) -> Self {
-        Self::new(base, kind, Style::Fbm, octaves, gain)
-    }
-
-    fn new(base: Noise, kind: NoiseKind, style: Style, octaves: f32, gain: f32) -> Self {
-        let tiled = base.period[0] > 0 || base.period[1] > 0;
-        Self { base, kind, style, octaves, gain, xf: octave_frames(base.seed, tiled) }
+        Self { base, kind, style: Style::Fbm, octaves, gain }
     }
 
     fn octave(&self, o: u32) -> Noise {
@@ -119,12 +98,9 @@ impl Fractal {
                 break;
             }
             let n = self.octave(o);
-            let [c, sn, ox, oy] = self.xf[(o as usize).min(16)];
-            let (px, py) = (x * freq, y * freq);
-            let (px, py) = (c * px - sn * py + ox, sn * px + c * py + oy);
             let v = match z {
-                None => n.sample2(self.kind, px, py),
-                Some(z) => n.sample3(self.kind, px, py, z * freq),
+                None => n.sample2(self.kind, x * freq, y * freq),
+                Some(z) => n.sample3(self.kind, x * freq, y * freq, z * freq),
             };
             let v = match self.style {
                 Style::Fbm => v,
@@ -184,26 +160,21 @@ fn noise_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         // Rotate into the feature frame, shrink the along-axis frequency by stretch.
         ([c / (scale * stretch), s / (scale * stretch), -s / scale, c / scale], Noise::new(seed))
     };
-    let main = Fractal::new(noise, kind, style, octaves, gain);
-    let warper = |k: u64| {
-        Fractal::new(
-            Noise { seed: mix64(seed ^ k), period: noise.period },
-            NoiseKind::Gradient,
-            Style::Fbm,
-            octaves.min(4.0),
-            0.5,
-        )
+    let main = Fractal { base: noise, kind, style, octaves, gain };
+    let warper = |k: u64| Fractal {
+        base: Noise { seed: mix64(seed ^ k), period: noise.period },
+        kind: NoiseKind::Gradient,
+        style: Style::Fbm,
+        octaves: octaves.min(4.0),
+        gain: 0.5,
     };
     let (wx, wy) = (warper(0x51), warper(0x52));
     let (w, h) = (field.width, field.height);
     let (dw, dh) = (ext.w / w as f64, ext.h / h as f64);
-    // Sample at document positions so a region of the canvas matches the same area of
-    // the whole. Tiled noise repeats over this field's own extent.
-    let (x0, y0) = if tile { (0.0, 0.0) } else { (ext.x, ext.y) };
     doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
-        let py = y0 + (y as f64 + 0.5) * dh;
+        let py = (y as f64 + 0.5) * dh;
         for (x, out) in row.iter_mut().enumerate() {
-            let px = x0 + (x as f64 + 0.5) * dw;
+            let px = (x as f64 + 0.5) * dw;
             let mut u = m[0] * px + m[1] * py;
             let mut v = m[2] * px + m[3] * py;
             if warp > 0.0 {
@@ -291,18 +262,16 @@ fn cells_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let (w, h) = (field.width, field.height);
     let (sx, sy) = (cx / w as f64, cy / h as f64);
-    // Document positions in cells (see noise); tiled cells repeat over the extent.
-    let (u0, v0) = if tile { (0.0, 0.0) } else { (ext.x / scale, ext.y / scale) };
     // Antialiasing width for the sharp measures, in cells (one pixel).
     let px_cells = sx.max(sy) as f32;
     doodla_core::par::rows_mut(&mut field.data, w, |y, row| {
-        let v = v0 + (y as f64 + 0.5) * sy;
+        let v = (y as f64 + 0.5) * sy;
         let j = v.floor() as i64;
         // The 5 x 5 block of feature points around this row's cells, refreshed per cell.
         let mut cached_i = i64::MIN;
         let mut block = [[0.0f64; 2]; 25];
         for (x, out) in row.iter_mut().enumerate() {
-            let u = u0 + (x as f64 + 0.5) * sx;
+            let u = (x as f64 + 0.5) * sx;
             let i = u.floor() as i64;
             if i != cached_i {
                 for dj in 0..5 {
@@ -313,18 +282,22 @@ fn cells_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 cached_i = i;
             }
             // Nearest and second-nearest.
-            let (mut d1, mut k1) = (f64::MAX, 12usize);
+            let (mut d1, mut d2, mut k1) = (f64::MAX, f64::MAX, 12usize);
             for (k, q) in block.iter().enumerate() {
                 let d = (q[0] - u).powi(2) + (q[1] - v).powi(2);
                 if d < d1 {
+                    d2 = d1;
                     d1 = d;
                     k1 = k;
+                } else if d < d2 {
+                    d2 = d;
                 }
             }
             *out = match measure.as_str() {
                 "center" => ((d1.sqrt() / 0.75) as f32).min(1.0),
                 "id" => pts.id(i + (k1 % 5) as i64 - 2, j + (k1 / 5) as i64 - 2),
-                "crackle" | "edge" => {
+                "crackle" => smoothstep(0.0, 0.12 + px_cells, (d2.sqrt() - d1.sqrt()) as f32),
+                _ => {
                     // Exact distance to the cell border: nearest bisector with any other point.
                     let a = block[k1];
                     let mut e = f64::MAX;
@@ -340,14 +313,8 @@ fn cells_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                         let (mx, my) = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5);
                         e = e.min(((mx - u) * nx + (my - v) * ny) / len);
                     }
-                    if measure == "crackle" {
-                        // Thin seams of even width, antialiased to the pixel.
-                        smoothstep(0.0, 0.05 + px_cells, e as f32)
-                    } else {
-                        ((e * 2.0) as f32).clamp(0.0, 1.0)
-                    }
+                    ((e * 2.0) as f32).clamp(0.0, 1.0)
                 }
-                _ => 0.0,
             };
         }
     });

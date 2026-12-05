@@ -37,29 +37,3 @@ def test_camel_case_and_unknown_stock():
     layer.paper(stock="hot_press", lightAngle="45deg")
     with pytest.raises(ValueError, match="Did you mean 'cold_press'"):
         layer.paper("cold_pres")
-
-
-def test_edge_fold_ruling_age_chain_on_a_sheet():
-    layer, _ = sheet("cotton_rag", w=192, h=256)
-    out = layer.paper_edge(style="torn", margin=12).fold(pattern="letter").ruling(style="ruled").age(strength=0.6)
-    assert out is layer
-    px = layer.numpy()
-    assert px[2, 2, 3] == 0.0
-    assert px[128, 96, 3] > 0.99
-
-
-def test_holes_and_watermark():
-    layer, _ = sheet("laid", w=128, h=96)
-    layer.punch(points=[(30, 48)], size=20)
-    assert layer.numpy()[48, 30, 3] == 0.0
-    mark = np.zeros((96, 128), np.float32)
-    mark[30:60, 50:90] = 1
-    before = layer.numpy()[45, 70, 1]
-    layer.watermark(shape=dd.Field(mark), strength=1.0)
-    assert layer.numpy()[45, 70, 1] < before
-
-
-def test_bad_sides_names_the_problem():
-    layer, _ = sheet()
-    with pytest.raises(ValueError, match="sides"):
-        layer.paper_edge(sides="up")

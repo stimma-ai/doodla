@@ -156,8 +156,6 @@ def _install(ns: dict) -> list[str]:
         """One channel of this layer as a Field; see ``doodla.help("field_from_layer")``."""
         return field_from_layer(self, channel)
 
-    Field.seam_error = layer_seam_error
-    Field.seamError = layer_seam_error
     Layer.facts = layer_facts
     Layer.contrast = layer_contrast
     Layer.seam_error = layer_seam_error

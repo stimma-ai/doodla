@@ -996,43 +996,6 @@ impl PyCanvas {
         slf.state.reset_matrix();
     }
 
-    /// The drawing state other families paint with, as op keywords: `fill` and
-    /// `stroke` (straight RGBA 0..255, or None), `stroke_weight`, `stroke_join`,
-    /// `transform` (a float array `[a, b, c, d, e, f]`), and `mask` (the clip as a
-    /// Field) when a clip is set. Gradient and image paints report their middle color.
-    fn _paint_state<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-        let st = &slf.state.style;
-        let d = pyo3::types::PyDict::new(py);
-        let opacity = st.opacity;
-        let erase = st.erase.is_some();
-        let col = |src: &Option<Source>| -> Option<(f64, f64, f64, f64)> {
-            let c = match src.as_ref()? {
-                Source::Solid(c) => *c,
-                Source::Gradient(g) => Color::from_premultiplied(g.at(0.5)),
-                Source::Pattern(_) => Color::BLACK,
-            };
-            let (r, g, b, a) = color_tuple(c);
-            Some((r, g, b, a * opacity as f64))
-        };
-        d.set_item("fill", if erase { None } else { col(&st.fill) })?;
-        d.set_item("stroke", if erase || st.line.width <= 0.0 { None } else { col(&st.stroke) })?;
-        d.set_item("stroke_weight", st.line.width)?;
-        let join = match st.line.join {
-            Join::Miter => "miter",
-            Join::Bevel => "bevel",
-            Join::Round => "round",
-        };
-        d.set_item("stroke_join", join)?;
-        let m: Vec<f32> = st.transform.as_coeffs().iter().map(|v| *v as f32).collect();
-        d.set_item("transform", PyArray1::from_vec(py, m))?;
-        if let Some(clip) = &st.clip {
-            let l = &slf.as_super().inner;
-            let f = Field::from_data(l.width, l.height, l.extent(), (**clip).clone());
-            d.set_item("mask", Py::new(py, PyField { inner: Arc::new(f) })?)?;
-        }
-        Ok(d)
-    }
-
     /// The current transform `(a, b, c, d, e, f)` from user space to document units.
     fn get_matrix(slf: PyRef<'_, Self>) -> (f64, f64, f64, f64, f64, f64) {
         let [a, b, c, d, e, f] = slf.state.style.transform.as_coeffs();

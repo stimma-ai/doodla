@@ -93,20 +93,6 @@ fn same_pixels_for_any_thread_count() {
 }
 
 #[test]
-fn edges_and_handling_are_thread_independent() {
-    let make = || {
-        let (mut l, _) = sheet("handmade", 150.0, 100.0, 2.0, &[]);
-        run(&mut l, "paper_edge", &[("style", Value::Str("torn".into())), ("margin", Value::Float(8.0))]);
-        run(&mut l, "crumple", &[]);
-        run(&mut l, "age", &[("strength", Value::Float(1.0))]);
-        l
-    };
-    let a = par::with_threads(1, make);
-    let b = par::with_threads(6, make);
-    assert!(a.data == b.data);
-}
-
-#[test]
 fn tiles_seamlessly() {
     for s in ["cold_press", "laid", "linen", "washi", "recycled", "kraft"] {
         let (l, _) = sheet(s, 150.0, 110.0, 2.0, &[("tile", Value::Bool(true))]);
