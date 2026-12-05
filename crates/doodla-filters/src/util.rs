@@ -255,11 +255,104 @@ pub fn idx(i: isize, n: usize, edge: Edge) -> Option<usize> {
 /// Runs `f` on the layer's data in linear light when `linear` is set.
 pub fn in_linear(layer: &mut Layer, linear: bool, f: impl FnOnce(&mut Layer)) {
     if linear {
-        doodla_core::color::to_linear_premul(&mut layer.data);
+        to_linear_premul(&mut layer.data);
     }
     f(layer);
     if linear {
-        doodla_core::color::to_srgb_premul(&mut layer.data);
+        to_srgb_premul(&mut layer.data);
+    }
+}
+
+/// Converts premultiplied sRGB-encoded RGBA in place to premultiplied linear light,
+/// preserving zero-alpha additive light just like `doodla_core::color::to_linear_premul`.
+pub fn to_linear_premul(data: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::has_avx2_fma() {
+        doodla_core::par::chunks_mut(data, 4 * 4096, |_, ch| unsafe {
+            to_linear_premul_avx2(ch);
+        });
+        return;
+    }
+    doodla_core::color::to_linear_premul(data);
+}
+
+/// Converts premultiplied linear-light RGBA in place back to premultiplied sRGB-encoded.
+pub fn to_srgb_premul(data: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if crate::simd::has_avx2_fma() {
+        doodla_core::par::chunks_mut(data, 4 * 4096, |_, ch| unsafe {
+            to_srgb_premul_avx2(ch);
+        });
+        return;
+    }
+    doodla_core::color::to_srgb_premul(data);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn to_linear_premul_avx2(chunk: &mut [f32]) {
+    use crate::simd::avx2::{load_rgba8, srgb_to_linear8, store_rgba8};
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let zero = _mm256_setzero_ps();
+        let one = _mm256_set1_ps(1.0);
+        let n = chunk.len() / 4;
+        let ptr = chunk.as_mut_ptr();
+        let mut i = 0usize;
+        while i + 8 <= n {
+            let p = ptr.add(i * 4);
+            let (r, g, b, a) = load_rgba8(p);
+            let unpre = _mm256_and_ps(_mm256_cmp_ps(a, zero, _CMP_GT_OQ), _mm256_cmp_ps(a, one, _CMP_NEQ_OQ));
+            if _mm256_movemask_ps(unpre) == 0 {
+                store_rgba8(p, srgb_to_linear8(r), srgb_to_linear8(g), srgb_to_linear8(b), a);
+            } else {
+                let scale = _mm256_blendv_ps(one, _mm256_div_ps(one, _mm256_blendv_ps(one, a, unpre)), unpre);
+                let mul = _mm256_blendv_ps(one, a, unpre);
+                let or = _mm256_mul_ps(srgb_to_linear8(_mm256_mul_ps(r, scale)), mul);
+                let og = _mm256_mul_ps(srgb_to_linear8(_mm256_mul_ps(g, scale)), mul);
+                let ob = _mm256_mul_ps(srgb_to_linear8(_mm256_mul_ps(b, scale)), mul);
+                store_rgba8(p, or, og, ob, a);
+            }
+            i += 8;
+        }
+        if i < n {
+            doodla_core::color::to_linear_premul(&mut chunk[i * 4..]);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn to_srgb_premul_avx2(chunk: &mut [f32]) {
+    use crate::simd::avx2::{linear_to_srgb8, load_rgba8, store_rgba8};
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let zero = _mm256_setzero_ps();
+        let one = _mm256_set1_ps(1.0);
+        let n = chunk.len() / 4;
+        let ptr = chunk.as_mut_ptr();
+        let mut i = 0usize;
+        while i + 8 <= n {
+            let p = ptr.add(i * 4);
+            let (r, g, b, a) = load_rgba8(p);
+            let unpre = _mm256_and_ps(_mm256_cmp_ps(a, zero, _CMP_GT_OQ), _mm256_cmp_ps(a, one, _CMP_NEQ_OQ));
+            if _mm256_movemask_ps(unpre) == 0 {
+                store_rgba8(p, linear_to_srgb8(r), linear_to_srgb8(g), linear_to_srgb8(b), a);
+            } else {
+                let scale = _mm256_blendv_ps(one, _mm256_div_ps(one, _mm256_blendv_ps(one, a, unpre)), unpre);
+                let mul = _mm256_blendv_ps(one, a, unpre);
+                let or = _mm256_mul_ps(linear_to_srgb8(_mm256_mul_ps(r, scale)), mul);
+                let og = _mm256_mul_ps(linear_to_srgb8(_mm256_mul_ps(g, scale)), mul);
+                let ob = _mm256_mul_ps(linear_to_srgb8(_mm256_mul_ps(b, scale)), mul);
+                store_rgba8(p, or, og, ob, a);
+            }
+            i += 8;
+        }
+        if i < n {
+            doodla_core::color::to_srgb_premul(&mut chunk[i * 4..]);
+        }
     }
 }
 

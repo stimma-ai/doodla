@@ -4,10 +4,10 @@
 //! encoded values, where "a visible step" means the same thing in shadows and
 //! highlights.
 
+use crate::sep::{self, GuidedScratch};
 use crate::util::{luma, smoothstep};
-use doodla_core::blur::{self as core_blur, Edge};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
-use doodla_core::{Field, Layer, Rect, par};
+use doodla_core::par;
 
 /// Adds the smoothing ops.
 pub fn register(reg: &mut Registry) {
@@ -18,65 +18,21 @@ pub fn register(reg: &mut Registry) {
 
 const F: &str = "filters";
 
-/// Box mean of a 4-channel buffer, window `2r + 1`, edges extended.
-pub(crate) fn box_mean4(data: Vec<f32>, w: usize, h: usize, r: usize) -> Vec<f32> {
-    let mut l = Layer::from_data(w, h, 1.0, data);
-    core_blur::box_layer(&mut l, r as f32, r as f32, 1, Edge::Extend, false);
-    l.data
-}
-
-/// Box mean of a 1-channel buffer, window `2r + 1`, edges extended.
-pub(crate) fn box_mean1(data: Vec<f32>, w: usize, h: usize, r: usize) -> Vec<f32> {
-    let mut f = Field::from_data(w, h, Rect::new(0.0, 0.0, w as f64, h as f64), data);
-    core_blur::box_field(&mut f, r as f32, r as f32, 1, Edge::Extend);
-    f.data
-}
-
 /// Self-guided filter on every channel of a 4-channel buffer: smooths where the
 /// local variance is below `eps` and keeps edges where it is above.
 pub(crate) fn guided4(src: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
-    let mean = box_mean4(src.to_vec(), w, h, r);
-    let sq: Vec<f32> = src.iter().map(|v| v * v).collect();
-    let mean_sq = box_mean4(sq, w, h, r);
-    let mut a = vec![0.0f32; src.len()];
-    let mut b = vec![0.0f32; src.len()];
-    par::chunks_mut(&mut a, 4 * 4096, |ci, chunk| {
-        let base = ci * 4 * 4096;
-        for (k, v) in chunk.iter_mut().enumerate() {
-            let i = base + k;
-            let var = (mean_sq[i] - mean[i] * mean[i]).max(0.0);
-            *v = var / (var + eps);
-        }
-    });
-    par::chunks_mut(&mut b, 4 * 4096, |ci, chunk| {
-        let base = ci * 4 * 4096;
-        for (k, v) in chunk.iter_mut().enumerate() {
-            let i = base + k;
-            *v = mean[i] - a[i] * mean[i];
-        }
-    });
-    let ma = box_mean4(a, w, h, r);
-    let mb = box_mean4(b, w, h, r);
-    let mut out = vec![0.0f32; src.len()];
-    par::chunks_mut(&mut out, 4 * 4096, |ci, chunk| {
-        let base = ci * 4 * 4096;
-        for (k, v) in chunk.iter_mut().enumerate() {
-            let i = base + k;
-            *v = ma[i] * src[i] + mb[i];
-        }
-    });
-    out
+    let mut dst = vec![0.0f32; src.len()];
+    let mut sc = GuidedScratch::new(src.len());
+    sep::guided_into::<4>(src, &mut dst, w, h, r, eps, &mut sc);
+    dst
 }
 
 /// Self-guided filter of one channel.
 pub(crate) fn guided1(src: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
-    let mean = box_mean1(src.to_vec(), w, h, r);
-    let mean_sq = box_mean1(src.iter().map(|v| v * v).collect(), w, h, r);
-    let a: Vec<f32> = mean.iter().zip(&mean_sq).map(|(m, s)| (s - m * m).max(0.0)).map(|v| v / (v + eps)).collect();
-    let b: Vec<f32> = mean.iter().zip(&a).map(|(m, a)| m - a * m).collect();
-    let ma = box_mean1(a, w, h, r);
-    let mb = box_mean1(b, w, h, r);
-    src.iter().zip(ma.iter().zip(&mb)).map(|(s, (a, b))| a * s + b).collect()
+    let mut dst = vec![0.0f32; src.len()];
+    let mut sc = GuidedScratch::new(src.len());
+    sep::guided_into::<1>(src, &mut dst, w, h, r, eps, &mut sc);
+    dst
 }
 
 /// Keeps premultiplied color within alpha after per-channel smoothing.
@@ -114,14 +70,18 @@ fn surface_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let r = p.len("radius").round() as usize;
     let t = p.f("threshold") as f32;
     let layer = ctx.layer()?;
-    if r == 0 {
+    if r == 0 || layer.width == 0 || layer.height == 0 {
         return Ok(Value::None);
     }
     let (w, h) = (layer.width, layer.height);
+    let len = layer.data.len();
     // Two lighter passes leave fewer halos at edges than one strong pass.
+    // Reuse scratch buffers across both passes.
     let eps = t * t;
-    let once = guided4(&layer.data, w, h, r, eps);
-    layer.data = guided4(&once, w, h, (r / 2).max(1), eps * 0.5);
+    let mut sc = GuidedScratch::new(len);
+    let mut once = vec![0.0f32; len];
+    sep::guided_into::<4>(&layer.data, &mut once, w, h, r, eps, &mut sc);
+    sep::guided_into::<4>(&once, &mut layer.data, w, h, (r / 2).max(1), eps * 0.5, &mut sc);
     Ok(Value::None)
 }
 

@@ -1,12 +1,14 @@
 //! Sharpening: unsharp mask, high pass, clarity (local contrast) and smart sharpen
 //! (deconvolution).
 
+use crate::sep;
+use crate::simd;
 use crate::smooth::guided1;
-use crate::util::{self, LUMA, luma, smoothstep, unpremul};
-use doodla_core::blur::{self as core_blur, Edge};
-use doodla_core::color::{linear_to_srgb, srgb_to_linear_fast};
+use crate::util::{LUMA, luma, smoothstep, unpremul};
+use doodla_core::blur::Edge;
+use doodla_core::color::{linear_to_srgb_fast as linear_to_srgb, srgb_to_linear_fast};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
-use doodla_core::{Field, Layer, Rect, par};
+use doodla_core::{Layer, par};
 
 /// Adds the sharpening ops.
 pub fn register(reg: &mut Registry) {
@@ -16,33 +18,28 @@ pub fn register(reg: &mut Registry) {
 }
 
 const F: &str = "filters";
+const CHUNK_PX: usize = 4096;
 
 /// Straight encoded luma of every pixel.
 fn luma_plane(l: &Layer) -> Vec<f32> {
-    let mut out = vec![0.0f32; l.width * l.height];
-    let w = l.width;
-    par::rows_mut(&mut out, w, |y, row| {
-        for (x, v) in row.iter_mut().enumerate() {
-            let (c, _) = unpremul(&l.data[(y * w + x) * 4..]);
+    let n = l.width * l.height;
+    let mut out = vec![0.0f32; n];
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = simd::has_avx2_fma();
+    par::chunks_mut(&mut out, CHUNK_PX, |ci, ch| {
+        let base = ci * CHUNK_PX;
+        let src = &l.data[base * 4..(base + ch.len()) * 4];
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            unsafe { avx2_sharpen::luma_plane_chunk(src, ch) };
+            return;
+        }
+        for (k, v) in ch.iter_mut().enumerate() {
+            let (c, _) = unpremul(&src[k * 4..k * 4 + 4]);
             *v = luma(c);
         }
     });
     out
-}
-
-fn gauss1(data: Vec<f32>, w: usize, h: usize, sigma: f32) -> Vec<f32> {
-    let mut f = Field::from_data(w, h, Rect::new(0.0, 0.0, w as f64, h as f64), data);
-    core_blur::gaussian_field(&mut f, sigma, sigma, Edge::Extend);
-    f.data
-}
-
-/// Adds `delta[i]` to the straight color of each pixel.
-fn add_luma(l: &mut Layer, delta: &[f32]) {
-    let w = l.width;
-    util::map_rgb_xy(l, |x, y, c| {
-        let d = delta[y * w + x];
-        [c[0] + d, c[1] + d, c[2] + d]
-    });
 }
 
 /// Unsharp mask.
@@ -77,24 +74,62 @@ fn sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let lum = p.b("luminance");
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    if r <= 0.0 || s == 0.0 {
+    if r <= 0.0 || s == 0.0 || w == 0 || h == 0 {
         return Ok(Value::None);
     }
     let gate = move |d: f32| if t > 0.0 { d * smoothstep(t * 0.5, t, d.abs()) } else { d };
     if lum {
         let l = luma_plane(layer);
-        let b = gauss1(l.clone(), w, h, r);
-        let delta: Vec<f32> = l.iter().zip(&b).map(|(a, b)| s * gate(a - b)).collect();
-        add_luma(layer, &delta);
-    } else {
-        let mut b = layer.clone();
-        core_blur::gaussian_layer(&mut b, r, r, Edge::Extend, false);
-        util::map_rgb_xy(layer, |x, y, c| {
-            let (bc, ba) = unpremul(&b.data[(y * w + x) * 4..]);
-            if ba <= 0.0 {
-                return c;
+        let mut b = vec![0.0f32; l.len()];
+        let mut tmp = vec![0.0f32; l.len()];
+        sep::gauss_planes_into::<1>(&l, &mut b, &mut tmp, w, h, r, Edge::Extend);
+        par::chunks_mut(&mut layer.data, CHUNK_PX * 4, |ci, ch| {
+            let base = ci * CHUNK_PX;
+            let cnt = ch.len() / 4;
+            for k in 0..cnt {
+                let d = s * gate(l[base + k] - b[base + k]);
+                let px = &mut ch[k * 4..k * 4 + 4];
+                let a = px[3];
+                if a == 1.0 {
+                    px[0] += d;
+                    px[1] += d;
+                    px[2] += d;
+                } else if a > 0.0 {
+                    px[0] += d * a;
+                    px[1] += d * a;
+                    px[2] += d * a;
+                }
             }
-            [c[0] + s * gate(c[0] - bc[0]), c[1] + s * gate(c[1] - bc[1]), c[2] + s * gate(c[2] - bc[2])]
+        });
+    } else {
+        let mut b = vec![0.0f32; layer.data.len()];
+        let mut tmp = vec![0.0f32; layer.data.len()];
+        sep::gauss_planes_into::<4>(&layer.data, &mut b, &mut tmp, w, h, r, Edge::Extend);
+        par::chunks_mut(&mut layer.data, CHUNK_PX * 4, |ci, ch| {
+            let base = ci * CHUNK_PX * 4;
+            for k in 0..ch.len() / 4 {
+                let o = k * 4;
+                let px = &mut ch[o..o + 4];
+                let a = px[3];
+                if a <= 0.0 {
+                    continue;
+                }
+                let (bc, ba) = unpremul(&b[base + o..base + o + 4]);
+                if ba <= 0.0 {
+                    continue;
+                }
+                if a == 1.0 {
+                    px[0] += s * gate(px[0] - bc[0]);
+                    px[1] += s * gate(px[1] - bc[1]);
+                    px[2] += s * gate(px[2] - bc[2]);
+                } else {
+                    let inv = 1.0 / a;
+                    let c = [px[0] * inv, px[1] * inv, px[2] * inv];
+                    px[0] = (c[0] + s * gate(c[0] - bc[0])) * a;
+                    px[1] = (c[1] + s * gate(c[1] - bc[1])) * a;
+                    px[2] = (c[2] + s * gate(c[2] - bc[2])) * a;
+                }
+            }
         });
     }
     Ok(Value::None)
@@ -116,15 +151,38 @@ pub const HIGH_PASS: OpSpec = OpSpec {
 fn high_pass(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let r = p.len("radius") as f32;
     let layer = ctx.layer()?;
-    let w = layer.width;
-    let mut b = layer.clone();
-    core_blur::gaussian_layer(&mut b, r, r, Edge::Extend, false);
-    util::map_rgb_xy(layer, |x, y, c| {
-        let (bc, ba) = unpremul(&b.data[(y * w + x) * 4..]);
-        if ba <= 0.0 {
-            return [0.5; 3];
+    let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 {
+        return Ok(Value::None);
+    }
+    let mut b = vec![0.0f32; layer.data.len()];
+    let mut tmp = vec![0.0f32; layer.data.len()];
+    sep::gauss_planes_into::<4>(&layer.data, &mut b, &mut tmp, w, h, r, Edge::Extend);
+    par::chunks_mut(&mut layer.data, CHUNK_PX * 4, |ci, ch| {
+        let base = ci * CHUNK_PX * 4;
+        for k in 0..ch.len() / 4 {
+            let o = k * 4;
+            let px = &mut ch[o..o + 4];
+            let a = px[3];
+            if a <= 0.0 {
+                continue;
+            }
+            let (bc, ba) = unpremul(&b[base + o..base + o + 4]);
+            if ba <= 0.0 {
+                px[0] = 0.5 * a;
+                px[1] = 0.5 * a;
+                px[2] = 0.5 * a;
+            } else if a == 1.0 {
+                px[0] = 0.5 + px[0] - bc[0];
+                px[1] = 0.5 + px[1] - bc[1];
+                px[2] = 0.5 + px[2] - bc[2];
+            } else {
+                let inv = 1.0 / a;
+                px[0] = (0.5 + px[0] * inv - bc[0]) * a;
+                px[1] = (0.5 + px[1] * inv - bc[1]) * a;
+                px[2] = (0.5 + px[2] * inv - bc[2]) * a;
+            }
         }
-        [0.5 + c[0] - bc[0], 0.5 + c[1] - bc[1], 0.5 + c[2] - bc[2]]
     });
     Ok(Value::None)
 }
@@ -153,19 +211,32 @@ fn clarity(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let r = p.len("radius").round().max(1.0) as usize;
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 || s == 0.0 {
+        return Ok(Value::None);
+    }
     let l = luma_plane(layer);
     // Edge-aware base: strong edges belong to the base, so the detail layer (and the
     // boost) carries no halo around them.
     let base = guided1(&l, w, h, r, 0.012);
-    let delta: Vec<f32> = l
-        .iter()
-        .zip(&base)
-        .map(|(&v, &b)| {
+    par::chunks_mut(&mut layer.data, CHUNK_PX * 4, |ci, ch| {
+        let off = ci * CHUNK_PX;
+        for k in 0..ch.len() / 4 {
+            let v = l[off + k];
             let m = 1.0 - (2.0 * v.clamp(0.0, 1.0) - 1.0).powi(2);
-            s * 1.5 * (v - b) * (0.25 + 0.75 * m)
-        })
-        .collect();
-    add_luma(layer, &delta);
+            let d = s * 1.5 * (v - base[off + k]) * (0.25 + 0.75 * m);
+            let px = &mut ch[k * 4..k * 4 + 4];
+            let a = px[3];
+            if a == 1.0 {
+                px[0] += d;
+                px[1] += d;
+                px[2] += d;
+            } else if a > 0.0 {
+                px[0] += d * a;
+                px[1] += d * a;
+                px[2] += d * a;
+            }
+        }
+    });
     Ok(Value::None)
 }
 
@@ -198,39 +269,249 @@ fn smart_sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let n = p.i("iterations") as usize;
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
-    if r <= 0.0 || s == 0.0 {
+    if r <= 0.0 || s == 0.0 || w == 0 || h == 0 {
         return Ok(Value::None);
     }
+    let npix = w * h;
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = simd::has_avx2_fma();
+
     // Richardson-Lucy on linear luminance.
-    let y: Vec<f32> = layer
-        .data
-        .chunks_exact(4)
-        .map(|px| {
-            let (c, _) = unpremul(px);
-            (LUMA[0] * srgb_to_linear_fast(c[0])
+    let mut y = vec![0.0f32; npix];
+    par::chunks_mut(&mut y, CHUNK_PX, |ci, ch| {
+        let base = ci * CHUNK_PX;
+        let src = &layer.data[base * 4..(base + ch.len()) * 4];
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            unsafe { avx2_sharpen::linear_luma_chunk(src, ch) };
+            return;
+        }
+        for (k, v) in ch.iter_mut().enumerate() {
+            let (c, _) = unpremul(&src[k * 4..k * 4 + 4]);
+            *v = (LUMA[0] * srgb_to_linear_fast(c[0])
                 + LUMA[1] * srgb_to_linear_fast(c[1])
                 + LUMA[2] * srgb_to_linear_fast(c[2]))
             .max(0.0)
-                + 1e-4
-        })
-        .collect();
+                + 1e-4;
+        }
+    });
+
     let mut u = y.clone();
+    let mut est = vec![0.0f32; npix];
+    let mut corr = vec![0.0f32; npix];
+    let mut tmp = vec![0.0f32; npix];
+
+    // Precompute half-kernel once when r < 8 (the common case).
+    let direct_hk = if r < 8.0 { Some(sep::gauss_half_kernel(r as f64)) } else { None };
     for _ in 0..n {
-        let est = gauss1(u.clone(), w, h, r);
-        let ratio: Vec<f32> = y.iter().zip(&est).map(|(a, b)| (a / b.max(1e-5)).clamp(0.2, 5.0)).collect();
-        let corr = gauss1(ratio, w, h, r);
-        par::chunks_mut(&mut u, 4096, |ci, ch| {
-            for (k, v) in ch.iter_mut().enumerate() {
-                *v *= corr[ci * 4096 + k];
+        if let Some(ref hk) = direct_hk {
+            sep::gauss_direct_into::<1>(&u, &mut est, &mut tmp, w, h, hk, Edge::Extend);
+        } else {
+            sep::gauss_planes_into::<1>(&u, &mut est, &mut tmp, w, h, r, Edge::Extend);
+        }
+        // Compute ratio in-place inside `est`.
+        par::chunks_mut(&mut est, CHUNK_PX, |ci, ch| {
+            let base = ci * CHUNK_PX;
+            let ys = &y[base..base + ch.len()];
+            #[cfg(target_arch = "x86_64")]
+            if use_avx2 {
+                unsafe { avx2_sharpen::rl_ratio_chunk(ys, ch) };
+                return;
+            }
+            for k in 0..ch.len() {
+                ch[k] = (ys[k] / ch[k].max(1e-5)).clamp(0.2, 5.0);
+            }
+        });
+        if let Some(ref hk) = direct_hk {
+            sep::gauss_direct_into::<1>(&est, &mut corr, &mut tmp, w, h, hk, Edge::Extend);
+        } else {
+            sep::gauss_planes_into::<1>(&est, &mut corr, &mut tmp, w, h, r, Edge::Extend);
+        }
+        par::chunks_mut(&mut u, CHUNK_PX, |ci, ch| {
+            let base = ci * CHUNK_PX;
+            let cs = &corr[base..base + ch.len()];
+            for k in 0..ch.len() {
+                ch[k] *= cs[k];
             }
         });
     }
-    let wd = w;
-    util::map_rgb_xy(layer, |x, yy, c| {
-        let i = yy * wd + x;
-        let d = s * (u[i] - y[i]);
-        let lin = c.map(|v| srgb_to_linear_fast(v) + d);
-        lin.map(linear_to_srgb)
+
+    par::chunks_mut(&mut layer.data, CHUNK_PX * 4, |ci, ch| {
+        let base = ci * CHUNK_PX;
+        let cnt = ch.len() / 4;
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            unsafe { avx2_sharpen::apply_linear_delta_chunk(ch, &u[base..base + cnt], &y[base..base + cnt], s) };
+            return;
+        }
+        for k in 0..cnt {
+            let d = s * (u[base + k] - y[base + k]);
+            let px = &mut ch[k * 4..k * 4 + 4];
+            let (c, a) = unpremul(px);
+            if a > 0.0 {
+                let lin = c.map(|v| srgb_to_linear_fast(v) + d);
+                let out = lin.map(linear_to_srgb);
+                px[0] = out[0] * a;
+                px[1] = out[1] * a;
+                px[2] = out[2] * a;
+            }
+        }
     });
     Ok(Value::None)
+}
+
+#[cfg(target_arch = "x86_64")]
+mod avx2_sharpen {
+    use crate::simd::avx2::{linear_to_srgb8, load_rgba8, srgb_to_linear8, store_rgba8};
+    use crate::util::{LUMA, luma, unpremul};
+    use doodla_core::color::{linear_to_srgb_fast as linear_to_srgb, srgb_to_linear_fast};
+    use std::arch::x86_64::*;
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn luma_plane_chunk(src: &[f32], dst: &mut [f32]) {
+        unsafe {
+            let zero = _mm256_setzero_ps();
+            let one = _mm256_set1_ps(1.0);
+            let lr = _mm256_set1_ps(LUMA[0]);
+            let lg = _mm256_set1_ps(LUMA[1]);
+            let lb = _mm256_set1_ps(LUMA[2]);
+            let sp = src.as_ptr();
+            let dp = dst.as_mut_ptr();
+            let n = dst.len();
+            let mut i = 0usize;
+            while i + 8 <= n {
+                let (pr, pg, pb, a) = load_rgba8(sp.add(i * 4));
+                let unpre = _mm256_and_ps(_mm256_cmp_ps(a, zero, _CMP_GT_OQ), _mm256_cmp_ps(a, one, _CMP_NEQ_OQ));
+                let (r, g, b) = if _mm256_movemask_ps(unpre) == 0 {
+                    (pr, pg, pb)
+                } else {
+                    let scale = _mm256_blendv_ps(one, _mm256_div_ps(one, _mm256_blendv_ps(one, a, unpre)), unpre);
+                    (_mm256_mul_ps(pr, scale), _mm256_mul_ps(pg, scale), _mm256_mul_ps(pb, scale))
+                };
+                let l = _mm256_fmadd_ps(lr, r, _mm256_fmadd_ps(lg, g, _mm256_mul_ps(lb, b)));
+                _mm256_storeu_ps(dp.add(i), l);
+                i += 8;
+            }
+            while i < n {
+                let (c, _) = unpremul(&src[i * 4..i * 4 + 4]);
+                dst[i] = luma(c);
+                i += 1;
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn linear_luma_chunk(src: &[f32], dst: &mut [f32]) {
+        unsafe {
+            let zero = _mm256_setzero_ps();
+            let one = _mm256_set1_ps(1.0);
+            let eps = _mm256_set1_ps(1e-4);
+            let lr = _mm256_set1_ps(LUMA[0]);
+            let lg = _mm256_set1_ps(LUMA[1]);
+            let lb = _mm256_set1_ps(LUMA[2]);
+            let sp = src.as_ptr();
+            let dp = dst.as_mut_ptr();
+            let n = dst.len();
+            let mut i = 0usize;
+            while i + 8 <= n {
+                let (pr, pg, pb, a) = load_rgba8(sp.add(i * 4));
+                let unpre = _mm256_and_ps(_mm256_cmp_ps(a, zero, _CMP_GT_OQ), _mm256_cmp_ps(a, one, _CMP_NEQ_OQ));
+                let (r, g, b) = if _mm256_movemask_ps(unpre) == 0 {
+                    (pr, pg, pb)
+                } else {
+                    let scale = _mm256_blendv_ps(one, _mm256_div_ps(one, _mm256_blendv_ps(one, a, unpre)), unpre);
+                    (_mm256_mul_ps(pr, scale), _mm256_mul_ps(pg, scale), _mm256_mul_ps(pb, scale))
+                };
+                let rl = srgb_to_linear8(r);
+                let gl = srgb_to_linear8(g);
+                let bl = srgb_to_linear8(b);
+                let l = _mm256_fmadd_ps(lr, rl, _mm256_fmadd_ps(lg, gl, _mm256_mul_ps(lb, bl)));
+                _mm256_storeu_ps(dp.add(i), _mm256_add_ps(_mm256_max_ps(zero, l), eps));
+                i += 8;
+            }
+            while i < n {
+                let (c, _) = unpremul(&src[i * 4..i * 4 + 4]);
+                dst[i] = (LUMA[0] * srgb_to_linear_fast(c[0])
+                    + LUMA[1] * srgb_to_linear_fast(c[1])
+                    + LUMA[2] * srgb_to_linear_fast(c[2]))
+                .max(0.0)
+                    + 1e-4;
+                i += 1;
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn rl_ratio_chunk(y: &[f32], est: &mut [f32]) {
+        unsafe {
+            let eps = _mm256_set1_ps(1e-5);
+            let lo = _mm256_set1_ps(0.2);
+            let hi = _mm256_set1_ps(5.0);
+            let yp = y.as_ptr();
+            let ep = est.as_mut_ptr();
+            let n = est.len();
+            let mut i = 0usize;
+            while i + 8 <= n {
+                let yv = _mm256_loadu_ps(yp.add(i));
+                let ev = _mm256_max_ps(eps, _mm256_loadu_ps(ep.add(i)));
+                let r = _mm256_min_ps(hi, _mm256_max_ps(lo, _mm256_div_ps(yv, ev)));
+                _mm256_storeu_ps(ep.add(i), r);
+                i += 8;
+            }
+            while i < n {
+                est[i] = (y[i] / est[i].max(1e-5)).clamp(0.2, 5.0);
+                i += 1;
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn apply_linear_delta_chunk(data: &mut [f32], u: &[f32], y: &[f32], s: f32) {
+        unsafe {
+            let zero = _mm256_setzero_ps();
+            let one = _mm256_set1_ps(1.0);
+            let vs = _mm256_set1_ps(s);
+            let dp = data.as_mut_ptr();
+            let up = u.as_ptr();
+            let yp = y.as_ptr();
+            let n = u.len();
+            let mut i = 0usize;
+            while i + 8 <= n {
+                let p = dp.add(i * 4);
+                let (pr, pg, pb, a) = load_rgba8(p);
+                let d = _mm256_mul_ps(vs, _mm256_sub_ps(_mm256_loadu_ps(up.add(i)), _mm256_loadu_ps(yp.add(i))));
+                let opaque = _mm256_movemask_ps(_mm256_cmp_ps(a, one, _CMP_EQ_OQ)) == 0xff;
+                if opaque {
+                    let or = linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(pr), d));
+                    let og = linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(pg), d));
+                    let ob = linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(pb), d));
+                    store_rgba8(p, or, og, ob, a);
+                } else {
+                    let pos = _mm256_cmp_ps(a, zero, _CMP_GT_OQ);
+                    let inv_a = _mm256_and_ps(pos, _mm256_div_ps(one, _mm256_blendv_ps(one, a, pos)));
+                    let r = _mm256_mul_ps(pr, inv_a);
+                    let g = _mm256_mul_ps(pg, inv_a);
+                    let b = _mm256_mul_ps(pb, inv_a);
+                    let or = _mm256_blendv_ps(pr, _mm256_mul_ps(linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(r), d)), a), pos);
+                    let og = _mm256_blendv_ps(pg, _mm256_mul_ps(linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(g), d)), a), pos);
+                    let ob = _mm256_blendv_ps(pb, _mm256_mul_ps(linear_to_srgb8(_mm256_add_ps(srgb_to_linear8(b), d)), a), pos);
+                    store_rgba8(p, or, og, ob, a);
+                }
+                i += 8;
+            }
+            while i < n {
+                let d = s * (u[i] - y[i]);
+                let px = &mut data[i * 4..i * 4 + 4];
+                let (c, a) = unpremul(px);
+                if a > 0.0 {
+                    let lin = c.map(|v| srgb_to_linear_fast(v) + d);
+                    let out = lin.map(linear_to_srgb);
+                    px[0] = out[0] * a;
+                    px[1] = out[1] * a;
+                    px[2] = out[2] * a;
+                }
+                i += 1;
+            }
+        }
+    }
 }

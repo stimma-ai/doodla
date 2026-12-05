@@ -104,7 +104,7 @@ pub mod avx2 {
         _mm256_mul_ps(t2, _mm256_fnmadd_ps(_mm256_set1_ps(2.0), t, _mm256_set1_ps(3.0)))
     }
 
-    /// Exact sRGB decode on `[0, 1]` via degree-6 minimax polynomial (max error 2.6e-5,
+    /// Exact sRGB decode on `[0, 1]` via degree-8 minimax polynomial (max error 2.9e-6,
     /// pinned at 0 and 1), with exact scalar fallback for any lane outside `[0, 1]`.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
@@ -113,14 +113,16 @@ pub mod avx2 {
         let one = _mm256_set1_ps(1.0);
         let out_of_range = _mm256_or_ps(_mm256_cmp_ps(x, zero, _CMP_LT_OQ), _mm256_cmp_ps(x, one, _CMP_GT_OQ));
         let lin_lo = _mm256_mul_ps(x, _mm256_set1_ps(1.0 / 12.92));
-        // Horner evaluation of degree-6 polynomial for ((x + 0.055)/1.055)^2.4 on [0.04045, 1.0].
-        let mut p = _mm256_set1_ps(-0.048_959_06);
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.207_278_9));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(-0.409_046_54));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.700_841_25));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.516_488_47));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.032_442_83));
-        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.000_954_14));
+        // Horner evaluation of degree-8 polynomial for ((x + 0.055)/1.055)^2.4 on [0.04045, 1.0].
+        let mut p = _mm256_set1_ps(-0.065_135_673);
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.324_178_388));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(-0.707_908_414));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.915_485_887));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(-0.843_380_56));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.853_493_97));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.487_294_309));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.035_110_262));
+        p = _mm256_fmadd_ps(p, x, _mm256_set1_ps(0.000_861_83));
         let hi_mask = _mm256_cmp_ps(x, _mm256_set1_ps(0.04045), _CMP_GT_OQ);
         let res = _mm256_blendv_ps(lin_lo, p, hi_mask);
         let mask = _mm256_movemask_ps(out_of_range);
@@ -141,8 +143,8 @@ pub mod avx2 {
         }
     }
 
-    /// Exact sRGB encode on `[0, 1]` via degree-6 minimax polynomial in `x^(1/4)`
-    /// (max error 1.1e-5, pinned at 0 and 1), with exact scalar fallback outside `[0, 1]`.
+    /// Exact sRGB encode on `[0, 1]` via degree-8 minimax polynomial in `x^(1/4)`
+    /// (max error 4.1e-7, pinned at 0 and 1), with exact scalar fallback outside `[0, 1]`.
     #[target_feature(enable = "avx2,fma")]
     #[inline]
     pub unsafe fn linear_to_srgb8(x: __m256) -> __m256 {
@@ -152,13 +154,15 @@ pub mod avx2 {
         let xc = _mm256_max_ps(x, zero);
         let lin_lo = _mm256_mul_ps(xc, _mm256_set1_ps(12.92));
         let t = _mm256_sqrt_ps(_mm256_sqrt_ps(xc));
-        let mut p = _mm256_set1_ps(0.050_375_17);
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.249_174_98));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.548_804_93));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.765_772_97));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.328_078_52));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.147_969_5));
-        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.060_280_18));
+        let mut p = _mm256_set1_ps(0.083_359_581);
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.482_140_232));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.234_933_418));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-1.861_567_312));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.876_266_539));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-1.441_122_129));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.534_890_038));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.113_211_505));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.057_831_408));
         let hi_mask = _mm256_cmp_ps(xc, _mm256_set1_ps(0.003_130_8), _CMP_GT_OQ);
         let res = _mm256_blendv_ps(lin_lo, p, hi_mask);
         let mask = _mm256_movemask_ps(out_of_range);

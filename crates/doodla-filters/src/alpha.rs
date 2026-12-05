@@ -7,7 +7,7 @@
 
 use crate::simd;
 use crate::util::{luma, smoothstep, unpremul};
-use doodla_core::blur::{self as core_blur, Edge};
+use doodla_core::blur::Edge;
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
 use doodla_core::{Layer, par};
 
@@ -342,23 +342,25 @@ pub const FEATHER: OpSpec = OpSpec {
 fn feather(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let r = p.len("radius") as f32;
     let layer = ctx.layer()?;
-    if r <= 0.0 {
+    let (w, h) = (layer.width, layer.height);
+    if r <= 0.0 || w == 0 || h == 0 {
         return Ok(Value::None);
     }
     // The blurred premultiplied layer supplies color for pixels that were empty.
-    let mut b = layer.clone();
-    core_blur::gaussian_layer(&mut b, r, r, Edge::Transparent, false);
-    let w = layer.width;
-    par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        for x in 0..w {
-            let i = (y * w + x) * 4;
-            let px = &mut row[x * 4..x * 4 + 4];
+    let mut b = vec![0.0f32; layer.data.len()];
+    let mut tmp = vec![0.0f32; layer.data.len()];
+    crate::sep::gauss_planes_into::<4>(&layer.data, &mut b, &mut tmp, w, h, r, Edge::Transparent);
+    par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |ci, ch| {
+        let base = ci * CHUNK_FLOATS;
+        for k in 0..ch.len() / 4 {
+            let o = k * 4;
+            let px = &mut ch[o..o + 4];
             let (c, oa) = unpremul(px);
-            let na = b.data[i + 3].clamp(0.0, 1.0);
+            let na = b[base + o + 3].clamp(0.0, 1.0);
             let col = if oa > 0.02 {
                 c
             } else if na > 0.0 {
-                let (bc, _) = unpremul(&b.data[i..i + 4]);
+                let (bc, _) = unpremul(&b[base + o..base + o + 4]);
                 // Blend toward the blurred color as the original coverage vanishes.
                 let t = oa / 0.02;
                 [bc[0] + (c[0] - bc[0]) * t, bc[1] + (c[1] - bc[1]) * t, bc[2] + (c[2] - bc[2]) * t]
