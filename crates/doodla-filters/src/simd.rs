@@ -5,12 +5,23 @@
 //! cleanly to scalar code. All routines are deterministic and produce identical
 //! results regardless of thread count.
 
+static FORCE_SCALAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes [`has_avx2_fma`] report `false`, so tests can check every vector path
+/// against its scalar twin.
+#[doc(hidden)]
+pub fn force_scalar(on: bool) {
+    FORCE_SCALAR.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Returns `true` when AVX2 + FMA instructions are available at runtime.
 #[inline]
 pub fn has_avx2_fma() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        !FORCE_SCALAR.load(std::sync::atomic::Ordering::Relaxed)
+            && std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
