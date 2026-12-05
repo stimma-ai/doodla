@@ -1,8 +1,24 @@
-//! The `effects` family of doodla ops. See `docs/DESIGN.md` for what this crate owns.
+//! The `effects` family: distortions, stylize filters, light effects and layer styles.
+//!
+//! - [`distort`]: displacement, waves, twirls, lenses, perspective and mesh warps,
+//!   kaleidoscopes, flow. All resample through [`warp`].
+//! - [`stylize`]: dithering, pixelate, cells, edges, oil paint, cartoon, glitch, CRT.
+//! - [`light`]: bloom, glow, halation, leaks, vignette, aberration, rays, flares.
+//! - [`styles`]: layer styles that read a layer's alpha: shadows, glows, outlines,
+//!   bevels, overlays, long shadows, neon.
 
 use doodla_core::op::Registry;
 
+pub mod distort;
+pub mod light;
+pub mod sdf;
+pub mod styles;
+pub mod util;
+pub mod warp;
+
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
-    let _ = reg;
+    distort::register(reg);
+    light::register(reg);
+    styles::register(reg);
 }
