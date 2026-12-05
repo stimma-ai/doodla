@@ -544,15 +544,18 @@ class Canvas(_native.Canvas):
         return self._pattern(to_layer(img), scale, rotation, offset, repeat, filter, tint)
 
     def filter(self, kind: str, param: float | None = None, **kwargs: Any) -> "Canvas":
-        """Applies a p5 filter to the canvas in place: ``THRESHOLD``, ``GRAY``,
-        ``OPAQUE``, ``INVERT``, ``POSTERIZE``, ``BLUR``, ``ERODE`` or ``DILATE``
-        (with an optional parameter such as blur radius, threshold level 0..1, or
-        posterize levels)."""
+        """Applies a p5 filter to the canvas in place, as p5 does: ``THRESHOLD``
+        (level 0..1, default 0.5), ``GRAY`` (p5's 0.30, 0.59, 0.11 weights),
+        ``OPAQUE``, ``INVERT``, ``POSTERIZE`` (levels, default 4), ``BLUR`` (radius,
+        default 1), ``ERODE`` or ``DILATE`` (each pixel becomes the darkest or brightest
+        of itself and its four neighbors, as a whole pixel; a parameter repeats it).
+        The named ops (``blur``, ``black_and_white``, ``erode``, ``dilate``) offer more
+        control."""
         k = str(kind).lower().strip()
         if k == "threshold":
             self.threshold(level=0.5 if param is None else float(param), **kwargs)
         elif k in ("gray", "grey"):
-            self.black_and_white(**kwargs)
+            self.channel_mixer(red=_P5_GRAY, monochrome=True, linear=False, **kwargs)
         elif k == "opaque":
             self._opaque_filter()
         elif k == "invert":
@@ -560,20 +563,38 @@ class Canvas(_native.Canvas):
         elif k == "posterize":
             self.posterize(levels=4 if param is None else max(2, int(round(param))), **kwargs)
         elif k == "blur":
-            if param is None:
-                self.blur(**kwargs)
-            else:
-                self.blur(radius=float(param), **kwargs)
-        elif k == "erode":
-            self.erode(radius=1.0 if param is None else float(param), **kwargs)
-        elif k == "dilate":
-            self.dilate(radius=1.0 if param is None else float(param), **kwargs)
+            self.blur(radius=1.0 if param is None else float(param), **kwargs)
+        elif k in ("erode", "dilate"):
+            if kwargs:
+                raise TypeError(f"filter({k.upper()}) takes no options; use {k}() for more control")
+            passes = 1 if param is None else max(1, int(round(float(param))))
+            self._p5_morphology(brighter=k == "dilate", passes=passes)
         else:
             raise ValueError(
                 f"filter() takes THRESHOLD, GRAY, OPAQUE, INVERT, POSTERIZE, BLUR, ERODE or DILATE, got '{kind}'"
             )
         self.__dict__.pop("_pixels", None)
         return self
+
+    def _p5_morphology(self, brighter: bool, passes: int) -> None:
+        """p5's ERODE and DILATE: each pixel takes the whole color of whichever of
+        itself and its four neighbors is darkest (or brightest) by p5's brightness,
+        compared strictly in the order left, right, up, down. Past the edge a pixel
+        has no neighbor."""
+        _track_reach(self, passes / self.density)
+        a = np.array(self.numpy(), dtype=np.float32)
+        if a.size == 0:
+            return
+        for _ in range(passes):
+            lum = a[..., :3] @ np.asarray(_P5_GRAY, np.float32)
+            out, best = a.copy(), lum.copy()
+            for nb in (_shift(a, 0, -1), _shift(a, 0, 1), _shift(a, -1, 0), _shift(a, 1, 0)):
+                nl = nb[..., :3] @ np.asarray(_P5_GRAY, np.float32)
+                take = nl > best if brighter else nl < best
+                out[take] = nb[take]
+                best = np.where(take, nl, best)
+            a = out
+        self._put_pixels(np.ascontiguousarray(a))
 
     def mask(self, mask: Any) -> None:
         """Multiplies the alpha by a mask: a Field (0..1) or another layer's alpha,
@@ -583,6 +604,18 @@ class Canvas(_native.Canvas):
             # only part of the document.
             _track_reach(self, math.inf)
         return super().mask(mask)
+
+
+# p5's GRAY and ERODE/DILATE brightness weights (77, 151, 28 out of 256).
+_P5_GRAY = (77 / 256, 151 / 256, 28 / 256)
+
+
+def _shift(a: np.ndarray, dy: int, dx: int) -> np.ndarray:
+    """Each pixel's neighbor ``(dx, dy)`` away; at the edge, the pixel itself."""
+    h, w = a.shape[:2]
+    ys = np.clip(np.arange(h) + dy, 0, h - 1)
+    xs = np.clip(np.arange(w) + dx, 0, w - 1)
+    return a[ys][:, xs]
 
 
 def _is_region_cut(obj: Any) -> bool:
