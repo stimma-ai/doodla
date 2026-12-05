@@ -85,4 +85,5 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 | [fields](fields.md) | `contrast`, `facts`, `noise`, `seam_error` |
 | [filters](filters.md) | `blur` |
 | [paper](paper.md) | `paper` |
+| [strokes](strokes.md) | `airbrush`, `brush`, `charcoal`, `crayon`, `erase`, `hatch`, `hatch_lines`, `highlighter`, `marker`, `pastel`, `pen`, `pencil`, `smudge`, `wash`, `watercolor` |
 | [text](text.md) | `font`, `font.info`, `fonts`, `register_font`, `text`, `text_field`, `text_layout`, `text_on_circle`, `text_on_path`, `text_paths` |

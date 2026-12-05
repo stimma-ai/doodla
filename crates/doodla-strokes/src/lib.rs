@@ -59,7 +59,8 @@ pub fn register(reg: &mut Registry) {
 
 const POINTS: ParamSpec = ParamSpec::new("points", ParamKind::Any, DefaultValue::Required).doc(
     "The path in document units: an (N, 2) array of x, y. Extra columns add pressure 0..1, then tilt 0..1, \
-     then speed 0..1 per point. A list of such arrays draws several strokes.",
+     then speed 0..1 per point. A list of such arrays draws several strokes; letter outlines from text_paths() \
+     draw each contour.",
 );
 const PRESSURE: ParamSpec = ParamSpec::new("pressure", ParamKind::Any, DefaultValue::Float(0.7)).doc(
     "How hard the tool is pressed, 0..1: a number, or one value per point. A pressure column in points \
@@ -524,8 +525,8 @@ fn watercolor_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 }
 
 const SHAPE: ParamSpec = ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required).doc(
-    "The area to fill: an (N, 2) array of polygon points in document units, or a list of polygons (holes by \
-     the even-odd rule).",
+    "The area to fill: an (N, 2) array of polygon points in document units, a list of polygons (holes by \
+     the even-odd rule), or letter outlines from text_paths().",
 );
 
 /// Flat or graded wash.
@@ -626,7 +627,7 @@ fn wash_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
     });
     let wet_p = Wet { water, granulation, edge, wet, r_px };
-    engine::wet_layer(layer, &m, &wet_p, cov.x0, cov.y0, cov.w, cov.h, water_buf, pig, &paper, seed);
+    engine::wet_layer(layer, &m, &wet_p, cov.x0, cov.y0, cov.w, cov.h, water_buf, pig, None, &paper, seed);
     Ok(Value::None)
 }
 

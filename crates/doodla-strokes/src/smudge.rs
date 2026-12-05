@@ -14,6 +14,22 @@ pub fn smudge(layer: &mut Layer, track: &Track, strength: f32, paper: &Paper) {
     let mut carried = vec![[0.0f32; 4]; side * side];
     let mut have = vec![false; side * side];
     let step = (rmax * 0.12).max(0.75);
+    // Paper heights under the whole path, computed once.
+    let (bx0, by0, bx1, by1) = track.bounds(2.0);
+    let hx0 = (bx0.floor().max(0.0) as usize).min(layer.width);
+    let hy0 = (by0.floor().max(0.0) as usize).min(layer.height);
+    let hx1 = (bx1.ceil().max(0.0) as usize).clamp(hx0, layer.width);
+    let hy1 = (by1.ceil().max(0.0) as usize).clamp(hy0, layer.height);
+    let hw = hx1 - hx0;
+    let mut heights = vec![0.5f32; hw * (hy1 - hy0)];
+    doodla_core::par::rows_mut(&mut heights, hw, |ry, row| {
+        for (k, h) in row.iter_mut().enumerate() {
+            *h = paper.height((hx0 + k) as f32 + 0.5, (hy0 + ry) as f32 + 0.5);
+        }
+    });
+    let height = |x: usize, y: usize| -> f32 {
+        if x >= hx0 && x < hx1 && y >= hy0 && y < hy1 { heights[(y - hy0) * hw + (x - hx0)] } else { 0.5 }
+    };
     let mut s = 0.0;
     let mut first = true;
     while s <= track.len {
@@ -45,7 +61,7 @@ pub fn smudge(layer: &mut Layer, track: &Track, strength: f32, paper: &Paper) {
                 }
                 let fall = (1.0 - d * d).powf(1.5);
                 // Smudging pushes pigment into the paper's valleys slightly harder.
-                let h = paper.height(x as f32 + 0.5, y as f32 + 0.5);
+                let h = height(x as usize, y as usize);
                 let wgt = (fall * strength * (0.4 + 0.6 * a.p) * (0.8 + 0.4 * (0.5 - h))).clamp(0.0, 1.0);
                 let lay = wgt * 0.55;
                 let pick = wgt * 0.3;

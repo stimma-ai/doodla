@@ -57,6 +57,10 @@ fn track_for(layer: &Layer, m: &Medium, hand: &Hand, s: &StrokeIn, i: usize) -> 
 /// Shades a raster into a deposit.
 fn shade(m: &Medium, track: &Track, ras: &Raster, paper: &Paper, layer: &Layer, seed: u64) -> Deposit {
     let mut dep = Deposit::new(ras.x0, ras.y0, ras.w, ras.h);
+    if let Kind::Watercolor { .. } = m.kind {
+        // Watercolor shades to [edge distance, pigment]; far pixels are outside.
+        dep.data.iter_mut().for_each(|d| d[0] = f32::INFINITY);
+    }
     let pad = m.pad() + 0.5;
     let (ox, oy) = ((layer.origin.0 * layer.density) as f32, (layer.origin.1 * layer.density) as f32);
     let soft = paper.soft();
@@ -145,28 +149,40 @@ pub fn wet_layer(
     bh: usize,
     mut water: Vec<f32>,
     mut pig: Vec<f32>,
+    inside: Option<Vec<f32>>,
     paper: &Paper,
     seed: u64,
 ) {
     let ppi = m.ppi;
+    let mut inside = inside;
     if w.wet {
         let s = (0.35 + 0.65 * w.water) * w.r_px * 0.9 + 0.01 * ppi;
         gaussian_planes::<1>(&mut water, bw, bh, s, s, Edge::Transparent);
         gaussian_planes::<1>(&mut pig, bw, bh, s, s, Edge::Transparent);
+        inside = None;
     } else {
-        let s = 0.5 + w.water * 0.002 * ppi;
-        gaussian_planes::<1>(&mut pig, bw, bh, s, s, Edge::Transparent);
+        let s = 0.5 + w.water * w.water * 0.006 * ppi;
+        if s > 0.9 {
+            gaussian_planes::<1>(&mut pig, bw, bh, s, s, Edge::Transparent);
+        }
     }
-    // The drying edge: pigment carried outward to where the water stops.
-    let mut wide = water.clone();
-    let se = (0.008 + 0.01 * w.water) * ppi + 0.7;
-    gaussian_planes::<1>(&mut wide, bw, bh, se, se, Edge::Transparent);
+    // The drying edge: pigment carried outward to where the water stops. With the
+    // distance to the edge known it is exact; otherwise a blur finds the edge.
+    let se = (0.006 + 0.016 * w.water) * ppi + 0.7;
+    let wide = match &inside {
+        Some(_) => Vec::new(),
+        None => {
+            let mut wide = water.clone();
+            gaussian_planes::<1>(&mut wide, bw, bh, se, se, Edge::Transparent);
+            wide
+        }
+    };
     let edge = if w.wet { w.edge * 0.25 } else { w.edge };
     let n = Noise::new(seed ^ 0x6e7a);
     let (ox, oy) = ((layer.origin.0 * layer.density) as f32, (layer.origin.1 * layer.density) as f32);
     let mut dep = Deposit::new(x0, y0, bw, bh);
     let soft = paper.soft();
-    let lighten = 1.12 - 0.45 * w.water;
+    let lighten = 1.3 - 0.8 * w.water;
     doodla_core::par::rows_mut(&mut dep.data, bw, |ry, row| {
         let y = (y0 + ry) as f32 + 0.5;
         for (k, out) in row.iter_mut().enumerate() {
@@ -176,7 +192,10 @@ pub fn wet_layer(
                 continue;
             }
             let x = (x0 + k) as f32 + 0.5;
-            let rim = (water[i] - wide[i]).max(0.0) * water[i];
+            let rim = match &inside {
+                Some(d) => 0.32 * (-d[i].max(0.0) / se).exp() * water[i],
+                None => (water[i] - wide[i]).max(0.0) * water[i],
+            };
             let h = paper.height(x, y);
             let (ix, iy) = ((x + ox) / ppi, (y + oy) / ppi);
             let floc = n.gradient2((ix / 0.025) as f64, (iy / 0.025) as f64);
@@ -214,19 +233,21 @@ fn watercolor(layer: &mut Layer, m: &Medium, strokes: &[StrokeIn], hand: &Hand, 
     let x1 = parts.iter().map(|d| d.x0 + d.w).max().unwrap();
     let y1 = parts.iter().map(|d| d.y0 + d.h).max().unwrap();
     let (bw, bh) = (x1 - x0, y1 - y0);
-    let mut wat = vec![0.0f32; bw * bh];
+    let mut sd = vec![f32::INFINITY; bw * bh];
     let mut pig = vec![0.0f32; bw * bh];
     for d in &parts {
         for ry in 0..d.h {
             let o = (d.y0 - y0 + ry) * bw + (d.x0 - x0);
             for k in 0..d.w {
-                let [wc, pg] = d.data[ry * d.w + k];
-                let (a, b) = (wat[o + k], pig[o + k]);
-                wat[o + k] = a.max(wc);
+                let [e, pg] = d.data[ry * d.w + k];
+                let b = pig[o + k];
+                sd[o + k] = sd[o + k].min(e);
                 pig[o + k] = b.max(pg) + 0.25 * b.min(pg);
             }
         }
     }
+    let wat: Vec<f32> = sd.iter().map(|&e| (0.5 - e).clamp(0.0, 1.0)).collect();
+    let inside: Vec<f32> = sd.iter().map(|&e| -e).collect();
     let w = Wet { water, granulation, edge, wet, r_px };
-    wet_layer(layer, m, &w, x0, y0, bw, bh, wat, pig, paper, hand.seed);
+    wet_layer(layer, m, &w, x0, y0, bw, bh, wat, pig, Some(inside), paper, hand.seed);
 }

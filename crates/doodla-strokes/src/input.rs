@@ -90,6 +90,9 @@ pub fn strokes(v: &Value, who: &str) -> Result<Vec<StrokeIn>> {
              columns), or a list of such arrays"
         ))
     };
+    if let Some(contours) = outline_contours(v, who)? {
+        return Ok(contours);
+    }
     match v {
         Value::Array(a) if a.shape.len() == 3 => {
             let (m, n, c) = (a.shape[0], a.shape[1], a.shape[2]);
@@ -114,6 +117,40 @@ pub fn strokes(v: &Value, who: &str) -> Result<Vec<StrokeIn>> {
         }
         _ => Err(bad()),
     }
+}
+
+fn dict_get<'a>(items: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    items.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// Contours of letter outlines (the dict `text_paths` returns, or one glyph of it),
+/// each closed, as strokes.
+fn outline_contours(v: &Value, who: &str) -> Result<Option<Vec<StrokeIn>>> {
+    let Value::Dict(items) = v else { return Ok(None) };
+    let glyphs: Vec<&Value> = match (dict_get(items, "glyphs"), dict_get(items, "contours")) {
+        (Some(Value::List(g)), _) => g.iter().collect(),
+        (_, Some(_)) => vec![v],
+        _ => return Err(Error::type_(format!("{who}: a dict must be letter outlines from text_paths()"))),
+    };
+    let mut out = Vec::new();
+    for g in glyphs {
+        let Value::Dict(gi) = g else { continue };
+        let Some(Value::List(contours)) = dict_get(gi, "contours") else { continue };
+        for c in contours {
+            if let Some(mut s) = single(c, who)? {
+                if s.pts.len() > 2 && s.pts.first() != s.pts.last() {
+                    let first = s.pts[0];
+                    s.pts.push(first);
+                    for col in [&mut s.pressure, &mut s.tilt, &mut s.speed].into_iter().flatten() {
+                        let f = col[0];
+                        col.push(f);
+                    }
+                }
+                out.push(s);
+            }
+        }
+    }
+    Ok(Some(out))
 }
 
 /// Per-point values for each stroke, or one constant.

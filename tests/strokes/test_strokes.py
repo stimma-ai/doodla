@@ -131,3 +131,14 @@ def test_errors_are_helpful():
         layer.pencil("not points")
     sig = inspect.signature(dd.Layer.watercolor)
     assert list(sig.parameters)[:3] == ["self", "points", "color"]
+
+
+def test_letter_outlines_as_paths_and_shapes():
+    c = dd.Canvas(200, 100)
+    outlines = c.text_paths("Ab", 20, 80, size=70)
+    layer = paper(200, 100)
+    layer.pen(outlines, nib="broad", size=3)
+    assert darkness(layer) > 200
+    filled = paper(200, 100)
+    filled.wash(outlines, color="#c0302a")
+    assert darkness(filled) > 1000

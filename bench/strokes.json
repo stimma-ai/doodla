@@ -1,0 +1,156 @@
+{
+  "family": "strokes",
+  "ops": {
+    "airbrush": {
+      "kind": "material",
+      "ms": {
+        "1024": 12.15,
+        "2048": 40.24
+      },
+      "target_ms": 20.0
+    },
+    "brush": {
+      "kind": "material",
+      "ms": {
+        "1024": 6.04,
+        "2048": 18.56
+      },
+      "target_ms": 20.0
+    },
+    "charcoal": {
+      "kind": "material",
+      "ms": {
+        "1024": 3.88,
+        "2048": 12.87
+      },
+      "target_ms": 20.0
+    },
+    "crayon": {
+      "kind": "material",
+      "ms": {
+        "1024": 2.62,
+        "2048": 7.7
+      },
+      "target_ms": 20.0
+    },
+    "erase": {
+      "kind": "material",
+      "ms": {
+        "1024": 2.35,
+        "2048": 8.02
+      },
+      "target_ms": 20.0
+    },
+    "hatch": {
+      "kind": "material",
+      "ms": {
+        "1024": 49.8,
+        "2048": 113.31
+      },
+      "target_ms": 500.0
+    },
+    "hatch_lines": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.27,
+        "2048": 0.28
+      },
+      "target_ms": 20.0
+    },
+    "highlighter": {
+      "kind": "material",
+      "ms": {
+        "1024": 2.81,
+        "2048": 7.76
+      },
+      "target_ms": 20.0
+    },
+    "marker": {
+      "kind": "material",
+      "ms": {
+        "1024": 1.96,
+        "2048": 4.92
+      },
+      "target_ms": 20.0
+    },
+    "pastel": {
+      "kind": "material",
+      "ms": {
+        "1024": 3.49,
+        "2048": 13.27
+      },
+      "target_ms": 20.0
+    },
+    "pen": {
+      "kind": "material",
+      "ms": {
+        "1024": 1.89,
+        "2048": 4.05
+      },
+      "target_ms": 20.0
+    },
+    "pencil": {
+      "kind": "material",
+      "ms": {
+        "1024": 2.0,
+        "2048": 3.85
+      },
+      "target_ms": 20.0
+    },
+    "smudge": {
+      "kind": "material",
+      "ms": {
+        "1024": 15.08,
+        "2048": 56.39
+      },
+      "target_ms": 20.0
+    },
+    "wash": {
+      "kind": "material",
+      "ms": {
+        "1024": 30.42,
+        "2048": 111.06
+      },
+      "target_ms": 300.0
+    },
+    "watercolor": {
+      "kind": "material",
+      "ms": {
+        "1024": 5.04,
+        "2048": 18.11
+      },
+      "target_ms": 20.0
+    }
+  },
+  "programs": {
+    "border": {
+      "kind": "program",
+      "ms": {
+        "1024": 8.78,
+        "2048": 61.21
+      },
+      "target_ms": 2000.0
+    },
+    "five_hundred_strokes": {
+      "kind": "program",
+      "ms": {
+        "1024": 152.98,
+        "2048": 280.87
+      },
+      "target_ms": 2000.0
+    },
+    "full_wash": {
+      "kind": "program",
+      "ms": {
+        "1024": 29.32,
+        "2048": 123.75
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 32
+}

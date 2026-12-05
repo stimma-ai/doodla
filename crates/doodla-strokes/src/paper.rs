@@ -41,7 +41,7 @@ impl Paper {
         // Physical grain: pressed bumps of the tooth, fine fiber, a coarser bed, and
         // gentle cockle. Rougher paper has larger bumps.
         let scale = 0.7 + 0.8 * rough as f64;
-        let base = [(1.0 / 80.0, 0.48f32), (1.0 / 190.0, 0.26), (1.0 / 32.0, 0.18), (1.0 / 9.0, 0.08)];
+        let base = [(1.0 / 105.0, 0.48f32), (1.0 / 190.0, 0.26), (1.0 / 32.0, 0.18), (1.0 / 9.0, 0.08)];
         let mut octaves = [(0.0, 0.0); 4];
         let mut n = 0;
         let mut soft2 = 0.0f32;

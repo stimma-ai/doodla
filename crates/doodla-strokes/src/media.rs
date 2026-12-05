@@ -516,11 +516,11 @@ impl Medium {
         let sd = x.sd + x.a.r.max(1.0) * 0.17 * wob + 0.35 * nz(&n, ix, iy, 0.004);
         let wc = cov(sd);
         if wc <= 0.0 {
-            return [0.0, 0.0];
+            return [sd, 0.0];
         }
         let blotch = 0.5 + 0.5 * nz(&n, ix + 9.0, iy - 4.0, 0.22);
         let pg = wc * pigment * (0.72 + 0.56 * blotch) * (0.7 + 0.3 * x.a.p) * x.a.fade;
-        [wc, pg]
+        [sd, pg]
     }
 
     fn erase(&self, x: &Px, strength: f32) -> [f32; 2] {

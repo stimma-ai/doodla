@@ -129,8 +129,8 @@ fn span(ax: f32, ay: f32, bx: f32, by: f32, r: f32, py: f32, x0: usize, w: usize
         lo = xa.min(xb);
         hi = xa.max(xb);
     }
-    let l = ((lo - r).floor() as isize - x0 as isize).max(0) as usize;
-    let h = (((hi + r).ceil() as isize - x0 as isize + 1).max(0) as usize).min(w);
+    let l = (((lo - r).floor() as isize - x0 as isize).max(0) as usize).min(w);
+    let h = (((hi + r).ceil() as isize - x0 as isize + 1).max(0) as usize).clamp(l, w);
     (l, h)
 }
 
@@ -271,6 +271,19 @@ mod tests {
         assert!((at(50, 32)[1] - 40.0).abs() < 1.0);
         assert!(at(50, 35)[2].abs() > 0.5);
         assert!(at(50, 29)[2] * at(50, 35)[2] < 0.0);
+    }
+
+    #[test]
+    fn strokes_leaving_the_layer_are_clipped() {
+        // Diagonal strokes that run off every edge, round and flat.
+        for tip in [Tip::Round, Tip::Flat { angle: 0.7, thin: 0.5 }] {
+            for pts in [vec![[-40.0, 10.0], [50.0, 30.0], [140.0, 80.0]], vec![[90.0, -30.0], [20.0, 90.0]]] {
+                let t = track(pts, 9.0);
+                if let Some(r) = rasterize(&t, tip, 3.0, 100, 64) {
+                    assert!(r.x0 + r.w <= 100 && r.y0 + r.h <= 64);
+                }
+            }
+        }
     }
 
     #[test]
