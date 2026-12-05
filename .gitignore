@@ -1,0 +1,9 @@
+target/
+out/
+.venv/
+__pycache__/
+*.pyc
+*.so
+*.egg-info/
+dist/
+.pytest_cache/
