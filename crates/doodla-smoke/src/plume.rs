@@ -125,7 +125,12 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     // the canvas, or emission had not started yet.
     let earliest = prims.iter().map(|p| p.start).fold(f32::INFINITY, f32::min) as f64;
     let diag = (c.w * c.w + c.h * c.h).sqrt();
-    let mut age = (m.life * 3.5).min(1.6 * (diag + long * 0.3) / vref);
+    let far = [(c.x, c.y), (c.x + c.w, c.y), (c.x, c.y + c.h), (c.x + c.w, c.y + c.h)]
+        .iter()
+        .map(|&(x, y)| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt())
+        .fold(0.0, f64::max);
+    let _ = diag;
+    let mut age = (m.life * 3.5).min(1.4 * (far + long * 0.3) / vref);
     if earliest.is_finite() {
         age = age.min((scene.t - earliest).max(0.0));
     }
@@ -152,7 +157,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         air.octaves = (air.octaves - 0.5).max(1.0);
         smallest = air.scale / 2f64.powf(air.octaves - 1.0);
     }
-    let step_len = (smallest * 0.45).max(long / 260.0);
+    let step_len = smallest.max(long / 260.0);
     let steps = ((vref * age / step_len).ceil() as usize).clamp(12, 112);
     let dt = age / steps as f64;
 
@@ -219,129 +224,190 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     let min_sigma_px = prims.iter().map(|p| p.sigma0).fold(f32::MAX, f32::min) as f64 * dens;
     let f = ((min_sigma_px / 1.6).floor() as usize).clamp(1, 4);
     let sig_px2 = (0.6 * f as f32 / dens as f32).powi(2);
-    let trace = |px: f32, py: f32| -> (f32, [f32; 2], [f32; 2], f32) {
-        let mut p = [px, py];
-        let mut d = 0.0f32;
-        let mut q1 = p;
-        let mut q2 = p;
-        let mut age_w = 0.0f32;
-        // How a neighborhood of this pixel is deformed going back in time: the
-        // backward map's Jacobian `jac`. Each source is blurred by what maps back
-        // onto it: the pixel's own footprint (so filaments stretched thinner than a
-        // pixel stay smooth) and the spreading the smoke did on the way (`kacc`,
-        // a covariance in today's coordinates), as an ellipse `J (K + px²) Jᵀ`.
-        let mut jac = [1.0f32, 0.0, 0.0, 1.0];
-        let mut kacc = [0.0f64; 3];
-        for k in 0..steps {
-            let a0 = k as f32 * dtf;
-            // Heun step backward in time.
-            let (v1, g) = wind.at_grad(k, p[0], p[1]);
-            jac = [
-                jac[0] - dtf * (g[0] * jac[0] + g[1] * jac[2]),
-                jac[1] - dtf * (g[0] * jac[1] + g[1] * jac[3]),
-                jac[2] - dtf * (g[2] * jac[0] + g[3] * jac[2]),
-                jac[3] - dtf * (g[2] * jac[1] + g[3] * jac[3]),
-            ];
-            // The air is (nearly) incompressible, so keep det J = 1 against drift.
-            let det = jac[0] * jac[3] - jac[1] * jac[2];
+    // The state of one backward trace. `jac` is how a neighborhood of the pixel is
+    // deformed going back in time (the backward map's Jacobian). Each source is
+    // blurred by what maps back onto it: the pixel's own footprint (so filaments
+    // stretched thinner than a pixel stay smooth) and the spreading the smoke did
+    // on the way (`kacc`, a covariance in today's coordinates), as an ellipse
+    // `J (K + px²) Jᵀ`. With `block_r` (the radius of a block of pixels whose
+    // corner this is), `clear` is how far beyond every kernel's reach the whole
+    // block's smoke stays from the sources, to first order in the backward map.
+    #[derive(Clone, Copy)]
+    struct Tr {
+        p: [f32; 2],
+        d: f32,
+        q1: [f32; 2],
+        q2: [f32; 2],
+        age_w: f32,
+        jac: [f32; 4],
+        kacc: [f64; 3],
+        clear: f32,
+        alive: bool,
+    }
+    let start = |px: f32, py: f32| Tr {
+        p: [px, py],
+        d: 0.0,
+        q1: [px, py],
+        q2: [px, py],
+        age_w: 0.0,
+        jac: [1.0, 0.0, 0.0, 1.0],
+        kacc: [0.0; 3],
+        clear: f32::MAX,
+        alive: true,
+    };
+    let step = |st: &mut Tr, k: usize, block_r: f32| {
+        let a0 = k as f32 * dtf;
+        // Heun step backward in time.
+        let (v1, g) = wind.at_grad(k, st.p[0], st.p[1]);
+        st.jac = [
+            st.jac[0] - dtf * (g[0] * st.jac[0] + g[1] * st.jac[2]),
+            st.jac[1] - dtf * (g[0] * st.jac[1] + g[1] * st.jac[3]),
+            st.jac[2] - dtf * (g[2] * st.jac[0] + g[3] * st.jac[2]),
+            st.jac[3] - dtf * (g[2] * st.jac[1] + g[3] * st.jac[3]),
+        ];
+        // The air is (nearly) incompressible, so keep det J = 1 against drift.
+        if k.is_multiple_of(4) {
+            let det = st.jac[0] * st.jac[3] - st.jac[1] * st.jac[2];
             if det < 1e-3 {
-                break;
+                st.alive = false;
+                return;
             }
             let rs = 1.0 / det.sqrt();
-            jac.iter_mut().for_each(|v| *v *= rs);
-            let fro = 0.5 * (jac[0] * jac[0] + jac[1] * jac[1] + jac[2] * jac[2] + jac[3] * jac[3]);
-            if fro > 1e6 {
-                // Mixed beyond recognition: nothing older is visible.
-                break;
+            st.jac.iter_mut().for_each(|v| *v *= rs);
+        }
+        let fro = 0.5 * (st.jac[0] * st.jac[0] + st.jac[1] * st.jac[1] + st.jac[2] * st.jac[2] + st.jac[3] * st.jac[3]);
+        if fro > 1e6 {
+            // Mixed beyond recognition: nothing older is visible.
+            st.alive = false;
+            return;
+        }
+        let pe = [st.p[0] - v1[0] * dtf, st.p[1] - v1[1] * dtf];
+        let v2 = wind.at(k + 1, pe[0], pe[1]);
+        let np = [st.p[0] - 0.5 * (v1[0] + v2[0]) * dtf, st.p[1] - 0.5 * (v1[1] + v2[1]) * dtf];
+        if tex_on {
+            let a1 = a0 + dtf;
+            if lag1 >= a0 && lag1 < a1 {
+                let f = (lag1 - a0) / dtf;
+                st.q1 = [st.p[0] + (np[0] - st.p[0]) * f, st.p[1] + (np[1] - st.p[1]) * f];
             }
-            let pe = [p[0] - v1[0] * dtf, p[1] - v1[1] * dtf];
-            let v2 = wind.at(k + 1, pe[0], pe[1]);
-            let np = [p[0] - 0.5 * (v1[0] + v2[0]) * dtf, p[1] - 0.5 * (v1[1] + v2[1]) * dtf];
+            if lag2 >= a0 && lag2 < a1 {
+                let f = (lag2 - a0) / dtf;
+                st.q2 = [st.p[0] + (np[0] - st.p[0]) * f, st.p[1] + (np[1] - st.p[1]) * f];
+            }
+        }
+        let amid = a0 + 0.5 * dtf;
+        // Spreading at rate st.d/da (spread·v·a)², moved into today's coordinates.
+        let rate = 2.0 * (spread_v * spread_v * amid * dtf) as f64;
+        let jd = st.jac.map(|v| v as f64);
+        if rate > 0.0 {
+            // J⁻¹ is the adjugate since det J = 1.
+            let ji = [jd[3], -jd[1], -jd[2], jd[0]];
+            st.kacc[0] += rate * (ji[0] * ji[0] + ji[1] * ji[1]);
+            st.kacc[1] += rate * (ji[0] * ji[2] + ji[1] * ji[3]);
+            st.kacc[2] += rate * (ji[2] * ji[2] + ji[3] * ji[3]);
+        }
+        let px2 = sig_px2 as f64;
+        // An upper bound on the ellipse's longer axis squared (|J|² · trace K),
+        // enough to tell whether any source is in reach.
+        let widen2 = (fro as f64 * (st.kacc[0] + st.kacc[2] + 2.0 * px2)) as f32;
+        if !(widen2 < 1e12) {
+            st.alive = false;
+            return;
+        }
+        let ellipse = || {
+            let (kx, kxy, ky) = (st.kacc[0] + px2, st.kacc[1], st.kacc[2] + px2);
+            // J K Jᵀ for symmetric K, kept positive definite.
+            let [a, b, c, e] = jd;
+            let t00 = a * kx + b * kxy;
+            let t01 = a * kxy + b * ky;
+            let t10 = c * kx + e * kxy;
+            let t11 = c * kxy + e * ky;
+            let xx = (t00 * a + t01 * b).max(0.0);
+            let yy = (t10 * c + t11 * e).max(0.0);
+            let lim = (xx * yy).sqrt();
+            let xy = (t00 * c + t01 * e).clamp(-lim, lim);
+            [xx as f32, xy as f32, yy as f32]
+        };
+        let lo = [st.p[0].min(np[0]), st.p[1].min(np[1])];
+        let hi = [st.p[0].max(np[0]), st.p[1].max(np[1])];
+        let reach = 4.0 * (sig_max * sig_max + widen2).sqrt();
+        if block_r > 0.0 {
+            let gx = (sb[0] - hi[0]).max(lo[0] - sb[2]).max(0.0);
+            let gy = (sb[1] - hi[1]).max(lo[1] - sb[3]).max(0.0);
+            st.clear = st.clear.min((gx * gx + gy * gy).sqrt() - reach - 2.0 * (2.0 * fro).sqrt() * block_r);
+        }
+        if !(hi[0] + reach < sb[0] || lo[0] - reach > sb[2] || hi[1] + reach < sb[1] || lo[1] - reach > sb[3]) {
+            let te0 = t as f32 - a0 - dtf;
+            let te1 = t as f32 - a0;
+            let mut cov_cache: Option<[f32; 3]> = None;
+            for pr in &prims {
+                if !pr.within(st.p, np, lo, hi, 4.0 * (pr.sigma0 * pr.sigma0 + widen2).sqrt()) {
+                    continue;
+                }
+                // The part of the step whose smoke was emitted while the source was
+                // on (emission time runs from te1 at the start of the step to te0).
+                let s_lo = ((te1 - pr.stop) / dtf).clamp(0.0, 1.0);
+                let s_hi = ((te1 - pr.start) / dtf).clamp(0.0, 1.0);
+                let win = s_hi - s_lo;
+                if win <= 0.0 {
+                    continue;
+                }
+                let mut q = pr.q;
+                if puff > 0.0 {
+                    let te = 0.5 * (te0 + te1);
+                    let n = puff_noise.gradient2(te as f64 * puff_rate, pr.id as f64 * 7.31);
+                    q *= (1.0 + puff * 1.6 * n).max(0.0);
+                }
+                let (pa, pb) = if win < 1.0 {
+                    let lerp = |f: f32| [st.p[0] + (np[0] - st.p[0]) * f, st.p[1] + (np[1] - st.p[1]) * f];
+                    (lerp(s_lo), lerp(s_hi))
+                } else {
+                    (st.p, np)
+                };
+                let cov = *cov_cache.get_or_insert_with(&ellipse);
+                let (val, at) = pr.integral(pa, pb, cov);
+                // Age where the smoke met the source, for its exact thinning.
+                let age = a0 + (s_lo + at * win) * dtf;
+                let c = q * win * val * dtf * (-age / life).exp();
+                st.d += c;
+                st.age_w += c * age;
+            }
+        }
+        st.p = np;
+        if wind.solid(st.p[0], st.p[1]) > 0.75 {
+            st.alive = false;
+            return;
+        }
+        if along(st.p[0], st.p[1]) < s_min - upstream_margin {
+            // Keep the texture coordinates continuous past an early exit.
             if tex_on {
-                let a1 = a0 + dtf;
-                if lag1 >= a0 && lag1 < a1 {
-                    let f = (lag1 - a0) / dtf;
-                    q1 = [p[0] + (np[0] - p[0]) * f, p[1] + (np[1] - p[1]) * f];
+                if lag1 >= a0 + dtf {
+                    st.q1 = st.p;
                 }
-                if lag2 >= a0 && lag2 < a1 {
-                    let f = (lag2 - a0) / dtf;
-                    q2 = [p[0] + (np[0] - p[0]) * f, p[1] + (np[1] - p[1]) * f];
+                if lag2 >= a0 + dtf {
+                    st.q2 = st.p;
                 }
             }
-            let amid = a0 + 0.5 * dtf;
-            // Spreading at rate d/da (spread·v·a)², moved into today's coordinates.
-            let rate = 2.0 * (spread_v * spread_v * amid * dtf) as f64;
-            let jd = jac.map(|v| v as f64);
-            if rate > 0.0 {
-                // J⁻¹ is the adjugate since det J = 1.
-                let ji = [jd[3], -jd[1], -jd[2], jd[0]];
-                kacc[0] += rate * (ji[0] * ji[0] + ji[1] * ji[1]);
-                kacc[1] += rate * (ji[0] * ji[2] + ji[1] * ji[3]);
-                kacc[2] += rate * (ji[2] * ji[2] + ji[3] * ji[3]);
+            st.alive = false;
+        }
+    };
+    // Traces a batch of neighboring points in lockstep, so each slice of the wind is
+    // read while it is in cache. Returns (density, texture coordinates, mean age,
+    // clearance) per point.
+    let trace_batch = |pts: &[[f32; 2]], block_r: f32, out: &mut Vec<Traced>| {
+        let mut sts: Vec<Tr> = pts.iter().map(|q| start(q[0], q[1])).collect();
+        for k in 0..steps {
+            let mut any = false;
+            for st in sts.iter_mut().filter(|s| s.alive) {
+                step(st, k, block_r);
+                any |= st.alive;
             }
-            let cov = {
-                let px2 = sig_px2 as f64;
-                let (kx, kxy, ky) = (kacc[0] + px2, kacc[1], kacc[2] + px2);
-                // J K Jᵀ for symmetric K, kept positive definite.
-                let [a, b, c, e] = jd;
-                let t00 = a * kx + b * kxy;
-                let t01 = a * kxy + b * ky;
-                let t10 = c * kx + e * kxy;
-                let t11 = c * kxy + e * ky;
-                let xx = (t00 * a + t01 * b).max(0.0);
-                let yy = (t10 * c + t11 * e).max(0.0);
-                let lim = (xx * yy).sqrt();
-                let xy = (t00 * c + t01 * e).clamp(-lim, lim);
-                [xx as f32, xy as f32, yy as f32]
-            };
-            let widen2 = cov[0].max(cov[2]);
-            if !(widen2 < 1e12) {
-                break;
-            }
-            let lo = [p[0].min(np[0]), p[1].min(np[1])];
-            let hi = [p[0].max(np[0]), p[1].max(np[1])];
-            let reach = 4.5 * (sig_max * sig_max + widen2).sqrt();
-            if !(hi[0] + reach < sb[0] || lo[0] - reach > sb[2] || hi[1] + reach < sb[1] || lo[1] - reach > sb[3]) {
-                let decay = (-amid / life).exp();
-                let te0 = t as f32 - a0 - dtf;
-                let te1 = t as f32 - a0;
-                for pr in &prims {
-                    if !pr.near(lo, hi, 4.5 * (pr.sigma0 * pr.sigma0 + widen2).sqrt()) {
-                        continue;
-                    }
-                    let win = ((te1.min(pr.stop) - te0.max(pr.start)) / dtf).clamp(0.0, 1.0);
-                    if win <= 0.0 {
-                        continue;
-                    }
-                    let mut q = pr.q * win * decay;
-                    if puff > 0.0 {
-                        let te = 0.5 * (te0 + te1);
-                        let n = puff_noise.gradient2(te as f64 * puff_rate, pr.id as f64 * 7.31);
-                        q *= (1.0 + puff * 1.6 * n).max(0.0);
-                    }
-                    let c = q * pr.integral(p, np, cov) * dtf;
-                    d += c;
-                    age_w += c * amid;
-                }
-            }
-            p = np;
-            if wind.solid(p[0], p[1]) > 0.75 {
-                break;
-            }
-            if along(p[0], p[1]) < s_min - upstream_margin {
-                // Keep the texture coordinates continuous past an early exit.
-                if tex_on {
-                    if lag1 >= a0 + dtf {
-                        q1 = p;
-                    }
-                    if lag2 >= a0 + dtf {
-                        q2 = p;
-                    }
-                }
+            if !any {
                 break;
             }
         }
-        (d, q1, q2, if d > 0.0 { age_w / d } else { 0.0 })
+        out.clear();
+        out.extend(sts.iter().map(|s| (s.d, s.q1, s.q2, if s.d > 0.0 { s.age_w / s.d } else { 0.0 }, s.clear)));
     };
     let tex_at = |d: f32, q1: [f32; 2], q2: [f32; 2], age: f32| -> f32 {
         if !tex_on || d <= 1e-5 {
@@ -361,12 +427,42 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
 
     let mut out = vec![0f32; width * height];
     if f == 1 {
+        // Trace the corners of 8 x 8 pixel blocks first and skip blocks no smoke
+        // can reach (most of the canvas for thin wisps).
+        const B: usize = 8;
+        let (bw, bh) = (width.div_ceil(B) + 1, height.div_ceil(B) + 1);
+        let block_r = (B as f64 / dens * std::f64::consts::FRAC_1_SQRT_2) as f32;
+        let mut corner = vec![0f32; bw * bh];
+        par::rows_mut(&mut corner, bw, |j, row| {
+            let py = (origin.1 + (j * B) as f64 / dens) as f32;
+            let pts: Vec<[f32; 2]> = (0..row.len()).map(|i| [(origin.0 + (i * B) as f64 / dens) as f32, py]).collect();
+            let mut res = Vec::new();
+            trace_batch(&pts, block_r, &mut res);
+            for (o, r) in row.iter_mut().zip(&res) {
+                *o = r.4;
+            }
+        });
         par::rows_mut(&mut out, width, |y, row| {
             let py = (origin.1 + (y as f64 + 0.5) / dens) as f32;
-            for (x, o) in row.iter_mut().enumerate() {
-                let px = (origin.0 + (x as f64 + 0.5) / dens) as f32;
-                let (d, q1, q2, age) = trace(px, py);
-                *o = tex_at(d, q1, q2, age);
+            let j = y / B;
+            let xs: Vec<usize> = (0..row.len())
+                .filter(|&x| {
+                    let i = x / B;
+                    ![
+                        corner[j * bw + i],
+                        corner[j * bw + i + 1],
+                        corner[(j + 1) * bw + i],
+                        corner[(j + 1) * bw + i + 1],
+                    ]
+                    .iter()
+                    .all(|&c| c > 0.0)
+                })
+                .collect();
+            let pts: Vec<[f32; 2]> = xs.iter().map(|&x| [(origin.0 + (x as f64 + 0.5) / dens) as f32, py]).collect();
+            let mut res = Vec::new();
+            trace_batch(&pts, 0.0, &mut res);
+            for (&x, &(d, q1, q2, age, _)) in xs.iter().zip(&res) {
+                row[x] = tex_at(d, q1, q2, age);
             }
         });
         return out;
@@ -378,9 +474,10 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     let (gx0, gy0) = (origin.0 + 0.5 * cell - cell, origin.1 + 0.5 * cell - cell);
     par::rows_mut(&mut coarse, gw * 6, |j, row| {
         let py = (gy0 + j as f64 * cell) as f32;
-        for i in 0..gw {
-            let px = (gx0 + i as f64 * cell) as f32;
-            let (d, q1, q2, age) = trace(px, py);
+        let pts: Vec<[f32; 2]> = (0..gw).map(|i| [(gx0 + i as f64 * cell) as f32, py]).collect();
+        let mut res = Vec::new();
+        trace_batch(&pts, 0.0, &mut res);
+        for (i, &(d, q1, q2, age, _)) in res.iter().enumerate() {
             row[i * 6..i * 6 + 6].copy_from_slice(&[d, q1[0], q1[1], q2[0], q2[1], age]);
         }
     });
@@ -421,6 +518,9 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     });
     out
 }
+
+/// What one trace found: density, two texture coordinates, mean age, clearance.
+type Traced = (f32, [f32; 2], [f32; 2], f32, f32);
 
 /// Amplitude of each puff size (octave `o` has size `lam_max / 2^o`): a fractal
 /// falloff toward small puffs, with sizes much larger than the plume's local

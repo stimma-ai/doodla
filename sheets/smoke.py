@@ -133,7 +133,7 @@ def characters():
     c.ellipse(820, 940, 800, 320)
     c.fill("#fff6d6")
     c.circle(760, 180, 70)
-    c.fog(kind="ground", t=0.0, top=700, height=110, color="#9aa6bb", density=1.4)
+    c.fog(kind="ground", t=0.0, top=640, height=150, color="#aab4c6", density=2.4)
     out.append(("ground fog: night", c))
 
     c = canvas("#4a7fc1", "#b9d3ea")
@@ -179,7 +179,7 @@ def colored_and_lit():
     out.append(("wisps backlit", c))
 
     c = canvas("#2c1a2e", "#e08a4a")
-    c.smoke(sources=[dd.smoke_line(300, 1000, 700, 1000)], kind="billows", t=4.0, backlight=3.0,
+    c.smoke(sources=[dd.smoke_point(480, 1000, size=70)], kind="billows", t=4.0, backlight=2.0,
             backlight_x=520, backlight_y=420, color="#8d8a86", ambient="#3a2a40", light_color="#ffb070")
     out.append(("billows against sunset", c))
 
@@ -263,7 +263,7 @@ def fog_cells():
     out.append(("clouds: stratus", c))
 
     c = canvas("#2d5fa6", "#9ec3e6")
-    c.clouds(kind="cirrus", t=0.0, coverage=0.6, seed=8)
+    c.clouds(kind="cirrus", t=0.0, coverage=0.65, seed=8)
     out.append(("clouds: cirrus", c))
 
     c = canvas("#40355a", "#f0a060")
@@ -278,16 +278,16 @@ def shaped():
     c.text_size(250)
     c.text_align("center", "center")
     f = c.text_field("SMOKE", 500, 720)
-    c.smoke(sources=dd.smoke_area(f, amount=0.5, size=6, start=0.0, stop=0.4), kind="steam", t=1.4, life=3.0,
-            turbulence=0.5)
+    c.smoke(sources=dd.smoke_area(f, amount=0.8, size=5, start=0.0, stop=0.5), kind="wisps", t=0.8, spread=0.06,
+            turbulence=0.7, laminar=40)
     out.append(("text puffed out", c))
 
     c = canvas("#0f1014", "#1b1d24")
     c.text_size(250)
     c.text_align("center", "center")
     paths = c.text_paths("SMOKE", 500, 760)
-    c.smoke(sources=dd.smoke_path(paths, size=3, amount=0.12), kind="wisps", t=2.5, turbulence=0.35, laminar=60,
-            puff=0.8)
+    c.smoke(sources=dd.smoke_path(paths, size=3, amount=0.035), kind="wisps", t=2.5, turbulence=0.35, laminar=60,
+            puff=0.8, spread=0.07)
     c.fill("#d06a2c")
     c.text("SMOKE", 500, 760)
     out.append(("smoke off letters", c))
@@ -296,7 +296,7 @@ def shaped():
     c.no_stroke()
     c.fill("#2a1a12")
     c.ellipse(500, 860, 300, 90)
-    c.smoke(sources=dd.smoke_ring(500, 850, 130, radius_y=36, amount=0.2), kind="wisps", t=3.0, puff=0.7)
+    c.smoke(sources=dd.smoke_ring(500, 850, 130, radius_y=36, amount=0.06), kind="wisps", t=3.0, puff=0.7, spread=0.07)
     out.append(("ring of embers", c))
 
     c = canvas("#1a1c22", "#2b2e37")
@@ -318,7 +318,7 @@ def shaped():
     c.no_stroke()
     c.fill("#22150c")
     c.rect(150, 880, 700, 120)
-    c.smoke(sources=dd.smoke_line(170, 880, 830, 880, amount=0.18), kind="wisps", t=3.0, spread=0.03, puff=1.0)
+    c.smoke(sources=dd.smoke_line(170, 880, 830, 880, amount=0.06), kind="wisps", t=3.0, spread=0.07, puff=1.0)
     out.append(("smoldering edge", c))
 
     c = canvas("#0c0d10", "#15171c")
@@ -353,10 +353,9 @@ ARGS = {
 #: Source constructors draw nothing on their own.
 SKIP_SWEEP = ("smoke_point", "smoke_line", "smoke_ring", "smoke_path", "smoke_area")
 
-#: Benchmark targets at 1024 x 1024 (ms): wisps (the default smoke) 300, fog and
-#: clouds as materials.
-TARGETS = {"smoke": 300.0, "smoke_point": 1.0, "smoke_line": 1.0, "smoke_ring": 1.0, "smoke_path": 1.0,
-           "smoke_area": 1.0}
+#: Benchmark targets at 1024 x 1024 (ms): wisps (the default smoke) 300; fog and
+#: clouds as materials; source constructors are a Python call.
+TARGETS = {"smoke": 300.0, **{n: 5.0 for n in ("smoke_point", "smoke_line", "smoke_ring", "smoke_path", "smoke_area")}}
 
 
 @dd.program(size=(1000, 1000))

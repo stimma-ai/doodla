@@ -188,8 +188,35 @@ pub enum Geo {
     Point { c: [f32; 2] },
     /// A segment with its unit direction and length.
     Seg { a: [f32; 2], e: [f32; 2], len: f32, u0: f32 },
-    /// A field read at the trace position.
-    Area { field: Arc<Field> },
+    /// A field read at the trace position: copies blurred ever wider (widths
+    /// `sigma0 * 2^k`) so it can spread like any source, each sampled `spacing`
+    /// apart along a step.
+    Area { levels: Vec<AreaLevel> },
+}
+
+/// One blur level of an emitting field.
+#[derive(Clone, Debug)]
+pub struct AreaLevel {
+    /// The field blurred to this level's width.
+    pub field: Arc<Field>,
+    /// Sample spacing along a step, document units.
+    pub spacing: f32,
+}
+
+impl AreaLevel {
+    fn along(&self, p0: [f32; 2], p1: [f32; 2]) -> (f32, f32) {
+        let d = [p1[0] - p0[0], p1[1] - p0[1]];
+        let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        let n = ((len / self.spacing.max(1e-4)).ceil() as usize).clamp(1, 48);
+        let (mut acc, mut at) = (0.0, 0.0);
+        for i in 0..n {
+            let s = (i as f32 + 0.5) / n as f32;
+            let v = self.field.sample((p0[0] + d[0] * s) as f64, (p0[1] + d[1] * s) as f64).max(0.0);
+            acc += v;
+            at += v * s;
+        }
+        (acc / n as f32, if acc > 0.0 { at / acc } else { 0.5 })
+    }
 }
 
 /// Gaussian CDF.
@@ -226,9 +253,10 @@ impl Prim {
     /// Emission integrated along the trace step from `p0` to `p1`, per unit of
     /// emission rate and time. The source profile is widened by the covariance
     /// `cov` (`[xx, xy, yy]`, document units squared). The caller multiplies by `q`,
-    /// the time step and the age weight.
+    /// the time step and the age weight. Also returns where along the step (0..1)
+    /// the emission was met, so the caller can age it exactly.
     #[inline]
-    pub fn integral(&self, p0: [f32; 2], p1: [f32; 2], cov: [f32; 3]) -> f32 {
+    pub fn integral(&self, p0: [f32; 2], p1: [f32; 2], cov: [f32; 3]) -> (f32, f32) {
         let s0 = self.sigma0 * self.sigma0;
         let (cxx, cxy, cyy) = (s0 + cov[0], cov[1], s0 + cov[2]);
         match &self.geo {
@@ -245,17 +273,17 @@ impl Prim {
                 let c0 = quad(r, r);
                 let norm = 1.0 / (2.0 * PI * det.sqrt());
                 if a < 1e-9 {
-                    return norm * (-0.5 * c0).exp();
+                    return (norm * (-0.5 * c0).exp(), 0.5);
                 }
                 let base = (c0 - b * b / a).max(0.0);
                 let lateral = (-0.5 * base).exp();
                 if lateral < 1e-7 {
-                    return 0.0;
+                    return (0.0, 0.5);
                 }
                 let k = (0.5 * a).sqrt();
                 let sstar = -b / a;
                 let s = (PI / (2.0 * a)).sqrt() * (erf(k * (1.0 - sstar)) - erf(-k * sstar));
-                norm * lateral * s
+                (norm * lateral * s, sstar.clamp(0.0, 1.0))
             }
             Geo::Seg { a, e, len, u0: arc0 } => {
                 let n = [-e[1], e[0]];
@@ -267,7 +295,7 @@ impl Prim {
                 let h1 = r1[0] * n[0] + r1[1] * n[1];
                 let lim = 5.0 * sig_n;
                 if (h0 > lim && h1 > lim) || (h0 < -lim && h1 < -lim) {
-                    return 0.0;
+                    return (0.0, 0.5);
                 }
                 let u0 = r0[0] * e[0] + r0[1] * e[1];
                 let u1 = r1[0] * e[0] + r1[1] * e[1];
@@ -277,7 +305,7 @@ impl Prim {
                 let um = u0 + sm * (u1 - u0);
                 let cap = phi(um / sig_e) - phi((um - len) / sig_e);
                 if cap < 1e-6 {
-                    return 0.0;
+                    return (0.0, 0.5);
                 }
                 let norm = 1.0 / ((2.0 * PI).sqrt() * sig_n);
                 let mut patch = 1.0;
@@ -285,21 +313,41 @@ impl Prim {
                     let v = n.gradient2(((arc0 + um) * inv_len) as f64, self.id as f64 * 3.7);
                     patch = (1.0 + amt * 1.8 * v).max(0.0);
                 }
-                norm * cap * patch * gauss_line_integral(h0, h1, sig_n)
+                (norm * cap * patch * gauss_line_integral(h0, h1, sig_n), sm)
             }
-            Geo::Area { field } => {
-                let sigma = (0.5 * (cxx + cyy)).sqrt();
-                let d = [p1[0] - p0[0], p1[1] - p0[1]];
-                let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
-                let n = ((len / (0.4 * sigma.max(1e-3))).ceil() as usize).clamp(1, 24);
-                let mut acc = 0.0;
-                for i in 0..n {
-                    let s = (i as f32 + 0.5) / n as f32;
-                    acc += field.sample((p0[0] + d[0] * s) as f64, (p0[1] + d[1] * s) as f64).max(0.0);
+            Geo::Area { levels } => {
+                // Pick the blur level matching how far the smoke has spread: the
+                // geometric mean width, which stretching by the flow leaves alone.
+                let want = (cxx * cyy - cxy * cxy).max(0.0).sqrt().sqrt() / self.sigma0.max(1e-6);
+                let k = want.max(1.0).log2().min((levels.len() - 1) as f32);
+                let k0 = k.floor() as usize;
+                let f = k - k0 as f32;
+                let (v0, a0) = levels[k0].along(p0, p1);
+                if f < 1e-3 || k0 + 1 >= levels.len() {
+                    return (v0, a0);
                 }
-                acc / n as f32
+                let (v1, a1) = levels[k0 + 1].along(p0, p1);
+                (v0 + (v1 - v0) * f, a0 + (a1 - a0) * f)
             }
         }
+    }
+
+    /// Whether the step from `p0` to `p1` (with box `lo..hi`) comes within `margin`
+    /// of this primitive: exact for points, by boxes otherwise.
+    #[inline]
+    pub fn within(&self, p0: [f32; 2], p1: [f32; 2], lo: [f32; 2], hi: [f32; 2], margin: f32) -> bool {
+        if !self.near(lo, hi, margin) {
+            return false;
+        }
+        if let Geo::Point { c } = &self.geo {
+            let d = [p1[0] - p0[0], p1[1] - p0[1]];
+            let r = [c[0] - p0[0], c[1] - p0[1]];
+            let dd = d[0] * d[0] + d[1] * d[1];
+            let u = if dd > 1e-12 { ((r[0] * d[0] + r[1] * d[1]) / dd).clamp(0.0, 1.0) } else { 0.0 };
+            let (ex, ey) = (r[0] - d[0] * u, r[1] - d[1] * u);
+            return ex * ex + ey * ey <= margin * margin;
+        }
+        true
     }
 
     /// Whether the step's box, grown by `margin`, can touch this primitive.
@@ -390,17 +438,69 @@ pub fn prims(
                 } else {
                     field.clone()
                 };
+                // The box of where the field actually emits (a text field covers the
+                // whole canvas but emits only inside the letters).
+                let (mut i0, mut j0, mut i1, mut j1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+                for j in 0..field.height {
+                    for i in 0..field.width {
+                        if field.data[j * field.width + i] > 1e-3 {
+                            i0 = i0.min(i);
+                            i1 = i1.max(i);
+                            j0 = j0.min(j);
+                            j1 = j1.max(j);
+                        }
+                    }
+                }
+                if i0 == usize::MAX {
+                    continue;
+                }
+                let (cw, chh) = (e.w / field.width as f64, e.h / field.height as f64);
                 let bbox = [
-                    (e.x - 3.0 * sigma0) as f32,
-                    (e.y - 3.0 * sigma0) as f32,
-                    (e.x + e.w + 3.0 * sigma0) as f32,
-                    (e.y + e.h + 3.0 * sigma0) as f32,
+                    (e.x + i0 as f64 * cw) as f32,
+                    (e.y + j0 as f64 * chh) as f32,
+                    (e.x + (i1 + 1) as f64 * cw) as f32,
+                    (e.y + (j1 + 1) as f64 * chh) as f32,
                 ];
-                out.push(mk(Geo::Area { field }, q, bbox));
+                out.push(mk(Geo::Area { levels: area_levels(field, sigma0) }, q, bbox));
             }
         }
     }
     out
+}
+
+/// Blur levels of an emitting field: widths `sigma0 * 2^k`, each kept at about
+/// three samples per width so wide levels are small.
+fn area_levels(field: Arc<Field>, sigma0: f64) -> Vec<AreaLevel> {
+    let e = field.extent;
+    let cell = |f: &Field| (e.w / f.width as f64).max(e.h / f.height as f64);
+    let mut out = vec![AreaLevel { spacing: (0.45 * sigma0.max(cell(&field))) as f32, field: field.clone() }];
+    let mut cur = field;
+    let mut sig = sigma0;
+    for _ in 0..7 {
+        let target = sig * 2.0;
+        let mut f = (*cur).clone();
+        // Shrink while cells stay under a third of the width.
+        if cell(&f) * 2.0 < target / 3.0 && f.width > 8 && f.height > 8 {
+            f = doodla_core::resample::resample_field(&f, f.width.div_ceil(2), f.height.div_ceil(2));
+        }
+        // Add the blur that takes the width from `sig` to `target`.
+        let add = (target * target - sig * sig).sqrt();
+        let (sx, sy) = ((add * f.width as f64 / e.w) as f32, (add * f.height as f64 / e.h) as f32);
+        doodla_core::blur::gaussian_field(&mut f, sx, sy, doodla_core::blur::Edge::Transparent);
+        let c = cell(&f);
+        let f = Arc::new(f);
+        out.push(AreaLevel { spacing: (0.45 * target.max(c)) as f32, field: f.clone() });
+        cur = f;
+        sig = target;
+        if f_too_small(&cur) {
+            break;
+        }
+    }
+    out
+}
+
+fn f_too_small(f: &Field) -> bool {
+    f.width <= 8 || f.height <= 8
 }
 
 #[cfg(test)]
@@ -430,7 +530,7 @@ mod tests {
         }
         let want = acc / n as f64;
         let e = s * s - 1.0;
-        let got = p.integral(p0, p1, [e, 0.0, e]) as f64;
+        let got = p.integral(p0, p1, [e, 0.0, e]).0 as f64;
         assert!((got - want).abs() < 1e-4 * want.max(1e-3), "{got} vs {want}");
     }
 
@@ -456,7 +556,7 @@ mod tests {
         }
         let want = acc / n as f64;
         let e = s * s - 1.0;
-        let got = p.integral(p0, p1, [e, 0.0, e]) as f64;
+        let got = p.integral(p0, p1, [e, 0.0, e]).0 as f64;
         assert!((got - want).abs() < 2e-3 * want, "{got} vs {want}");
     }
 

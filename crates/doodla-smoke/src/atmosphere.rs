@@ -372,7 +372,7 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     let env = smoothstep(0.0, 0.4, hb) * smoothstep(1.3, 0.8, hb);
                     let strand = (1.0 - n.abs() * 1.8).max(0.0);
                     let patch = warp.fbm3(NoiseKind::Gradient, u * 0.22 + 9.0, v * 0.1, z, 2.0, 0.5);
-                    let mask = smoothstep(-0.05, 0.45, patch + (cover - 0.5) * 0.9);
+                    let mask = smoothstep(-0.35, 0.25, patch + (cover - 0.5) * 1.2);
                     (strand * strand * 1.3 - 0.2) * mask * env
                 }
                 _ => {

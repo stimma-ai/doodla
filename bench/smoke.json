@@ -1,0 +1,100 @@
+{
+  "family": "smoke",
+  "ops": {
+    "clouds": {
+      "kind": "material",
+      "ms": {
+        "1024": 177.58,
+        "2048": 716.8
+      },
+      "target_ms": 500.0
+    },
+    "fog": {
+      "kind": "material",
+      "ms": {
+        "1024": 89.14,
+        "2048": 151.23
+      },
+      "target_ms": 500.0
+    },
+    "smoke": {
+      "kind": "material",
+      "ms": {
+        "1024": 340.95,
+        "2048": 395.78
+      },
+      "target_ms": 300.0
+    },
+    "smoke_area": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.98,
+        "2048": 0.97
+      },
+      "target_ms": 5.0
+    },
+    "smoke_line": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.98,
+        "2048": 0.96
+      },
+      "target_ms": 5.0
+    },
+    "smoke_path": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.97,
+        "2048": 0.98
+      },
+      "target_ms": 5.0
+    },
+    "smoke_point": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.97,
+        "2048": 0.97
+      },
+      "target_ms": 5.0
+    },
+    "smoke_ring": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.97,
+        "2048": 0.99
+      },
+      "target_ms": 5.0
+    }
+  },
+  "programs": {
+    "billows": {
+      "kind": "program",
+      "ms": {
+        "1024": 98.75,
+        "2048": 398.1
+      },
+      "target_ms": 2000.0
+    },
+    "fog_shafts": {
+      "kind": "program",
+      "ms": {
+        "1024": 82.11,
+        "2048": 144.02
+      },
+      "target_ms": 2000.0
+    },
+    "wisps": {
+      "kind": "program",
+      "ms": {
+        "1024": 357.29,
+        "2048": 427.11
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}
