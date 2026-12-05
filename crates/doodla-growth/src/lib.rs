@@ -6,6 +6,11 @@
 //! - [`fracture`]: frost on glass and crack networks (mud, craquelure, glaze, shatter).
 //! - [`diffgrowth`]: a line that buckles and folds as it grows.
 //! - [`aggregate`]: diffusion-limited aggregation and L-systems.
+//! - [`fern`]: botanical/IFS fractals (spleenwort, maidenhair, tree fern, Romanesco).
+//! - [`apollonian`]: recursive Apollonian fractal circle gaskets.
+//! - [`fractal`]: geometric fractal curves and canopies (Koch, dragon, Hilbert, Gosper, Sierpinski, Levy, Minkowski, Pythagoras).
+//! - [`dendrite`]: high-detail shaded dendritic DLA crystals from point, line, ring, geode or star seeds.
+//! - [`fractal_field`]: escape-time Julia, Mandelbrot and Burning Ship filigree fields.
 //! - [`draw`]: tapered strokes with leaves and blossoms for any grown lines.
 //!
 //! Branching generators return lines as a list of `(n, 3)` arrays of `x, y, width`
@@ -15,9 +20,14 @@
 use doodla_core::op::{Params, Reach, Registry, Value};
 
 pub mod aggregate;
+pub mod apollonian;
 pub mod colonize;
+pub mod dendrite;
 pub mod diffgrowth;
 pub mod draw;
+pub mod fern;
+pub mod fractal;
+pub mod fractal_field;
 pub mod fracture;
 pub mod rd;
 pub mod region;
@@ -42,6 +52,11 @@ pub fn register(reg: &mut Registry) {
         diffgrowth::DIFFERENTIAL_GROWTH,
         aggregate::AGGREGATE,
         aggregate::LSYSTEM,
+        fern::FERN,
+        apollonian::APOLLONIAN,
+        fractal::FRACTAL_CURVE,
+        dendrite::DENDRITE,
+        fractal_field::FRACTAL_FIELD,
         draw::DRAW_BRANCHES,
         draw::LEAF_OUTLINE,
     ] {

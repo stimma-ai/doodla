@@ -26,7 +26,7 @@ from .._ops import ENV, camel
 
 #: Generators that take their extent from the canvas.
 _CANVAS_OPS = ("tree", "roots", "veins", "rivers", "colonize", "vine", "wreath", "garland",
-               "lightning", "frost", "cracks", "aggregate", "lsystem", "differential_growth")
+               "lightning", "frost", "cracks", "aggregate", "lsystem", "fractal_curve", "differential_growth")
 
 _GRID = [
     ("like", "A Layer whose extent the growth fills (default: the program's canvas)."),

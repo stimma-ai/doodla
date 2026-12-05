@@ -67,6 +67,9 @@ pub const DRAW_BRANCHES: OpSpec = OpSpec {
             .placed()
             .doc("A list of (n, 3) arrays of x, y and width, or (n, 2) arrays drawn at width."),
         ParamSpec::color("color", "#2b2118").doc("Branch color."),
+        ParamSpec::color("tip_color", "#2b2118")
+            .optional()
+            .doc("Optional color at the thinnest tips; when set, branches blend smoothly in OKLab from color (thickest) to tip_color (thinnest)."),
         ParamSpec::float("thickness", 1.0).range(0.0, 100.0).sweep(0.3, 3.0).doc("Multiplies every width."),
         ParamSpec::length("width", 2.0).range(0.0, 1e6).doc("Width for lines without a width column."),
         ParamSpec::float("fade", 0.0)
@@ -887,12 +890,19 @@ fn draw_blossom(
     }
 }
 
-/// Draws tapered strokes with optional width-based opacity fade (thinner branches dimmer).
-fn stroke_branches(layer: &mut Layer, strokes: &[(Polyline, Vec<f64>)], color: Color, fade: f64, style: &StrokeStyle) {
+/// Draws tapered strokes with optional width-based opacity fade and OKLab tip color gradient.
+fn stroke_branches(
+    layer: &mut Layer,
+    strokes: &[(Polyline, Vec<f64>)],
+    color: Color,
+    tip_color: Option<Color>,
+    fade: f64,
+    style: &StrokeStyle,
+) {
     if strokes.is_empty() {
         return;
     }
-    if fade <= 1e-4 {
+    if fade <= 1e-4 && tip_color.is_none() {
         doodla_vector::stroke_with_radii(layer, strokes, &Paint::solid(color), style, Affine::IDENTITY);
         return;
     }
@@ -936,8 +946,14 @@ fn stroke_branches(layer: &mut Layer, strokes: &[(Polyline, Vec<f64>)], color: C
             continue;
         }
         let f = (b as f64 + 0.5) / BUCKETS as f64;
-        let mut paint = Paint::solid(color);
-        paint.opacity = ((1.0 - fade) + fade * f.powf(0.85)).clamp(0.05, 1.0) as f32;
+        let c = match tip_color {
+            Some(tc) => crate::fern::lerp_oklab(tc, color, f),
+            None => color,
+        };
+        let mut paint = Paint::solid(c);
+        if fade > 1e-4 {
+            paint.opacity = ((1.0 - fade) + fade * f.powf(0.85)).clamp(0.05, 1.0) as f32;
+        }
         doodla_vector::stroke_with_radii(layer, bin, &paint, style, Affine::IDENTITY);
     }
 }
@@ -967,6 +983,7 @@ fn draw_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let variety = p.f("variety");
     let fade = p.f("fade");
     let branch_color = p.color("color");
+    let tip_color = p.is_set("tip_color").then(|| p.color("tip_color"));
     let layer = ctx.layer()?;
     let style = StrokeStyle { cap: Cap::Round, join: Join::Round, ..Default::default() };
     let mut strokes: Vec<(Polyline, Vec<f64>)> = Vec::with_capacity(lines.len());
@@ -983,7 +1000,7 @@ fn draw_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
         strokes.push((Polyline::from_points(pts, false), radii));
     }
-    stroke_branches(layer, &strokes, branch_color, fade, &style);
+    stroke_branches(layer, &strokes, branch_color, tip_color, fade, &style);
 
     let leaves = p.f("leaves");
     let blossoms = p.f("blossoms");

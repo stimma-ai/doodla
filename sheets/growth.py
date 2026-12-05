@@ -10,7 +10,7 @@ import math
 import numpy as np
 from _common import dd, grid, inputs
 
-TITLE = "growth: reaction-diffusion, branching, cracks and differential growth"
+TITLE = "growth: reaction-diffusion, branching, cracks, differential growth and fractals"
 
 #: Every cell is a 500-unit square (5 inches) rendered at PX pixels.
 DOC = 500.0
@@ -48,8 +48,13 @@ ARGS = {
     "differential_growth": {"shape": None},
     "lsystem": {"plant": "fern", "iterations": 7},
     "leaf_outline": {"base": (500, 900), "tip": (500, 100)},
+    "fern": {"kind": "spleenwort", "depth": 3},
+    "apollonian": {"arrangement": "classic", "style": "jewel", "depth": 7},
+    "fractal_curve": {"kind": "dragon", "depth": 12},
+    "dendrite": {"seed_shape": "point", "particles": 8000, "symmetry": 6},
+    "fractal_field": {"pattern": "julia_spiral", "mode": "filigree", "iterations": 160},
 }
-INPUTS = {"draw_branches": "paper"}
+INPUTS = {"draw_branches": "paper", "fern": "paper", "apollonian": "paper", "dendrite": "paper"}
 TARGETS = {
     "reaction_diffusion": 500.0,
     "leaf_outline": 5.0,
@@ -68,6 +73,11 @@ TARGETS = {
     "lsystem": 300.0,
     "differential_growth": 300.0,
     "draw_branches": 500.0,
+    "fern": 500.0,
+    "apollonian": 500.0,
+    "fractal_curve": 150.0,
+    "dendrite": 500.0,
+    "fractal_field": 150.0,
 }
 
 # ---------------------------------------------------------------------------
@@ -368,6 +378,103 @@ def vine_at(t):
 
 
 # ---------------------------------------------------------------------------
+# Fractal growth
+
+
+def fern_cell(kind, bg="#f4efe4", stock="cotton_rag", **kw):
+    layer = page(bg, stock=stock)
+    layer.fern(kind=kind, seed=5, **kw)
+    return layer
+
+
+def dendrite_cell(seed_shape, bg, color, tip_color, **kw):
+    layer = dd.Layer(DOC, DOC, density=PX / DOC, background=bg)
+    layer.dendrite(seed_shape=seed_shape, color=color, tip_color=tip_color, seed=4, **kw)
+    return layer
+
+
+def apollonian_cell(arrangement, style, bg="#f5f0e4", stock="cotton_rag", **kw):
+    layer = page(bg, stock=stock)
+    layer.apollonian(arrangement=arrangement, style=style, seed=3, **kw)
+    return layer
+
+
+def fractal_curve_cell(kind, bg, color, tip_color=None, stock=None, curve_kw=None, draw_kw=None):
+    layer = page(bg, stock=stock) if stock else dd.Layer(DOC, DOC, density=PX / DOC, background=bg)
+    lines = dd.fractal_curve(kind=kind, like=layer, **(curve_kw or {}))
+    dk = dict(draw_kw or {})
+    if tip_color is not None:
+        dk["tip_color"] = tip_color
+    layer.draw_branches(lines, color=color, **dk)
+    return layer
+
+
+def fractal_field_cell(pattern, mode, colors, **kw):
+    f = dd.fractal_field(pattern=pattern, mode=mode, like=board(), **kw)
+    return swatch(f, colors)
+
+
+def fractal_cells():
+    return [
+        # Botanical / IFS fractals
+        ("fern: spleenwort (Barnsley)", fern_cell("spleenwort", curl=0.38, depth=3,
+                                                  color="#27562b", tip_color="#98c94b", stem_color="#19331b")),
+        ("fern: maidenhair fan", fern_cell("maidenhair", curl=0.25, depth=3,
+                                           color="#2b6138", tip_color="#8cc456", stem_color="#231c18")),
+        ("fern: tree fern frond", fern_cell("tree_fern", bg="#172420", stock=None, curl=0.28, depth=3,
+                                            color="#2b6e49", tip_color="#b8e27c", stem_color="#1d3b2b")),
+        ("fern: romanesco spiral", fern_cell("romanesco", bg="#1a221b", stock=None, curl=0.35, depth=3,
+                                             color="#2d632c", tip_color="#c6e35c", stem_color="#122114")),
+        # Dendritic DLA crystals
+        ("dendrite: 6-fold crystal star", dendrite_cell("star", "#0b1322", "#3a7bd5", "#e8f8ff",
+                                                        particles=9000, symmetry=6, anisotropy=0.82, fade=0.3)),
+        ("dendrite: inward crystal geode", dendrite_cell("geode", "#141024", "#5d3fd3", "#f0b8ff",
+                                                         particles=8500, symmetry=6, anisotropy=0.65, fade=0.2)),
+        ("dendrite: moss agate mineral", dendrite_cell("point", "#efe6d4", "#24190f", "#9e6b35",
+                                                       particles=9000, symmetry=0, stickiness=0.75, fade=0.15)),
+        ("dendrite: sea-fan coral ring", dendrite_cell("ring", "#0e2230", "#b8362a", "#f7b267",
+                                                       particles=9000, symmetry=0, stickiness=0.9, fade=0.2)),
+        # Apollonian circle gaskets
+        ("apollonian: classic jewel", apollonian_cell("classic", "jewel", color="#1b3a5c", accent="#e3a84f",
+                                                      stroke_color="#f8f3e8", depth=7)),
+        ("apollonian: triad brass rings", apollonian_cell("triad", "rings", bg="#f3ece0", stock="laid",
+                                                          color="#24324a", accent="#b57a2e", stroke_width=1.8, depth=7)),
+        ("apollonian: spiral nested jewel", apollonian_cell("spiral", "jewel", bg="#161b22", stock=None,
+                                                            color="#1f5e58", accent="#e07a5f", stroke_color="#f2e9dc",
+                                                            depth=7)),
+        ("apollonian: asymmetric etched", apollonian_cell("asymmetric", "etched", bg="#f6f1e6", stock="cotton_rag",
+                                                          color="#222a38", accent="#8c4a2f", stroke_width=1.35, depth=7)),
+        # Geometric fractal curves
+        ("fractal_curve: Koch snowflake", fractal_curve_cell("koch", "#0e1d30", "#d8ecff",
+                                                             curve_kw={"depth": 4, "round": 0.0, "width": 2.1})),
+        ("fractal_curve: Heighway dragon", fractal_curve_cell("dragon", "#f6f0e4", "#1b2e63", tip_color="#c93b2b",
+                                                              stock="cotton_rag",
+                                                              curve_kw={"depth": 11, "taper": 0.48, "round": 0.28, "width": 2.9})),
+        ("fractal_curve: Hilbert labyrinth", fractal_curve_cell("hilbert", "#f5efe2", "#1f4d43", tip_color="#c88a2e",
+                                                                stock="laid",
+                                                                curve_kw={"depth": 5, "taper": 0.6, "round": 0.22, "width": 4.2})),
+        ("fractal_curve: Gosper flowsnake", fractal_curve_cell("gosper", "#121c26", "#2ea89c", tip_color="#f2c96b",
+                                                               curve_kw={"depth": 4, "taper": 0.65, "round": 0.24, "width": 3.2})),
+        ("fractal_curve: Minkowski island", fractal_curve_cell("minkowski", "#f4ede0", "#5a2434",
+                                                               stock="hot_press",
+                                                               curve_kw={"depth": 3, "round": 0.08, "width": 1.8})),
+        ("fractal_curve: Pythagoras canopy", fractal_curve_cell("pythagoras", "#f5f0e3", "#2b2118", tip_color="#4e8c44",
+                                                                stock="cold_press",
+                                                                curve_kw={"depth": 9, "taper": 0.45})),
+        # Escape-time fractal fields
+        ("fractal_field: Julia spiral filigree", fractal_field_cell("julia_spiral", "filigree",
+                                                                    ["#0c1424", "#24577a", "#f0c869"])),
+        ("fractal_field: Julia Baroque lace", fractal_field_cell("julia_lace", "filigree",
+                                                                 ["#1a0f1f", "#8a2e5c", "#f6d6b8"])),
+        ("fractal_field: Julia orbit-trap lace", fractal_field_cell("julia_frost", "orbit",
+                                                                    ["#0f241f", "#3e8c6e", "#f4eedc"], detail=1.15)),
+        ("fractal_field: Mandelbrot filigree", fractal_field_cell("mandelbrot", "filigree",
+                                                                  ["#0c1220", "#2f5f98", "#f7e0a3"],
+                                                                  center=(-0.745, 0.115), zoom=4.8, detail=1.25)),
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Programs (timed by the benchmark)
 
 
@@ -385,7 +492,18 @@ def coral_letters(p, seed: int = 3, t: float = 1.0):
     p.image(dd.colorize(f, ["#0d3540", "#ff8a6e"]), 0, 0)
 
 
-PROGRAMS = {"botanical_border": botanical_border, "coral_letters": coral_letters}
+@dd.program(size=(1000, 1000))
+def fractal_medallion(p, seed: int = 3, t: float = 1.0):
+    p.background("#f5f0e4")
+    p.apollonian(arrangement="spiral", style="jewel", color="#1b3a5c", accent="#e3a84f",
+                 stroke_color="#f8f3e8", depth=7, t=t, seed=seed)
+
+
+PROGRAMS = {
+    "botanical_border": botanical_border,
+    "coral_letters": coral_letters,
+    "fractal_medallion": fractal_medallion,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -430,5 +548,6 @@ def sheet():
         cells.append((f"coral text, t = {t}", coral_text(t)))
     for t in (0.3, 0.65):
         cells.append((f"vine, t = {t}", vine_at(t)))
+    cells += fractal_cells()
     return grid([c for _, c in cells], [lab for lab, _ in cells], cols=6, cell=PX, title=TITLE,
-                notes="every cell 5 x 5 inches; reaction-diffusion fields colorized with two colors")
+                notes="every cell 5 x 5 inches; reaction-diffusion and fractal fields colorized with palettes")
