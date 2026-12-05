@@ -9,7 +9,7 @@
 *material*. Blind deboss: presses the shape down into the sheet, with no ink; soft shoulders and a faint shadow inside the far wall.
 
 ```python
-layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.45, occlusion=0.25, sheen=0.06, burnish=0.8, strength=1.0, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.45, occlusion=0.25, sheen=0.06, burnish=0.8, strength=1.0, source='auto', linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -25,6 +25,7 @@ layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=
 | `burnish` | float | `0.8` | 0 to 1 | How much the die irons the paper's texture flat where it presses. |
 | `strength` | float | `1.0` | 0 to 20 | Exaggerates the relief. |
 | `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `linear` | bool | `True` |  | Light in linear light, like the real thing. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -37,7 +38,7 @@ layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=
 *material*. Blind emboss: pushes the sheet up in the shape, with no ink, as a die would; soft shoulders and a faint shadow.
 
 ```python
-layer.emboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.45, occlusion=0.25, sheen=0.06, burnish=0.8, strength=1.0, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+layer.emboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.45, occlusion=0.25, sheen=0.06, burnish=0.8, strength=1.0, source='auto', linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -53,6 +54,7 @@ layer.emboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=
 | `burnish` | float | `0.8` | 0 to 1 | How much the die irons the paper's texture flat where it presses. |
 | `strength` | float | `1.0` | 0 to 20 | Exaggerates the relief. |
 | `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `linear` | bool | `True` |  | Light in linear light, like the real thing. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |

@@ -1309,12 +1309,6 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
             _ => Ok(Value::None),
         };
     }
-    // Number-or-Field parameters are sampled by generic code (`Scalar::at`), which needs
-    // samples; a plain Field parameter is the op's to interpret (some read an empty
-    // Field as "none").
-    if let (Value::Field(f), true) = (&v, p.varying || p.kind == ParamKind::Scalar) {
-        check_field(f, false).map_err(|m| Error::value(format!("{}: {m}", who())))?;
-    }
     if let Value::Layer(l) = &v {
         check_layer(l).map_err(|m| Error::value(format!("{}: {m}", who())))?;
     }

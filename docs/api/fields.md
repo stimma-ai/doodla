@@ -6,10 +6,10 @@
 
 ### `along_path`
 
-*constructor*. Places a motif evenly along a path, the way borders are built: returns {'edges': (n, 6) transforms, 'corners': (m, 6) transforms}. Each side between corners gets a whole number of motifs, centered, so corners stay symmetric. Corner transforms sit on the corner with x along the side arriving there.
+*constructor*. Places a motif evenly along a path, the way borders are built: returns {'edges': (n, 6), 'corners': (m, 6), 'even': (n0, 6), 'odd': (n1, 6)} transforms. Each side between corners gets a whole number of motifs, centered and inset by corner_margin, closing cleanly on closed paths.
 
 ```python
-dd.along_path(path, spacing=20.0, closed=None, corner_angle=0.5, align=True, stretch=False, offset=0.0)
+dd.along_path(path, spacing=20.0, closed=None, corner_angle=0.5, align=True, stretch=False, offset=0.0, corner_margin=0.0, corner_mode='rotate', corner_scale=1.0, alternate='none', mirror=False, mirror_sides=False, scale=1.0, taper=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -20,7 +20,15 @@ dd.along_path(path, spacing=20.0, closed=None, corner_angle=0.5, align=True, str
 | `corner_angle` | angle | `0.5` | 0 to 3.14159 | A turn sharper than this (radians or '30deg') is a corner. |
 | `align` | bool | `True` |  | Rotate motifs to follow the path; False keeps them upright. |
 | `stretch` | bool | `False` |  | Scale each motif along the path so neighbors meet exactly (for chains and links). |
-| `offset` | length | `0.0` |  | Shift motifs sideways, in document units; positive is to the right of travel (inside a clockwise shape). |
+| `offset` | length | `0.0` |  | Shift the path sideways by mitered offset, in document units; positive is to the right of travel (inside a clockwise shape). |
+| `corner_margin` | length | `0.0` | 0 to 1e+09 | Clearance left empty on each side of a sharp corner, in document units, so corner pieces do not collide with edge motifs. |
+| `corner_mode` | `'rotate'` \| `'bisect'` \| `'miter'` | `'rotate'` |  | How corner transforms are oriented: 'rotate' aligns x with the arriving side; 'bisect' points x along the inward corner bisector; 'miter' maps +x to the leaving side and +y to the arriving side (exact mitered L-frame at any turn angle). |
+| `corner_scale` | float | `1.0` | 1e-06 to 1e+06 | Uniform scale applied to corner transforms. |
+| `alternate` | `'none'` \| `'flip_y'` \| `'flip_x'` \| `'turn'` | `'none'` |  | Alternates every second edge motif: 'flip_y' mirrors across the path, 'flip_x' mirrors along the path, 'turn' rotates 180 degrees. On cornerless closed loops, forces an even motif count so alternation closes cleanly. |
+| `mirror` | bool | `False` |  | Mirror edge motifs across the path (flips outside and inside). |
+| `mirror_sides` | bool | `False` |  | Mirror the second half of each side so motifs run symmetrically from both corners toward the midpoint. |
+| `scale` | number or Field | `1.0` |  | Motif scale along the path: a number or a Field sampled at each motif position. |
+| `taper` | float | `1.0` | 0.05 to 4 | Scales edge motifs smoothly from taper at the ends of each side to 1.0 at the center of the side. |
 
 Also available as `alongPath`.
 
@@ -116,7 +124,7 @@ Also available as `directionFlow`.
 
 ### `distance`
 
-*field*. Exact distance field in document units: how far each point is from a shape. The shape is a Layer (its alpha), a Field (above threshold), or polylines. Signed makes it negative inside. The basis of outlines, glows, offsets and bevels.
+*field*. Exact distance field in document units: how far each point is from a shape. The shape is a Layer (its alpha; transparent beyond the layer), a Field (above threshold), or polylines. Signed makes it negative inside. The basis of outlines, glows, offsets and bevels.
 
 ```python
 dd.distance(source, signed=False, closed=None, threshold=0.5, *, like=None, size=None, density=None)
@@ -229,12 +237,12 @@ Also available as `fieldCurve`.
 *constructor*. A field from one channel of a layer (an image or a drawing): luminance, lightness, alpha, red, green or blue, on the layer's grid.
 
 ```python
-dd.field_from_layer(layer, channel='luminance')
+dd.field_from_layer(layer=None, channel='luminance')
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `layer` | layer | required |  | The layer to read. |
+| `layer` | layer | `None` |  | The layer to read (or call it as layer.field()). |
 | `channel` | `'luminance'` \| `'lightness'` \| `'alpha'` \| `'red'` \| `'green'` \| `'blue'` | `'luminance'` |  | luminance (physical brightness), lightness (perceived, even steps), alpha, or one color channel. Transparent areas read as 0. |
 
 Also available as `fieldFromLayer`.
@@ -631,16 +639,18 @@ dd.pattern(kind='stripes', spacing=40.0, thickness=None, angle=0.0, x=None, y=No
 
 ### `place`
 
-*constructor*. Copies a polyline motif by each transform (from along_path, symmetry or your own (n, 6) array) and returns all the copies as a list of (n, 2) arrays, ready to draw.
+*constructor*. Copies a polyline motif by each transform (an (n, 6) array from symmetry/along_path, or the full dict returned by along_path) and returns all copies as a list of (n, 2) arrays. Pass alt= for an alternating edge motif and corner= for a corner motif when given an along_path dict.
 
 ```python
-dd.place(motif, transforms)
+dd.place(motif, transforms, corner=None, alt=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `motif` | any | required |  | A polyline or a list of polylines, drawn around (0, 0). |
-| `transforms` | any | required |  | (n, 6) transforms [a, b, c, d, e, f]. |
+| `transforms` | any | required |  | (n, 6) transforms [a, b, c, d, e, f], or the dict returned by along_path. |
+| `corner` | any | `None` |  | Optional polyline or list of polylines placed at corners when transforms is an along_path dict. |
+| `alt` | any | `None` |  | Optional second motif placed on odd slots (using transforms['odd'] or every odd row). |
 
 ### `ramp`
 

@@ -23,17 +23,25 @@ doc="Space at the edges.")``. ``choices`` restricts the value to a list.
 A program's props as plain data: name, type, default, required, min, max,
 choices and doc for each, including ``seed`` and ``t``.
 
-### `dd.render(program, props=None, *, width=None, height=None, dpi=None, density=None, seed=None, t=0.0, region=None, only=None, facts=True)`
+### `dd.render(program, props=None, *, width=None, height=None, dpi=None, density=None, seed=None, t=None, region=None, only=None, expand=False, facts=True)`
 
 Renders a program (or a path ``"card.py"`` / ``"card.py:name"``) and returns
 an ``Image``.
 
 Size: ``width=`` and/or ``height=`` in pixels, ``dpi=``, or ``density=``
 (pixels per document unit); by default the long edge is 1024 pixels.
-``seed`` and ``t`` override the props of those names. ``region=(x, y, w, h)``
-in document units renders only that rectangle (plus a small margin, so blurs
-near its edge match the full render). ``only="name"`` returns one named
-layer alone, on transparency. ``facts=False`` skips measuring.
+``seed`` and ``t``, when given, override the props of those names.
+``region=(x, y, w, h)`` in document units renders only that rectangle, with
+exactly the pixels the same area of a full render has: ops that spread (blur,
+glow) get as much surrounding margin as they declare they need, and a program
+whose ops do not declare it is rendered whole and cropped. ``only="name"``
+returns one named layer alone, on transparency. ``facts=False`` skips measuring.
+
+The image is exactly the document rectangle (or the region): anything an op
+draws beyond it (a frame, a shadow, a sticker border that grows the canvas) is
+clipped. ``expand=True`` returns everything that was drawn, overflow included;
+then ``image.origin`` is the document position of its top-left corner (negative
+when it reaches above or left of the document).
 
 ### `dd.look(img, grid=True, region=None, only=None, density=None, step=None, backdrop='checker', facts=False, path=None)`
 
@@ -82,10 +90,19 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 
 | family | ops |
 |---|---|
-| [fields](fields.md) | `contrast`, `facts`, `noise`, `seam_error` |
-| [filters](filters.md) | `blur` |
+| [effects](effects.md) | `anamorphic_streaks`, `bevel`, `bloom`, `bulge`, `cartoon`, `chromatic_aberration`, `color_overlay`, `crt`, `crystallize`, `displace`, `dither`, `drop_shadow`, `find_edges`, `glitch`, `glow`, `gradient_overlay`, `gray_emboss`, `halation`, `inner_glow`, `inner_shadow`, `kaleidoscope`, `lens_distortion`, `lens_flare`, `light_leak`, `light_rays`, `liquify`, `long_shadow`, `mesh_warp`, `mirror`, `mosaic`, `neon`, `offset`, `oil_paint`, `outer_glow`, `outline`, `pattern_overlay`, `perspective`, `pinch`, `pixelate`, `pointillize`, `polar`, `ripple`, `soft_focus`, `solarize`, `spherize`, `turbulent_displace`, `twirl`, `vhs`, `vignette`, `wave` |
+| [engrave](engrave.md) | `carve`, `engrave`, `guilloche`, `ink_lines`, `line_screen`, `pen_ink`, `stipple` |
+| [fields](fields.md) | `along_path`, `cells`, `colorize`, `contrast`, `curl_flow`, `delaunay`, `direction_flow`, `distance`, `facts`, `field_blur`, `field_clamp`, `field_combine`, `field_contours`, `field_curve`, `field_from_layer`, `field_gradient`, `field_invert`, `field_levels`, `field_mix`, `field_normalize`, `field_remap`, `field_seamless`, `field_sharpen`, `field_slope`, `field_smoothstep`, `field_threshold`, `field_warp`, `flow.add`, `flow.angle`, `flow.fields`, `flow.magnitude`, `flow.normalize`, `flow.rotate`, `flow.scale`, `flow.streamlines`, `flow.trace`, `flow_from_fields`, `noise`, `pack_circles`, `pattern`, `place`, `ramp`, `scatter`, `seam_error`, `symmetry`, `voronoi` |
+| [filters](filters.md) | `add_noise`, `alpha_from_luminance`, `black_and_white`, `blur`, `box_blur`, `brightness_contrast`, `channel_mixer`, `clarity`, `closing`, `color_balance`, `convolve`, `curves`, `defringe`, `denoise`, `dilate`, `duotone`, `dust`, `erode`, `exposure`, `feather`, `fill_transparent`, `gradient_map`, `grain`, `grow`, `high_pass`, `hue_saturation`, `invert`, `invert_alpha`, `lens_blur`, `levels`, `lut`, `match_color`, `median`, `motion_blur`, `opening`, `posterize`, `remove_dust`, `salt_and_pepper`, `selective_color`, `sepia`, `sharpen`, `shrink`, `smart_sharpen`, `spin_blur`, `surface_blur`, `temperature`, `threshold`, `threshold_alpha`, `tone_map`, `tritone`, `vibrance`, `zoom_blur` |
+| [fluid](fluid.md) | `draw_fluid`, `fluid`, `fluid.brush`, `fluid.drop`, `fluid.field`, `fluid.fill`, `fluid.pour`, `fluid.run`, `fluid.splatter` |
 | [glass](glass.md) | `glass`, `glass_panel`, `glass_shape`, `glass_surface`, `heat_haze`, `magnifier`, `water`, `wet_glass` |
+| [glow](glow.md) | `beam`, `laser_beams`, `led_matrix`, `light_trail`, `neon_tube`, `seven_segment`, `tube_face`, `vector_text` |
+| [growth](growth.md) | `aggregate`, `colonize`, `cracks`, `differential_growth`, `draw_branches`, `frost`, `leaf_outline`, `lightning`, `lsystem`, `reaction_diffusion`, `rivers`, `roots`, `tree`, `veins`, `vine` |
+| [imagekit](imagekit.md) | `collage`, `frame`, `palette`, `paper_clip`, `paste`, `photo_corners`, `place_photo`, `push_pin`, `shadow`, `sticker`, `tape`, `trim` |
 | [marble](marble.md) | `bath.blow`, `bath.comb`, `bath.drop`, `bath.info`, `bath.pattern`, `bath.rings`, `bath.rock`, `bath.spiral`, `bath.sprinkle`, `bath.stir`, `bath.stylus`, `bath.tine`, `bath.vortex`, `marble`, `marble_bath` |
-| [paper](paper.md) | `paper` |
+| [paper](paper.md) | `age`, `crumple`, `curl`, `fold`, `paper`, `paper_edge`, `perforate`, `punch`, `ruling`, `watermark`, `wrinkle` |
+| [print](print.md) | `halftone`, `letterpress`, `linocut`, `newsprint`, `offset_print`, `photocopy`, `riso`, `screenprint`, `separate`, `stamp`, `woodblock` |
+| [relief](relief.md) | `deboss`, `emboss`, `foil`, `relief`, `relief_height`, `spot_gloss` |
+| [smoke](smoke.md) | `clouds`, `fog`, `smoke`, `smoke_area`, `smoke_line`, `smoke_path`, `smoke_point`, `smoke_ring` |
 | [strokes](strokes.md) | `airbrush`, `brush`, `charcoal`, `crayon`, `erase`, `hatch`, `hatch_lines`, `highlighter`, `marker`, `pastel`, `pen`, `pencil`, `smudge`, `wash`, `watercolor` |
 | [text](text.md) | `font`, `font.info`, `fonts`, `register_font`, `text`, `text_field`, `text_layout`, `text_on_circle`, `text_on_path`, `text_paths` |

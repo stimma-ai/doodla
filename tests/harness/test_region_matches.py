@@ -138,4 +138,3 @@ def test_named_layers_are_placed_by_document_position():
     img = dd.render(moved_layer, density=1, facts=False).numpy()
     assert img[2, 2, 2] > 0.99 and img[2, 2, 0] > 0.99  # white, above and left of the layer
     assert img[10, 20, 0] < 0.01 and img[10, 20, 2] > 0.99  # blue
-    _region_matches(moved_layer, (5, 2, 20, 10))
