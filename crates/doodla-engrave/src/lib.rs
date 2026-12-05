@@ -153,14 +153,14 @@ pub const ENGRAVE: OpSpec = OpSpec {
         source(),
         color(),
         ParamSpec::choice("style", &["line", "banknote"], "line").doc(
-            "line: lines following the form; banknote: banknote portraiture (fine lines, 1/48 inch apart, running across the broad form, crossed at 55 degrees in the shadows, dots in the midtones, a lighter tone curve). Arguments you give override the style's.",
+            "line: lines following the form; banknote: banknote portraiture (fine lines, 1/48 inch apart, curving calmly across the broad form with a separate even background, crossed at 55 degrees in the shadows, fine dashes and dots in the light skin tones, and crisp contrast). Arguments you give override the style's.",
         ),
         spacing("Distance between lines, in document units (default 1/24 inch; 1/48 for style=\"banknote\")."),
         ParamSpec::choice("lines", &["form", "across", "parallel", "concentric"], "form").optional().doc(
-            "form (the default; across for style=\"banknote\"): lines run along the picture's light and dark contours, wrapping around shapes; across: lines cross those contours, like rings around a cylinder (reads well on faces); parallel: straight rules at angle; concentric: rings around center.",
+            "form (the default; across for style=\"banknote\"): lines run along the picture's light and dark contours, wrapping around shapes; across: lines wrap across the form like latitude lines on a globe (reads well on faces); parallel: straight rules at angle; concentric: rings around center.",
         ),
-        ParamSpec::angle("angle", -FRAC_PI_6).doc(
-            "Direction of parallel lines, and of form lines where the picture is flat, radians clockwise from the x axis.",
+        ParamSpec::angle("angle", -FRAC_PI_6).optional().doc(
+            "Direction of parallel lines, and of form/background lines, radians clockwise from the x axis (default -30 degrees; 0 degrees for style=\"banknote\").",
         ),
         ParamSpec::int("layers", 2)
             .range(1.0, 4.0)
@@ -175,7 +175,7 @@ pub const ENGRAVE: OpSpec = OpSpec {
             .optional()
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
-            .doc("Dots set between the lines in the midtones (dot-and-lozenge), 0 none to 1 full (default 0; 0.3 for style=\"banknote\")."),
+            .doc("Dots (or fine light-tone dashes/dots in style=\"banknote\") carrying tone, 0 none to 1 full (default 0; 0.35 for style=\"banknote\")."),
         ParamSpec::float("wave", 0.0)
             .range(0.0, 4.0)
             .sweep(0.0, 1.5)
@@ -188,7 +188,7 @@ pub const ENGRAVE: OpSpec = OpSpec {
         flow(),
         smooth(SMOOTH8),
         gamma().optional(),
-        contrast(0.0),
+        contrast(0.0).optional(),
         background(),
         paths(),
         ParamSpec::seed("seed").doc("Random seed for where form lines start."),

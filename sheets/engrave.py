@@ -194,8 +194,7 @@ def banknote(p, seed: int = 5):
     p.fill(ground)
     p.no_stroke()
     p.ellipse(ox, oy, ow * 1.06, oh * 1.05)
-    p.engrave(face, color=NOTE_INK, spacing=h / 170, lines="across", smooth=h / 9, layers=2, cross="55deg",
-              dots=0.3, gamma=1.25, mask=oval)
+    p.engrave(face, color=NOTE_INK, style="banknote", spacing=h / 170, mask=oval)
     p.no_fill()
     p.stroke(NOTE_INK)
     p.stroke_weight(0.9)

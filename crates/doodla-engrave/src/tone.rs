@@ -412,12 +412,498 @@ impl<'a> OrientSampler<'a> {
     }
 }
 
+/// Core 8-neighbor geodesic subject segmentation on a contiguous grid `src` of size
+/// `(gw, gh)` where the perimeter represents the image's true border.
+fn subject_mask_core(src: &[f32], gw: usize, gh: usize, ext: Rect) -> Vec<f32> {
+    let n = gw * gh;
+    if gw < 8 || gh < 8 {
+        return vec![1.0; n];
+    }
+    let min_dim = gw.min(gh) as f32;
+    let mut t = Field::from_data(gw, gh, ext, src.to_vec());
+    // Smooth out oil-canvas weave and grain so flat dark studio backgrounds stay 100% uniform.
+    let sig0 = (0.011 * min_dim).max(1.2);
+    gaussian_field(&mut t, sig0, sig0, Edge::Extend);
+
+    // Normalized local gradient magnitude (tone change per short-side length).
+    let mut g = vec![0.0f32; n];
+    for y in 0..gh {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(gh - 1);
+        let dy = (yp - ym).max(1) as f32;
+        for x in 0..gw {
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(gw - 1);
+            let dx = (xp - xm).max(1) as f32;
+            let gx = (t.data[y * gw + xp] - t.data[y * gw + xm]) / dx;
+            let gy = (t.data[yp * gw + x] - t.data[ym * gw + x]) / dy;
+            g[y * gw + x] = (gx * gx + gy * gy).sqrt() * min_dim;
+        }
+    }
+    // Medium-scale gradient filters out small smooth patches inside textured subjects.
+    let mut g_med = Field::from_data(gw, gh, ext, g.clone());
+    let sig_g = (0.018 * min_dim).max(1.4);
+    gaussian_field(&mut g_med, sig_g, sig_g, Edge::Extend);
+
+    // Walk the perimeter in circular order to find contiguous flat background runs.
+    let mut perim: Vec<usize> = Vec::with_capacity(2 * (gw + gh));
+    for x in 0..gw {
+        perim.push(x);
+    }
+    for y in 1..gh {
+        perim.push(y * gw + (gw - 1));
+    }
+    for x in (0..gw - 1).rev() {
+        perim.push((gh - 1) * gw + x);
+    }
+    for y in (1..gh - 1).rev() {
+        perim.push(y * gw);
+    }
+    let plen = perim.len();
+    let flat_flag: Vec<bool> = perim.iter().map(|&idx| g[idx] < 0.72 && g_med.data[idx] < 0.90).collect();
+    let min_run = (plen / 16).max(6);
+
+    let mut is_seed = vec![false; n];
+    if flat_flag.iter().all(|&f| f) {
+        for &idx in &perim {
+            is_seed[idx] = true;
+        }
+    } else if let Some(start) = flat_flag.iter().position(|&f| !f) {
+        let mut run = 0usize;
+        for step in 1..=plen {
+            let k = (start + step) % plen;
+            if flat_flag[k] {
+                run += 1;
+            } else {
+                if run >= min_run {
+                    for b in 1..=run {
+                        let pk = (start + step + plen - b) % plen;
+                        is_seed[perim[pk]] = true;
+                    }
+                }
+                run = 0;
+            }
+        }
+        if run >= min_run {
+            for b in 0..run {
+                let pk = (start + plen - b) % plen;
+                is_seed[perim[pk]] = true;
+            }
+        }
+    }
+
+    if !is_seed.iter().any(|&s| s) {
+        return vec![1.0; n];
+    }
+
+    // Exact 8-neighbor geodesic Dijkstra from flat border seeds.
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    const SCALE_Q: f32 = 1_000_000.0;
+    let mut dist = vec![f32::INFINITY; n];
+    let mut seed_tone = vec![0.0f32; n];
+    let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
+    for (idx, &s) in is_seed.iter().enumerate() {
+        if s {
+            dist[idx] = 0.0;
+            seed_tone[idx] = t.data[idx];
+            heap.push(Reverse((0, idx as u32)));
+        }
+    }
+    const D8: [(isize, isize, f32); 8] = [
+        (-1, 0, 1.0),
+        (1, 0, 1.0),
+        (0, -1, 1.0),
+        (0, 1, 1.0),
+        (-1, -1, std::f32::consts::SQRT_2),
+        (1, -1, std::f32::consts::SQRT_2),
+        (-1, 1, std::f32::consts::SQRT_2),
+        (1, 1, std::f32::consts::SQRT_2),
+    ];
+    let inv_dim = 1.0 / min_dim;
+    while let Some(Reverse((q_cost, idx_u))) = heap.pop() {
+        let idx = idx_u as usize;
+        let cur = q_cost as f32 / SCALE_Q;
+        if cur > dist[idx] + 1e-5 {
+            continue;
+        }
+        if cur > 0.50 {
+            break;
+        }
+        let x = (idx % gw) as isize;
+        let y = (idx / gw) as isize;
+        let tp = t.data[idx];
+        let st = seed_tone[idx];
+        for (dx, dy, ds) in D8 {
+            let nx = x + dx;
+            let ny = y + dy;
+            if nx < 0 || ny < 0 || (nx as usize) >= gw || (ny as usize) >= gh {
+                continue;
+            }
+            let nidx = ny as usize * gw + nx as usize;
+            let tq = t.data[nidx];
+            let dt = (tq - tp).abs();
+            let drift = ((tq - st).abs() - 0.075).max(0.0);
+            let edge_pen = (g[nidx] - 0.65).max(0.0) * 0.20 * ds * inv_dim;
+            let step = dt * 1.25 + drift * 2.2 * ds * inv_dim + edge_pen;
+            let nd = cur + step;
+            if nd < dist[nidx] {
+                dist[nidx] = nd;
+                seed_tone[nidx] = st;
+                let nq = (nd.min(10.0) * SCALE_Q) as u32;
+                heap.push(Reverse((nq, nidx as u32)));
+            }
+        }
+    }
+
+    // Tight smoothstep puts mask == 0.5 right on the true silhouette transition
+    // rather than protruding into the surrounding dark background.
+    let mut m_data = vec![0.0f32; n];
+    for i in 0..n {
+        m_data[i] = smoothstep(0.18, 0.30, dist[i] as f64) as f32;
+    }
+    let mut mask = Field::from_data(gw, gh, ext, m_data);
+    let sig_m = (0.005 * min_dim).max(0.75);
+    gaussian_field(&mut mask, sig_m, sig_m, Edge::Extend);
+    mask.data
+}
+
+/// Computes a clean, smooth subject mask in `0..1` (`1` = subject, `0` = flat background)
+/// by running exact 8-neighbor geodesic distance inward from flat border runs on a
+/// resolution-independent working grid over `tone.f.extent`.
+pub fn subject_mask(tone: &Tone) -> Field {
+    let ext = tone.f.extent;
+    let short_side = ext.w.min(ext.h).max(1e-9);
+    let cell = (short_side / 180.0).max(tone.cell());
+    let (gw, gh) = grid_for(ext, cell);
+    let t = if gw < tone.f.width || gh < tone.f.height { resample_field(&tone.f, gw, gh) } else { tone.f.clone() };
+    let n = gw * gh;
+    if gw < 8 || gh < 8 {
+        return Field::from_data(gw, gh, ext, vec![1.0; n]);
+    }
+    // If content sits inside a strictly smaller non-empty sub-rectangle on an empty
+    // canvas (e.g. a portrait placed inside a banknote vignette layer), segment the
+    // cropped photo directly so its outer transparent cliff never pollutes the border.
+    let (mut bx0, mut bx1, mut by0, mut by1) = (gw, 0usize, gh, 0usize);
+    for y in 0..gh {
+        let row = y * gw;
+        for x in 0..gw {
+            if t.data[row + x] > 1e-3 {
+                bx0 = bx0.min(x);
+                bx1 = bx1.max(x);
+                by0 = by0.min(y);
+                by1 = by1.max(y);
+            }
+        }
+    }
+    let inset = bx0 < bx1 && by0 < by1 && (bx0 > 2 || bx1 + 3 < gw || by0 > 2 || by1 + 3 < gh);
+    if inset && bx1 - bx0 >= 20 && by1 - by0 >= 20 {
+        // Trim 2 cells on any inset edge to clear blurred alpha-premultiply fringes.
+        let cx0 = if bx0 > 2 { bx0 + 2 } else { bx0 };
+        let cx1 = if bx1 + 3 < gw { bx1 - 2 } else { bx1 };
+        let cy0 = if by0 > 2 { by0 + 2 } else { by0 };
+        let cy1 = if by1 + 3 < gh { by1 - 2 } else { by1 };
+        let cw = cx1 - cx0 + 1;
+        let ch = cy1 - cy0 + 1;
+        let mut sub = Vec::with_capacity(cw * ch);
+        for y in cy0..=cy1 {
+            let row = y * gw;
+            sub.extend_from_slice(&t.data[row + cx0..=row + cx1]);
+        }
+        let sub_ext = Rect {
+            x: ext.x + cx0 as f64 * ext.w / gw as f64,
+            y: ext.y + cy0 as f64 * ext.h / gh as f64,
+            w: cw as f64 * ext.w / gw as f64,
+            h: ch as f64 * ext.h / gh as f64,
+        };
+        let sub_mask = subject_mask_core(&sub, cw, ch, sub_ext);
+        let mut full = vec![0.0f32; n];
+        for y in 0..ch {
+            let dst = (cy0 + y) * gw + cx0;
+            let src_row = y * cw;
+            full[dst..dst + cw].copy_from_slice(&sub_mask[src_row..src_row + cw]);
+        }
+        return Field::from_data(gw, gh, ext, full);
+    }
+
+    let full = subject_mask_core(&t.data, gw, gh, ext);
+    Field::from_data(gw, gh, ext, full)
+}
+
+/// 1D squared Euclidean distance transform (Felzenszwalb-Huttenlocher lower envelope).
+fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
+    let n = f.len();
+    let mut k = 0usize;
+    v[0] = 0;
+    z[0] = f32::NEG_INFINITY;
+    z[1] = f32::INFINITY;
+    for q in 1..n {
+        let fq = f[q];
+        loop {
+            let vk = v[k];
+            let s = ((fq + (q * q) as f32) - (f[vk] + (vk * vk) as f32)) / (2.0 * (q as f32 - vk as f32));
+            if s <= z[k] {
+                if k == 0 {
+                    v[0] = q;
+                    break;
+                }
+                k -= 1;
+            } else {
+                k += 1;
+                v[k] = q;
+                z[k] = s;
+                z[k + 1] = f32::INFINITY;
+                break;
+            }
+        }
+    }
+    let mut k = 0usize;
+    for (q, dq) in d.iter_mut().enumerate().take(n) {
+        let qf = q as f32;
+        while z[k + 1] < qf {
+            k += 1;
+        }
+        let diff = qf - v[k] as f32;
+        *dq = diff * diff + f[v[k]];
+    }
+}
+
+/// Smooth dome height `0..1` inside `mask >= 0.5` via exact 2D Euclidean distance
+/// transform followed by broad smoothing.
+fn smooth_dome(mask: &Field) -> Field {
+    let (w, h) = (mask.width, mask.height);
+    let n = w * h;
+    let inf = (w * w + h * h) as f32 * 4.0;
+    let mut any_bg = false;
+    let mut any_fg = false;
+    let mut tmp = vec![0.0f32; n];
+    for i in 0..n {
+        if mask.data[i] >= 0.5 {
+            tmp[i] = inf;
+            any_fg = true;
+        } else {
+            tmp[i] = 0.0;
+            any_bg = true;
+        }
+    }
+    if !any_bg || !any_fg {
+        return Field::from_data(w, h, mask.extent, vec![0.0; n]);
+    }
+    let m = w.max(h);
+    let mut v = vec![0usize; m];
+    let mut z = vec![0.0f32; m + 1];
+    let mut row_out = vec![0.0f32; w];
+    for y in 0..h {
+        let row = &mut tmp[y * w..(y + 1) * w];
+        edt_1d(row, &mut row_out, &mut v, &mut z);
+        row.copy_from_slice(&row_out);
+    }
+    let mut col_in = vec![0.0f32; h];
+    let mut col_out = vec![0.0f32; h];
+    let mut out = vec![0.0f32; n];
+    for x in 0..w {
+        for y in 0..h {
+            col_in[y] = tmp[y * w + x];
+        }
+        edt_1d(&col_in, &mut col_out, &mut v, &mut z);
+        for y in 0..h {
+            out[y * w + x] = col_out[y].max(0.0).sqrt();
+        }
+    }
+    let max_d = out.iter().copied().fold(0.0f32, f32::max).max(1e-6);
+    for val in &mut out {
+        // Soft dome profile: gently concave like a hemisphere, peaking at 1.0.
+        let r = (*val / max_d).clamp(0.0, 1.0);
+        *val = (2.0 * r - r * r).sqrt();
+    }
+    let mut dome = Field::from_data(w, h, mask.extent, out);
+    let sig = (0.065 * w.min(h) as f32).max(2.0);
+    gaussian_field(&mut dome, sig, sig, Edge::Extend);
+    dome
+}
+
+/// Normalized convolution of `val` weighted by `mask` with Gaussian radius `sig_px`,
+/// preventing dark/flat background tone from bleeding across the subject silhouette.
+fn masked_blur(val: &[f32], mask: &Field, sig_px: f32) -> Field {
+    let (w, h) = (mask.width, mask.height);
+    let n = w * h;
+    let mut num = vec![0.0f32; n];
+    let mut den = vec![0.0f32; n];
+    for i in 0..n {
+        let m = mask.data[i].clamp(0.0, 1.0);
+        num[i] = val[i] * m;
+        den[i] = m;
+    }
+    let mut nf = Field::from_data(w, h, mask.extent, num);
+    let mut df = Field::from_data(w, h, mask.extent, den);
+    if sig_px > 0.1 {
+        gaussian_field(&mut nf, sig_px, sig_px, Edge::Extend);
+        gaussian_field(&mut df, sig_px, sig_px, Edge::Extend);
+    }
+    for i in 0..n {
+        let d = df.data[i];
+        nf.data[i] = if d > 1e-4 { nf.data[i] / d } else { val[i] };
+    }
+    nf
+}
+
 impl Orient {
     /// The same angle everywhere.
     pub fn constant(angle: f64, ext: Rect) -> Orient {
         let c = Field::from_data(1, 1, ext, vec![(2.0 * angle).cos() as f32]);
         let s = Field::from_data(1, 1, ext, vec![(2.0 * angle).sin() as f32]);
         Orient { c: Arc::new(c), s: Arc::new(s), rot: 0.0, rc: 1.0, rs: 0.0, calm: None }
+    }
+
+    /// Singularity-free sculptural orientation field for portrait and globe engraving
+    /// (`style="banknote"` and `lines="across"`): lines sweep calmly around `base_angle`
+    /// like latitude lines on a globe — arching smoothly over rounded crowns, sweeping
+    /// across cheeks/equators, cradling chins, and responding gently to internal 3D
+    /// shading — with zero point singularities or starbursts anywhere.
+    pub fn from_sculpt(tone: &Tone, mask: &Field, scale: f64, base_angle: f64) -> Orient {
+        let ext = tone.f.extent;
+        let (gw, gh) = (mask.width, mask.height);
+        let n = gw * gh;
+        let t_grid =
+            if gw == tone.f.width && gh == tone.f.height { tone.f.clone() } else { resample_field(&tone.f, gw, gh) };
+        let cell = ext.w / gw as f64;
+        let scale = scale.min(2.0 * ext.w.max(ext.h)).max(1e-9);
+
+        // Smooth 3D dome from the subject silhouette (zero if no background).
+        let dome = smooth_dome(mask);
+        let has_dome = dome.data.iter().any(|&v| v > 0.05);
+
+        // Smooth internal lightness relief (1 - tone) via normalized convolution inside
+        // the subject so the dark background silhouette never pulls the face's field.
+        let light: Vec<f32> = t_grid.data.iter().map(|&v| 1.0 - v).collect();
+        let sig_l = ((0.42 * scale / cell) as f32).clamp(1.5, 0.22 * gw.min(gh) as f32);
+        let l_subj = masked_blur(&light, mask, sig_l);
+
+        let (dx_f, dy_f) = doodla_fields::flow::gradient(&dome);
+        let (lx_f, ly_f) = doodla_fields::flow::gradient(&l_subj);
+
+        // Compute typical gradient magnitudes inside the subject for scale-invariant normalization.
+        let mut d_sum = 0.0f64;
+        let mut l_sum = 0.0f64;
+        let mut cnt = 0usize;
+        for i in 0..n {
+            if mask.data[i] >= 0.5 {
+                d_sum += (dx_f.data[i] * dx_f.data[i] + dy_f.data[i] * dy_f.data[i]).sqrt() as f64;
+                l_sum += (lx_f.data[i] * lx_f.data[i] + ly_f.data[i] * ly_f.data[i]).sqrt() as f64;
+                cnt += 1;
+            }
+        }
+        let d_ref = ((d_sum / cnt.max(1) as f64) * 0.32).max(1e-6) as f32;
+        let l_ref = ((l_sum / cnt.max(1) as f64) * 0.45).max(1e-5) as f32;
+
+        // Prevailing line axis u0 = (cos(a), sin(a)) and normal n0 = (-sin(a), cos(a)).
+        let (cu, su) = (base_angle.cos() as f32, base_angle.sin() as f32);
+        let (cn, sn) = (-su, cu);
+        let (c2, s2) = ((2.0 * base_angle).cos() as f32, (2.0 * base_angle).sin() as f32);
+
+        // Directional stability anchor B > w_d + w_l keeps C > 0 everywhere, making
+        // topological singularities (+1/2 starbursts or hairpins) mathematically impossible
+        // while allowing stately ~22-28 degree sculptural wrapping over crowns and globes.
+        let (w_d, w_l) = if has_dome { (0.64f32, 0.36f32) } else { (0.0f32, 1.0f32) };
+        let bias = 1.28f32;
+
+        let mut c_loc = vec![0.0f32; n];
+        let mut s_loc = vec![0.0f32; n];
+        for i in 0..n {
+            let mut cd = 0.0f32;
+            let mut sd = 0.0f32;
+            if has_dome {
+                let (gx, gy) = (dx_f.data[i], dy_f.data[i]);
+                let m = (gx * gx + gy * gy + d_ref * d_ref).sqrt();
+                let du = (gx * cu + gy * su) / m;
+                let dn = (gx * cn + gy * sn) / m;
+                cd = dn * dn - du * du;
+                // Globe-latitude curvature: arches over crowns, sweeps across cheeks/equators,
+                // cradles chins/south poles.
+                sd = -1.85 * du * dn;
+            }
+            let (lx, ly) = (lx_f.data[i], ly_f.data[i]);
+            let lm = (lx * lx + ly * ly + l_ref * l_ref).sqrt();
+            let lu = (lx * cu + ly * su) / lm;
+            let ln = (lx * cn + ly * sn) / lm;
+            // Internal 3D shading curvature plus gentle relief lift over bright ridges
+            // (cheekbone, nose bridge, brow, cloth folds).
+            let cl = ln * ln - lu * lu;
+            let sl = -1.45 * lu * ln - 0.38 * lu;
+
+            c_loc[i] = bias + w_d * cd + w_l * cl;
+            s_loc[i] = w_d * sd + w_l * sl;
+        }
+
+        let mut cf = Field::from_data(gw, gh, ext, c_loc);
+        let mut sf = Field::from_data(gw, gh, ext, s_loc);
+        let sig_s = ((0.30 * scale / cell) as f32).clamp(1.2, 0.16 * gw.min(gh) as f32);
+        gaussian_field(&mut cf, sig_s, sig_s, Edge::Extend);
+        gaussian_field(&mut sf, sig_s, sig_s, Edge::Extend);
+
+        // Rotate local double-angle (C, S) back to world double-angle (a, b).
+        let mut a = vec![0.0f32; n];
+        let mut b = vec![0.0f32; n];
+        for i in 0..n {
+            let ci = cf.data[i].max(0.25);
+            let si = sf.data[i];
+            a[i] = ci * c2 - si * s2;
+            b[i] = ci * s2 + si * c2;
+        }
+        Orient {
+            c: Arc::new(Field::from_data(gw, gh, ext, a)),
+            s: Arc::new(Field::from_data(gw, gh, ext, b)),
+            rot: 0.0,
+            rc: 1.0,
+            rs: 0.0,
+            calm: None,
+        }
+    }
+
+    /// Clean contour-following orientation field for `lines="form"` inside a subject:
+    /// follows the large-scale tone contours of the subject smoothly (without dark
+    /// background bleed or artificial dome-peak bullseyes) while relaxing weak interior
+    /// regions toward `fallback`.
+    pub fn from_form(tone: &Tone, mask: &Field, scale: f64, fallback: f64) -> Orient {
+        let ext = tone.f.extent;
+        let (gw, gh) = (mask.width, mask.height);
+        let n = gw * gh;
+        let t_grid =
+            if gw == tone.f.width && gh == tone.f.height { tone.f.clone() } else { resample_field(&tone.f, gw, gh) };
+        let cell = ext.w / gw as f64;
+        let scale = scale.min(2.0 * ext.w.max(ext.h)).max(1e-9);
+        let min_dim = gw.min(gh) as f32;
+
+        // Broadly smooth subject tone inside `mask` so lines follow large lighting
+        // forms (sphere, cheek-to-shadow roll, cloth folds) instead of local noise.
+        let sig_t = ((0.75 * scale / cell) as f32).clamp(0.055 * min_dim, 0.24 * min_dim);
+        let t_subj = masked_blur(&t_grid.data, mask, sig_t);
+
+        let (gx, gy) = doodla_fields::flow::gradient(&t_subj);
+        let (fc, fs) = ((2.0 * fallback).cos() as f32, (2.0 * fallback).sin() as f32);
+
+        let mut a = vec![0.0f32; n];
+        let mut b = vec![0.0f32; n];
+        for i in 0..n {
+            let (x, y) = (gx.data[i], gy.data[i]);
+            let m = mask.data[i].clamp(0.0, 1.0);
+            // Weight structure by subject membership so silhouette discontinuities
+            // never pull interior contours into harsh onion rings.
+            a[i] = -(x * x - y * y) * m;
+            b[i] = -(2.0 * x * y) * m;
+        }
+        let mut af = Field::from_data(gw, gh, ext, a);
+        let mut bf = Field::from_data(gw, gh, ext, b);
+        let sig_d = ((0.65 * scale / cell) as f32).clamp(0.045 * min_dim, 0.18 * min_dim);
+        gaussian_field(&mut af, sig_d, sig_d, Edge::Extend);
+        gaussian_field(&mut bf, sig_d, sig_d, Edge::Extend);
+        let peak = af.data.iter().zip(&bf.data).map(|(&x, &y)| x * x + y * y).fold(0.0f32, f32::max).sqrt().max(1e-12);
+        let bias = 0.04 * peak;
+        for i in 0..n {
+            af.data[i] += bias * fc;
+            bf.data[i] += bias * fs;
+        }
+        Orient { c: Arc::new(af), s: Arc::new(bf), rot: 0.0, rc: 1.0, rs: 0.0, calm: None }
     }
 
     /// Lines along the large-scale iso-tone contours of `tone`, smoothed over
@@ -653,5 +1139,65 @@ mod tests {
         let s = Tone { f }.guided_simplify(4.0, 0.01);
         assert!(s.f.data[32 * 64 + 30] < 0.2);
         assert!(s.f.data[32 * 64 + 33] > 0.8);
+    }
+
+    fn synthetic_portrait_tone(n: usize) -> Tone {
+        let ext = Rect::new(0.0, 0.0, 200.0, 200.0);
+        let mut f = Field::new(n, n, ext);
+        for j in 0..n {
+            let y = (j as f64 + 0.5) / n as f64;
+            for i in 0..n {
+                let x = (i as f64 + 0.5) / n as f64;
+                let u = (x - 0.5) / 0.26;
+                let v = (y - 0.45) / 0.30;
+                let r2 = u * u + v * v;
+                f.data[j * n + i] = if r2 < 1.0 {
+                    let z = (1.0 - r2).sqrt();
+                    let lam = (-0.5 * u - 0.4 * v + 0.75 * z).clamp(0.0, 1.0);
+                    (1.0 - (0.15 + 0.8 * lam)) as f32
+                } else {
+                    0.90
+                };
+            }
+        }
+        Tone { f }
+    }
+
+    #[test]
+    fn subject_mask_separates_head_from_dark_backdrop() {
+        let tone = synthetic_portrait_tone(128);
+        let mask = subject_mask(&tone);
+        assert!(mask.sample(10.0, 10.0) < 0.1, "top-left backdrop should be background");
+        assert!(mask.sample(190.0, 10.0) < 0.1, "top-right backdrop should be background");
+        assert!(mask.sample(100.0, 90.0) > 0.9, "head center should be subject");
+
+        let flat = Tone { f: Field::from_data(64, 64, Rect::new(0.0, 0.0, 100.0, 100.0), vec![0.6; 64 * 64]) };
+        let fm = subject_mask(&flat);
+        assert!(fm.data.iter().all(|&v| v < 0.1), "flat field should be 100% background");
+    }
+
+    #[test]
+    fn sculpt_field_has_no_singularities() {
+        let tone = synthetic_portrait_tone(128);
+        let mask = subject_mask(&tone);
+        let o = Orient::from_sculpt(&tone, &mask, 24.0, 0.0);
+        // Every double-angle vector must stay strictly in the right half-plane (C > 0),
+        // making +1/2 starbursts or hairpins mathematically impossible.
+        assert!(o.c.data.iter().all(|&c| c > 0.15));
+        // Neighboring angles inside the subject vary smoothly without sudden flips.
+        let mut max_curve = 0.0f64;
+        for j in 1..o.c.height - 1 {
+            for i in 1..o.c.width - 1 {
+                let x = o.c.extent.x + (i as f64 + 0.5) * o.c.extent.w / o.c.width as f64;
+                let y = o.c.extent.y + (j as f64 + 0.5) * o.c.extent.h / o.c.height as f64;
+                let d0 = o.dir(x, y);
+                let dx = o.dir(x + o.c.extent.w / o.c.width as f64, y);
+                let dy = o.dir(x, y + o.c.extent.h / o.c.height as f64);
+                assert!((d0[0] * dx[0] + d0[1] * dx[1]).abs() > 0.94);
+                assert!((d0[0] * dy[0] + d0[1] * dy[1]).abs() > 0.94);
+                max_curve = max_curve.max(d0[1].abs());
+            }
+        }
+        assert!(max_curve > 0.15, "sculpt field should curve visibly around the form: {max_curve}");
     }
 }

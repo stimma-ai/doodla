@@ -445,9 +445,13 @@ pub fn streamlines_ex(
         grid.dead.push(false);
         grid.insert(s, id, 0);
         let d0 = sampler.dir(s[0], s[1]);
+        let mut closed = false;
         for (side, sgn) in [1.0f64, -1.0].into_iter().enumerate() {
             halves[side].clear();
             clipped[side] = false;
+            if side == 1 && closed {
+                break;
+            }
             let mut heading = [d0[0] * sgn, d0[1] * sgn];
             let mut q = s;
             let mut turn = 0.0;
@@ -471,6 +475,38 @@ pub fn streamlines_ex(
                     break;
                 }
                 let idx = if side == 0 { k } else { -k };
+                // Detect a contour streamline returning cleanly to its own seed `s`
+                // and close the loop without tapering.
+                if side == 0 && k > lag {
+                    let prev_ds = dist(q, s);
+                    let ds = dist(nq, s);
+                    let aligned_start = k2[0] * d0[0] + k2[1] * d0[1] > 0.35;
+                    if aligned_start && ds <= dtest + 0.5 * step && !grid.near(nq, dtest, id, 0, i32::MAX) {
+                        if ds <= 1.25 * step || ds >= prev_ds {
+                            if prev_ds.min(ds) <= 0.55 * spacing {
+                                if ds < prev_ds && ds > 0.25 * step {
+                                    grid.insert(nq, id, idx);
+                                    halves[0].push(nq);
+                                }
+                                if halves[0].last().is_none_or(|&last| dist(last, s) > 0.15 * step) {
+                                    halves[0].push(s);
+                                } else if let Some(last) = halves[0].last_mut() {
+                                    *last = s;
+                                }
+                                closed = true;
+                                clipped[0] = false;
+                                break;
+                            }
+                        } else {
+                            // Still closing in on `s`: allow stepping past `s`'s dtest disk.
+                            grid.insert(nq, id, idx);
+                            halves[0].push(nq);
+                            heading = k2;
+                            q = nq;
+                            continue;
+                        }
+                    }
+                }
                 if grid.near(nq, dtest, id, idx, lag) {
                     clipped[side] = true;
                     break;
@@ -509,6 +545,298 @@ pub fn streamlines_ex(
 /// Evenly spaced lines following `orient` over `region`.
 pub fn streamlines(orient: &Orient, region: Rect, spacing: f64, separation: f64, step: f64, seed: u64) -> Vec<Vec<Pt>> {
     streamlines_ex(orient, region, spacing, separation, step, seed).into_iter().map(|s| s.pts).collect()
+}
+
+/// Centroid of the subject region (`mask >= 0.5`), or the center of `region` if
+/// no mask is given or the mask has no foreground pixels.
+fn mask_centroid(mask: Option<&doodla_core::Field>, region: Rect) -> Pt {
+    let Some(m) = mask else {
+        return [region.x + region.w * 0.5, region.y + region.h * 0.5];
+    };
+    let (w, h) = (m.width, m.height);
+    let ext = m.extent;
+    let cw = ext.w / w as f64;
+    let ch = ext.h / h as f64;
+    let (mut sx, mut sy, mut sw) = (0.0f64, 0.0f64, 0.0f64);
+    for j in 0..h {
+        let y = ext.y + (j as f64 + 0.5) * ch;
+        let row = j * w;
+        for i in 0..w {
+            let v = m.data[row + i] as f64;
+            if v >= 0.5 {
+                let x = ext.x + (i as f64 + 0.5) * cw;
+                sx += x * v;
+                sy += y * v;
+                sw += v;
+            }
+        }
+    }
+    if sw > 1e-6 { [sx / sw, sy / sw] } else { [region.x + region.w * 0.5, region.y + region.h * 0.5] }
+}
+
+/// Singularity-free coherent streamlines for a prevailing direction `base_angle`:
+/// seeds ONE continuous perpendicular spine through the subject centroid at exact
+/// multiples of `spacing` (ordered center-outward so the core of the subject never
+/// breaks or collides), traces smoothly both ways, then inserts graceful tapered
+/// interlines where adjacent curves spread apart inside `mask`.
+#[allow(clippy::too_many_arguments)]
+pub fn coherent_streamlines(
+    orient: &Orient,
+    region: Rect,
+    base_angle: f64,
+    mask: Option<&doodla_core::Field>,
+    spacing: f64,
+    separation: f64,
+    step: f64,
+    seed: u64,
+) -> Vec<Streamline> {
+    let bounds = grow(region, spacing * 0.5);
+    let dtest = separation * spacing;
+    let mut grid = Grid::new(bounds, spacing);
+    let sampler = orient.sampler();
+    let mut lines: Vec<Streamline> = Vec::new();
+    let mut total = 0usize;
+    let max_half = ((2.2 * (bounds.w + bounds.h) / step) as usize).max(64) as i32;
+    let lag = ((2.2 * dtest / step).ceil() as i32).max(2);
+    const MIN_STEP_COS: f64 = 0.78;
+    const MAX_TURN: f64 = 3.5 * PI;
+
+    let center = mask_centroid(mask, region);
+    let u = [base_angle.cos(), base_angle.sin()];
+    let nv = [-u[1], u[0]];
+
+    // Build primary spine seeds perpendicular to u through `center`, ordered from
+    // center outward (0, +1, -1, +2, -2, ...) so lines through the center of the
+    // face or globe stay unbroken across the whole subject.
+    let corners = [
+        [bounds.x, bounds.y],
+        [bounds.x + bounds.w, bounds.y],
+        [bounds.x, bounds.y + bounds.h],
+        [bounds.x + bounds.w, bounds.y + bounds.h],
+    ];
+    let proj_n = |p: Pt| (p[0] - center[0]) * nv[0] + (p[1] - center[1]) * nv[1];
+    let lo_n = corners.iter().map(|&c| proj_n(c)).fold(f64::INFINITY, f64::min);
+    let hi_n = corners.iter().map(|&c| proj_n(c)).fold(f64::NEG_INFINITY, f64::max);
+    let k_lo = (lo_n / spacing).floor() as i64;
+    let k_hi = (hi_n / spacing).ceil() as i64;
+    let max_k = k_lo.abs().max(k_hi.abs());
+
+    let mut primary: Vec<Pt> = Vec::with_capacity((k_hi - k_lo + 1).max(0) as usize);
+    for r in 0..=max_k {
+        let candidates = if r == 0 { [Some(0i64), None] } else { [Some(r), Some(-r)] };
+        for k in candidates.into_iter().flatten() {
+            if k < k_lo || k > k_hi {
+                continue;
+            }
+            let p = [center[0] + nv[0] * k as f64 * spacing, center[1] + nv[1] * k as f64 * spacing];
+            if inside(bounds, p) {
+                primary.push(p);
+            } else if let Some((t0, t1)) = clip_line(p, u, bounds) {
+                let tm = 0.5 * (t0 + t1);
+                let q = [p[0] + u[0] * tm, p[1] + u[1] * tm];
+                if inside(bounds, q) {
+                    primary.push(q);
+                }
+            }
+        }
+    }
+
+    let mut queue: VecDeque<Pt> = VecDeque::new();
+    let mut r_gen = rng(seed, 0xc04e);
+    let mut fallback: Vec<Pt> = Vec::new();
+    {
+        let s = spacing * 1.1;
+        let nx = ((bounds.w / s).ceil() as usize).clamp(1, 4096);
+        let ny = ((bounds.h / s).ceil() as usize).clamp(1, 4096);
+        for j in 0..ny {
+            for i in 0..nx {
+                let q = [
+                    bounds.x + (i as f64 + r_gen.f64()) * bounds.w / nx as f64,
+                    bounds.y + (j as f64 + r_gen.f64()) * bounds.h / ny as f64,
+                ];
+                if mask.is_none_or(|m| m.sample(q[0], q[1]) > 0.25) {
+                    fallback.push(q);
+                }
+            }
+        }
+        for i in (1..fallback.len()).rev() {
+            let k = r_gen.below(i as u64 + 1) as usize;
+            fallback.swap(i, k);
+        }
+    }
+
+    let seed_every = ((spacing * 1.8 / step).round() as usize).max(1);
+    let mut pi = 0usize;
+    let mut fb = 0usize;
+    let mut halves: [Vec<Pt>; 2] = [Vec::new(), Vec::new()];
+    let mut clipped: [bool; 2] = [false, false];
+
+    loop {
+        let (s, seed_clear, is_primary) = if pi < primary.len() {
+            pi += 1;
+            (primary[pi - 1], spacing * 0.72, true)
+        } else if let Some(s) = queue.pop_front() {
+            (s, spacing * 0.82, false)
+        } else if fb < fallback.len() {
+            fb += 1;
+            (fallback[fb - 1], spacing * 0.74, false)
+        } else {
+            break;
+        };
+        if !inside(bounds, s) {
+            continue;
+        }
+        if !is_primary && mask.is_some_and(|m| m.sample(s[0], s[1]) < 0.20) {
+            continue;
+        }
+        if grid.near(s, seed_clear, u32::MAX, 0, 0) {
+            continue;
+        }
+        let line_dtest = if is_primary { dtest.min(0.46 * spacing) } else { dtest };
+        let id = grid.dead.len() as u32;
+        grid.dead.push(false);
+        grid.insert(s, id, 0);
+        let d0 = align(sampler.dir(s[0], s[1]), u);
+        for (side, sgn) in [1.0f64, -1.0].into_iter().enumerate() {
+            halves[side].clear();
+            clipped[side] = false;
+            let mut heading = [d0[0] * sgn, d0[1] * sgn];
+            let mut q = s;
+            let mut turn = 0.0;
+            for k in 1..=max_half {
+                let k1 = align(sampler.dir(q[0], q[1]), heading);
+                let mid = [q[0] + k1[0] * step * 0.5, q[1] + k1[1] * step * 0.5];
+                let k2 = align(sampler.dir(mid[0], mid[1]), k1);
+                let dot = heading[0] * k2[0] + heading[1] * k2[1];
+                if dot < MIN_STEP_COS {
+                    clipped[side] = true;
+                    break;
+                }
+                turn += dot.clamp(-1.0, 1.0).acos();
+                if turn > MAX_TURN {
+                    clipped[side] = true;
+                    break;
+                }
+                let nq = [q[0] + k2[0] * step, q[1] + k2[1] * step];
+                if !inside(bounds, nq) {
+                    clipped[side] = false;
+                    break;
+                }
+                let idx = if side == 0 { k } else { -k };
+                if grid.near(nq, line_dtest, id, idx, lag) {
+                    clipped[side] = true;
+                    break;
+                }
+                grid.insert(nq, id, idx);
+                halves[side].push(nq);
+                heading = k2;
+                q = nq;
+            }
+        }
+        let n = halves[0].len() + halves[1].len() + 1;
+        let len = n as f64 * step;
+        if n < 3 || len < 1.2 * spacing {
+            grid.dead[id as usize] = true;
+            continue;
+        }
+        let mut line: Vec<Pt> = Vec::with_capacity(n);
+        line.extend(halves[1].iter().rev());
+        line.push(s);
+        line.extend(halves[0].iter());
+        let ns = crate::geom::normals(&line);
+        for k in (0..line.len()).step_by(seed_every) {
+            let (p, nvec) = (line[k], ns[k]);
+            let a = [p[0] + nvec[0] * spacing, p[1] + nvec[1] * spacing];
+            let b = [p[0] - nvec[0] * spacing, p[1] - nvec[1] * spacing];
+            if mask.is_none_or(|m| m.sample(a[0], a[1]) > 0.25) {
+                queue.push_back(a);
+            }
+            if mask.is_none_or(|m| m.sample(b[0], b[1]) > 0.25) {
+                queue.push_back(b);
+            }
+        }
+        total += line.len();
+        lines.push(Streamline { pts: line, clip_start: clipped[1], clip_end: clipped[0] });
+        if total > MAX_POINTS {
+            break;
+        }
+    }
+    lines
+}
+
+/// Clips a polyline `(pts, s, clip_start, clip_end)` to either the subject (`keep_subject = true`,
+/// `mask >= 0.5`) or background (`keep_subject = false`, `mask <= 0.5`) with exact linear
+/// interpolation at the `0.5` crossing. Ends cut by the subject/background silhouette have
+/// `clip_start`/`clip_end = false` so the two systems meet cleanly along the boundary.
+pub fn clip_by_mask(
+    pts: &[Pt],
+    s: &[f64],
+    clip_start: bool,
+    clip_end: bool,
+    mask: &doodla_core::Field,
+    keep_subject: bool,
+) -> Vec<(Vec<Pt>, Vec<f64>, bool, bool)> {
+    let n = pts.len().min(s.len());
+    if n < 2 {
+        return Vec::new();
+    }
+    let val = |p: Pt| -> f64 {
+        let m = mask.sample(p[0], p[1]) as f64;
+        if keep_subject { m - 0.5 } else { 0.5 - m }
+    };
+    let mut out = Vec::new();
+    let mut cur_p: Vec<Pt> = Vec::new();
+    let mut cur_s: Vec<f64> = Vec::new();
+    let mut cur_cs = false;
+
+    let mut v_prev = val(pts[0]);
+    if v_prev >= 0.0 {
+        cur_p.push(pts[0]);
+        cur_s.push(s[0]);
+        cur_cs = clip_start;
+    }
+
+    for i in 1..n {
+        let v_cur = val(pts[i]);
+        let p0 = pts[i - 1];
+        let p1 = pts[i];
+        let s0 = s[i - 1];
+        let s1 = s[i];
+        if v_prev >= 0.0 && v_cur >= 0.0 {
+            cur_p.push(p1);
+            cur_s.push(s1);
+        } else if v_prev >= 0.0 && v_cur < 0.0 {
+            let denom = (v_prev - v_cur).max(1e-12);
+            let t = (v_prev / denom).clamp(0.0, 1.0);
+            if t > 1e-6 {
+                cur_p.push([p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t]);
+                cur_s.push(s0 + (s1 - s0) * t);
+            }
+            if cur_p.len() >= 2 {
+                out.push((std::mem::take(&mut cur_p), std::mem::take(&mut cur_s), cur_cs, false));
+            } else {
+                cur_p.clear();
+                cur_s.clear();
+            }
+        } else if v_prev < 0.0 && v_cur >= 0.0 {
+            let denom = (v_cur - v_prev).max(1e-12);
+            let t = (-v_prev / denom).clamp(0.0, 1.0);
+            cur_p.clear();
+            cur_s.clear();
+            cur_cs = false;
+            if t < 1.0 - 1e-6 {
+                cur_p.push([p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t]);
+                cur_s.push(s0 + (s1 - s0) * t);
+            }
+            cur_p.push(p1);
+            cur_s.push(s1);
+        }
+        v_prev = v_cur;
+    }
+    if cur_p.len() >= 2 {
+        out.push((cur_p, cur_s, cur_cs, clip_end));
+    }
+    out
 }
 
 #[cfg(test)]

@@ -229,14 +229,20 @@ fn line_kind(
 
 /// The settings of an engraving style: anything the caller sets explicitly wins.
 pub struct Style {
+    /// True for `style="banknote"`.
+    pub banknote: bool,
     /// `lines`.
     pub lines: &'static str,
+    /// `angle`, radians.
+    pub angle: f64,
     /// `cross`, radians.
     pub cross: f64,
     /// `dots`.
     pub dots: f64,
     /// `gamma`.
     pub gamma: f64,
+    /// `contrast`.
+    pub contrast: f64,
     /// Default smoothing of form lines, in spacings.
     pub smooth: f64,
     /// Default lines per inch.
@@ -248,11 +254,33 @@ impl Style {
     pub fn of(p: &Params) -> Style {
         let banknote = p.s("style") == "banknote";
         let base = if banknote {
-            // Banknote portraiture: lines run across the form, a second set crosses
-            // them at a shallow angle in the shadows, and dots fill the midtones.
-            Style { lines: "across", cross: 55f64.to_radians(), dots: 0.3, gamma: 1.2, smooth: 24.0, per_inch: 48.0 }
+            // Banknote portraiture: fine horizontal/globe-latitude modeling lines across
+            // the broad form, a calm separate straight background, a second set crossing
+            // in the shadows, fine burin dashes/dots in the lightest skin tones, and
+            // crisp intaglio tone contrast.
+            Style {
+                banknote: true,
+                lines: "across",
+                angle: 0.0,
+                cross: 55f64.to_radians(),
+                dots: 0.35,
+                gamma: 1.15,
+                contrast: 0.14,
+                smooth: 18.0,
+                per_inch: 48.0,
+            }
         } else {
-            Style { lines: "form", cross: FRAC_PI_4, dots: 0.0, gamma: 1.0, smooth: 11.0, per_inch: 24.0 }
+            Style {
+                banknote: false,
+                lines: "form",
+                angle: -std::f64::consts::FRAC_PI_6,
+                cross: FRAC_PI_4,
+                dots: 0.0,
+                gamma: 1.0,
+                contrast: 0.0,
+                smooth: 11.0,
+                per_inch: 24.0,
+            }
         };
         // These parameters are optional so a style can tell what the caller gave.
         let lines = match if p.is_set("lines") { p.s("lines") } else { base.lines } {
@@ -262,14 +290,183 @@ impl Style {
             _ => "form",
         };
         Style {
+            banknote,
             lines,
+            angle: if p.is_set("angle") { p.angle("angle") } else { base.angle },
             cross: if p.is_set("cross") { p.angle("cross") } else { base.cross },
             dots: if p.is_set("dots") { p.f("dots") } else { base.dots },
             gamma: if p.is_set("gamma") { p.f("gamma") } else { base.gamma },
+            contrast: if p.is_set("contrast") { p.f("contrast") } else { base.contrast },
             smooth: base.smooth,
             per_inch: base.per_inch,
         }
     }
+}
+
+/// Applies subtle local micro-contrast (unsharp detail) to `tone` so fine portrait
+/// features (eyes, eyelids, nostrils, lips, highlights) carry crisp engraving bite
+/// through line weight alone. Has zero effect on flat regions.
+fn sharpen_tone(tone: &mut Tone, sigma: f64, gain: f32) {
+    let mut low = tone.clone();
+    low.blur(sigma);
+    for (v, &l) in tone.f.data.iter_mut().zip(&low.f.data) {
+        let diff = *v - l;
+        *v = (*v + gain * diff).clamp(0.0, 1.0);
+    }
+}
+
+/// Fast deterministic 64-bit mix returning a uniform float in `[0, 1)`.
+#[inline]
+fn hash_u01(mut x: u64) -> f64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    ((x >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+}
+
+/// Emits a primary banknote modeling centerline, breaking the lightest skin tones
+/// (`t < 0.23`) into a unified progression of fine pinpoint burin dots -> micro-flicks
+/// -> tapered short dashes -> continuous swelling modeling lines along shared cell
+/// centers with hashed per-line phase (zero diagonal moire lattice).
+#[allow(clippy::too_many_arguments)]
+fn emit_banknote_line(
+    c: &Center,
+    line_idx: usize,
+    seed: u64,
+    tone_s: &crate::tone::ToneSampler<'_>,
+    widths: &Widths,
+    d: f64,
+    weight: f64,
+    merge: bool,
+    min_w: f64,
+    dots: f64,
+    out_lines: &mut Vec<Stroke>,
+    out_dots: &mut Vec<Stroke>,
+) {
+    let n = c.pts.len();
+    if n < 2 {
+        return;
+    }
+    let dash_strength = (dots / 0.35).clamp(0.0, 1.0);
+    let period = 1.85 * d;
+    let line_key = seed ^ ((line_idx as u64).wrapping_mul(0xd1b5_4a32_d192_ed03));
+    let phase = hash_u01(line_key) * period;
+
+    let mut w = Vec::with_capacity(n);
+    for i in 0..n {
+        let q = c.pts[i];
+        let t = tone_s.at(q[0], q[1]);
+        let mut wk = widths.at(t)[0] * d;
+        if merge {
+            wk = wk.max(weight * d * (1.0 + 0.35 * smoothstep(0.93, 1.0, t)) * smoothstep(0.91, 0.98, t));
+        }
+        if dash_strength > 0.0 && t < 0.23 {
+            if t < 0.09 {
+                // Lightest skin tones are carried by exact pinpoint burin dots below.
+                wk *= 1.0 - dash_strength;
+            } else {
+                // Light-to-mid transition: fine tapered short dashes growing out of
+                // the exact dot centers and merging smoothly into the continuous line.
+                let blend = smoothstep(0.09, 0.23, t);
+                let duty = 1.0 - dash_strength * (1.0 - blend) * 0.64;
+                let pos = (c.s[i] + phase) / period;
+                let m = (pos - 0.5).round() as i64;
+                let jit =
+                    (hash_u01(line_key ^ (m as u64).wrapping_mul(0x94d0_49bb_1331_11eb)) - 0.5) * 0.24 * (1.0 - blend);
+                let u = pos - (m as f64 + 0.5 + jit);
+                let dist = (u.abs() * 2.0).min(1.0);
+                if dist < duty {
+                    let tip = 1.0 - smoothstep(duty * 0.48, duty, dist);
+                    let w_comp = (wk / duty.max(0.36)).min(0.24 * d);
+                    let shaped = w_comp * (0.30 + 0.70 * tip);
+                    wk = wk + (shaped - wk) * dash_strength * (1.0 - blend);
+                } else {
+                    wk *= 1.0 - dash_strength * (1.0 - blend);
+                }
+            }
+        }
+        w.push(wk);
+    }
+    taper_clipped_ends(c, &mut w, d, 1.2 * d);
+    split_runs(&c.pts, &w, min_w, out_lines);
+
+    // Place exact, non-aliased pinpoint burin dots at the exact same cell centers
+    // in the lightest skin tones, fading out smoothly as the dashes take over.
+    if dash_strength > 0.0 {
+        let s0 = c.s[0];
+        let s1 = c.s[n - 1];
+        let m0 = ((s0 + phase) / period - 0.5).floor() as i64 - 1;
+        let m1 = ((s1 + phase) / period - 0.5).ceil() as i64 + 1;
+        let mut seg = 0usize;
+        for m in m0..=m1 {
+            let jit = (hash_u01(line_key ^ (m as u64).wrapping_mul(0x94d0_49bb_1331_11eb)) - 0.5) * 0.24;
+            let st = (m as f64 + 0.5 + jit) * period - phase;
+            if st < s0 || st > s1 {
+                continue;
+            }
+            while seg + 1 < n - 1 && c.s[seg + 1] < st {
+                seg += 1;
+            }
+            let ds = (c.s[seg + 1] - c.s[seg]).max(1e-12);
+            let frac = ((st - c.s[seg]) / ds).clamp(0.0, 1.0);
+            let px = c.pts[seg][0] + (c.pts[seg + 1][0] - c.pts[seg][0]) * frac;
+            let py = c.pts[seg][1] + (c.pts[seg + 1][1] - c.pts[seg][1]) * frac;
+            let t = tone_s.at(px, py);
+            if (0.015..0.11).contains(&t) {
+                let fade_hi = 1.0 - smoothstep(0.078, 0.11, t);
+                let fade_lo = smoothstep(0.015, 0.032, t);
+                let area = t * period * d * dash_strength * fade_hi * fade_lo;
+                let dia = (4.0 * area / PI).sqrt().min(0.24 * d);
+                if dia >= min_w * 1.4 {
+                    out_dots.push(Stroke::dot(px, py, dia));
+                }
+            }
+        }
+    }
+}
+
+/// Evaluates widths and emits strokes for one centerline `c` of set `k`.
+/// For crossing sets (`k >= 1`), `sharp_gate` caps the blurred tone at the sharp
+/// local tone so cross-hatching never bleeds teeth across bright silhouettes or
+/// slashes across bright highlights, while remaining exact on flat tones.
+#[allow(clippy::too_many_arguments)]
+fn emit_standard_line(
+    c: &Center,
+    k: usize,
+    ts: &crate::tone::ToneSampler<'_>,
+    sharp_gate: Option<&crate::tone::ToneSampler<'_>>,
+    widths: &Widths,
+    line_t: impl Fn(f64) -> f64,
+    d: f64,
+    weight: f64,
+    merge: bool,
+    banknote: bool,
+    min_w: f64,
+    out: &mut Vec<Stroke>,
+) {
+    let mut w: Vec<f64> = c
+        .pts
+        .iter()
+        .map(|q| {
+            let mut t = ts.at(q[0], q[1]);
+            if let Some(gate) = sharp_gate {
+                t = t.min(gate.at(q[0], q[1]));
+            }
+            let mut wk = widths.at(line_t(t))[k] * d;
+            // Where lines may merge, the deepest shadows close up solid: the
+            // first set swells a little past the spacing, so lines a touch
+            // farther apart leave no white seam. In banknote mode, keep open
+            // intaglio texture deeper into the darks before closing solid.
+            if k == 0 && merge {
+                let (m0, m1) = if banknote { (0.92, 0.98) } else { (0.88, 0.96) };
+                wk = wk.max(weight * d * (1.0 + 0.38 * smoothstep(m0, 1.0, t)) * smoothstep(m0, m1, t));
+            }
+            wk
+        })
+        .collect();
+    taper_clipped_ends(c, &mut w, d, 1.2 * d);
+    split_runs(&c.pts, &w, min_w, out);
 }
 
 /// `engrave`.
@@ -279,6 +476,7 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ext = layer.extent();
     let style = Style::of(p);
     let d = doc_len(p, "spacing", inch / style.per_inch);
+    let angle = style.angle;
     let cross = style.cross;
     let offsets = distinct_offsets(&set_offsets(cross, p.i("layers")));
     let sets = offsets.len();
@@ -292,15 +490,43 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // Sample tone on canvas so orientation, streamlines and blurring are identical
     // between full renders and cropped region renders.
     let mut tone = Tone::from_value(&src, canvas, canvas, is_self, d / 4.0, "engrave")?;
-    tone.blur(0.3 * d);
-    let angle = p.angle("angle");
-    // Broad default smoothing (11 * d) derives calm large-scale form lines.
-    let first = line_kind(p, style.lines, &tone, d, angle, canvas, style.smooth, "engrave")?;
-    tone.shape(style.gamma, p.f("contrast"));
+    tone.blur(if style.banknote { 0.18 * d } else { 0.30 * d });
+
+    let use_separated = !p.is_set("flow") && matches!(style.lines, "form" | "across");
+    let smooth_len = doc_len(p, "smooth", style.smooth * d);
+
+    let (first, sep_mask, has_bg, has_subj, is_sculpt) = if use_separated {
+        let mask = crate::tone::subject_mask(&tone);
+        let n = mask.data.len().max(1);
+        let fg_count = mask.data.iter().filter(|&&v| v >= 0.5).count();
+        let fg_frac = fg_count as f64 / n as f64;
+        let has_subj = fg_frac > 0.005;
+        let has_bg = fg_frac < 0.995;
+        if !has_subj {
+            // Entire image is a flat field: one perfectly even parallel system.
+            (Lines::Parallel(angle), None, true, false, false)
+        } else if style.lines == "across" {
+            let orient = Orient::from_sculpt(&tone, &mask, smooth_len, angle);
+            (Lines::Form(orient), Some(mask), has_bg, true, true)
+        } else {
+            let orient = Orient::from_form(&tone, &mask, smooth_len, angle);
+            (Lines::Form(orient), Some(mask), has_bg, true, false)
+        }
+    } else {
+        let kind = line_kind(p, style.lines, &tone, d, angle, canvas, style.smooth, "engrave")?;
+        (kind, None, false, true, false)
+    };
+
+    if style.banknote {
+        // Gentle local micro-contrast gives eyes, lids, lips and highlights crisp
+        // engraving bite through line weight alone (no effect on flat regions).
+        sharpen_tone(&mut tone, 2.2 * d, 0.35);
+    }
+    tone.shape(style.gamma, style.contrast);
     // Crossing sets read a softer tone, so they come in as whole patches of long
     // lines rather than flickering in and out along the way.
     let mut soft = tone.clone();
-    soft.blur(1.2 * d);
+    soft.blur(if style.banknote { 2.4 * d } else { 1.2 * d });
     let tone_s = tone.sampler();
     let soft_s = soft.sampler();
     let weight = p.f("weight");
@@ -309,23 +535,154 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // Lines thinner than this break off: only the faintest highlights go bare.
     let min_w = 0.012 * d;
     let dots = style.dots;
-    // Dots take their share of the tone, so the lines thin to make room for them.
     let lozenge = matches!(&first, Lines::Parallel(_) if sets >= 2);
+    // In banknote mode, `dots` drives along-line burin dashes & pinpoint dots in the
+    // light skin tones rather than robbing midtone lines with inter-line polka-dots.
+    let banknote_dashes = style.banknote && dots > 0.0 && matches!(&first, Lines::Form(_));
+    let inter_dots = if banknote_dashes { (dots - 0.55).max(0.0) / 0.45 } else { dots };
     let dot_cell = if lozenge { 1.0 / offsets[1].sin().abs().max(0.2) } else { 1.0 };
-    let line_t = |t: f64| if dots > 0.0 { (t - dot_cover(dots, t) / dot_cell).max(0.0) } else { t };
-    let need_base_centers = dots > 0.0 && !lozenge;
+    let line_t = |t: f64| if inter_dots > 0.0 { (t - dot_cover(inter_dots, t) / dot_cell).max(0.0) } else { t };
+    let need_base_centers = inter_dots > 0.0 && !lozenge;
     let clip = grow(ext, d * 2.5 + wave);
 
     // Each set is laid out independently, so the sets run in parallel.
-    type SetOut = (Vec<Stroke>, Option<Vec<Center>>);
+    type SetOut = (Vec<Stroke>, Vec<Stroke>, Option<Vec<Center>>);
     let per_set_with_base: Vec<Result<SetOut>> = doodla_core::par::map(sets, |k| {
+        let mut out = Vec::new();
+        let mut inline_dots = Vec::new();
+        let ts = if k == 0 { &tone_s } else { &soft_s };
+        let sharp_gate = if k > 0 { Some(&tone_s) } else { None };
+
+        if let Some(mask) = sep_mask.as_ref() {
+            let mut saved_centers: Vec<Center> = Vec::new();
+            // 1. Subject system: calm singularity-free curves clipped cleanly to mask >= 0.5.
+            if has_subj {
+                let subj_orient = match &first {
+                    Lines::Form(o) => {
+                        if k == 0 {
+                            o.clone()
+                        } else {
+                            o.rotated(offsets[k])
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                let set_angle = angle + offsets[k];
+                let raw_sls = if is_sculpt {
+                    layout::coherent_streamlines(
+                        &subj_orient,
+                        canvas,
+                        set_angle,
+                        Some(mask),
+                        d,
+                        0.62,
+                        d / 3.0,
+                        seed.wrapping_add(k as u64),
+                    )
+                } else {
+                    layout::streamlines_ex(&subj_orient, canvas, d, 0.66, d / 3.0, seed.wrapping_add(k as u64))
+                };
+                let mut line_idx = 0usize;
+                for sl in raw_sls {
+                    let pts = if step < d / 3.0 - 1e-12 { crate::geom::resample(&sl.pts, step) } else { sl.pts };
+                    let s = crate::geom::arc_lengths(&pts);
+                    let pieces: Vec<Center> = if has_bg {
+                        layout::clip_by_mask(&pts, &s, sl.clip_start, sl.clip_end, mask, true)
+                            .into_iter()
+                            .map(|(p, sc, cs, ce)| Center { pts: p, s: sc, clip_start: cs, clip_end: ce })
+                            .collect()
+                    } else {
+                        vec![Center { pts, s, clip_start: sl.clip_start, clip_end: sl.clip_end }]
+                    };
+                    for mut c in pieces {
+                        let cur_idx = line_idx;
+                        line_idx += 1;
+                        apply_wave(&mut c, wave, wave_len);
+                        if !c.pts.iter().any(|&q| inside(clip, q)) {
+                            continue;
+                        }
+                        if k == 0 && banknote_dashes {
+                            emit_banknote_line(
+                                &c,
+                                cur_idx,
+                                seed,
+                                ts,
+                                &widths,
+                                d,
+                                weight,
+                                merge,
+                                min_w,
+                                dots,
+                                &mut out,
+                                &mut inline_dots,
+                            );
+                        } else {
+                            emit_standard_line(
+                                &c,
+                                k,
+                                ts,
+                                sharp_gate,
+                                &widths,
+                                line_t,
+                                d,
+                                weight,
+                                merge,
+                                style.banknote,
+                                min_w,
+                                &mut out,
+                            );
+                        }
+                        if k == 0 && need_base_centers {
+                            saved_centers.push(c);
+                        }
+                    }
+                }
+            }
+
+            // 2. Background system: one perfectly even parallel ruling clipped cleanly to mask <= 0.5.
+            if has_bg {
+                let bg_angle = angle + offsets[k];
+                let u = [bg_angle.cos(), bg_angle.sin()];
+                let bg_raw = layout::parallel(grow(ext, wave), bg_angle, d, [0.0, 0.0], step);
+                for (pts, _) in bg_raw {
+                    let s: Vec<f64> = pts.iter().map(|p| p[0] * u[0] + p[1] * u[1]).collect();
+                    for (cp, cs, _, _) in layout::clip_by_mask(&pts, &s, false, false, mask, false) {
+                        let mut c = Center { pts: cp, s: cs, clip_start: false, clip_end: false };
+                        apply_wave(&mut c, wave, wave_len);
+                        if !c.pts.iter().any(|&q| inside(clip, q)) {
+                            continue;
+                        }
+                        emit_standard_line(
+                            &c,
+                            k,
+                            ts,
+                            sharp_gate,
+                            &widths,
+                            line_t,
+                            d,
+                            weight,
+                            merge,
+                            style.banknote,
+                            min_w,
+                            &mut out,
+                        );
+                        if k == 0 && need_base_centers {
+                            saved_centers.push(c);
+                        }
+                    }
+                }
+            }
+
+            let saved = if k == 0 && need_base_centers { Some(saved_centers) } else { None };
+            return Ok((out, inline_dots, saved));
+        }
+
+        // Standard unseparated path (`parallel`, `concentric`, or explicit `flow=`).
         let kind = match (&first, k) {
             (_, 0) => None,
             (Lines::Form(o), _) => Some(Lines::Form(o.rotated(offsets[k]))),
             _ => Some(Lines::Parallel(angle + offsets[k])),
         };
-        let mut out = Vec::new();
-        // Lines laid out a wave's amplitude past the work, so waves swinging in are kept.
         let mut lines = centerlines(
             kind.as_ref().unwrap_or(&first),
             grow(ext, wave),
@@ -334,46 +691,43 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             step,
             seed.wrapping_add(k as u64),
         )?;
-        let ts = if k == 0 { &tone_s } else { &soft_s };
         for c in &mut lines {
             apply_wave(c, wave, wave_len);
             if !c.pts.iter().any(|&q| inside(clip, q)) {
                 continue;
             }
-            let mut w: Vec<f64> = c
-                .pts
-                .iter()
-                .map(|q| {
-                    let t = ts.at(q[0], q[1]);
-                    let mut wk = widths.at(line_t(t))[k] * d;
-                    // Where lines may merge, the deepest shadows close up solid: the
-                    // first set swells a little past the spacing, so lines a touch
-                    // farther apart (where form lines diverge) leave no white seam.
-                    if k == 0 && merge {
-                        wk = wk.max(weight * d * (1.0 + 0.4 * smoothstep(0.9, 1.0, t)) * smoothstep(0.88, 0.96, t));
-                    }
-                    wk
-                })
-                .collect();
-            taper_clipped_ends(c, &mut w, d, 1.2 * d);
-            split_runs(&c.pts, &w, min_w, &mut out);
+            emit_standard_line(
+                c,
+                k,
+                ts,
+                sharp_gate,
+                &widths,
+                line_t,
+                d,
+                weight,
+                merge,
+                style.banknote,
+                min_w,
+                &mut out,
+            );
         }
         let saved = if k == 0 && need_base_centers { Some(lines) } else { None };
-        Ok((out, saved))
+        Ok((out, inline_dots, saved))
     });
 
     let mut per_set: Vec<Vec<Stroke>> = Vec::with_capacity(sets);
+    let mut dot_strokes: Vec<Stroke> = Vec::new();
     let mut base_centers: Option<Vec<Center>> = None;
     for r in per_set_with_base {
-        let (strokes, saved) = r?;
+        let (strokes, inline_dots, saved) = r?;
         per_set.push(strokes);
+        dot_strokes.extend(inline_dots);
         if saved.is_some() {
             base_centers = saved;
         }
     }
 
-    let mut dot_strokes: Vec<Stroke> = Vec::new();
-    if dots > 0.0 {
+    if inter_dots > 0.0 {
         let spots = match &first {
             Lines::Parallel(a) if lozenge => lozenge_centers(ext, *a, *a + offsets[1], d)?,
             _ => {
@@ -383,7 +737,7 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         };
         for q in spots {
             let t = tone_s.at(q[0], q[1]);
-            let dia = DOT_DIA * d * dot_strength(dots, t).sqrt();
+            let dia = DOT_DIA * d * dot_strength(inter_dots, t).sqrt();
             if dia >= min_w {
                 dot_strokes.push(Stroke::dot(q[0], q[1], dia));
             }
