@@ -21,7 +21,7 @@ pub mod path;
 pub mod raster;
 pub mod smudge;
 
-use doodla_core::op::{DefaultValue, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Value};
+use doodla_core::op::{DefaultValue, Geo, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Value};
 use doodla_core::{Color, Result};
 use engine::{Hand, Wet};
 use fill::Style;
@@ -180,9 +180,11 @@ fn smudge_reach(p: &Params) -> f64 {
 
 // ---- Shared parameters -------------------------------------------------------------
 
-const POINTS: ParamSpec = ParamSpec::new("points", ParamKind::Any, DefaultValue::Required).doc(
+const POINTS: ParamSpec = ParamSpec::new("points", ParamKind::Any, DefaultValue::Required).placed().doc(
     "The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), \
-     a Path object, an SVG path string, a list of any of those, or letter outlines from text_paths().",
+     a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass \
+     single-stroke letters from vector_text(text, style='script'), or call p.handwrite(); text_paths() gives \
+     hollow letter outlines (they suit wash and hatch fills).",
 );
 const PRESSURE: ParamSpec = ParamSpec::new("pressure", ParamKind::Any, DefaultValue::Float(0.7)).doc(
     "How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), \
@@ -355,7 +357,7 @@ pub const PEN: OpSpec = OpSpec {
             "How far a pointed nib's tines spread under pressure: 0 a stiff nib with even width, 1 hairlines to \
              full swells.",
         ),
-        ParamSpec::angle("angle", -0.7).doc(
+        ParamSpec::angle("angle", -0.7).geo(Geo::Angle).doc(
             "Angle of a broad nib's edge, radians clockwise from the x axis (y points down); -0.7 is the usual \
              40-degree hand.",
         ),
@@ -563,7 +565,7 @@ pub const MARKER: OpSpec = OpSpec {
         ParamSpec::color("color", "#2a6fdb").doc("Ink color."),
         size("Tip width (a chisel's broad edge), in document units. Default 2 mm bullet, 5 mm chisel."),
         ParamSpec::choice("tip", &["bullet", "chisel"], "bullet").doc("bullet (round) or chisel (flat edge)."),
-        ParamSpec::angle("angle", -0.7).doc("Angle of a chisel's edge, radians clockwise from the x axis."),
+        ParamSpec::angle("angle", -0.7).geo(Geo::Angle).doc("Angle of a chisel's edge, radians clockwise from the x axis."),
         load(0.9, "Ink in the marker: 1 fresh, lower streaks and fades like a marker running dry."),
         ABSORBENCY,
         PRESSURE,
@@ -596,7 +598,7 @@ pub const HIGHLIGHTER: OpSpec = OpSpec {
         POINTS,
         ParamSpec::color("color", "#fff13a").doc("Ink color."),
         size("Width of the chisel edge, in document units. Default about 5 mm."),
-        ParamSpec::angle("angle", -1.35).doc("Angle of the chisel's edge, radians clockwise from the x axis."),
+        ParamSpec::angle("angle", -1.35).geo(Geo::Angle).doc("Angle of the chisel's edge, radians clockwise from the x axis."),
         load(1.0, "Ink in the highlighter: lower streaks like one running dry."),
         PRESSURE,
         PROFILE,
@@ -708,7 +710,7 @@ fn watercolor_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     draw(ctx, p, m, 0.0, Some(0.3))
 }
 
-const SHAPE: ParamSpec = ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required).doc(
+const SHAPE: ParamSpec = ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required).placed().doc(
     "The area to fill: an (N, 2) array of polygon points in document units, a Path object, an SVG path string, \
      a list of polygons (holes by the even-odd rule), or letter outlines from text_paths().",
 );
@@ -729,6 +731,7 @@ pub const WASH: OpSpec = OpSpec {
             .sweep(0.0, 1.0)
             .doc("0 a flat wash; toward 1 the wash fades out across the shape."),
         ParamSpec::angle("angle", FRAC_PI_2)
+            .geo(Geo::Angle)
             .doc("Direction a graded wash fades toward, radians clockwise from the x axis (pi/2 fades downward)."),
         WATER,
         GRANULATION,
@@ -865,6 +868,7 @@ pub const HATCH: OpSpec = OpSpec {
             "Distance between strokes (or dots), in document units. Default a little over twice the stroke width.",
         ),
         ParamSpec::angle("angle", -FRAC_PI_4)
+            .geo(Geo::Angle)
             .doc("Stroke direction, radians clockwise from the x axis (y points down); -pi/4 rises to the right."),
         ParamSpec::float("jitter", 0.5)
             .range(0.0, 1.0)

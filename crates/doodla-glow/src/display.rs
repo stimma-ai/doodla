@@ -67,10 +67,10 @@ pub const NIXIE: OpSpec = OpSpec {
           p.nixie(\"042\", x=500, y=200, size=300, align=\"center\")",
     params: &[
         ParamSpec::str("text", "").required().doc("Characters to display: 0-9, ':', '.', '-', and spaces."),
-        ParamSpec::length("x", 0.0).optional().range(-1e9, 1e9).doc(
+        ParamSpec::length("x", 0.0).optional().range(-1e9, 1e9).geo(doodla_core::op::Geo::X).doc(
             "Horizontal anchor: left edge, center or right edge according to align; default the document's center.",
         ),
-        ParamSpec::length("y", 0.0).optional().range(-1e9, 1e9).doc("Top edge of the glass tubes; default centered."),
+        ParamSpec::length("y", 0.0).optional().range(-1e9, 1e9).geo(doodla_core::op::Geo::Y).doc("Top edge of the glass tubes; default centered."),
         ParamSpec::length("size", 220.0)
             .optional()
             .range(1e-3, 1e9)

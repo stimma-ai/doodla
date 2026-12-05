@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from . import _measure as _facts, _native, _ops
+from . import _facts_text, _measure as _facts, _native, _ops
 from ._native import Layer
 from .canvas import Canvas
 from .program import Program, load_program
@@ -405,7 +405,7 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     crop_px = None
     passes = 0
     if region is None:
-        canvas, state, t_program = _run(prog, values, d, None)
+        canvas, state, t_program = _run(prog, values, d, None, facts)
     else:
         x, y, w, h = (float(v) for v in region)
         if not all(math.isfinite(v) for v in (x, y, w, h)) or not (w > 0 and h > 0):
@@ -419,7 +419,7 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
         while True:
             passes += 1
             pad = (max(0, rx0 - margin), max(0, ry0 - margin), min(full_w, rx1 + margin), min(full_h, ry1 + margin))
-            canvas, state, t_program = _run(prog, values, d, pad)
+            canvas, state, t_program = _run(prog, values, d, pad, facts)
             need = sum(state["reach"]) * d
             if pad == (0, 0, full_w, full_h) or need <= margin:
                 break
@@ -454,17 +454,29 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     t_composite = time.perf_counter() - t0
 
     warnings = [f"prop '{n}' is never used by the program" for n in _unused_props(prog)]
+    warnings += state["warnings"]
     layers_out = {name: Layer.copy(_on_grid(g, *grid)) for name, g in named.items()}
 
     t0 = time.perf_counter()
     facts_out: dict[str, Any] = {}
     if facts:
-        facts_out = _facts.collect(out, {} if only else layers_out, prog.size)
+        measured = {only: layers_out[only]} if only else layers_out
+        base = None if only else _on_grid(canvas, *grid)
+        facts_out = _facts.collect(out, measured, prog.size, base=base, region=crop_px is not None)
         for name, f in facts_out["layers"].items():
             if f.get("empty"):
-                warnings.append(f"layer '{name}' drew nothing")
+                warnings.append(f"layer '{name}' drew nothing (or everything it drew is off the canvas)")
+            elif f.get("touches") and not f.get("full_bleed") and crop_px is None:
+                edges = f["touches"]
+                warnings.append(f"layer '{name}' reaches the {' and '.join(edges)} edge{'s' if len(edges) > 1 else ''}"
+                                f" of the canvas, so some of it may be cut off")
         if facts_out["canvas"].get("empty") and not named:
             warnings.append("the program drew nothing")
+        facts_out["text"] = _facts_text.measure(state["text_runs"] or [], out, prog.size, warnings,
+                                                with_contrast=only is None)
+        contrasts = [r["contrast"] for r in facts_out["text"] if "contrast" in r]
+        if contrasts:
+            facts_out["canvas"]["text_contrast_min"] = min(contrasts)
         if expand:
             facts_out["canvas"]["origin"] = [round(v, 4) for v in out.extent[:2]]
     t_facts = time.perf_counter() - t0
@@ -503,14 +515,15 @@ def _fresh(v: Any) -> Any:
     return v  # numbers, strings, colors and tuples cannot be changed in place
 
 
-def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] | None):
+def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] | None, facts: bool = True):
     """Runs the program once on a fresh canvas: the whole document, or the pixel
     rectangle ``pad``. Returns the canvas, the render state and the program time."""
     from . import _ops
 
     state: dict[str, Any] = {"layers": {}, "time": {}, "depth": 0, "seed": values["seed"], "t": values["t"],
                              "inch": prog.inch, "blend_modes": list(_native.blend_modes()), "reach": [],
-                             "region": pad is not None}
+                             "region": pad is not None, "warnings": [],
+                             "text_runs": [] if facts else None}
     if pad is None:
         canvas = _new_surface(prog.width, prog.height, d, state, "canvas")
     else:
@@ -528,6 +541,7 @@ def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] |
         env["_track"] = state["reach"]
     token = _ops.ENV.set(env)
     timer = _ops.TIMER.set(time_into)
+    warn_token = _ops.WARNINGS.set(state["warnings"])
     t0 = time.perf_counter()
     try:
         prog.fn(canvas, **call_args)
@@ -539,6 +553,7 @@ def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] |
             raise
         raise err from e
     finally:
+        _ops.WARNINGS.reset(warn_token)
         _ops.TIMER.reset(timer)
         _ops.ENV.reset(token)
     return canvas, state, time.perf_counter() - t0

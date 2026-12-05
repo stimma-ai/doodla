@@ -203,7 +203,7 @@ pub const ENAMEL: OpSpec = OpSpec {
         P_SHAPE,
         ParamSpec::choice("metal", &["gold", "silver", "black_nickel", "copper", "rose_gold"], "gold")
             .doc("Metal of the rim and lines."),
-        ParamSpec::new("lines", ParamKind::Any, DefaultValue::None).doc(
+        ParamSpec::new("lines", ParamKind::Any, DefaultValue::None).placed().doc(
             "Where the metal lines run, a Layer (alpha) or coverage Field; default along every edge between colors in the artwork.",
         ),
         ParamSpec::length("line_width", 0.0)
@@ -477,9 +477,10 @@ pub const WAX_SEAL: OpSpec = OpSpec {
     doc: "Pours and presses a sealing-wax seal: a pool of wax with a soft irregular edge, a ring squeezed up around the die, and the die's design standing up in the pressed face.",
     params: lit![
         ParamSpec::new("design", ParamKind::Any, DefaultValue::None)
+            .placed()
             .doc("The stamp's design, a Layer (alpha) or coverage Field placed where it should appear, e.g. a letter from text_field()."),
-        ParamSpec::length("x", 0.0).optional().doc("Center x; default the middle of the design (or of the canvas)."),
-        ParamSpec::length("y", 0.0).optional().doc("Center y; default the middle of the design (or of the canvas)."),
+        ParamSpec::length("x", 0.0).optional().geo(doodla_core::op::Geo::X).doc("Center x; default the middle of the design (or of the canvas)."),
+        ParamSpec::length("y", 0.0).optional().geo(doodla_core::op::Geo::Y).doc("Center y; default the middle of the design (or of the canvas)."),
         ParamSpec::length("radius", 0.0)
             .optional()
             .range(0.0, 1.0e5)

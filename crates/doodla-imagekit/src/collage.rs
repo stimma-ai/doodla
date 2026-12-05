@@ -532,9 +532,11 @@ pub const PASTE: OpSpec = OpSpec {
         ParamSpec::layer("image").required().doc("The picture to place."),
         ParamSpec::length("x", 0.0)
             .optional()
+            .geo(doodla_core::op::Geo::X)
             .doc("Center of the picture, in document units. Default: where the picture already sits in the document."),
         ParamSpec::length("y", 0.0)
             .optional()
+            .geo(doodla_core::op::Geo::Y)
             .doc("Center of the picture, in document units. Default: where the picture already sits in the document."),
         ParamSpec::length("width", 0.0)
             .optional()
@@ -544,7 +546,7 @@ pub const PASTE: OpSpec = OpSpec {
             .range(0.0, 100.0)
             .sweep(0.1, 2.0)
             .doc("Size relative to the picture's own size."),
-        ParamSpec::angle("angle", 0.0).sweep(-0.5, 0.5).doc("Rotation, clockwise."),
+        ParamSpec::angle("angle", 0.0).sweep(-0.5, 0.5).geo(doodla_core::op::Geo::Angle).doc("Rotation, clockwise."),
         ParamSpec::choice("shadow", &SHADOWS, "none").doc("none, drop, contact or lifted."),
         ParamSpec::color("shadow_color", "black").doc("Shadow color."),
         ParamSpec::bool("linear", true).doc("Resample in linear light (true), so fine detail keeps its brightness."),
@@ -729,9 +731,11 @@ pub const PLACE_PHOTO: OpSpec = OpSpec {
         ParamSpec::layer("image").required().doc("The photo (frame or trim it first for a print, instant photo or torn scrap)."),
         ParamSpec::length("x", 0.0)
             .optional()
+            .geo(doodla_core::op::Geo::X)
             .doc("Center of the photo, in document units. Default: where the photo already sits in the document."),
         ParamSpec::length("y", 0.0)
             .optional()
+            .geo(doodla_core::op::Geo::Y)
             .doc("Center of the photo, in document units. Default: where the photo already sits in the document."),
         ParamSpec::length("width", 0.0)
             .optional()
@@ -739,6 +743,7 @@ pub const PLACE_PHOTO: OpSpec = OpSpec {
             .doc("Width on the page in document units. Default: the photo's own width."),
         ParamSpec::angle("angle", 0.0)
             .optional()
+            .geo(doodla_core::op::Geo::Angle)
             .doc("Rotation, clockwise. Default: a seeded 1.5 to 5 degrees either way."),
         ParamSpec::choice("shadow", &COLLAGE_SHADOWS, "auto")
             .doc("auto (contact when held by photo corners, lifted otherwise), none, drop, contact or lifted."),

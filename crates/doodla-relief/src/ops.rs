@@ -26,6 +26,7 @@ pub(crate) fn register(reg: &mut Registry) {
 // Shared parameters
 
 pub(crate) const P_SHAPE: ParamSpec = ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required)
+    .placed()
     .doc("The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance.");
 pub(crate) const P_ANGLE: ParamSpec = ParamSpec::angle("light_angle", -0.75 * PI)
     .sweep(-PI, PI)

@@ -590,8 +590,9 @@ pub const SEVEN_SEGMENT: OpSpec = OpSpec {
         ParamSpec::length("x", 0.0)
             .optional()
             .range(-1e9, 1e9)
+            .geo(doodla_core::op::Geo::X)
             .doc("Left edge of the first digit; default centered on the document."),
-        ParamSpec::length("y", 0.0).optional().range(-1e9, 1e9).doc("Top edge of the digits; default centered."),
+        ParamSpec::length("y", 0.0).optional().range(-1e9, 1e9).geo(doodla_core::op::Geo::Y).doc("Top edge of the digits; default centered."),
         ParamSpec::length("size", 100.0)
             .optional()
             .range(1e-3, 1e9)

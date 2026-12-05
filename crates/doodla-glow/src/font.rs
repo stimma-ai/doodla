@@ -178,7 +178,11 @@ pub const VECTOR_TEXT: OpSpec = OpSpec {
     doc: "Lettering as single center-line strokes, the way a vector display or a neon sign draws letters. \
           style='block' draws angular capitals (classic vector displays); style='script' draws flowing \
           connected neon script with upper, lower, digits and punctuation. Returns a list of (N, 2) point \
-          arrays to pass to beam(), neon_tube() or light_trail().",
+          arrays to pass to beam(), neon_tube() or light_trail(), and to the stroke ops for handwriting and \
+          brush lettering: pen(), brush(), marker(), watercolor() (or call p.handwrite(), which does this in \
+          one step). size is the height of the capitals, about 0.7 of a text() size for the same letters. \
+          Characters it has no stroke for (accents, dashes other than '-', symbols) draw as '?'; a render \
+          lists them in its warnings.",
     params: &[
         ParamSpec::str("text", "").required().doc("The text; newlines start new lines."),
         ParamSpec::length("x", 0.0).range(-1e9, 1e9).doc("Left edge (or center or right edge, by align)."),

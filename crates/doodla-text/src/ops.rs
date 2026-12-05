@@ -7,7 +7,9 @@ use crate::merge::{Loop, merge_contours, merge_glyphs};
 use crate::onpath::{CirclePath, OnPathOpts, PathAlign, Polyline, text_on_circle, text_on_path};
 use crate::outline::{OutlineCache, Path, ink_bounds, text_path};
 use crate::shape::{BaseDirection, ShapeStyle, Shaped, shape};
-use doodla_core::op::{Array, Object, OpCtx, OpKind, OpSpec, ParamSpec, Params, Reach, Registry, Value};
+use doodla_core::op::{
+    Array, DefaultValue, Env, Object, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Value,
+};
 use doodla_core::{Error, Field, Layer, Result};
 use doodla_vector::{FillRule, Join, Paint, StrokeStyle};
 use std::collections::HashMap;
@@ -88,11 +90,10 @@ const LAYOUT: [ParamSpec; 11] = [
     ParamSpec::choice("align", &["left", "center", "right", "justify"], "left").doc("Horizontal alignment."),
     ParamSpec::choice("valign", &["baseline", "top", "center", "bottom"], "baseline")
         .doc("Vertical alignment: what y (or the box) lines up with."),
-    ParamSpec::length("leading", 0.0)
-        .optional()
-        .range(0.0, 1e6)
-        .sweep(10.0, 60.0)
-        .doc("Distance between baselines in document units (default 1.25 x size)."),
+    ParamSpec::new("leading", ParamKind::Any, DefaultValue::None).doc(
+        "Distance between baselines: a length in document units (or '4mm'), or relative to the size, '1.1em' or \
+         '110%', which keeps its proportion when fit= picks the size (default 1.25 x size).",
+    ),
     ParamSpec::choice("wrap", &["word", "char", "none"], "word").doc("Where lines may break in a box."),
     ParamSpec::choice("fit", &["none", "width", "box", "shrink"], "none").doc(
         "Size the text to the box: 'width' makes the longest line exactly the box width, 'box' the largest \
@@ -291,9 +292,43 @@ fn opt_len(p: &Params, name: &str) -> Option<f64> {
     p.get(name).as_f64().filter(|v| *v > 0.0)
 }
 
-fn read_layout(p: &Params) -> (LayoutOpts, Fit) {
+/// The `leading` argument in document units for text of `size`: a length (a number or
+/// a string with units) or a proportion of the size (`"1.1em"`, `"110%"`). None when
+/// not given (the layout default).
+fn read_leading(p: &Params, size: f64) -> Result<Option<f64>> {
+    let bad = |what: String| Error::value(format!("leading: {what}"));
+    let v = match p.get("leading") {
+        Value::None => return Ok(None),
+        Value::Str(s) => {
+            let t = s.trim();
+            let rel = |num: &str, k: f64| -> Result<f64> {
+                num.trim().parse::<f64>().map(|x| x * k * size).map_err(|_| {
+                    bad(format!("'{s}' is not a leading; use a length such as 14 or '5mm', or '1.2em' / '120%'"))
+                })
+            };
+            if let Some(num) = t.strip_suffix("em") {
+                rel(num, 1.0)?
+            } else if let Some(num) = t.strip_suffix('%') {
+                rel(num, 0.01)?
+            } else {
+                let env = Env { inch: p.inch(), density: p.density(), ..Env::default() };
+                doodla_core::op::parse_length(t, &env).map_err(bad)?
+            }
+        }
+        v => v.as_f64().ok_or_else(|| {
+            Error::type_(format!("leading expects a length or '1.2em', got {}", v.type_name()))
+        })?,
+    };
+    if !v.is_finite() || !(0.0..=1e6).contains(&v) {
+        return Err(bad(format!("must be between 0 and 1000000, got {v}")));
+    }
+    Ok((v > 0.0).then_some(v))
+}
+
+fn read_layout(p: &Params) -> Result<(LayoutOpts, Fit)> {
+    let size = num(p, "size", 12.0);
     let opts = LayoutOpts {
-        size: num(p, "size", 12.0),
+        size,
         x: num(p, "x", 0.0),
         y: num(p, "y", 0.0),
         width: opt_len(p, "width"),
@@ -310,7 +345,7 @@ fn read_layout(p: &Params) -> (LayoutOpts, Fit) {
             "bottom" => VAlign::Bottom,
             _ => VAlign::Baseline,
         },
-        leading: opt_len(p, "leading"),
+        leading: read_leading(p, size)?,
         tracking: num(p, "tracking", 0.0),
         wrap: match text_arg(p, "wrap", "word") {
             "char" => Wrap::Char,
@@ -329,7 +364,7 @@ fn read_layout(p: &Params) -> (LayoutOpts, Fit) {
         "shrink" => Fit::Shrink,
         _ => Fit::None,
     };
-    (opts, fit)
+    Ok((opts, fit))
 }
 
 fn read_transform(p: &Params) -> Result<doodla_vector::Affine> {
@@ -374,7 +409,7 @@ fn read_inside(p: &Params) -> Result<Option<Vec<[f64; 2]>>> {
 
 /// Shapes and lays out the text a call describes.
 fn read_text(ctx: &OpCtx, p: &Params) -> Result<(Shaped, Layout)> {
-    let (opts, fit) = read_layout(p);
+    let (opts, fit) = read_layout(p)?;
     let inside = read_inside(p)?;
     let text = text_arg(p, "text", "");
     let mut style = read_style(p, ctx, opts.size)?;
@@ -657,10 +692,10 @@ const ON_PATH_PARAMS: [ParamSpec; 5] = [
     ParamSpec::length("shift", 0.0)
         .doc("Lift the baseline off the path toward the letter tops (negative moves it below)."),
     ParamSpec::bool("warp", false).doc("Bend each letter along the curve instead of turning it as a rigid piece."),
-    ParamSpec::length("leading", 0.0)
-        .optional()
-        .range(0.0, 1e6)
-        .doc("Distance between the parallel curves of further lines (default 1.25 x size)."),
+    ParamSpec::new("leading", ParamKind::Any, DefaultValue::None).doc(
+        "Distance between the parallel curves of further lines: a length, or '1.1em' / '110%' of the size \
+         (default 1.25 x size).",
+    ),
 ];
 
 /// Draws text along a path.
@@ -686,10 +721,8 @@ const CIRCLE_HEAD: [ParamSpec; 18] = [
     ParamSpec::bool("stretch", false).doc("Space the letters to go all the way around."),
     ParamSpec::length("shift", 0.0).doc("Lift the baseline off the circle toward the letter tops."),
     ParamSpec::bool("warp", false).doc("Bend each letter along the circle instead of turning it rigidly."),
-    ParamSpec::length("leading", 0.0)
-        .optional()
-        .range(0.0, 1e6)
-        .doc("Distance between the rings of further lines (default 1.25 x size)."),
+    ParamSpec::new("leading", ParamKind::Any, DefaultValue::None)
+        .doc("Distance between the rings of further lines: a length, or '1.1em' / '110%' of the size (default 1.25 x size)."),
     // Shaping parameters (direction here is the circle's, so text direction is fixed to auto).
     ParamSpec::new("font", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::Str("sans"))
         .doc("Font family name, generic name, or a Font."),
@@ -729,7 +762,7 @@ fn path_lines(ctx: &OpCtx, p: &Params, text_dir: &str) -> Result<(Shaped, Layout
     let opts = LayoutOpts {
         size,
         tracking: num(p, "tracking", 0.0),
-        leading: opt_len(p, "leading"),
+        leading: read_leading(p, size)?,
         wrap: Wrap::None,
         ..LayoutOpts::default()
     };
@@ -827,9 +860,13 @@ pub const TEXT_LAYOUT: OpSpec = OpSpec {
     name: "text_layout",
     family: "text",
     kind: OpKind::Constructor,
-    doc: "Lays out text without drawing and returns its measurements: bounds (x, y, w, h) of the block, ink \
-          bounds of the letters, the size used, each line (text, x, baseline, width) and each glyph (text, x, y, \
-          advance, line).",
+    doc: "Lays out text without drawing and returns its measurements as a dict: 'bounds' [x, y, w, h] of the \
+          block (line widths by ascent to descent), 'ink' [x, y, w, h] of the letters' actual ink (None for \
+          blank text), 'size' (the size used, after fit=), 'leading', 'ascent', 'descent', 'overflow' (True \
+          when text did not fit the box), 'lines' (each a dict: text, x, baseline, width, top, bottom, \
+          hyphenated) and, unless glyphs=False, 'glyphs' (each: text, index, x, y, advance, line, font, and \
+          missing, True when no loaded font has the character). Example: \
+          `r = dd.text_layout('Hello', 10, 40, size=24); r['ink']`.",
     params: &LAYOUT_ALL,
     run: run_text_layout,
 };
@@ -901,6 +938,8 @@ fn layout_dict(shaped: &Shaped, lay: &Layout, glyphs: bool, ink: Option<(f64, f6
                     ("advance".into(), Value::Float(g.advance)),
                     ("line".into(), Value::Int(g.line as i64)),
                     ("font".into(), Value::Str(fi.face.family.clone())),
+                    // Glyph 0 is the font's "no glyph" box: no loaded font draws this character.
+                    ("missing".into(), Value::Bool(g.gid == 0)),
                 ])
             })
             .collect();
@@ -928,9 +967,13 @@ pub const TEXT_PATHS: OpSpec = OpSpec {
     name: "text_paths",
     family: "text",
     kind: OpKind::Constructor,
-    doc: "Returns the letter outlines as point contours, one entry per glyph: {'text', 'x', 'y', 'contours'} \
-          where each contour is an (n, 2) array. With spacing, points are evenly spaced along the outlines \
-          (for dots, particles and stitching).",
+    doc: "Returns the letter outlines as a dict: 'glyphs' (a list, one per glyph, of {'text', 'x', 'y', \
+          'contours'} where each contour is an (n, 2) array), 'bounds' [x, y, w, h] of the block and 'size'. \
+          Pass the whole dict to wash(), hatch(), emboss and the stroke ops; loop over r['glyphs'] for single \
+          letters. These are hollow outlines: for handwriting or brush lettering use single-stroke \
+          vector_text() instead. With spacing, points are evenly spaced along the outlines (for dots, \
+          particles and stitching). Example: `r = dd.text_paths('Hi', 10, 40, size=30); \
+          len(r['glyphs'][0]['contours'])`.",
     params: &PATHS_ALL,
     run: run_text_paths,
 };

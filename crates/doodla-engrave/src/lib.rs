@@ -128,6 +128,7 @@ const fn spacing(doc: &'static str) -> ParamSpec {
 }
 const fn center() -> ParamSpec {
     ParamSpec::new("center", ParamKind::Any, DefaultValue::None)
+        .placed()
         .doc("(x, y) the rings or spiral turn around, in document units; default the middle of the layer.")
 }
 const fn flow() -> ParamSpec {
@@ -384,7 +385,7 @@ pub const INK_LINES: OpSpec = OpSpec {
     kind: OpKind::Material,
     doc: "Draws line work given as paths: (n, 3) arrays of x, y and width (as the engrave ops return with paths=True) or (n, 2) arrays with one width, antialiased, in one ink. Example: `layer.ink_lines(photo.engrave(spacing=4, paths=True), spacing=4)`.",
     params: &[
-        ParamSpec::new("paths", ParamKind::Any, DefaultValue::Required).doc(
+        ParamSpec::new("paths", ParamKind::Any, DefaultValue::Required).placed().doc(
             "One path, a list of paths, or a list of groups (lists of paths): (n, 3) arrays of x, y, width, or (n, 2) arrays of x, y (drawn at width). Paths in one group keep the darker ink where they overlap; separate groups (crossing sets of lines) layer like films of ink.",
         ),
         color(),

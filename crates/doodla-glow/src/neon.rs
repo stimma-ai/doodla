@@ -62,7 +62,7 @@ pub const NEON_TUBE: OpSpec = OpSpec {
           p.neon_tube(text=\"BAR\", font=\"block\", color=\"#3ab4ff\", supports=200)\n\
           p.neon_tube(dd.vector_text(\"Neon\", 500, 620, size=240, align=\"center\", style=\"script\"), connect=True)",
     params: &[
-        ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::None).doc(
+        ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::None).placed().doc(
             "The tube paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path \
              string, or letter outlines. A third column of 0 paints a run out.",
         ),

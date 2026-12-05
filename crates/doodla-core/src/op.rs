@@ -154,6 +154,32 @@ pub enum DefaultValue {
     Str(&'static str),
 }
 
+/// What a parameter means geometrically, so a canvas can carry its current transform
+/// (`translate`, `rotate`, `scale`, `push`/`pop`) into ops called on it.
+///
+/// An op with at least one placement parameter ([`Geo::Points`], [`Geo::X`] and
+/// [`Geo::Y`]) is drawn through the canvas transform: its points and positions are
+/// mapped by the matrix, its orientation angles ([`Geo::Angle`]) turn with it, and
+/// every `Length` parameter not marked [`Geo::Fixed`] is multiplied by the
+/// transform's scale. Ops without placement parameters (full-layer filters) ignore
+/// the transform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Geo {
+    /// No geometric meaning (the default).
+    None,
+    /// Points, polylines, paths or shapes in document units: anything holding `(x, y)`
+    /// coordinates. Layers and Fields in this parameter are not transformed.
+    Points,
+    /// The x of a position; paired with the parameter marked [`Geo::Y`].
+    X,
+    /// The y of a position; paired with the parameter marked [`Geo::X`].
+    Y,
+    /// An orientation angle on the page, turned by the transform's rotation.
+    Angle,
+    /// A length that keeps its size under the transform's scale.
+    Fixed,
+}
+
 /// One parameter of an op. Build with the `const` constructors and chain the
 /// modifiers: `ParamSpec::length("radius", 4.0).range(0.0, 500.0).doc("...")`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -173,12 +199,14 @@ pub struct ParamSpec {
     /// For `Length`, `Angle` and `Float`: a [`Field`] is accepted too, giving a value
     /// per point. Read with [`Params::scalar`] or [`Params::len_scalar`].
     pub varying: bool,
+    /// Geometric meaning, for drawing through a canvas transform (see [`Geo`]).
+    pub geo: Geo,
 }
 
 impl ParamSpec {
     /// A parameter of any kind.
     pub const fn new(name: &'static str, kind: ParamKind, default: DefaultValue) -> Self {
-        Self { name, kind, default, range: None, sweep: None, doc: "", varying: false }
+        Self { name, kind, default, range: None, sweep: None, doc: "", varying: false, geo: Geo::None }
     }
     /// A number.
     pub const fn float(name: &'static str, default: f64) -> Self {
@@ -251,6 +279,14 @@ impl ParamSpec {
     /// Accepts a [`Field`] as well as a number.
     pub const fn varying(self) -> Self {
         Self { varying: true, ..self }
+    }
+    /// Sets the geometric meaning (see [`Geo`]).
+    pub const fn geo(self, geo: Geo) -> Self {
+        Self { geo, ..self }
+    }
+    /// Points, paths or shapes that follow the canvas transform ([`Geo::Points`]).
+    pub const fn placed(self) -> Self {
+        self.geo(Geo::Points)
     }
 }
 

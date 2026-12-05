@@ -161,13 +161,18 @@ def pop_text_state(surface, saved: TextState) -> None:
 
 def _paint(surface) -> dict:
     """Fill, stroke and transform from the canvas's drawing state, when the canvas
-    shares it through ``_paint_state()``."""
+    shares it through ``_paint_state()``. The stroke is left out until the program
+    has called ``stroke()``: the default p5 stroke does not outline text."""
     get = getattr(surface, "_paint_state", None)
     if callable(get):
         try:
-            return dict(get())
+            paint = dict(get())
         except Exception:  # noqa: BLE001 - a canvas without paint state draws in black
             return {}
+        explicit = getattr(surface, "_text_stroke", None)
+        if not (callable(explicit) and explicit()):
+            paint["stroke"] = None
+        return paint
     return {}
 
 
@@ -346,12 +351,13 @@ def _install(ns: dict) -> None:
             st.valign = str(vertical).lower()
         return self
 
-    def text_leading(self, leading: float | None = None):
-        """Sets the distance between baselines in document units, or returns it."""
+    def text_leading(self, leading: float | str | None = None):
+        """Sets the distance between baselines in document units (or relative to the
+        text size, '1.1em' or '110%'), or returns it."""
         st = _state(self)
         if leading is None:
             return st.leading if st.leading is not None else 1.25 * st.size
-        st.leading = float(leading)
+        st.leading = leading if isinstance(leading, str) else float(leading)
         return self
 
     def text_style(self, style: str | None = None):

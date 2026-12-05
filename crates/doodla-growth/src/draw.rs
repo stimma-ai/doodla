@@ -64,6 +64,7 @@ pub const DRAW_BRANCHES: OpSpec = OpSpec {
           leaves and varied blossoms at the tips.",
     params: &[
         ParamSpec::new("lines", ParamKind::Any, DefaultValue::Required)
+            .placed()
             .doc("A list of (n, 3) arrays of x, y and width, or (n, 2) arrays drawn at width."),
         ParamSpec::color("color", "#2b2118").doc("Branch color."),
         ParamSpec::float("thickness", 1.0).range(0.0, 100.0).sweep(0.3, 3.0).doc("Multiplies every width."),

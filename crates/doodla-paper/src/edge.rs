@@ -293,6 +293,7 @@ pub const PERFORATE: OpSpec = OpSpec {
     doc: "Punches a line of small perforation holes along a path, as on a tear-off stub or a stamp sheet.",
     params: &[
         ParamSpec::new("points", doodla_core::op::ParamKind::Points, doodla_core::op::DefaultValue::Required)
+            .placed()
             .doc("The path the holes follow: two or more (x, y) points in document units."),
         ParamSpec::length("pitch", 0.0)
             .optional()
@@ -313,6 +314,7 @@ pub const PUNCH: OpSpec = OpSpec {
     doc: "Punches clean round holes through the sheet, as for a binder.",
     params: &[
         ParamSpec::new("points", doodla_core::op::ParamKind::Points, doodla_core::op::DefaultValue::Required)
+            .placed()
             .doc("Hole centers, (x, y) in document units."),
         ParamSpec::length("size", 0.0).optional().range(0.0, 1e9).doc("Hole diameter; default 0.25 inch."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE).doc("Direction the light comes from, for the holes' walls."),

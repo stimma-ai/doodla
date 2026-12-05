@@ -4,7 +4,7 @@ use crate::convert::{PyObject_, from_value, to_pyerr, to_value};
 use crate::layer::PyLayer;
 use crate::registry;
 use doodla_core::Rect;
-use doodla_core::op::{DefaultValue, Env, OpKind, OpSpec, ParamKind, Reach, Target, Value};
+use doodla_core::op::{DefaultValue, Env, Geo, OpKind, OpSpec, ParamKind, Reach, Target, Value};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
@@ -197,6 +197,15 @@ pub fn ops(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
             pd.set_item("choices", choices)?;
             pd.set_item("varying", p.varying || p.kind == ParamKind::Scalar)?;
             pd.set_item("doc", p.doc)?;
+            let geo = match p.geo {
+                Geo::None => None,
+                Geo::Points => Some("points"),
+                Geo::X => Some("x"),
+                Geo::Y => Some("y"),
+                Geo::Angle => Some("angle"),
+                Geo::Fixed => Some("fixed"),
+            };
+            pd.set_item("geo", geo)?;
             params.append(pd)?;
         }
         d.set_item("params", params)?;
@@ -207,6 +216,27 @@ pub fn ops(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
 
 fn reg_reach(spec: &OpSpec) -> Reach {
     registry().reach(spec)
+}
+
+/// A length argument (a number, or a string such as `"2mm"`, `"0.5in"`, `"3px"`) in
+/// document units, for a document with `inch` units per inch drawn at `density`.
+#[pyfunction]
+#[pyo3(signature = (value, inch = 96.0, density = 1.0))]
+pub fn parse_length(value: &Bound<'_, PyAny>, inch: f64, density: f64) -> PyResult<f64> {
+    if let Ok(s) = value.cast::<PyString>() {
+        let env = Env { inch, density, ..Env::default() };
+        return doodla_core::op::parse_length(s.to_str()?, &env).map_err(PyValueError::new_err);
+    }
+    value.extract::<f64>()
+}
+
+/// An angle argument (radians, or a string such as `"45deg"` or `"0.25turn"`) in radians.
+#[pyfunction]
+pub fn parse_angle(value: &Bound<'_, PyAny>) -> PyResult<f64> {
+    if let Ok(s) = value.cast::<PyString>() {
+        return doodla_core::op::parse_angle(s.to_str()?).map_err(PyValueError::new_err);
+    }
+    value.extract::<f64>()
 }
 
 /// Parses any color argument (name, hex string, gray number, or 1 to 4 numbers in

@@ -16,6 +16,7 @@ use doodla_core::{Color, Layer, Result, rng};
 // Shared parameters
 
 pub(crate) const POINTS: ParamSpec = ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::Required)
+    .placed()
     .doc(
         "The paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, \
          or letter outlines from text_paths() or vector_text(). A third column sets brightness per point.",
@@ -497,7 +498,7 @@ pub const BEAM: OpSpec = OpSpec {
           p.beam(dd.vector_text(\"HI\", 100, 300, size=120), color=\"#ffb000\")  # amber, placed\n\
           p.beam(wireframe_lines, color=\"white\", width=2)  # a wireframe: a list of (N, 2) arrays",
     params: &[
-        ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::None).doc(
+        ParamSpec::new("points", ParamKind::Any, doodla_core::op::DefaultValue::None).placed().doc(
             "The paths in document units: an (N, 2) array of x, y, a list of them, a Path, an SVG path string, \
              or letter outlines from text_paths() or vector_text(). A third column sets brightness per point.",
         ),

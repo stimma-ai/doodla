@@ -170,11 +170,42 @@ def layer_facts(layer: Layer, opaque_background: bool = False) -> dict[str, Any]
 
 
 
-def collect(canvas: Layer, layers: dict[str, Layer], doc_size: tuple[float, float]) -> dict[str, Any]:
-    """Facts for the composited canvas and each named layer."""
+#: Share of the canvas a layer must cover, touching all four edges, to count as a
+#: deliberate full-bleed background (paper, a wall, a photo) rather than foreground.
+FULL_BLEED = 0.97
+
+
+def _full_bleed(f: dict) -> bool:
+    return (f.get("coverage") or 0.0) >= FULL_BLEED and len(f.get("touches") or ()) == 4
+
+
+def collect(canvas: Layer, layers: dict[str, Layer], doc_size: tuple[float, float], base: Layer | None = None,
+            region: bool = False) -> dict[str, Any]:
+    """Facts for the composited canvas and each named layer.
+
+    Each named layer gets ``full_bleed``: True when it covers the whole canvas (a
+    background such as paper), so ink at its edges is deliberate. When the base
+    canvas (``base``, the canvas before named layers) is such a background, the
+    canvas facts say ``full_bleed_background`` and their ``leaves_canvas`` and
+    ``touches`` describe the foreground: the named layers that are not backgrounds."""
     out: dict[str, Any] = {"canvas": layer_facts(canvas, opaque_background=True), "layers": {}}
     out["canvas"]["size"] = [_round(doc_size[0]), _round(doc_size[1])]
     out["canvas"]["pixels"] = list(canvas.size)
     for name, layer in layers.items():
-        out["layers"][name] = layer_facts(layer)
+        f = layer_facts(layer)
+        f["full_bleed"] = _full_bleed(f)
+        out["layers"][name] = f
+    if base is not None and not region:
+        alpha = base.numpy()[..., 3]
+        bleed = alpha.size > 0 and float((alpha > 0.5).mean()) >= FULL_BLEED
+        if not bleed:
+            bleed = any(f["full_bleed"] for f in out["layers"].values())
+        out["canvas"]["full_bleed_background"] = bleed
+        if bleed and layers:
+            edges: list[str] = []
+            for f in out["layers"].values():
+                if not f["full_bleed"]:
+                    edges += [e for e in f.get("touches") or () if e not in edges]
+            out["canvas"]["touches"] = edges
+            out["canvas"]["leaves_canvas"] = bool(edges)
     return out

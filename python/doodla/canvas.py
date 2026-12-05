@@ -112,7 +112,8 @@ class Canvas(_native.Canvas):
         _native.Canvas.push(self)
         from .families import text as _text
 
-        self.__dict__.setdefault("_text_stack", []).append(_text.push_text_state(self))
+        self.__dict__.setdefault("_text_stack", []).append(
+            (_text.push_text_state(self), self.__dict__.get("_stroke_set", False)))
 
     def pop(self) -> None:
         """Restores what the matching ``push()`` saved."""
@@ -121,7 +122,31 @@ class Canvas(_native.Canvas):
         if stack:
             from .families import text as _text
 
-            _text.pop_text_state(self, stack.pop())
+            saved, stroke_set = stack.pop()
+            _text.pop_text_state(self, saved)
+            self.__dict__["_stroke_set"] = stroke_set
+
+    # -- Stroke ------------------------------------------------------------------------
+
+    def stroke(self, *args: Any) -> None:
+        """Sets the stroke color (any fill argument works: colors, gradients, images).
+
+        Text is outlined only after the program has called ``stroke()``: unlike p5,
+        the untouched default stroke (black, weight 1) does not outline text, so
+        ``fill(color); text(...)`` draws the text in exactly that color. Shapes use
+        the default stroke as in p5."""
+        _native.Canvas.stroke(self, *args)
+        self.__dict__["_stroke_set"] = True
+
+    def no_stroke(self) -> None:
+        """No stroke: shapes are only filled, and text is not outlined."""
+        _native.Canvas.no_stroke(self)
+        self.__dict__["_stroke_set"] = True
+
+    def _text_stroke(self) -> bool:
+        """Whether text drawn now takes the canvas stroke: only once ``stroke()`` has
+        been called (and a stroke with positive weight is active)."""
+        return bool(self.__dict__.get("_stroke_set")) and self._has_stroke()
 
     # -- Randomness ----------------------------------------------------------------
 
@@ -682,7 +707,7 @@ def _after_install() -> None:
             return True
         if fill_opt is _UNSET and canvas._has_rich_paint(False):
             return True
-        if stroke_opt is _UNSET and canvas._has_rich_paint(True):
+        if stroke_opt is _UNSET and canvas._has_rich_paint(True) and canvas._text_stroke():
             return True
         return False
 
@@ -698,7 +723,7 @@ def _after_install() -> None:
 
         sw = kw.get("stroke_weight", paint.get("stroke_weight", 1.0))
         if stroke_opt is _UNSET:
-            do_stroke, stroke_src = canvas._has_stroke() and sw > 0, None
+            do_stroke, stroke_src = canvas._text_stroke() and sw > 0, None
         elif stroke_opt is None:
             do_stroke, stroke_src = False, None
         else:
@@ -727,6 +752,17 @@ def _after_install() -> None:
         canvas.__dict__.pop("_pixels", None)
         return canvas
 
+    def _note(canvas: Canvas, s: str, options: dict, one_line: bool, draw_mask: Any, box_args: tuple | None) -> None:
+        """Inside a render that measures facts, records a text run for the facts
+        (its ink, color and contrast) and warns about characters no font has."""
+        from . import _facts_text
+
+        runs = _facts_text.runs_of(canvas)
+        if runs is None:
+            return
+        kw, _paint = _base_kw(canvas, options, one_line)
+        _facts_text.note(canvas, runs, s, kw, options, draw_mask, box_args)
+
     def text(
         self: Canvas,
         text_val: Any,
@@ -736,17 +772,21 @@ def _after_install() -> None:
         height: float | None = None,
         **options: Any,
     ):
-        if not _needs_rich(self, options):
-            return orig_text(self, text_val, x, y, width, height, **options)
-        kw, paint = _base_kw(self, options, one_line=False)
         s = str(text_val)
-        return _paint_passes(
-            self,
-            options,
-            paint,
-            kw,
-            lambda m, **p: Layer.text(m, s, x, y, width, height, **kw, **p),
-        )
+        if not _needs_rich(self, options):
+            out = orig_text(self, text_val, x, y, width, height, **options)
+        else:
+            kw, paint = _base_kw(self, options, one_line=False)
+            out = _paint_passes(
+                self,
+                options,
+                paint,
+                kw,
+                lambda m, **p: Layer.text(m, s, x, y, width, height, **kw, **p),
+            )
+        _note(self, s, options, False, lambda m, kw, **p: Layer.text(m, s, x, y, width, height, **kw, **p),
+              (x, y, width, height))
+        return out
 
     text.__doc__ = orig_text.__doc__
     text.__name__ = "text"
@@ -756,19 +796,28 @@ def _after_install() -> None:
     if orig_on_path is not None:
 
         def text_on_path(self: Canvas, text_val: Any, path: Any, **options: Any):
-            if not _needs_rich(self, options):
-                return orig_on_path(self, text_val, path, **options)
-            kw, paint = _base_kw(self, options, one_line=True)
-            if "align" not in options:
-                kw["align"] = "start"
             s = str(text_val)
-            return _paint_passes(
-                self,
-                options,
-                paint,
-                kw,
-                lambda m, **p: Layer.text_on_path(m, s, path, **kw, **p),
-            )
+            if not _needs_rich(self, options):
+                out = orig_on_path(self, text_val, path, **options)
+            else:
+                kw, paint = _base_kw(self, options, one_line=True)
+                if "align" not in options:
+                    kw["align"] = "start"
+                out = _paint_passes(
+                    self,
+                    options,
+                    paint,
+                    kw,
+                    lambda m, **p: Layer.text_on_path(m, s, path, **kw, **p),
+                )
+
+            def mask(m: Any, kw: dict, **p: Any) -> Any:
+                if "align" not in options:
+                    kw["align"] = "start"
+                return Layer.text_on_path(m, s, path, **kw, **p)
+
+            _note(self, s, options, True, mask, None)
+            return out
 
         text_on_path.__doc__ = orig_on_path.__doc__
         text_on_path.__name__ = "text_on_path"
@@ -779,17 +828,21 @@ def _after_install() -> None:
     if orig_on_circle is not None:
 
         def text_on_circle(self: Canvas, text_val: Any, cx: float, cy: float, radius: float, **options: Any):
-            if not _needs_rich(self, options):
-                return orig_on_circle(self, text_val, cx, cy, radius, **options)
-            kw, paint = _base_kw(self, options, one_line=True)
             s = str(text_val)
-            return _paint_passes(
-                self,
-                options,
-                paint,
-                kw,
-                lambda m, **p: Layer.text_on_circle(m, s, cx, cy, radius, **kw, **p),
-            )
+            if not _needs_rich(self, options):
+                out = orig_on_circle(self, text_val, cx, cy, radius, **options)
+            else:
+                kw, paint = _base_kw(self, options, one_line=True)
+                out = _paint_passes(
+                    self,
+                    options,
+                    paint,
+                    kw,
+                    lambda m, **p: Layer.text_on_circle(m, s, cx, cy, radius, **kw, **p),
+                )
+            _note(self, s, options, True, lambda m, kw, **p: Layer.text_on_circle(m, s, cx, cy, radius, **kw, **p),
+                  None)
+            return out
 
         text_on_circle.__doc__ = orig_on_circle.__doc__
         text_on_circle.__name__ = "text_on_circle"

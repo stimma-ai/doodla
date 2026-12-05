@@ -873,8 +873,8 @@ pub const GLASS_PANEL: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Lays a rounded rectangle of thick clear glass over the layer, the interface-style glass panel: the rounded rim bends and magnifies what is beneath, the face can be frosted and tinted, the rim catches soft highlights, and the panel casts a faint shadow. Examples: `layer.glass_panel(x=100, y=300, w=800, h=400, frost=\"2mm\", text=\"Hello\")` is a frosted card with text on it; `layer.glass_panel(x=100, y=100, w=800, h=800, surface=\"reeded\")` a reeded glass panel.",
     params: &[
-        ParamSpec::length("x", 0.0).sweep(0.0, 300.0).doc("Left edge."),
-        ParamSpec::length("y", 0.0).sweep(0.0, 600.0).doc("Top edge."),
+        ParamSpec::length("x", 0.0).sweep(0.0, 300.0).geo(doodla_core::op::Geo::X).doc("Left edge."),
+        ParamSpec::length("y", 0.0).sweep(0.0, 600.0).geo(doodla_core::op::Geo::Y).doc("Top edge."),
         ParamSpec::length("w", 0.0)
             .optional()
             .range(0.0, 1.0e6)
@@ -1052,7 +1052,7 @@ pub const GLASS_SHAPE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape. Examples: `layer.glass_shape(\"Glass\")` makes the word glass letters in the middle of the page; `layer.glass_shape(dd.text_field(\"A\", x=500, y=700, size=600, align=\"center\", like=layer))` places the letter yourself.",
     params: &[
-        ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required).doc(
+        ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required).placed().doc(
             "The shape: text (its letters fill the middle of the document), a Layer (its alpha), or a Field of coverage 0..1 or signed distance (text_field gives either).",
         ),
         ParamSpec::new("font", ParamKind::Any, DefaultValue::Str("Inter"))
@@ -1149,8 +1149,8 @@ pub const MAGNIFIER: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Holds a round lens over the layer: what is beneath is magnified in the middle and bends away toward the rim, with color fringes and highlights. power below 1 makes a reducing lens. Example: `layer.magnifier(x=600, y=400, radius=150, rim=8)`.",
     params: &[
-        ParamSpec::length("x", 0.0).optional().sweep(0.0, 1000.0).doc("Center; default the middle of the canvas."),
-        ParamSpec::length("y", 0.0).optional().sweep(0.0, 1000.0).doc("Center; default the middle of the canvas."),
+        ParamSpec::length("x", 0.0).optional().sweep(0.0, 1000.0).geo(doodla_core::op::Geo::X).doc("Center; default the middle of the canvas."),
+        ParamSpec::length("y", 0.0).optional().sweep(0.0, 1000.0).geo(doodla_core::op::Geo::Y).doc("Center; default the middle of the canvas."),
         ParamSpec::length("radius", 0.0)
             .optional()
             .range(0.0, 1.0e6)

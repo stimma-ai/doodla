@@ -294,6 +294,7 @@ pub const WATERMARK: OpSpec = OpSpec {
           lit through) or a shaded cylinder-mold mark with soft highlight-and-shadow relief.",
     params: &[
         ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required)
+            .placed()
             .doc("Where the mark is: a Field (0..1) or a Layer, whose alpha is used."),
         ParamSpec::choice("style", &["dark", "light", "shaded"], "dark")
             .doc("dark (classic denser/shadowed mark), light (translucent bright thinning), or shaded (soft relief mold mark)."),

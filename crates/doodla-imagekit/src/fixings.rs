@@ -28,8 +28,8 @@ pub const TAPE: OpSpec = OpSpec {
           and what is under it shows through. To tape a photo to the page in one call, use \
           `p.place_photo(photo, fix='tape')`.",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Center x in document units."),
-        ParamSpec::length("y", 0.0).required().doc("Center y in document units."),
+        ParamSpec::length("x", 0.0).required().geo(doodla_core::op::Geo::X).doc("Center x in document units."),
+        ParamSpec::length("y", 0.0).required().geo(doodla_core::op::Geo::Y).doc("Center y in document units."),
         ParamSpec::length("length", 0.0)
             .optional()
             .range(0.0, 1.0e5)
@@ -38,7 +38,7 @@ pub const TAPE: OpSpec = OpSpec {
             .optional()
             .range(0.0, 1.0e5)
             .doc("Width in document units. Default: real tape (masking 24mm, washi 15mm, clear 19mm)."),
-        ParamSpec::angle("angle", 0.0).doc("Rotation, clockwise, in radians or e.g. '-20deg'."),
+        ParamSpec::angle("angle", 0.0).geo(doodla_core::op::Geo::Angle).doc("Rotation, clockwise, in radians or e.g. '-20deg'."),
         ParamSpec::choice("style", &TAPE_STYLES, "masking").doc("masking, washi or clear."),
         ParamSpec::color("color", "white").optional().doc("Tape color. Default depends on the style."),
         ParamSpec::choice("pattern", &PATTERNS, "plain").doc("Printed pattern: plain, stripes, dots or grid."),
@@ -290,11 +290,11 @@ pub const PHOTO_CORNERS: OpSpec = OpSpec {
     doc: "Draws four mounting corners holding a photo whose top-left corner is at (x, y), with the given size \
           and rotation about its center (match what you passed to paste()). Paper or clear, with shadows.",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Photo left edge in document units (before rotation)."),
-        ParamSpec::length("y", 0.0).required().doc("Photo top edge in document units (before rotation)."),
+        ParamSpec::length("x", 0.0).required().geo(doodla_core::op::Geo::X).doc("Photo left edge in document units (before rotation)."),
+        ParamSpec::length("y", 0.0).required().geo(doodla_core::op::Geo::Y).doc("Photo top edge in document units (before rotation)."),
         ParamSpec::length("width", 0.0).required().range(0.0, 1.0e6).doc("Photo width in document units."),
         ParamSpec::length("height", 0.0).required().range(0.0, 1.0e6).doc("Photo height in document units."),
-        ParamSpec::angle("angle", 0.0).doc("Photo rotation about its center, clockwise."),
+        ParamSpec::angle("angle", 0.0).geo(doodla_core::op::Geo::Angle).doc("Photo rotation about its center, clockwise."),
         ParamSpec::length("size", 0.0)
             .optional()
             .range(0.0, 1.0e5)
@@ -375,9 +375,9 @@ pub const PAPER_CLIP: OpSpec = OpSpec {
     doc: "Draws a wire paper clip centered at (x, y), shaded like metal (or plastic-coated in any color), with \
           a tight shadow. Rotate it so it grips the edge of a photo.",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Center x in document units."),
-        ParamSpec::length("y", 0.0).required().doc("Center y in document units."),
-        ParamSpec::angle("angle", 0.0).doc("Rotation of the clip's long axis, clockwise from +x."),
+        ParamSpec::length("x", 0.0).required().geo(doodla_core::op::Geo::X).doc("Center x in document units."),
+        ParamSpec::length("y", 0.0).required().geo(doodla_core::op::Geo::Y).doc("Center y in document units."),
+        ParamSpec::angle("angle", 0.0).geo(doodla_core::op::Geo::Angle).doc("Rotation of the clip's long axis, clockwise from +x."),
         ParamSpec::length("size", 0.0)
             .optional()
             .range(0.0, 1.0e5)
@@ -524,8 +524,8 @@ pub const PUSH_PIN: OpSpec = OpSpec {
     doc: "Draws a glossy plastic push pin stuck in at (x, y), seen from above, with the long shadow of its head \
           and needle.",
     params: &[
-        ParamSpec::length("x", 0.0).required().doc("Where the pin goes in, x, in document units."),
-        ParamSpec::length("y", 0.0).required().doc("Where the pin goes in, y, in document units."),
+        ParamSpec::length("x", 0.0).required().geo(doodla_core::op::Geo::X).doc("Where the pin goes in, x, in document units."),
+        ParamSpec::length("y", 0.0).required().geo(doodla_core::op::Geo::Y).doc("Where the pin goes in, y, in document units."),
         ParamSpec::length("size", 0.0).optional().range(0.0, 1.0e5).doc("Head diameter. Default: a real pin, 11mm."),
         ParamSpec::color("color", "#d62828").doc("Plastic color."),
     ],

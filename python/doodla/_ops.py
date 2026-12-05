@@ -13,7 +13,7 @@ import contextvars
 import inspect
 from typing import Any
 
-from . import _native
+from . import _native, _transform
 
 _P = inspect.Parameter
 _SPECS: dict[str, dict] = {}
@@ -27,6 +27,16 @@ ENV: contextvars.ContextVar[dict] = contextvars.ContextVar("doodla_env", default
 #: Inside a program render, ``timer(surface, call)`` runs ``call`` and adds its time to
 #: the named layer it draws into. None outside a render.
 TIMER: contextvars.ContextVar = contextvars.ContextVar("doodla_timer", default=None)
+
+#: Inside a program render, the list its warnings are collected in. None outside a render.
+WARNINGS: contextvars.ContextVar = contextvars.ContextVar("doodla_warnings", default=None)
+
+
+def warn(message: str) -> None:
+    """Adds a warning to the render in progress (once); does nothing outside a render."""
+    out = WARNINGS.get()
+    if out is not None and message not in out:
+        out.append(message)
 
 
 def _surface_in(kwargs: dict) -> Any:
@@ -167,10 +177,18 @@ def _layer_method(spec: dict):
     names = tuple(p["name"] for p in spec["params"])
     call_op = _native.call_op
     env_get = ENV.get
+    roles = _transform.roles(spec)
+    matrix_of = _transform.matrix_of
 
     def method(self, *args, **kwargs):
         _bind_into(name, names, args, kwargs)
         e = env_get()
+        if roles is not None:
+            # Drawn through the canvas transform, as every p5 verb is.
+            m = matrix_of(self)
+            if m is not None:
+                _transform.apply(roles, kwargs, m, float(e.get("_inch", 96.0)) if e else 96.0, self.density,
+                                 self)
         if e:
             if "_track" in e:
                 touches = _region_data((self,), e.get("_canvas")) or _region_data(kwargs.values(), e.get("_canvas"))

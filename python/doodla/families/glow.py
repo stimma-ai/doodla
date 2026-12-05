@@ -156,7 +156,76 @@ def oscilloscope(self, f, *, x_range=(0.0, 2 * np.pi), y_range=None, samples: in
     return self
 
 
+#: Stand-ins for characters the single-stroke letters do not have.
+_STAND_INS = {"—": "-", "–": "-", "‒": "-", "−": "-", "‐": "-", "‘": "'",
+              "’": "'", "“": '"', "”": '"', "…": "...", "•": ".", "·": ".",
+              " ": " "}
+
+
+def _wrap_vector_text(ns: dict) -> None:
+    """Makes ``vector_text`` draw a close stand-in for characters it has no stroke for
+    (a hyphen for a dash, plain letters for accented ones) and report, in the
+    render's warnings, what it changed and what it still had to draw as '?'."""
+    import unicodedata
+
+    from .._ops import warn
+
+    orig = ns.get("vector_text")
+    if orig is None:
+        return
+    known: dict[tuple[str, str], bool] = {}
+
+    def has(c: str, style: str) -> bool:
+        key = (c, style)
+        if key not in known:
+            if c.isspace() or c == "?":
+                known[key] = True
+            else:
+                a = orig(c, 0.0, 0.0, size=10.0, style=style)
+                q = orig("?", 0.0, 0.0, size=10.0, style=style)
+                same = len(a) == len(q) and all(
+                    np.shape(u) == np.shape(v) and np.allclose(u, v) for u, v in zip(a, q))
+                known[key] = not same
+        return known[key]
+
+    def substitute(s: str, style: str) -> str:
+        out, changed, missing = [], [], []
+        for c in s:
+            if has(c, style):
+                out.append(c)
+                continue
+            alt = _STAND_INS.get(c)
+            if alt is None:
+                base = "".join(ch for ch in unicodedata.normalize("NFKD", c) if not unicodedata.combining(ch))
+                alt = base if base and base != c else None
+            if alt is not None and all(has(ch, style) for ch in alt):
+                out.append(alt)
+                if (c, alt) not in changed:
+                    changed.append((c, alt))
+            else:
+                out.append(c)
+                if c not in missing:
+                    missing.append(c)
+        if changed:
+            what = ", ".join(f"{a!r} as {b!r}" for a, b in changed)
+            warn(f"vector_text {s[:40]!r} has no single-stroke letter for some characters; drew {what}")
+        if missing:
+            chars = ", ".join(repr(c) for c in missing)
+            warn(f"vector_text {s[:40]!r} has no single-stroke letter for {chars}; drew '?' instead")
+        return "".join(out)
+
+    @functools.wraps(orig)
+    def vector_text(text, *args, **kwargs):
+        style = str(kwargs.get("style", args[3] if len(args) > 3 else "block"))
+        return orig(substitute(str(text), style), *args, **kwargs)
+
+    for n in ("vector_text", "vectorText"):
+        if n in ns:
+            ns[n] = vector_text
+
+
 def _install(ns: dict) -> None:
+    _wrap_vector_text(ns)
     for name, arg in _PATH_ARGS.items():
         _wrap(name, arg)
     ns["path_lines"] = path_lines
