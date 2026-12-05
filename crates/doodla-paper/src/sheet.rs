@@ -251,7 +251,7 @@ impl SurfaceEval {
                 let s = ((std::f64::consts::PI * a).sin() * (std::f64::consts::PI * b).sin()) as f32;
                 let sx = 0.75 + 0.35 * self.a.at(u, v);
                 let sy = 0.75 + 0.35 * self.b.at(u, v);
-                let h = (tx * (0.5 + 0.4 * s) * sx + ty * (0.5 - 0.4 * s) * sy) * 2.4 - 1.0;
+                let h = (tx * (0.5 + 0.2 * s) * sx + ty * (0.5 - 0.2 * s) * sy) * 2.2 - 1.0;
                 (h * self.f1 + 0.2 * self.c.at(u, v), h * self.f1)
             }
             Surface::Lumpy { .. } => (self.a.at(u, v) * 1.4, 0.0),

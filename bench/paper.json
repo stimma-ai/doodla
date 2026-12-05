@@ -1,0 +1,108 @@
+{
+  "family": "paper",
+  "ops": {
+    "age": {
+      "kind": "filter",
+      "ms": {
+        "1024": 57.89,
+        "2048": 171.83
+      },
+      "target_ms": 150.0
+    },
+    "crumple": {
+      "kind": "filter",
+      "ms": {
+        "1024": 28.4,
+        "2048": 109.58
+      },
+      "target_ms": 150.0
+    },
+    "curl": {
+      "kind": "filter",
+      "ms": {
+        "1024": 10.51,
+        "2048": 42.7
+      },
+      "target_ms": 150.0
+    },
+    "fold": {
+      "kind": "filter",
+      "ms": {
+        "1024": 56.63,
+        "2048": 160.39
+      },
+      "target_ms": 150.0
+    },
+    "paper": {
+      "kind": "material",
+      "ms": {
+        "1024": 124.65,
+        "2048": 275.56
+      },
+      "target_ms": 300.0
+    },
+    "paper_edge": {
+      "kind": "filter",
+      "ms": {
+        "1024": 13.54,
+        "2048": 44.52
+      },
+      "target_ms": 150.0
+    },
+    "perforate": {
+      "kind": "filter",
+      "ms": {
+        "1024": 0.25,
+        "2048": 0.48
+      },
+      "target_ms": 30.0
+    },
+    "punch": {
+      "kind": "filter",
+      "ms": {
+        "1024": 0.19,
+        "2048": 0.36
+      },
+      "target_ms": 30.0
+    },
+    "ruling": {
+      "kind": "filter",
+      "ms": {
+        "1024": 12.73,
+        "2048": 60.12
+      },
+      "target_ms": 150.0
+    },
+    "watermark": {
+      "kind": "filter",
+      "ms": {
+        "1024": 7.9,
+        "2048": 34.55
+      },
+      "target_ms": 150.0
+    },
+    "wrinkle": {
+      "kind": "filter",
+      "ms": {
+        "1024": 42.89,
+        "2048": 156.55
+      },
+      "target_ms": 150.0
+    }
+  },
+  "programs": {
+    "letter": {
+      "kind": "program",
+      "ms": {
+        "1024": 282.66,
+        "2048": 1137.13
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 32
+}

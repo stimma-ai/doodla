@@ -132,3 +132,85 @@ fn translucent_stocks_show_what_is_under() {
     let p = l.pixel(30, 30);
     assert!(p[3] > 0.99 && p[0] < 0.85 && p[0] > 0.4, "{p:?}");
 }
+
+fn run(l: &mut Layer, op: &str, a: &[(&str, Value)]) {
+    reg().call(op, Target::Layer(l), args(a), env()).unwrap();
+}
+
+#[test]
+fn edges_cut_the_sheet_out() {
+    for style in ["deckle", "torn", "cut"] {
+        let (mut l, _) = sheet("cold_press", 192.0, 144.0, 1.0, &[]);
+        run(&mut l, "paper_edge", &[("style", Value::Str(style.into())), ("margin", Value::Str("0.3in".into()))]);
+        assert_eq!(l.pixel(3, 3)[3], 0.0, "{style}: corner stays clear");
+        assert!(l.pixel(96, 72)[3] > 0.99, "{style}: middle stays opaque");
+    }
+    let (mut l, _) = sheet("cardstock", 192.0, 144.0, 1.0, &[]);
+    run(
+        &mut l,
+        "paper_edge",
+        &[("style", Value::Str("cut".into())), ("radius", Value::Float(40.0)), ("margin", Value::Float(10.0))],
+    );
+    assert!(l.pixel(14, 14)[3] < 0.01 && l.pixel(14, 72)[3] > 0.9, "rounded corner");
+    let e = reg()
+        .call("paper_edge", Target::Layer(&mut l), args(&[("sides", Value::Str("top lefty".into()))]), env())
+        .unwrap_err();
+    assert!(e.message.contains("lefty"), "{}", e.message);
+}
+
+#[test]
+fn holes_go_through() {
+    let (mut l, _) = sheet("laid", 192.0, 96.0, 1.0, &[]);
+    run(&mut l, "punch", &[("points", Value::Points(vec![[40.0, 48.0]]))]);
+    assert_eq!(l.pixel(40, 48)[3], 0.0);
+    run(&mut l, "perforate", &[("points", Value::Points(vec![[0.0, 20.0], [192.0, 20.0]]))]);
+    let clear = (0..192).filter(|&x| l.pixel(x, 20)[3] < 0.5).count();
+    assert!(clear > 40 && clear < 150, "{clear}");
+}
+
+#[test]
+fn handling_changes_shading_but_not_alpha() {
+    for (op, extra) in [
+        ("fold", vec![]),
+        ("fold", vec![("pattern", Value::Str("map".into()))]),
+        ("crumple", vec![]),
+        ("wrinkle", vec![]),
+        ("curl", vec![]),
+        ("age", vec![]),
+        ("ruling", vec![("style", Value::Str("graph".into()))]),
+        ("ruling", vec![("style", Value::Str("staves".into()))]),
+    ] {
+        let (mut l, _) = sheet("hot_press", 192.0, 192.0, 1.0, &[]);
+        let before = l.clone();
+        run(&mut l, op, &extra);
+        let diff: f32 = l.data.iter().zip(&before.data).map(|(a, b)| (a - b).abs()).sum::<f32>() / l.data.len() as f32;
+        assert!(diff > 1e-4, "{op} changed nothing");
+        assert!(l.data.iter().all(|v| v.is_finite()), "{op}");
+        assert!((0..l.width * l.height).all(|i| (l.data[i * 4 + 3] - 1.0).abs() < 1e-5), "{op} changed alpha");
+    }
+}
+
+#[test]
+fn age_yellows_edges_more_than_the_middle() {
+    let (mut l, _) = sheet("cardstock", 192.0, 192.0, 1.0, &[("light", Value::Float(0.0))]);
+    run(&mut l, "age", &[("foxing", Value::Float(0.0)), ("stains", Value::Float(0.0)), ("fade", Value::Float(0.0))]);
+    let blue_drop = |x: usize, y: usize| {
+        let p = l.pixel(x, y);
+        p[0] - p[2]
+    };
+    assert!(blue_drop(2, 96) > blue_drop(96, 96) + 0.01);
+}
+
+#[test]
+fn watermark_takes_a_field() {
+    let (mut l, _) = sheet("laid", 64.0, 64.0, 1.0, &[("light", Value::Float(0.0))]);
+    let mut m = doodla_core::Field::new(64, 64, l.extent());
+    for y in 20..44 {
+        for x in 20..44 {
+            m.data[y * 64 + x] = 1.0;
+        }
+    }
+    let before = l.pixel(32, 32)[1];
+    run(&mut l, "watermark", &[("shape", Value::Field(std::sync::Arc::new(m))), ("strength", Value::Float(1.0))]);
+    assert!(l.pixel(32, 32)[1] < before - 0.01);
+}
