@@ -139,15 +139,47 @@ pub fn surface_height(spec: &SurfaceSpec, w: usize, h: usize, extent: Rect) -> S
     // Antialiasing width, in pattern units.
     let aa = (1.0 / scale_px) as f32;
     let fine_oct = octaves_for(scale_px, 4.0);
+    // The warp is slow (a few pattern cells across), so it is evaluated on a coarse
+    // grid of `STEP` pixels and interpolated.
+    const STEP: usize = 8;
+    let warped = irr > 0.0 && !matches!(kind, Kind::Clear | Kind::Frosted);
+    let (gw, gh) = (w / STEP + 2, h / STEP + 2);
+    let warp_grid: Vec<[f32; 2]> = if warped {
+        par::map(gw * gh, |k| {
+            let (gx, gy) = ((k % gw) * STEP, (k / gw) * STEP);
+            let dx = extent.x + (gx as f64 + 0.5) / density;
+            let dy = extent.y + (gy as f64 + 0.5) / density;
+            let u = (dx * c + dy * s) / scale;
+            let v = (-dx * s + dy * c) / scale;
+            let k = 0.23;
+            [
+                (irr * 0.3) as f32 * warp.fbm2(NoiseKind::Simplex, u * k, v * k, 2.0, 0.5),
+                (irr * 0.3) as f32 * warp.fbm2(NoiseKind::Simplex, u * k + 17.3, v * k - 9.1, 2.0, 0.5),
+            ]
+        })
+    } else {
+        Vec::new()
+    };
     let coords = |x: usize, y: usize| -> (f64, f64) {
         let dx = extent.x + (x as f64 + 0.5) / density;
         let dy = extent.y + (y as f64 + 0.5) / density;
         let mut u = (dx * c + dy * s) / scale;
         let mut v = (-dx * s + dy * c) / scale;
-        if irr > 0.0 {
-            let k = 0.23;
-            u += irr * 0.3 * warp.fbm2(NoiseKind::Simplex, u * k, v * k, 2.0, 0.5) as f64;
-            v += irr * 0.3 * warp.fbm2(NoiseKind::Simplex, u * k + 17.3, v * k - 9.1, 2.0, 0.5) as f64;
+        if warped {
+            let (gx, gy) = (x / STEP, y / STEP);
+            let (tx, ty) = ((x % STEP) as f32 / STEP as f32, (y % STEP) as f32 / STEP as f32);
+            let at = |i: usize, j: usize| warp_grid[j * gw + i];
+            let (a, b, cc, d) = (at(gx, gy), at(gx + 1, gy), at(gx, gy + 1), at(gx + 1, gy + 1));
+            for k in 0..2 {
+                let top = a[k] + (b[k] - a[k]) * tx;
+                let bot = cc[k] + (d[k] - cc[k]) * tx;
+                let wv = (top + (bot - top) * ty) as f64;
+                if k == 0 {
+                    u += wv;
+                } else {
+                    v += wv;
+                }
+            }
         }
         (u, v)
     };

@@ -125,6 +125,9 @@ pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 #[inline]
 fn mirror(v: f32, n: usize) -> f32 {
     let m = (n - 1) as f32;
+    if (0.0..=m).contains(&v) {
+        return v;
+    }
     if m <= 0.0 {
         return 0.0;
     }
@@ -136,28 +139,38 @@ fn mirror(v: f32, n: usize) -> f32 {
     r
 }
 
-/// Bilinear sample of interleaved RGBA at continuous pixel-center coordinates.
-#[inline]
-pub(crate) fn sample(buf: &[f32], w: usize, h: usize, x: f32, y: f32) -> [f32; 4] {
-    let fx = mirror(x, w);
-    let fy = mirror(y, h);
-    let x0 = fx as usize;
-    let y0 = fy as usize;
-    let x1 = (x0 + 1).min(w - 1);
-    let y1 = (y0 + 1).min(h - 1);
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
-    let a = &buf[(y0 * w + x0) * 4..(y0 * w + x0) * 4 + 4];
-    let b = &buf[(y0 * w + x1) * 4..(y0 * w + x1) * 4 + 4];
-    let c = &buf[(y1 * w + x0) * 4..(y1 * w + x0) * 4 + 4];
-    let d = &buf[(y1 * w + x1) * 4..(y1 * w + x1) * 4 + 4];
-    let mut out = [0.0; 4];
-    for k in 0..4 {
-        let top = a[k] + (b[k] - a[k]) * tx;
-        let bot = c[k] + (d[k] - c[k]) * tx;
-        out[k] = top + (bot - top) * ty;
+/// The four pixels and weights of a bilinear sample, read channel by channel.
+pub(crate) struct Taps {
+    idx: [usize; 4],
+    wt: [f32; 4],
+}
+
+impl Taps {
+    /// Taps at continuous pixel-center coordinates (mirrored at the edges).
+    #[inline]
+    pub(crate) fn new(w: usize, h: usize, x: f32, y: f32) -> Self {
+        let fx = mirror(x, w);
+        let fy = mirror(y, h);
+        let x0 = fx as usize;
+        let y0 = fy as usize;
+        let x1 = (x0 + 1).min(w - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        Self {
+            idx: [(y0 * w + x0) * 4, (y0 * w + x1) * 4, (y1 * w + x0) * 4, (y1 * w + x1) * 4],
+            wt: [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty],
+        }
     }
-    out
+
+    /// Channel `ch` of interleaved RGBA `buf`.
+    #[inline]
+    pub(crate) fn read(&self, buf: &[f32], ch: usize) -> f32 {
+        buf[self.idx[0] + ch] * self.wt[0]
+            + buf[self.idx[1] + ch] * self.wt[1]
+            + buf[self.idx[2] + ch] * self.wt[2]
+            + buf[self.idx[3] + ch] * self.wt[3]
+    }
 }
 
 /// Bilinear sample of a scalar grid with clamped edges.
@@ -174,6 +187,32 @@ fn sample1(buf: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
     let top = buf[y0 * w + x0] + (buf[y0 * w + x1] - buf[y0 * w + x0]) * tx;
     let bot = buf[y1 * w + x0] + (buf[y1 * w + x1] - buf[y1 * w + x0]) * tx;
     top + (bot - top) * ty
+}
+
+/// Softens a scalar grid with a 1-2-1 kernel across and down (a Gaussian of about
+/// 0.7 pixels): just enough that steep steps in a height field antialias.
+pub fn soften3(data: &mut [f32], w: usize, h: usize) {
+    if w < 2 || h < 2 {
+        return;
+    }
+    par::rows_mut(data, w, |_, row| {
+        let mut prev = row[0];
+        for x in 0..w {
+            let cur = row[x];
+            let next = row[(x + 1).min(w - 1)];
+            row[x] = 0.25 * prev + 0.5 * cur + 0.25 * next;
+            prev = cur;
+        }
+    });
+    let src = data.to_vec();
+    par::rows_mut(data, w, |y, row| {
+        let up = &src[y.saturating_sub(1) * w..][..w];
+        let mid = &src[y * w..][..w];
+        let dn = &src[(y + 1).min(h - 1) * w..][..w];
+        for x in 0..w {
+            row[x] = 0.25 * up[x] + 0.5 * mid[x] + 0.25 * dn[x];
+        }
+    });
 }
 
 /// Height gradients (central differences) of a pixel-unit height field.
@@ -312,10 +351,10 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
     let grad = gradients(pane.height, w, h);
 
     // Caustics change the light on the layer beneath before we look through.
-    let mut src = layer.data.clone();
-    if o.caustics > 0.0 {
+    let lit = (o.caustics > 0.0).then(|| {
         let light = caustic_map(&grad, pane.cover, w, h, o);
         let k = o.caustics;
+        let mut src = layer.data.clone();
         par::rows_mut(&mut src, w * 4, |y, row| {
             for x in 0..w {
                 // Focused light is compressed so bright lines stay lines, not blown-out patches.
@@ -327,23 +366,19 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                 }
             }
         });
-    }
+        src
+    });
+    let src: &[f32] = lit.as_deref().unwrap_or(&layer.data);
 
     // Frosting: the sharp layer, a light blur and a full blur, mixed per pixel.
     let frost = o.frost.max(0.0);
-    let (mid, far) = if frost > 0.3 {
-        let mut far = src.clone();
-        blur::gaussian_planes::<4>(&mut far, w, h, frost, frost, Edge::Extend);
-        let mid = pane.frost.map(|_| {
-            let mut m = src.clone();
-            let s = frost * 0.35;
-            blur::gaussian_planes::<4>(&mut m, w, h, s, s, Edge::Extend);
-            m
-        });
-        (mid, Some(far))
-    } else {
-        (None, None)
+    let blurred = |s: f32| {
+        let mut b = src.to_vec();
+        blur::gaussian_planes::<4>(&mut b, w, h, s, s, Edge::Extend);
+        b
     };
+    let (mid, far) =
+        if frost > 0.3 { (pane.frost.map(|_| blurred(frost * 0.35)), Some(blurred(frost))) } else { (None, None) };
 
     let iors = [o.ior - o.dispersion * 0.5, o.ior, o.ior + o.dispersion * 0.5];
     let disperse = o.dispersion.abs() > 1e-4;
@@ -356,6 +391,7 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
     let sun = [ca * ce, sa * ce, se];
     let tint_log = o.tint.map(|t| t.clamp(1e-4, 1.0).ln());
     let tinted = o.tint.iter().any(|&t| t < 0.999);
+    let reflect = o.reflection > 0.0 && o.fresnel;
     let orig = &layer.data;
     let mut out = vec![0.0f32; w * h * 4];
     par::rows_mut(&mut out, w * 4, |y, row| {
@@ -369,47 +405,45 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
             }
             let g = grad[i];
             let n = normal(g);
-            // Which blurred copy to look at.
+            // Which blurred copies to look at, and how much of each.
             let fs = pane.frost.map_or(1.0, |f| f[i].clamp(0.0, 1.0));
-            let look = |px: f32, py: f32| -> [f32; 4] {
-                match (&mid, &far) {
-                    (_, None) => sample(&src, w, h, px, py),
-                    (None, Some(f)) => sample(f, w, h, px, py),
-                    (Some(m), Some(f)) => {
-                        let (a, b, t) = if fs < 0.35 { (&src, m, fs / 0.35) } else { (m, f, (fs - 0.35) / 0.65) };
-                        let s0 = sample(a, w, h, px, py);
-                        let s1 = sample(b, w, h, px, py);
-                        [
-                            s0[0] + (s1[0] - s0[0]) * t,
-                            s0[1] + (s1[1] - s0[1]) * t,
-                            s0[2] + (s1[2] - s0[2]) * t,
-                            s0[3] + (s1[3] - s0[3]) * t,
-                        ]
+            let (a_buf, b_buf, mix): (&[f32], Option<&[f32]>, f32) = match (&mid, &far) {
+                (_, None) => (src, None, 0.0),
+                (None, Some(f)) => (f, None, 0.0),
+                (Some(m), Some(f)) => {
+                    if fs < 0.35 {
+                        (src, Some(m), fs / 0.35)
+                    } else {
+                        (m, Some(f), (fs - 0.35) / 0.65)
                     }
+                }
+            };
+            let fetch = |t: &Taps, ch: usize| -> f32 {
+                let v = t.read(a_buf, ch);
+                match b_buf {
+                    Some(b) => v + (t.read(b, ch) - v) * mix,
+                    None => v,
                 }
             };
             let (fx, fy) = (x as f32, y as f32);
             let mut col = [0.0f32; 4];
-            let mut path = 1.0f32;
-            let mut exit = 1.0f32;
+            let t = refract([0.0, 0.0, -1.0], n, 1.0 / iors[1]);
+            let tz = (-t[2]).max(0.02);
+            let tg = Taps::new(w, h, fx + o.thickness * t[0] / tz, fy + o.thickness * t[1] / tz);
+            let path = 1.0 / tz;
+            let exit = exit_share(t, iors[1]);
+            col[1] = fetch(&tg, 1);
+            col[3] = fetch(&tg, 3);
             if disperse {
-                for k in 0..3 {
-                    let t = refract([0.0, 0.0, -1.0], n, 1.0 / iors[k]);
-                    let tz = (-t[2]).max(0.02);
-                    let s = look(fx + o.thickness * t[0] / tz, fy + o.thickness * t[1] / tz);
-                    col[k] = s[k];
-                    if k == 1 {
-                        col[3] = s[3];
-                        path = 1.0 / tz;
-                        exit = exit_share(t, iors[1]);
-                    }
+                for k in [0, 2] {
+                    let tk = refract([0.0, 0.0, -1.0], n, 1.0 / iors[k]);
+                    let zk = (-tk[2]).max(0.02);
+                    let tp = Taps::new(w, h, fx + o.thickness * tk[0] / zk, fy + o.thickness * tk[1] / zk);
+                    col[k] = fetch(&tp, k);
                 }
             } else {
-                let t = refract([0.0, 0.0, -1.0], n, 1.0 / o.ior);
-                let tz = (-t[2]).max(0.02);
-                col = look(fx + o.thickness * t[0] / tz, fy + o.thickness * t[1] / tz);
-                path = 1.0 / tz;
-                exit = exit_share(t, o.ior);
+                col[0] = fetch(&tg, 0);
+                col[2] = fetch(&tg, 2);
             }
             // Fresnel at the top surface, viewer above.
             let (vx, vy, vz) = (cx - fx, cy - fy, view_d);
@@ -429,8 +463,12 @@ pub fn render(layer: &mut Layer, pane: &Pane, o: &Optics) {
                 }
             }
             let haze = o.haze * pane.haze.map_or(1.0, |m| m[i].clamp(0.0, 1.0));
-            let r = [2.0 * nv * n[0] - v[0], 2.0 * nv * n[1] - v[1], 2.0 * nv * n[2] - v[2]];
-            let (room, lights) = o.env.radiance_parts(r, o.roughness, rot);
+            let (room, lights) = if reflect {
+                let r = [2.0 * nv * n[0] - v[0], 2.0 * nv * n[1] - v[1], 2.0 * nv * n[2] - v[2]];
+                o.env.radiance_parts(r, o.roughness, rot)
+            } else {
+                ([0.0; 3], 0.0)
+            };
             let mut glint = 0.0;
             if o.glints > 0.0 {
                 // Blinn highlight of the sun, very tight: sparkles on crests.

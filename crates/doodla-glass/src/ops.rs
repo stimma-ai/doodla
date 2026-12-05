@@ -126,7 +126,11 @@ fn frost(p: &Params, layer: &Layer, default_px: f64) -> (f32, Option<Vec<f32>>) 
 
 /// Softens a pixel height field just enough that steep steps antialias.
 fn soften(height: &mut [f32], w: usize, h: usize, sigma: f32) {
-    blur::gaussian_planes::<1>(height, w, h, sigma, sigma, Edge::Extend);
+    if sigma <= 0.75 {
+        crate::optics::soften3(height, w, h);
+    } else {
+        blur::gaussian_planes::<1>(height, w, h, sigma, sigma, Edge::Extend);
+    }
 }
 
 /// The scene's mean color (linear), for scattered light that should match it.

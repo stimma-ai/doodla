@@ -133,10 +133,13 @@ pub fn haze_height(spec: &HazeSpec, w: usize, h: usize) -> Vec<f32> {
     let falloff = spec.falloff.clamp(0.0, 1.0);
     let oct = octaves_for(scale as f64 * 0.5, 3.0);
     let k = scale / std::f32::consts::TAU;
-    let mut out = vec![0.0f32; w * h];
-    par::rows_mut(&mut out, w, |y, row| {
+    // The air is smooth at the pixel scale: evaluate it every other pixel and
+    // interpolate.
+    let (cw, ch) = (w / 2 + 2, h / 2 + 2);
+    let mut coarse = vec![0.0f32; cw * ch];
+    par::rows_mut(&mut coarse, cw, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (fx, fy) = (2.0 * x as f32 + 0.5, 2.0 * y as f32 + 0.5);
             let a = fx * c + fy * s;
             let b = -fx * s + fy * c;
             // Plumes are taller than they are wide and climb with time.
@@ -151,6 +154,17 @@ pub fn haze_height(spec: &HazeSpec, w: usize, h: usize) -> Vec<f32> {
             let pos = (a - lo) / (hi - lo).max(1.0);
             let near = 1.0 - falloff * pos.clamp(0.0, 1.0).powf(0.7);
             *o = n * k * 1.6 * near;
+        }
+    });
+    let mut out = vec![0.0f32; w * h];
+    par::rows_mut(&mut out, w, |y, row| {
+        let (j, ty) = (y / 2, (y % 2) as f32 * 0.5);
+        for (x, o) in row.iter_mut().enumerate() {
+            let (i, tx) = (x / 2, (x % 2) as f32 * 0.5);
+            let at = |ii: usize, jj: usize| coarse[jj * cw + ii];
+            let top = at(i, j) + (at(i + 1, j) - at(i, j)) * tx;
+            let bot = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * tx;
+            *o = top + (bot - top) * ty;
         }
     });
     out

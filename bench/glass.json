@@ -1,0 +1,92 @@
+{
+  "family": "glass",
+  "ops": {
+    "glass": {
+      "kind": "filter",
+      "ms": {
+        "1024": 34.0,
+        "2048": 146.02
+      },
+      "target_ms": 80.0
+    },
+    "glass_panel": {
+      "kind": "filter",
+      "ms": {
+        "1024": 20.59,
+        "2048": 77.91
+      },
+      "target_ms": 80.0
+    },
+    "glass_shape": {
+      "kind": "filter",
+      "ms": {
+        "1024": 79.75,
+        "2048": 336.22
+      },
+      "target_ms": 120.0
+    },
+    "glass_surface": {
+      "kind": "field",
+      "ms": {
+        "1024": 6.8,
+        "2048": 23.93
+      },
+      "target_ms": 30.0
+    },
+    "heat_haze": {
+      "kind": "filter",
+      "ms": {
+        "1024": 33.01,
+        "2048": 114.89
+      },
+      "target_ms": 60.0
+    },
+    "magnifier": {
+      "kind": "filter",
+      "ms": {
+        "1024": 23.8,
+        "2048": 78.62
+      },
+      "target_ms": 80.0
+    },
+    "water": {
+      "kind": "filter",
+      "ms": {
+        "1024": 93.83,
+        "2048": 463.04
+      },
+      "target_ms": 150.0
+    },
+    "wet_glass": {
+      "kind": "filter",
+      "ms": {
+        "1024": 119.61,
+        "2048": 1545.94
+      },
+      "target_ms": 300.0
+    }
+  },
+  "programs": {
+    "frosted_sign": {
+      "kind": "program",
+      "ms": {
+        "1024": 79.67,
+        "2048": 364.05
+      },
+      "target_ms": 2000.0
+    },
+    "rainy_window": {
+      "kind": "program",
+      "ms": {
+        "1024": 136.56,
+        "2048": 504.88
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}

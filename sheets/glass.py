@@ -40,6 +40,30 @@ TARGETS = {
     "heat_haze": 60.0,
 }
 
+
+
+@dd.program(size=(1000, 1000))
+def frosted_sign(p, word: str = "OPEN"):
+    """A sign seen through frosted glass."""
+    p.background("#f4efe4")
+    p.text(word, 500, 520, size=300, font="Inter", weight=900, align="center", valign="center", fill="#d2382b")
+    p.glass(surface="frosted")
+
+
+@dd.program(size=(1000, 1000))
+def rainy_window(p, t: float = 0.0):
+    """A sunset through a wet window."""
+    p.background("#2b4a8c")
+    p.fill("#f6b48a")
+    p.no_stroke()
+    p.rect(0, 550, 1000, 450)
+    p.fill("#fff1c8")
+    p.circle(700, 420, 150)
+    p.wet_glass(t=t)
+
+
+PROGRAMS = {"frosted_sign": frosted_sign, "rainy_window": rainy_window}
+
 # ---------------------------------------------------------------------------
 # Inputs
 
