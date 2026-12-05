@@ -461,19 +461,31 @@ class Canvas(_native.Canvas):
         copies a region of this canvas onto itself, scaled;
         ``copy(src, sx, sy, sw, sh, dx, dy, dw, dh)`` copies from another image (or
         this canvas). Source rectangles are in the source's own units (pixels for
-        loaded images); the copy is drawn through the transform and blend mode."""
+        loaded images; document units for this canvas); the copy is drawn through the
+        transform and blend mode."""
         if not args:
+            _track_reach(self, math.inf)  # the copy leaves the program's hands
             return Canvas.wrap(Layer.copy(self))
         if len(args) == 9:
             src, rest = to_layer(args[0]), args[1:]
+            own = args[0] is self
         elif len(args) == 8:
             src, rest = Layer.copy(self), args
+            own = True
         else:
             raise TypeError("copy() takes no arguments, 8 numbers, or an image and 8 numbers")
         try:
             sx, sy, sw, sh, dx, dy, dw, dh = (float(v) for v in rest)
         except (TypeError, ValueError):
             raise TypeError("copy() positions and sizes must be numbers") from None
+        if own:
+            # This canvas's own rectangle is in document units from its corner, which
+            # sits at its origin (a region of the document starts away from 0, 0).
+            _track_reach(self, self._copy_reach(sx, sy, sw, sh, dx, dy, dw, dh))
+            sx -= self.extent[0]
+            sy -= self.extent[1]
+        elif _is_region_cut(args[0]):
+            _track_reach(self, math.inf)  # another layer of a region render
         # As p5: drawn through the current transform and blend mode, without tint.
         self.push()
         try:
@@ -484,9 +496,23 @@ class Canvas(_native.Canvas):
             self.pop()
         self.__dict__.pop("_pixels", None)
 
+    def _copy_reach(self, sx: float, sy: float, sw: float, sh: float, dx: float, dy: float, dw: float,
+                    dh: float) -> float:
+        """How far (document units) ``copy`` carries pixels: the largest distance from a
+        destination corner (through the transform) to its source corner, plus the
+        resampling filter's reach in the source."""
+        dst = [self.to_document(dx + u * dw, dy + v * dh) for u, v in ((0, 0), (1, 0), (0, 1), (1, 1))]
+        src = [(sx + u * sw, sy + v * sh) for u, v in ((0, 0), (1, 0), (0, 1), (1, 1))]
+        move = max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(dst, src))
+        out_w = math.hypot(dst[1][0] - dst[0][0], dst[1][1] - dst[0][1])
+        out_h = math.hypot(dst[2][0] - dst[0][0], dst[2][1] - dst[0][1])
+        shrink = max(1.0, abs(sw) / max(out_w, 1e-9), abs(sh) / max(out_h, 1e-9))
+        return move + (3.0 * shrink + 2.0) / self.density
+
     def resize(self, w: float, h: float) -> None:
         """Resizes the image to ``w x h`` document units (0 keeps the aspect ratio),
         resampling its pixels (Lanczos, in linear light)."""
+        _track_reach(self, math.inf)  # resamples the whole surface
         cw, ch = self.extent[2], self.extent[3]
         if w == 0 and h == 0:
             return
@@ -513,6 +539,8 @@ class Canvas(_native.Canvas):
         ``background()``, from a Layer, Canvas, file path, numpy array or Pillow
         image. ``scale`` (number or ``(sx, sy)``), ``rotation`` (in the angle mode)
         and ``offset`` transform the tile in user space."""
+        if _is_region_cut(img):
+            _track_reach(self, math.inf)  # the tile would be the region, not the layer
         return self._pattern(to_layer(img), scale, rotation, offset, repeat, filter, tint)
 
     def filter(self, kind: str, param: float | None = None, **kwargs: Any) -> "Canvas":
@@ -546,6 +574,33 @@ class Canvas(_native.Canvas):
             )
         self.__dict__.pop("_pixels", None)
         return self
+
+    def mask(self, mask: Any) -> None:
+        """Multiplies the alpha by a mask: a Field (0..1) or another layer's alpha,
+        stretched to this canvas."""
+        if isinstance(mask, Layer) and _is_region_cut(self) and tuple(mask.extent) != tuple(self.extent):
+            # A picture is stretched over this surface, which in a region render is
+            # only part of the document.
+            _track_reach(self, math.inf)
+        return super().mask(mask)
+
+
+def _is_region_cut(obj: Any) -> bool:
+    """Whether ``obj`` is a surface of a region render (part of the document only)."""
+    return isinstance(obj, Canvas) and getattr(obj, "_document", None) is not None
+
+
+def _track_reach(surface: Any, reach: float) -> None:
+    """Adds how far (document units) a canvas verb on a region render's surface reads
+    around each pixel, so the region gets enough margin (infinite: the whole
+    document is rendered and cropped). Does nothing outside region renders."""
+    if not _is_region_cut(surface):
+        return
+    from . import _ops
+
+    track = _ops.ENV.get().get("_track")
+    if track is not None:
+        track.append(float(reach))
 
 
 _UNSET = object()

@@ -128,7 +128,7 @@ def save_layer(layer: Layer, path: str | os.PathLike, bits: int = 8, dither: boo
 
 #: Canvas verbs that read back pixels already drawn. On a region render they would see
 #: only the region, so a program that calls them renders the whole document instead.
-_READS_PIXELS = frozenset({"get", "copy", "load_pixels", "loadPixels", "pixels", "numpy", "_get_pixel", "save"})
+_READS_PIXELS = frozenset({"get", "load_pixels", "loadPixels", "pixels", "numpy", "_get_pixel", "save"})
 
 
 class _Surface(Canvas):
