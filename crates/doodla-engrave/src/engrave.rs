@@ -134,13 +134,13 @@ fn source_orient(p: &Params, tone: &Tone, d: f64, angle: f64, smooth: f64, who: 
     })
 }
 
-fn line_kind(p: &Params, tone: &Tone, d: f64, angle: f64, ext: Rect, who: &str) -> Result<Lines> {
+fn line_kind(p: &Params, tone: &Tone, d: f64, angle: f64, ext: Rect, smooth: f64, who: &str) -> Result<Lines> {
     let mode = if p.is_set("flow") { "form" } else { p.s("lines") };
     Ok(match mode {
         "parallel" => Lines::Parallel(angle),
         "concentric" => Lines::Rings(point_arg(p.get("center"), middle(ext), &format!("{who}: center"))?),
-        "across" => Lines::Form(source_orient(p, tone, d, angle + FRAC_PI_2, 8.0, who)?.rotated(FRAC_PI_2)),
-        _ => Lines::Form(source_orient(p, tone, d, angle, 8.0, who)?),
+        "across" => Lines::Form(source_orient(p, tone, d, angle + FRAC_PI_2, smooth, who)?.rotated(FRAC_PI_2)),
+        _ => Lines::Form(source_orient(p, tone, d, angle, smooth, who)?),
     })
 }
 
@@ -157,7 +157,7 @@ pub fn engrave_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut tone = Tone::from_value(&src, ext, d / 4.0, "engrave")?;
     tone.blur(0.3 * d);
     let angle = p.angle("angle");
-    let first = line_kind(p, &tone, d, angle, ext, "engrave")?;
+    let first = line_kind(p, &tone, d, angle, ext, 8.0, "engrave")?;
     tone.shape(p.f("gamma"), p.f("contrast"));
     // Crossing sets read a softer tone, so they come in as whole patches of long
     // lines rather than flickering in and out along the way.
@@ -274,12 +274,7 @@ pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut tone = Tone::from_value(&src, ext, d / 4.0, "carve")?;
     tone.blur(if lino { 0.5 } else { 0.35 } * d);
     let angle = p.angle("angle");
-    let mode = if p.is_set("flow") { "form" } else { p.s("lines") };
-    let kind = match mode {
-        "parallel" => Lines::Parallel(angle),
-        "concentric" => Lines::Rings(point_arg(p.get("center"), middle(ext), "carve: center")?),
-        _ => Lines::Form(source_orient(p, &tone, d, angle, 3.0, "carve")?),
-    };
+    let kind = line_kind(p, &tone, d, angle, ext, 3.0, "carve")?;
     let outline_tone = tone.clone();
     tone.shape(p.f("gamma"), p.f("contrast"));
     let rough = p.f("roughness");
@@ -315,6 +310,10 @@ pub fn carve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let mut runs = Vec::new();
         split_runs(&c.pts, &w, min_w, &mut runs);
         for mut r in runs {
+            // Slivers shorter than a gouge is wide read as dust, not cutting.
+            if r.length() < 1.2 * d {
+                continue;
+            }
             // Cuts that run off the block keep their full width there.
             let ends = (r.pts.first().is_some_and(|&q| inside(ext, q)), r.pts.last().is_some_and(|&q| inside(ext, q)));
             taper(&mut r, taper_len, lino, ends);

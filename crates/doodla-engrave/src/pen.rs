@@ -117,7 +117,7 @@ fn hand_strokes(
         // One pull of the pen: a random length, cut short where the tone ends.
         piece += 1;
         let r = |k: u64| rand(seed, stream * 8191 + piece, k);
-        let want = d * (3.0 + 6.0 * r(1));
+        let want = d * (4.0 + 8.0 * r(1));
         let start_s = s[i];
         let mut j = i;
         while j + 1 < n && on[j + 1] && s[j + 1] - start_s < want {
@@ -248,11 +248,13 @@ pub fn pen_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 (Lines::Form(o.rotated(FRAC_PI_4)), 0.0, tau(2)),
                 (Lines::Form(o.rotated(-FRAC_PI_4)), 0.0, tau(3)),
             ],
+            // A hand adds a crossing layer, then layers a little off the first two,
+            // never a full star of four directions.
             _ => vec![
                 (Lines::Parallel(angle), 0.0, tau(0)),
                 (Lines::Parallel(angle + FRAC_PI_2), 0.0, tau(1)),
-                (Lines::Parallel(angle + FRAC_PI_4), 0.0, tau(2)),
-                (Lines::Parallel(angle - FRAC_PI_4), 0.0, tau(3)),
+                (Lines::Parallel(angle + 0.4), 0.5, tau(2)),
+                (Lines::Parallel(angle + FRAC_PI_2 + 0.4), 0.5, tau(3)),
             ],
         };
         let per_set: Vec<Vec<Stroke>> = doodla_core::par::map(sets.len(), |k| {

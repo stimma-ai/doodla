@@ -18,7 +18,7 @@ layer.carve(source=None, color='#14110e', style='woodcut', spacing=None, lines='
 | `color` | color | `'#14110e'` |  | Ink color. |
 | `style` | `'woodcut'` \| `'linocut'` | `'woodcut'` |  | woodcut: fine, crisp gouges with sharp points; linocut: broader, rounder, wobblier cuts. |
 | `spacing` | length | `None` | 0.001 to 1e+07 | Distance between gouges, in document units (default 1/10 inch, wider for linocut). |
-| `lines` | `'form'` \| `'parallel'` \| `'concentric'` | `'form'` |  | form: cuts wrap around the shapes of the picture; parallel: straight; concentric: rings around center. |
+| `lines` | `'form'` \| `'across'` \| `'parallel'` \| `'concentric'` | `'form'` |  | form: cuts run along the picture's light and dark contours; across: cuts cross them, like rings around a cylinder; parallel: straight; concentric: rings around center. |
 | `angle` | angle | `0.35` |  | Direction of the cuts where the picture is flat (and of parallel cuts). |
 | `roughness` | float | `0.5` | 0 to 1 | How unevenly the edges are cut: 0 clean, 1 ragged. |
 | `outline` | float | `0.6` | 0 to 1 | Strength of the black outlines left around the main shapes (0 none). |

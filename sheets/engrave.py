@@ -197,7 +197,7 @@ def _sphere(p, cx=0.5, cy=0.52, r=0.36):
         # Cast shadow on the ground, offset down and right.
         su, sv = (x / w - cx - 0.12) / (r * 1.1), (y / h - cy - 0.33) / (r * 0.35)
         shadow = np.clip(1 - (su * su + sv * sv), 0, 1) ** 0.7 * 0.7
-        ground = 0.08 + shadow
+        ground = 0.05 + shadow
         return np.where(inside, 1 - (0.12 + 0.88 * lam), ground)
 
     n = 600
@@ -227,7 +227,7 @@ def form():
         ("contour hatching", "pen_ink", dict(style="contour", spacing="0.05in")),
         ("cross-hatching", "pen_ink", dict(spacing="0.05in")),
         ("stipple", "stipple", dict(spacing="0.03in")),
-        ("woodcut", "carve", dict(spacing="0.08in")),
+        ("woodcut", "carve", dict(spacing="0.07in", contrast=0.3)),
         ("spiral", "line_screen", dict(layout="spiral", spacing="0.04in", center=(0.5 * 216, 0.52 * 216))),
     ]
     cells, labels = [], []

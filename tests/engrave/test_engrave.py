@@ -135,3 +135,25 @@ def test_engraving_is_identical_across_thread_counts():
         img = dd.render(prog, width=300)
         """
     )
+
+
+def test_preview_matches_the_final_render():
+    """A small render and a large one, shrunk to the same size, agree in tone."""
+    from PIL import Image
+
+    @dd.program(size=("2in", "2in"))
+    def prog(p, seed: int = 1):
+        g = p.create_graphics(p.width, p.height)
+        g.background(255)
+        g.fill(30)
+        g.circle(p.width * 0.45, p.height * 0.5, p.width * 0.6)
+        g.fill(140)
+        g.rect(p.width * 0.6, p.height * 0.1, p.width * 0.3, p.height * 0.8)
+        p.background(255)
+        p.engrave(g, spacing="0.04in")
+
+    def toned(px):
+        a = (dd.render(prog, width=px, facts=False).numpy()[..., 0] * 255).astype(np.uint8)
+        return np.asarray(Image.fromarray(a).resize((24, 24), Image.Resampling.BOX), np.float32) / 255
+
+    assert np.abs(toned(240) - toned(960)).mean() < 0.04

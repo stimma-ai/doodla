@@ -218,8 +218,8 @@ pub const CARVE: OpSpec = OpSpec {
         ParamSpec::choice("style", &["woodcut", "linocut"], "woodcut")
             .doc("woodcut: fine, crisp gouges with sharp points; linocut: broader, rounder, wobblier cuts."),
         spacing("Distance between gouges, in document units (default 1/10 inch, wider for linocut)."),
-        ParamSpec::choice("lines", &["form", "parallel", "concentric"], "form").doc(
-            "form: cuts wrap around the shapes of the picture; parallel: straight; concentric: rings around center.",
+        ParamSpec::choice("lines", &["form", "across", "parallel", "concentric"], "form").doc(
+            "form: cuts run along the picture's light and dark contours; across: cuts cross them, like rings around a cylinder; parallel: straight; concentric: rings around center.",
         ),
         ParamSpec::angle("angle", 0.35).doc("Direction of the cuts where the picture is flat (and of parallel cuts)."),
         ParamSpec::float("roughness", 0.5)
