@@ -37,7 +37,7 @@ RADIUS = "radius"
 
 # Stroke caps (as in p5: SQUARE ends flat at the endpoint, PROJECT extends past it).
 ROUND = "round"
-SQUARE = "butt"
+SQUARE = "square"
 PROJECT = "project"
 # Stroke joins.
 MITER = "miter"

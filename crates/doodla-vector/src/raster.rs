@@ -80,6 +80,17 @@ pub struct Rasterizer {
     row_lo: Vec<usize>,
     row_hi: Vec<usize>,
     flat: Vec<Point>,
+    /// Polygon vertices (pixel space, fractional y only): where two boundary pieces
+    /// of one contour meet inside a cell.
+    joints: Vec<[f32; 2]>,
+    /// Horizontal edges at fractional y: `[y, x_lo, x_hi]`. They add no area but are
+    /// boundaries inside a cell.
+    hsegs: Vec<[f32; 3]>,
+    /// Persistent per-cell boundary counts and direction flags, kept zero between
+    /// renders (see [`scan_row`]).
+    cnt: Vec<i16>,
+    flg: Vec<u8>,
+    own: Vec<u32>,
     /// Reusable CSR band binning scratch for parallel renders.
     band_offsets: Vec<usize>,
     band_cursor: Vec<usize>,
@@ -136,6 +147,25 @@ impl Rasterizer {
         self.max_y = f32::NEG_INFINITY;
         self.right_clipped = false;
         self.signed_area = 0.0;
+        self.joints.clear();
+        self.hsegs.clear();
+    }
+
+    #[inline(always)]
+    fn joint(&mut self, x: f32, y: f32) {
+        if y != y.floor() && y.is_finite() && x.is_finite() && x < self.width {
+            self.joints.push([x.max(0.0), y]);
+        }
+    }
+
+    #[cold]
+    fn hseg(&mut self, x0: f32, y: f32, x1: f32) {
+        if y != y.floor() && y.is_finite() && x0.is_finite() && x1.is_finite() {
+            let (lo, hi) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+            if lo < self.width {
+                self.hsegs.push([y, lo.max(0.0), hi.min(self.width).max(0.0)]);
+            }
+        }
     }
 
     /// Whether no edge has been added since the last reset.
@@ -148,6 +178,7 @@ impl Rasterizer {
     #[inline(always)]
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
         if y0 == y1 {
+            self.hseg(x0, y0, x1);
             return;
         }
         let w = self.width;
@@ -183,6 +214,7 @@ impl Rasterizer {
         if (x0 < 0.0 && x1 > 0.0) || (x0 > 0.0 && x1 < 0.0) {
             let t = x0 / (x0 - x1);
             let ym = y0 + (y1 - y0) * t;
+            self.joint(0.0, ym);
             self.line_clipped(x0, y0, 0.0, ym);
             self.line_clipped(0.0, ym, x1, y1);
             return;
@@ -222,6 +254,7 @@ impl Rasterizer {
         let mut prev = pts[pts.len() - 1];
         for &p in pts {
             self.line(prev.x as f32, prev.y as f32, p.x as f32, p.y as f32);
+            self.joint(p.x as f32, p.y as f32);
             prev = p;
         }
     }
@@ -239,6 +272,7 @@ impl Rasterizer {
             let qx = (a * p.x + c * p.y + e) as f32;
             let qy = (b * p.x + d * p.y + f) as f32;
             self.line(px, py, qx, qy);
+            self.joint(qx, qy);
             px = qx;
             py = qy;
         }
@@ -272,6 +306,8 @@ impl Rasterizer {
             } else {
                 self.line(x0, y0, x1, y1);
             }
+            // Every vertex ends exactly one emitted edge.
+            self.joint(x1, y1);
         };
 
         // Four quadrant runs simultaneously from a single (cos, sin) recurrence.
@@ -406,11 +442,29 @@ impl Rasterizer {
         // Tiny-shape fast path: accumulate in a stack buffer with zero heap allocation.
         if stride * bh <= STACK_ACC {
             let mut acc = [0.0f32; STACK_ACC];
-            let used = &mut acc[..stride * bh];
-            for e in &self.edges {
-                accumulate(used, stride, b.x0 as f32, b.y0 as f32, b.y1 as f32, e);
+            let mut cnt = [0i16; STACK_ACC];
+            let mut flg = [0u8; STACK_ACC];
+            let mut own = [0u32; STACK_ACC];
+            let n = stride * bh;
+            let used = &mut acc[..n];
+            let (cnt, flg, own) = (&mut cnt[..n], &mut flg[..n], &mut own[..n]);
+            for i in 0..self.edges.len() {
+                accumulate(used, cnt, flg, own, stride, b.x0 as f32, b.y0 as f32, b.y1 as f32, &self.edges, i);
             }
-            emit_dense(used, stride, bw, b, b.y0, rows, row_len, rule, &sink);
+            mark_structure(cnt, flg, stride, b.x0 as f32, b.y0, b.y1, &self.joints, &self.hsegs, 1);
+            let mut ex = ExactScratch::default();
+            for y in b.y0..b.y1 {
+                let r = y - b.y0;
+                let row = r * stride..(r + 1) * stride;
+                let a = &mut used[row.clone()];
+                let (mut lo, mut hi, bad) = scan_row(a, &cnt[row.clone()], &flg[row], 0, bw, rule);
+                if bad {
+                    (lo, hi) = exact_row(a, bw, b.x0 as f32, y, self.edges.iter(), rule, &mut ex);
+                }
+                if lo < hi {
+                    sink(y, b.x0 + lo, &a[lo..hi], &mut rows[r * row_len..(r + 1) * row_len]);
+                }
+            }
             return;
         }
 
@@ -435,13 +489,37 @@ impl Rasterizer {
                 row_lo.resize(bh, usize::MAX);
                 row_hi.resize(bh, 0);
             }
+            let mut cnt = std::mem::take(&mut self.cnt);
+            let mut flg = std::mem::take(&mut self.flg);
+            let mut own = std::mem::take(&mut self.own);
+            if cnt.len() < need {
+                cnt.resize(need, 0);
+                flg.resize(need, 0);
+                own.resize(need, 0);
+            }
             let lo = &mut row_lo[..bh];
             let hi = &mut row_hi[..bh];
-            for e in &self.edges {
-                accumulate_tracked(&mut acc, stride, b.x0 as f32, b.y0 as f32, b.y1 as f32, e, lo, hi);
+            for i in 0..self.edges.len() {
+                accumulate_tracked(
+                    &mut acc,
+                    &mut cnt,
+                    &mut flg,
+                    &mut own,
+                    stride,
+                    b.x0 as f32,
+                    b.y0 as f32,
+                    b.y1 as f32,
+                    &self.edges,
+                    i,
+                    lo,
+                    hi,
+                );
             }
-            emit_sparse_and_clear(
+            mark_structure(&mut cnt, &mut flg, stride, b.x0 as f32, b.y0, b.y1, &self.joints, &self.hsegs, 1);
+            let bad_rows = emit_sparse_and_clear(
                 &mut acc,
+                &mut cnt,
+                &mut flg,
                 stride,
                 bw,
                 b,
@@ -454,6 +532,14 @@ impl Rasterizer {
                 hi,
                 &sink,
             );
+            if !bad_rows.is_empty() {
+                self.exact_rows(&mut acc, stride, bw, b, &bad_rows, rows, row_len, rule, &sink);
+            }
+            // Joints and horizontal edges can mark cells outside the cleared spans.
+            mark_structure(&mut cnt, &mut flg, stride, b.x0 as f32, b.y0, b.y1, &self.joints, &self.hsegs, 0);
+            self.cnt = cnt;
+            self.flg = flg;
+            self.own = own;
             self.acc = acc;
             self.row_lo = row_lo;
             self.row_hi = row_hi;
@@ -506,6 +592,10 @@ impl Rasterizer {
         }
 
         let edges = &self.edges;
+        self.joints.sort_unstable_by(|a, b| a[1].total_cmp(&b[1]));
+        self.hsegs.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        let joints = &self.joints;
+        let hsegs = &self.hsegs;
         let band_offsets = &self.band_offsets;
         let band_edges = &self.band_edges;
         let right_clipped = self.right_clipped;
@@ -519,23 +609,38 @@ impl Rasterizer {
             let nrows = band.len() / row_len;
             let y1 = y0 + nrows;
             let mut acc = vec![0.0f32; stride * nrows];
+            let mut cnt = vec![0i16; stride * nrows];
+            let mut flg = vec![0u8; stride * nrows];
+            let mut own = vec![0u32; stride * nrows];
             let mut lo = [usize::MAX; BAND];
             let mut hi = [0usize; BAND];
             for &ei in b_edges {
                 accumulate_tracked(
                     &mut acc,
+                    &mut cnt,
+                    &mut flg,
+                    &mut own,
                     stride,
                     b.x0 as f32,
                     y0 as f32,
                     y1 as f32,
-                    &edges[ei as usize],
+                    edges,
+                    ei as usize,
                     &mut lo[..nrows],
                     &mut hi[..nrows],
                 );
             }
+            let (yf0, yf1) = (y0 as f32, y1 as f32);
+            let j0 = joints.partition_point(|j| j[1] < yf0);
+            let j1 = joints.partition_point(|j| j[1] < yf1);
+            let h0 = hsegs.partition_point(|h| h[0] < yf0);
+            let h1 = hsegs.partition_point(|h| h[0] < yf1);
+            mark_structure(&mut cnt, &mut flg, stride, b.x0 as f32, y0, y1, &joints[j0..j1], &hsegs[h0..h1], 1);
             let bb = PixelBounds { y0, y1, ..b };
-            emit_sparse_noclear(
+            let bad = emit_sparse_noclear(
                 &mut acc,
+                &cnt,
+                &flg,
                 stride,
                 bw,
                 bb,
@@ -548,52 +653,362 @@ impl Rasterizer {
                 &hi[..nrows],
                 &sink,
             );
+            if bad != 0 {
+                let mut ex = ExactScratch::default();
+                for r in 0..nrows {
+                    if bad & (1 << r) == 0 {
+                        continue;
+                    }
+                    let a = &mut acc[r * stride..(r + 1) * stride];
+                    let (lo, hi) = exact_row(
+                        a,
+                        bw,
+                        b.x0 as f32,
+                        y0 + r,
+                        b_edges.iter().map(|&i| &edges[i as usize]),
+                        rule,
+                        &mut ex,
+                    );
+                    if lo < hi {
+                        sink(y0 + r, b.x0 + lo, &a[lo..hi], &mut band[r * row_len..(r + 1) * row_len]);
+                    }
+                }
+            }
         });
     }
 }
 
-/// Running sums over each accumulated row, then the sink (dense small buffer).
-fn emit_dense<T, S>(
-    acc: &mut [f32],
+/// How far a running winding sum may stray outside `[-1, 1]` (or mix signs) from
+/// rounding alone before a row is recomputed exactly.
+const WIND_EPS: f32 = 1e-3;
+
+/// Running sum over `a[from..to]`, applying the fill rule in place. Returns the span
+/// of nonzero coverage and whether the row needs the exact pass: the per-cell
+/// average winding left `[0, 1]` (or `[-1, 0]`), which happens only where parts of
+/// the outline overlap or cross. Averaging winding over a cell before applying the
+/// rule is exact only when the winding inside the cell takes two adjacent values.
+#[inline(always)]
+fn scan_row(a: &mut [f32], cnt: &[i16], flg: &[u8], from: usize, to: usize, rule: FillRule) -> (usize, usize, bool) {
+    let mut s = 0.0f32;
+    let mut lo = usize::MAX;
+    let mut hi = 0;
+    let mut mx = 0.0f32;
+    let mut mn = 0.0f32;
+    for (i, v) in a[from..to].iter_mut().enumerate() {
+        s += *v;
+        mx = mx.max(s);
+        mn = mn.min(s);
+        let c = rule.apply(s);
+        *v = c;
+        if c > 0.0 {
+            if lo == usize::MAX {
+                lo = from + i;
+            }
+            hi = from + i + 1;
+        }
+    }
+    let mut bad = mx > 1.0 + WIND_EPS || mn < -1.0 - WIND_EPS || (mx > WIND_EPS && mn < -WIND_EPS);
+    if !bad {
+        bad = cnt[from..to].iter().zip(&flg[from..to]).any(|(&c, &f)| c > 2 || (c == 2 && f != PLUS | MINUS));
+    }
+    (lo, hi, bad)
+}
+
+/// Cell flags: a boundary piece running down, one running up, and a joint or
+/// horizontal edge (where pieces of one contour meet).
+const PLUS: u8 = 1;
+const MINUS: u8 = 2;
+const JOINT: u8 = 4;
+const CROSS: u8 = 8;
+
+/// Whether edges `a` and `b` cross strictly inside the row strip `[y, y + 1)`.
+#[inline]
+fn cross_in_row(a: &Edge, b: &Edge, y: f32) -> bool {
+    let t0 = a.y0.max(b.y0).max(y);
+    let t1 = a.y1.min(b.y1).min(y + 1.0);
+    if t1 <= t0 {
+        return false;
+    }
+    let xa = |e: &Edge, t: f32| e.x0 + (t - e.y0) * ((e.x1 - e.x0) / (e.y1 - e.y0));
+    let d0 = xa(a, t0) - xa(b, t0);
+    let d1 = xa(a, t1) - xa(b, t1);
+    (d0 <= 0.0 && d1 >= 0.0) || (d0 >= 0.0 && d1 <= 0.0)
+}
+
+/// Counts one boundary piece of edge `idx` in cells `c0..=c1` of row `r` (whose top
+/// is pixel row `y`). The first piece in a cell becomes its owner; a second one is
+/// checked against it for a crossing.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn count_piece(
+    cnt: &mut [i16],
+    flg: &mut [u8],
+    own: &mut [u32],
+    edges: &[Edge],
+    idx: usize,
+    base: usize,
+    c0: usize,
+    c1: usize,
+    y: f32,
+) {
+    let e = &edges[idx];
+    let bit = if e.dir > 0.0 { PLUS } else { MINUS };
+    for i in base + c0..=base + c1 {
+        let c = cnt[i];
+        cnt[i] = c + 1;
+        flg[i] |= bit;
+        if c == 0 {
+            own[i] = idx as u32;
+        } else if c == 1 && flg[i] == PLUS | MINUS && cross_in_row(&edges[own[i] as usize], e, y) {
+            flg[i] |= CROSS;
+        }
+    }
+}
+
+/// Adds (`sign` 1) or clears (`sign` 0) the joints and horizontal edges of rows
+/// `y0..y1` in the per-cell boundary counts. After both edges and structure are
+/// counted, a cell's count is the number of separate boundary curves through it:
+/// two pieces meeting at a joint are one curve. Averaging winding over the cell is
+/// exact when at most one curve crosses it, or two opposite ones (a hairline).
+#[allow(clippy::too_many_arguments)]
+fn mark_structure(
+    cnt: &mut [i16],
+    flg: &mut [u8],
     stride: usize,
-    bw: usize,
-    b: PixelBounds,
-    first_row: usize,
-    rows: &mut [T],
-    row_len: usize,
-    rule: FillRule,
-    sink: &S,
-) where
-    S: Fn(usize, usize, &[f32], &mut [T]),
-{
-    for y in b.y0..b.y1 {
-        let r = y - b.y0;
-        let a = &mut acc[r * stride..r * stride + bw];
-        let mut s = 0.0f32;
-        let mut lo = usize::MAX;
-        let mut hi = 0;
-        for (i, v) in a.iter_mut().enumerate() {
-            s += *v;
-            let c = rule.apply(s);
-            *v = c;
-            if c > 0.0 {
-                if lo == usize::MAX {
-                    lo = i;
-                }
-                hi = i + 1;
+    ox: f32,
+    y0: usize,
+    y1: usize,
+    joints: &[[f32; 2]],
+    hsegs: &[[f32; 3]],
+    sign: i16,
+) {
+    let maxx = (stride - 2) as f32;
+    let (yf0, yf1) = (y0 as f32, y1 as f32);
+    let cell = |x: f32| (x - ox).clamp(0.0, maxx) as usize;
+    for &[x, y] in joints {
+        if y < yf0 || y >= yf1 {
+            continue;
+        }
+        let i = (y as usize - y0) * stride + cell(x);
+        if sign == 0 {
+            cnt[i] = 0;
+            flg[i] = 0;
+        } else {
+            cnt[i] -= 1;
+            flg[i] |= JOINT;
+        }
+    }
+    for &[y, xa, xb] in hsegs {
+        if y < yf0 || y >= yf1 {
+            continue;
+        }
+        let base = (y as usize - y0) * stride;
+        for i in base + cell(xa)..=base + cell(xb) {
+            if sign == 0 {
+                cnt[i] = 0;
+                flg[i] = 0;
+            } else {
+                cnt[i] += 1;
+                flg[i] |= JOINT;
             }
         }
-        if lo < hi {
-            let ry = y - first_row;
-            sink(y, b.x0 + lo, &a[lo..hi], &mut rows[ry * row_len..(ry + 1) * row_len]);
+    }
+}
+
+/// Reusable buffers for [`exact_row`].
+#[derive(Default)]
+struct ExactScratch {
+    pieces: Vec<Piece>,
+    order: Vec<u32>,
+    breaks: Vec<f32>,
+    active: Vec<(f32, u32)>,
+}
+
+/// One edge clipped to a pixel row: top and bottom y, x at each, direction.
+#[derive(Clone, Copy)]
+struct Piece {
+    t: f32,
+    b: f32,
+    xt: f32,
+    xb: f32,
+    dir: i32,
+}
+
+impl Piece {
+    #[inline(always)]
+    fn x_at(&self, y: f32) -> f32 {
+        if self.b > self.t { self.xt + (self.xb - self.xt) * ((y - self.t) / (self.b - self.t)) } else { self.xt }
+    }
+}
+
+/// Exact coverage of pixel row `y` under `rule`, written into `line` (one
+/// accumulation row, `bw` cells used) as final values. The row is split into
+/// horizontal strips at every edge end and crossing; inside a strip the edges are
+/// ordered left to right, so the winding between neighbors is known and each edge
+/// contributes the change of the rule's value across it rather than its raw winding.
+/// Returns the span of nonzero coverage.
+fn exact_row<'e>(
+    line: &mut [f32],
+    bw: usize,
+    ox: f32,
+    y: usize,
+    edges: impl Iterator<Item = &'e Edge>,
+    rule: FillRule,
+    ex: &mut ExactScratch,
+) -> (usize, usize) {
+    line.fill(0.0);
+    let (yt, yb) = (y as f32, (y + 1) as f32);
+    let maxx = (line.len() - 2) as f32;
+    ex.pieces.clear();
+    for e in edges {
+        let t = e.y0.max(yt);
+        let b = e.y1.min(yb);
+        if b <= t {
+            continue;
+        }
+        let dxdy = (e.x1 - e.x0) / (e.y1 - e.y0);
+        let xt = e.x0 + (t - e.y0) * dxdy - ox;
+        let xb = if b == e.y1 { e.x1 - ox } else { e.x0 + (b - e.y0) * dxdy - ox };
+        ex.pieces.push(Piece { t, b, xt, xb, dir: e.dir as i32 });
+    }
+    let n = ex.pieces.len();
+    ex.breaks.clear();
+    ex.breaks.extend([yt, yb]);
+    for p in &ex.pieces {
+        ex.breaks.extend([p.t, p.b]);
+    }
+    // Crossings, comparing only pieces whose x ranges overlap.
+    ex.order.clear();
+    ex.order.extend(0..n as u32);
+    let xmin = |p: &Piece| p.xt.min(p.xb);
+    let pieces = &ex.pieces;
+    ex.order.sort_unstable_by(|&a, &b| xmin(&pieces[a as usize]).total_cmp(&xmin(&pieces[b as usize])));
+    for (k, &i) in ex.order.iter().enumerate() {
+        let pi = pieces[i as usize];
+        let xmax = pi.xt.max(pi.xb);
+        for &j in &ex.order[k + 1..] {
+            let pj = pieces[j as usize];
+            if xmin(&pj) > xmax {
+                break;
+            }
+            let t0 = pi.t.max(pj.t);
+            let t1 = pi.b.min(pj.b);
+            if t1 <= t0 {
+                continue;
+            }
+            let d0 = pi.x_at(t0) - pj.x_at(t0);
+            let d1 = pi.x_at(t1) - pj.x_at(t1);
+            if (d0 < 0.0 && d1 > 0.0) || (d0 > 0.0 && d1 < 0.0) {
+                ex.breaks.push(t0 + (t1 - t0) * (d0 / (d0 - d1)));
+            }
+        }
+    }
+    ex.breaks.sort_unstable_by(f32::total_cmp);
+    ex.breaks.dedup();
+    let value = |w: i32| -> f32 {
+        match rule {
+            FillRule::NonZero => (w != 0) as i32 as f32,
+            FillRule::EvenOdd => (w & 1) as f32,
+        }
+    };
+    for k in 0..ex.breaks.len().saturating_sub(1) {
+        let (t0, t1) = (ex.breaks[k], ex.breaks[k + 1]);
+        if t1 <= t0 {
+            continue;
+        }
+        let tm = 0.5 * (t0 + t1);
+        ex.active.clear();
+        for (i, p) in ex.pieces.iter().enumerate() {
+            if p.t <= tm && tm < p.b {
+                ex.active.push((p.x_at(tm), i as u32));
+            }
+        }
+        ex.active.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut w = 0i32;
+        for &(_, i) in &ex.active {
+            let p = ex.pieces[i as usize];
+            let before = value(w);
+            w += p.dir;
+            let delta = value(w) - before;
+            if delta != 0.0 {
+                cell_area(line, p.x_at(t0).clamp(0.0, maxx), p.x_at(t1).clamp(0.0, maxx), delta * (t1 - t0));
+            }
+        }
+    }
+    let mut s = 0.0f32;
+    let mut lo = usize::MAX;
+    let mut hi = 0;
+    for (i, v) in line[..bw].iter_mut().enumerate() {
+        s += *v;
+        let c = s.clamp(0.0, 1.0);
+        *v = c;
+        if c > 0.0 {
+            if lo == usize::MAX {
+                lo = i;
+            }
+            hi = i + 1;
+        }
+    }
+    (lo, hi)
+}
+
+impl Rasterizer {
+    /// Recomputes and emits rows flagged by [`scan_row`], then leaves their
+    /// accumulation rows zeroed. Edges are bucketed by row once so the cost stays
+    /// proportional to the edges each flagged row actually touches.
+    #[allow(clippy::too_many_arguments)]
+    fn exact_rows<T, S>(
+        &self,
+        acc: &mut [f32],
+        stride: usize,
+        bw: usize,
+        b: PixelBounds,
+        bad: &[usize],
+        rows: &mut [T],
+        row_len: usize,
+        rule: FillRule,
+        sink: &S,
+    ) where
+        S: Fn(usize, usize, &[f32], &mut [T]),
+    {
+        let bh = b.y1 - b.y0;
+        let mut slot = vec![u32::MAX; bh];
+        for (k, &r) in bad.iter().enumerate() {
+            slot[r] = k as u32;
+        }
+        let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); bad.len()];
+        for (i, e) in self.edges.iter().enumerate() {
+            let r0 = (e.y0.max(b.y0 as f32).floor() as usize).saturating_sub(b.y0);
+            let r1 = ((e.y1.min(b.y1 as f32).ceil() as usize).saturating_sub(b.y0)).min(bh);
+            for s in &slot[r0.min(bh)..r1] {
+                if *s != u32::MAX {
+                    buckets[*s as usize].push(i as u32);
+                }
+            }
+        }
+        let mut ex = ExactScratch::default();
+        for (k, &r) in bad.iter().enumerate() {
+            let y = b.y0 + r;
+            let a = &mut acc[r * stride..(r + 1) * stride];
+            let (lo, hi) =
+                exact_row(a, bw, b.x0 as f32, y, buckets[k].iter().map(|&i| &self.edges[i as usize]), rule, &mut ex);
+            if lo < hi {
+                sink(y, b.x0 + lo, &a[lo..hi], &mut rows[r * row_len..(r + 1) * row_len]);
+            }
+            a.fill(0.0);
         }
     }
 }
 
 /// Sparse emit over `[row_lo[r]..=row_hi[r]]` that zeroes every touched cell back to
-/// `0.0` and resets `row_lo`/`row_hi`, keeping `acc` clean for the next render.
+/// `0.0` and resets `row_lo`/`row_hi`, keeping `acc` clean for the next render. Rows
+/// that need the exact pass are returned (their cells are zeroed by
+/// [`Rasterizer::exact_rows`]).
+#[allow(clippy::too_many_arguments)]
 fn emit_sparse_and_clear<T, S>(
     acc: &mut [f32],
+    cnt: &mut [i16],
+    flg: &mut [u8],
     stride: usize,
     bw: usize,
     b: PixelBounds,
@@ -605,9 +1020,11 @@ fn emit_sparse_and_clear<T, S>(
     row_lo: &mut [usize],
     row_hi: &mut [usize],
     sink: &S,
-) where
+) -> Vec<usize>
+where
     S: Fn(usize, usize, &[f32], &mut [T]),
 {
+    let mut bad_rows = Vec::new();
     for y in b.y0..b.y1 {
         let r = y - b.y0;
         let rlo = row_lo[r];
@@ -620,34 +1037,32 @@ fn emit_sparse_and_clear<T, S>(
         let scan_end = if right_clipped { bw } else { (rhi + 1).min(bw) };
         let base = r * stride;
         let a = &mut acc[base..base + stride];
-        let mut s = 0.0f32;
-        let mut lo = usize::MAX;
-        let mut hi = 0;
-        if rlo < scan_end {
-            for i in rlo..scan_end {
-                s += a[i];
-                let c = rule.apply(s);
-                a[i] = c;
-                if c > 0.0 {
-                    if lo == usize::MAX {
-                        lo = i;
-                    }
-                    hi = i + 1;
-                }
-            }
+        let (c, f) = (&mut cnt[base..base + stride], &mut flg[base..base + stride]);
+        let (lo, hi, bad) =
+            if rlo < scan_end { scan_row(a, c, f, rlo, scan_end, rule) } else { (usize::MAX, 0, false) };
+        let clear_end = (rhi + 1).max(scan_end).min(stride);
+        c[rlo..clear_end].fill(0);
+        f[rlo..clear_end].fill(0);
+        if bad {
+            bad_rows.push(r);
+            continue;
         }
         if lo < hi {
             let ry = y - first_row;
             sink(y, b.x0 + lo, &a[lo..hi], &mut rows[ry * row_len..(ry + 1) * row_len]);
         }
-        let clear_end = (rhi + 1).max(scan_end).min(stride);
         a[rlo..clear_end].fill(0.0);
     }
+    bad_rows
 }
 
-/// Sparse emit for a band-local buffer (dropped after the band finishes).
+/// Sparse emit for a band-local buffer (dropped after the band finishes). Returns a
+/// bit per band row that needs the exact pass.
+#[allow(clippy::too_many_arguments)]
 fn emit_sparse_noclear<T, S>(
     acc: &mut [f32],
+    cnt: &[i16],
+    flg: &[u8],
     stride: usize,
     bw: usize,
     b: PixelBounds,
@@ -659,9 +1074,11 @@ fn emit_sparse_noclear<T, S>(
     row_lo: &[usize],
     row_hi: &[usize],
     sink: &S,
-) where
+) -> u32
+where
     S: Fn(usize, usize, &[f32], &mut [T]),
 {
+    let mut bad_bits = 0u32;
     for y in b.y0..b.y1 {
         let r = y - b.y0;
         let rlo = row_lo[r];
@@ -675,25 +1092,17 @@ fn emit_sparse_noclear<T, S>(
         }
         let base = r * stride;
         let a = &mut acc[base..base + stride];
-        let mut s = 0.0f32;
-        let mut lo = usize::MAX;
-        let mut hi = 0;
-        for i in rlo..scan_end {
-            s += a[i];
-            let c = rule.apply(s);
-            a[i] = c;
-            if c > 0.0 {
-                if lo == usize::MAX {
-                    lo = i;
-                }
-                hi = i + 1;
-            }
+        let (lo, hi, bad) = scan_row(a, &cnt[base..base + stride], &flg[base..base + stride], rlo, scan_end, rule);
+        if bad {
+            bad_bits |= 1 << r;
+            continue;
         }
         if lo < hi {
             let ry = y - first_row;
             sink(y, b.x0 + lo, &a[lo..hi], &mut rows[ry * row_len..(ry + 1) * row_len]);
         }
     }
+    bad_bits
 }
 
 /// `R(z) = integral from 0 to z of clamp(s, 0, 1) ds`.
@@ -711,46 +1120,20 @@ fn ramp(z: f32) -> f32 {
 /// Adds one edge's signed area to the rows `[band_y0, band_y1)` of `acc`, whose
 /// column 0 is pixel `ox`.
 #[inline]
-fn accumulate(acc: &mut [f32], stride: usize, ox: f32, band_y0: f32, band_y1: f32, e: &Edge) {
-    let ya = e.y0.max(band_y0);
-    let yb = e.y1.min(band_y1);
-    if ya >= yb {
-        return;
-    }
-    let dxdy = (e.x1 - e.x0) / (e.y1 - e.y0);
-    let x_at = |y: f32| e.x0 + (y - e.y0) * dxdy;
-    let first = ya.floor() as i32;
-    let last = yb.ceil() as i32;
-    let mut x = x_at(ya) - ox;
-    let maxx = (stride - 2) as f32;
-    for row in first..last {
-        let top = (row as f32).max(ya);
-        let bot = ((row + 1) as f32).min(yb);
-        if bot <= top {
-            continue;
-        }
-        let xn = if bot == yb { x_at(yb) - ox } else { x + (bot - top) * dxdy };
-        let d = (bot - top) * e.dir;
-        let r = (row - band_y0 as i32) as usize;
-        let line = &mut acc[r * stride..(r + 1) * stride];
-        cell_area(line, x.clamp(0.0, maxx), xn.clamp(0.0, maxx), d);
-        x = xn;
-    }
-}
-
-/// Like [`accumulate`], also recording the leftmost and rightmost touched cell index
-/// on each row.
-#[inline]
-fn accumulate_tracked(
+#[allow(clippy::too_many_arguments)]
+fn accumulate(
     acc: &mut [f32],
+    cnt: &mut [i16],
+    flg: &mut [u8],
+    own: &mut [u32],
     stride: usize,
     ox: f32,
     band_y0: f32,
     band_y1: f32,
-    e: &Edge,
-    row_lo: &mut [usize],
-    row_hi: &mut [usize],
+    edges: &[Edge],
+    idx: usize,
 ) {
+    let e = &edges[idx];
     let ya = e.y0.max(band_y0);
     let yb = e.y1.min(band_y1);
     if ya >= yb {
@@ -773,6 +1156,52 @@ fn accumulate_tracked(
         let r = (row - band_y0 as i32) as usize;
         let line = &mut acc[r * stride..(r + 1) * stride];
         let (c0, c1) = cell_area(line, x.clamp(0.0, maxx), xn.clamp(0.0, maxx), d);
+        count_piece(cnt, flg, own, edges, idx, r * stride, c0, c1, row as f32);
+        x = xn;
+    }
+}
+
+/// Like [`accumulate`], also recording the leftmost and rightmost touched cell index
+/// on each row.
+#[inline]
+fn accumulate_tracked(
+    acc: &mut [f32],
+    cnt: &mut [i16],
+    flg: &mut [u8],
+    own: &mut [u32],
+    stride: usize,
+    ox: f32,
+    band_y0: f32,
+    band_y1: f32,
+    edges: &[Edge],
+    idx: usize,
+    row_lo: &mut [usize],
+    row_hi: &mut [usize],
+) {
+    let e = &edges[idx];
+    let ya = e.y0.max(band_y0);
+    let yb = e.y1.min(band_y1);
+    if ya >= yb {
+        return;
+    }
+    let dxdy = (e.x1 - e.x0) / (e.y1 - e.y0);
+    let x_at = |y: f32| e.x0 + (y - e.y0) * dxdy;
+    let first = ya.floor() as i32;
+    let last = yb.ceil() as i32;
+    let mut x = x_at(ya) - ox;
+    let maxx = (stride - 2) as f32;
+    for row in first..last {
+        let top = (row as f32).max(ya);
+        let bot = ((row + 1) as f32).min(yb);
+        if bot <= top {
+            continue;
+        }
+        let xn = if bot == yb { x_at(yb) - ox } else { x + (bot - top) * dxdy };
+        let d = (bot - top) * e.dir;
+        let r = (row - band_y0 as i32) as usize;
+        let line = &mut acc[r * stride..(r + 1) * stride];
+        let (c0, c1) = cell_area(line, x.clamp(0.0, maxx), xn.clamp(0.0, maxx), d);
+        count_piece(cnt, flg, own, edges, idx, r * stride, c0, c1, row as f32);
         if c0 < row_lo[r] {
             row_lo[r] = c0;
         }
@@ -1395,6 +1824,119 @@ mod tests {
         let total: f32 = a.iter().sum();
         let area = std::f32::consts::PI * 120.3 * 120.3;
         assert!((total - area).abs() / area < 1e-3, "{total} {area}");
+    }
+
+    /// Winding-number coverage of a polygon set, sampled on an `n x n` grid per pixel.
+    fn reference(polys: &[Vec<Point>], w: usize, h: usize, rule: FillRule, n: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; w * h];
+        for py in 0..h {
+            for px in 0..w {
+                let mut hits = 0;
+                for sy in 0..n {
+                    for sx in 0..n {
+                        let x = px as f64 + (sx as f64 + 0.5) / n as f64;
+                        let y = py as f64 + (sy as f64 + 0.5) / n as f64;
+                        let mut wn = 0i32;
+                        for poly in polys {
+                            for k in 0..poly.len() {
+                                let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+                                if (a.y <= y) != (b.y <= y) {
+                                    let xi = a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x);
+                                    if xi > x {
+                                        wn += if b.y > a.y { 1 } else { -1 };
+                                    }
+                                }
+                            }
+                        }
+                        let inside = match rule {
+                            FillRule::NonZero => wn != 0,
+                            FillRule::EvenOdd => wn % 2 != 0,
+                        };
+                        hits += inside as usize;
+                    }
+                }
+                out[py * w + px] = hits as f32 / (n * n) as f32;
+            }
+        }
+        out
+    }
+
+    fn render_polys(polys: &[Vec<Point>], w: usize, h: usize, rule: FillRule) -> Vec<f32> {
+        let mut r = Rasterizer::new();
+        r.reset(w);
+        for p in polys {
+            r.add_polygon(p);
+        }
+        cov(&mut r, w, h, rule)
+    }
+
+    #[test]
+    fn overlapping_contours_inside_one_pixel_are_exact() {
+        // The same rectangle twice: even-odd cancels, nonzero is the single rect.
+        let rect = vec![Point::new(1.25, 1.0), Point::new(2.75, 1.0), Point::new(2.75, 3.0), Point::new(1.25, 3.0)];
+        let two = [rect.clone(), rect];
+        let eo = render_polys(&two, 4, 4, FillRule::EvenOdd);
+        assert!(eo.iter().all(|&v| v.abs() < 1e-6), "{eo:?}");
+        let nz = render_polys(&two, 4, 4, FillRule::NonZero);
+        assert!((nz[4 + 1] - 0.75).abs() < 1e-5 && (nz[4 + 2] - 0.75).abs() < 1e-5, "{nz:?}");
+    }
+
+    #[test]
+    fn self_crossing_star_matches_supersampled_reference() {
+        let star: Vec<Point> = (0..5)
+            .map(|i| {
+                let a = -std::f64::consts::FRAC_PI_2 + i as f64 * 4.0 * std::f64::consts::PI / 5.0;
+                Point::new(12.3 + 10.0 * a.cos(), 12.1 + 10.0 * a.sin())
+            })
+            .collect();
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            let got = render_polys(std::slice::from_ref(&star), 25, 25, rule);
+            let want = reference(std::slice::from_ref(&star), 25, 25, rule, 48);
+            let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(err < 0.02, "{rule:?} max error {err}");
+        }
+    }
+
+    #[test]
+    fn random_overlapping_polygons_match_reference_on_every_path() {
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        // Small (stack), medium (sparse) and large (parallel bands) canvases.
+        for &(w, h, npoly) in &[(9usize, 9usize, 3usize), (40, 40, 4), (130, 120, 3)] {
+            for _ in 0..10 {
+                let polys: Vec<Vec<Point>> = (0..npoly)
+                    .map(|_| {
+                        let k = 3 + (rnd() * 5.0) as usize;
+                        (0..k).map(|_| Point::new(rnd() * (w as f64 + 4.0) - 2.0, rnd() * h as f64)).collect()
+                    })
+                    .collect();
+                for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                    let got = render_polys(&polys, w, h, rule);
+                    let want = reference(&polys, w, h, rule, 16);
+                    // Re-check the pixels the coarse reference disagrees on with a
+                    // fine one, so sampling noise does not hide or fake an error.
+                    for (i, (&g, &c)) in got.iter().zip(&want).enumerate() {
+                        if (g - c).abs() < 0.04 {
+                            continue;
+                        }
+                        let (px, py) = (i % w, i / w);
+                        let shifted: Vec<Vec<Point>> = polys
+                            .iter()
+                            .map(|p| p.iter().map(|q| Point::new(q.x - px as f64, q.y - py as f64)).collect())
+                            .collect();
+                        let fine = reference(&shifted, 1, 1, rule, 400)[0];
+                        assert!((g - fine).abs() < 0.01, "{w}x{h} {rule:?} pixel ({px}, {py}): {g} vs {fine}");
+                    }
+                    let one = doodla_core::par::with_threads(1, || render_polys(&polys, w, h, rule));
+                    assert_eq!(got, one, "thread count changed the result");
+                }
+            }
+        }
     }
 
     #[test]

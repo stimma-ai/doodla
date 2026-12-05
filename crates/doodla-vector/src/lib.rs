@@ -76,6 +76,7 @@ pub fn tolerance_for(to_pixels: Affine) -> f64 {
 
 /// Paints coverage of the edges currently in `ras` into `layer`.
 pub(crate) fn paint_raster(ras: &mut Rasterizer, layer: &mut Layer, paint: &Paint, to_pixels: Affine, rule: FillRule) {
+    paint::prepare_replace(layer, paint);
     let shader = paint::Shader::new(paint, to_pixels, layer.width);
     let (w, h) = (layer.width, layer.height);
     ras.render(&mut layer.data, w * 4, h, rule, |y, x0, cov, row| shader.span(y, x0, cov, row));
@@ -135,6 +136,12 @@ pub fn stroke_polylines(layer: &mut Layer, lines: &[Polyline], paint: &Paint, st
     stroke_with_radii(layer, &with_r, paint, style, transform);
 }
 
+/// Most dashes one stroke call cuts; finer patterns are drawn as their average.
+pub const MAX_DASHES: usize = 1_000_000;
+
+/// Most vertices a width profile adds when it densifies a path.
+pub const MAX_PROFILE_VERTICES: f64 = 500_000.0;
+
 /// Strokes polylines with a half width per vertex.
 pub fn stroke_with_radii(
     layer: &mut Layer,
@@ -146,11 +153,25 @@ pub fn stroke_with_radii(
     let px = doc_to_pixels(layer) * transform;
     let tol = tolerance_for(px);
     let dashed;
+    let faded;
+    let mut paint = paint;
     let lines = if style.dash.is_empty() {
         lines
     } else {
-        dashed = stroke::dash(lines, &style.dash, style.dash_offset);
-        &dashed[..]
+        let period: f64 = style.dash.iter().sum::<f64>() * if style.dash.len() % 2 == 1 { 2.0 } else { 1.0 };
+        let len: f64 = lines.iter().map(|(pl, _)| pl.length()).sum();
+        let dashes = len / period.max(1e-300) * (style.dash.len() as f64 / 2.0).ceil();
+        if dashes > MAX_DASHES as f64 || !dashes.is_finite() {
+            // Dashes this fine cannot be told apart: draw the line they average to.
+            let on: f64 = style.dash.iter().step_by(2).sum::<f64>()
+                + if style.dash.len() % 2 == 1 { style.dash.iter().skip(1).step_by(2).sum::<f64>() } else { 0.0 };
+            faded = Paint { opacity: paint.opacity * (on / period).clamp(0.0, 1.0) as f32, ..paint.clone() };
+            paint = &faded;
+            lines
+        } else {
+            dashed = stroke::dash(lines, &style.dash, style.dash_offset);
+            &dashed[..]
+        }
     };
     with_rasterizer(|ras| {
         with_stroke_scratch(|scratch| {
@@ -252,6 +273,7 @@ pub fn paint_mask(layer: &mut Layer, mask: &Layer, paint: &Paint, transform: Aff
     if layer.width != mask.width || layer.height != mask.height || layer.width == 0 || layer.height == 0 {
         return;
     }
+    paint::prepare_replace(layer, paint);
     let px = doc_to_pixels(layer) * transform;
     let shader = paint::Shader::new(paint, px, layer.width);
     let w = layer.width;
@@ -295,6 +317,10 @@ pub fn paint_mask(layer: &mut Layer, mask: &Layer, paint: &Paint, transform: Aff
 /// Per-vertex half widths from a width function over the total length, densifying so
 /// that no segment is longer than `step`.
 pub fn vary_width(lines: &[Polyline], width: &dyn Fn(f64, Vec2) -> f64, step: f64) -> Vec<(Polyline, Vec<f64>)> {
+    // Paths far longer than the canvas would densify into billions of vertices; a
+    // coarser profile step keeps the count bounded.
+    let len: f64 = lines.iter().map(|l| l.length()).sum();
+    let step = if len.is_finite() { step.max(len / MAX_PROFILE_VERTICES) } else { f64::INFINITY };
     let lines: Vec<Polyline> = lines.iter().map(|pl| stroke::densify(pl, step)).collect();
     let total: f64 = lines.iter().map(|l| l.length()).sum::<f64>().max(1e-12);
     let mut done = 0.0;
@@ -385,6 +411,7 @@ pub fn coverage_into(
 mod tests {
     use super::*;
     use doodla_core::Color;
+    use std::sync::Arc;
 
     #[test]
     fn fill_and_stroke_a_layer() {
@@ -406,6 +433,98 @@ mod tests {
         let c = coverage(&p, Affine::IDENTITY, FillRule::NonZero, &l);
         let total: f32 = c.data.iter().sum();
         assert!((total - 0.5 * 24.0 * 24.0 * 4.0).abs() < 0.5);
+    }
+
+    fn xorshift(seed: &mut u64) -> f64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn max_diff(a: &Layer, b: &Layer) -> f32 {
+        a.data.iter().zip(&b.data).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn fused_circle_matches_general_fill_and_stroke() {
+        let mut seed = 0xdead_beef_1234_5678u64;
+        for i in 0..60 {
+            let mut r = || xorshift(&mut seed);
+            let (w, h) = (48usize, 40usize);
+            let (cx, cy) = (r() * 60.0 - 6.0, r() * 50.0 - 5.0);
+            let rad = if i % 3 == 0 { r() * 2.0 } else { r() * 25.0 };
+            let hw = if i % 4 == 0 { 0.0 } else { r() * 6.0 };
+            let fill = (i % 5 != 4).then(|| Color::rgba(r() as f32, r() as f32, r() as f32, (0.3 + r() * 0.7) as f32));
+            let stroke = (hw > 0.0).then(|| Color::rgba(r() as f32, 0.2, r() as f32, (0.2 + r() * 0.8) as f32));
+            let bg = Color::rgba(0.3, 0.5, 0.7, 0.6);
+            let mut fast = Layer::filled(w, h, 1.0, bg);
+            raster::draw_circle_solid(
+                &mut fast,
+                cx,
+                cy,
+                rad,
+                fill.map(|c| c.premultiplied()),
+                rad + hw,
+                (rad - hw).max(0.0),
+                stroke.map(|c| c.premultiplied()),
+            );
+            let mut general = Layer::filled(w, h, 1.0, bg);
+            let steps = 6000;
+            if let Some(c) = fill {
+                with_rasterizer(|ras| {
+                    ras.reset(w);
+                    ras.add_ellipse_xf(cx, cy, rad, rad, steps, Affine::IDENTITY, false);
+                    paint_raster(ras, &mut general, &Paint::solid(c), Affine::IDENTITY, FillRule::NonZero);
+                });
+            }
+            if let Some(c) = stroke {
+                with_rasterizer(|ras| {
+                    ras.reset(w);
+                    ras.add_ellipse_xf(cx, cy, rad + hw, rad + hw, steps, Affine::IDENTITY, false);
+                    if rad > hw {
+                        ras.add_ellipse_xf(cx, cy, rad - hw, rad - hw, steps, Affine::IDENTITY, true);
+                    }
+                    paint_raster(ras, &mut general, &Paint::solid(c), Affine::IDENTITY, FillRule::NonZero);
+                });
+            }
+            let d = max_diff(&fast, &general);
+            assert!(d < 4e-3, "circle {i} ({cx:.2}, {cy:.2}) r {rad:.3} hw {hw:.3}: max diff {d}");
+        }
+    }
+
+    #[test]
+    fn direct_rects_match_general_polygons() {
+        let mut seed = 0x5eed_0000_1111_2222u64;
+        let g = Gradient::new(
+            GradientShape::Linear { p0: Point::new(0.0, 0.0), p1: Point::new(40.0, 30.0) },
+            vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+            MixSpace::Oklab,
+            Spread::Pad,
+        );
+        for i in 0..60 {
+            let mut r = || xorshift(&mut seed);
+            let (x0, y0) = (r() * 50.0 - 8.0, r() * 40.0 - 8.0);
+            let (x1, y1) = (x0 + r() * 30.0, y0 + if i % 7 == 0 { r() * 0.8 } else { r() * 30.0 });
+            let src = match i % 3 {
+                0 => Source::Solid(Color::rgba(0.2, 0.9, 0.4, 1.0)),
+                1 => Source::Solid(Color::rgba(0.9, 0.1, 0.4, 0.55)),
+                _ => Source::Gradient(Arc::new(g.clone())),
+            };
+            let paint =
+                Paint { opacity: if i % 2 == 0 { 1.0 } else { 0.7 }, ..Paint::solid(Color::BLACK).with_source(src) };
+            let bg = Color::rgba(0.4, 0.4, 0.1, 0.8);
+            let mut fast = Layer::filled(40, 32, 1.0, bg);
+            paint::fill_rect_aa(&mut fast, x0, y0, x1, y1, &paint, Affine::IDENTITY);
+            let mut general = Layer::filled(40, 32, 1.0, bg);
+            with_rasterizer(|ras| {
+                ras.reset(40);
+                ras.add_polygon(&[Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)]);
+                paint_raster(ras, &mut general, &paint, Affine::IDENTITY, FillRule::NonZero);
+            });
+            let d = max_diff(&fast, &general);
+            assert!(d < 1e-4, "rect {i} ({x0:.2}, {y0:.2})-({x1:.2}, {y1:.2}): max diff {d}");
+        }
     }
 
     #[test]

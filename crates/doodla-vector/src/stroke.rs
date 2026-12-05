@@ -24,12 +24,13 @@ pub enum Cap {
 }
 
 impl Cap {
-    /// Parses p5 and SVG names: `round`, `square`/`project`, `butt`.
+    /// Parses p5 names: `round`, `square` (flat at the endpoint, as p5's `SQUARE`),
+    /// `project` (flat, past the endpoint); also `butt` and `flat` for a flat end.
     pub fn parse(s: &str) -> Option<Cap> {
         match s.to_ascii_lowercase().as_str() {
             "round" => Some(Cap::Round),
-            "square" | "project" => Some(Cap::Square),
-            "butt" | "flat" => Some(Cap::Butt),
+            "project" | "projecting" => Some(Cap::Square),
+            "square" | "butt" | "flat" => Some(Cap::Butt),
             _ => None,
         }
     }
@@ -778,13 +779,15 @@ fn dot(c: Point, r: f64, cap: Cap, tol: f64, buf: &mut Vec<Point>, emit: &mut dy
 /// shifts where the pattern starts. Each subpath restarts the pattern. Per-vertex
 /// values in `radii` are interpolated at dash ends.
 pub fn dash(lines: &[(Polyline, Vec<f64>)], pattern: &[f64], offset: f64) -> Vec<(Polyline, Vec<f64>)> {
-    let total: f64 = pattern.iter().sum();
-    if pattern.is_empty() || total <= 0.0 || pattern.iter().any(|v| *v < 0.0 || !v.is_finite()) {
+    if pattern.is_empty() || pattern.iter().any(|v| *v < 0.0 || !v.is_finite()) || pattern.iter().sum::<f64>() <= 0.0 {
         return lines.to_vec();
     }
+    // An odd pattern repeats twice (on and off swap), so the period is twice its sum.
     let pattern: Vec<f64> = if pattern.len() % 2 == 1 { pattern.repeat(2) } else { pattern.to_vec() };
+    let total: f64 = pattern.iter().sum();
     let mut out = Vec::new();
     for (pl, radii) in lines {
+        let first_out = out.len();
         let mut pts = pl.pts.clone();
         let mut rs = radii.clone();
         let mut cs = pl.corner.clone();
@@ -807,6 +810,7 @@ pub fn dash(lines: &[(Polyline, Vec<f64>)], pattern: &[f64], offset: f64) -> Vec
             }
         }
         let mut on = idx % 2 == 0;
+        let starts_on = on;
         let mut cur: Option<(Polyline, Vec<f64>)> = on.then(|| (Polyline::default(), Vec::new()));
         if let Some((c, r)) = cur.as_mut() {
             if !pts.is_empty() {
@@ -851,7 +855,30 @@ pub fn dash(lines: &[(Polyline, Vec<f64>)], pattern: &[f64], offset: f64) -> Vec
                 }
             }
         }
-        if let Some((c, rr)) = cur.take() {
+        if let Some((mut c, mut rr)) = cur.take() {
+            if pl.closed && starts_on {
+                if out.len() == first_out {
+                    // One dash covers the whole loop: it stays a closed stroke.
+                    if c.pts.len() > 1 && (c.pts[0] - *c.pts.last().unwrap()).hypot2() < 1e-18 {
+                        c.pts.pop();
+                        c.corner.pop();
+                        rr.truncate(c.pts.len());
+                    }
+                    c.closed = true;
+                    out.push((c, rr));
+                    continue;
+                }
+                // The last dash runs on into the first one across the start point.
+                let (first, fr) = out[first_out].clone();
+                for (k, p) in first.pts.iter().enumerate().skip(1) {
+                    c.push(*p, first.corner[k]);
+                    if c.pts.len() > rr.len() {
+                        rr.push(fr[k]);
+                    }
+                }
+                out[first_out] = (c, rr);
+                continue;
+            }
             if c.pts.len() > 1 {
                 out.push((c, rr));
             }
@@ -872,7 +899,7 @@ pub fn densify(pl: &Polyline, max_len: f64) -> Polyline {
         let (a, b) = (pl.pts[i], pl.pts[(i + 1) % n]);
         out.pts.push(a);
         out.corner.push(pl.corner[i]);
-        let k = ((b - a).hypot() / max_len).ceil() as usize;
+        let k = ((b - a).hypot() / max_len).ceil().min(1e6) as usize;
         for j in 1..k {
             out.pts.push(a.lerp(b, j as f64 / k as f64));
             out.corner.push(false);

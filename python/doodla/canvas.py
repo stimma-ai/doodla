@@ -43,6 +43,23 @@ def to_layer(src: Any, density: float = 1.0) -> Layer:
     raise TypeError(f"cannot make an image from {type(src).__name__}; use a path, numpy array, Pillow image or Layer")
 
 
+class _Lcg:
+    """p5's seeded random generator (a 32-bit linear congruential generator)."""
+
+    __slots__ = ("state", "spare")
+
+    def __init__(self, seed: float) -> None:
+        seed = float(seed)
+        if not math.isfinite(seed):
+            raise ValueError(f"a seed must be a finite number, got {seed}")
+        self.state = int(seed) % 4294967296
+        self.spare: float | None = None
+
+    def next(self) -> float:
+        self.state = (1664525 * self.state + 1013904223) % 4294967296
+        return self.state / 4294967296
+
+
 class Canvas(_native.Canvas):
     """A drawing surface ``width x height`` document units at ``density`` pixels per
     unit, with the p5 drawing API: ``Canvas(w, h, density=1, background=None)``.
@@ -52,15 +69,26 @@ class Canvas(_native.Canvas):
 
     # -- Size --------------------------------------------------------------------
 
+    def __init__(self, width: float, height: float, density: float = 1.0, background: Any = None) -> None:
+        # The document size as given: the pixel grid is rounded, the document is not.
+        self.__dict__["_doc_size"] = (float(width), float(height))
+
     @property
     def width(self) -> float:
         """Width in document units."""
-        return self.extent[2]
+        doc = self.__dict__.get("_doc_size")
+        return doc[0] if doc is not None and self._doc_size_valid(doc) else self.extent[2]
 
     @property
     def height(self) -> float:
         """Height in document units."""
-        return self.extent[3]
+        doc = self.__dict__.get("_doc_size")
+        return doc[1] if doc is not None and self._doc_size_valid(doc) else self.extent[3]
+
+    def _doc_size_valid(self, doc: tuple[float, float]) -> bool:
+        # Still the grid this size was rounded to (not replaced or resized since).
+        d = self.density
+        return abs(self.extent[2] - doc[0]) * d < 1 and abs(self.extent[3] - doc[1]) * d < 1
 
     @property
     def pixel_width(self) -> int:
@@ -97,38 +125,93 @@ class Canvas(_native.Canvas):
 
     # -- Randomness ----------------------------------------------------------------
 
-    def _rand(self) -> _random.Random:
+    def random_seed(self, seed: float) -> None:
+        """Seeds ``random`` and ``random_gaussian`` (a render seeds them from the
+        program seed). The same seed gives the same numbers as p5."""
+        self.__dict__["_rng"] = _Lcg(seed)
+
+    def _rand(self) -> "_Lcg":
         r = self.__dict__.get("_rng")
         if r is None:
-            r = self.__dict__["_rng"] = _random.Random(0)
+            r = self.__dict__["_rng"] = _Lcg(0)
         return r
-
-    def random_seed(self, seed: int) -> None:
-        """Seeds ``random`` and ``random_gaussian`` (a render seeds them from the
-        program seed)."""
-        self.__dict__["_rng"] = _random.Random(int(seed))
 
     def random(self, a: Any = None, b: Any = None) -> Any:
         """``random()`` 0..1, ``random(hi)`` 0..hi, ``random(lo, hi)``, or
-        ``random(list)`` for one element."""
-        r = self._rand()
+        ``random(list)`` for one element. The same numbers as p5 for the same
+        seed."""
+        r = self._rand().next()
         if a is None:
-            return r.random()
+            return r
         if b is None:
             if isinstance(a, (list, tuple, str)) or (hasattr(a, "__len__") and not isinstance(a, (int, float))):
-                return a[r.randrange(len(a))]
-            return r.random() * a
-        return a + r.random() * (b - a)
+                return a[math.floor(r * len(a))]
+            return r * a
+        if a > b:
+            a, b = b, a
+        return r * (b - a) + a
 
     def random_gaussian(self, mean: float = 0.0, sd: float = 1.0) -> float:
-        """A normally distributed random number."""
-        return self._rand().gauss(mean, sd)
+        """A normally distributed random number (p5's polar method, so seeded
+        sequences match p5)."""
+        g = self._rand()
+        if g.spare is not None:
+            y1, g.spare = g.spare, None
+        else:
+            while True:
+                x1 = self.random(2) - 1
+                x2 = self.random(2) - 1
+                w = x1 * x1 + x2 * x2
+                if w < 1:
+                    break
+            w = math.sqrt(-2 * math.log(w) / w)
+            y1, g.spare = x1 * w, x2 * w
+        return y1 * sd + (mean or 0)
 
-    def shuffle(self, items: list) -> list:
-        """A shuffled copy of ``items`` (seeded like ``random``)."""
-        out = list(items)
-        self._rand().shuffle(out)
+    def shuffle(self, items: Any, modify: bool = False) -> list:
+        """A shuffled copy of ``items`` (seeded like ``random``, in p5's order);
+        ``modify=True`` shuffles a list in place."""
+        out = items if modify and isinstance(items, list) else list(items)
+        i = len(out)
+        while i > 1:
+            k = int(self.random(0, 1) * i)
+            i -= 1
+            out[i], out[k] = out[k], out[i]
         return out
+
+    # -- Curves ------------------------------------------------------------------
+
+    def bezier_point(self, a: float, b: float, c: float, d: float, t: float) -> float:
+        """One coordinate of the cubic Bézier with coordinates ``a, b, c, d`` at
+        ``t`` (0..1)."""
+        u = 1 - t
+        return u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d
+
+    def bezier_tangent(self, a: float, b: float, c: float, d: float, t: float) -> float:
+        """One coordinate of the Bézier's tangent (derivative) at ``t``."""
+        u = 1 - t
+        return 3 * u * u * (b - a) + 6 * u * t * (c - b) + 3 * t * t * (d - c)
+
+    def curve_point(self, a: float, b: float, c: float, d: float, t: float) -> float:
+        """One coordinate of the ``curve`` segment from ``b`` to ``c`` (steered by
+        ``a`` and ``d``, following ``curve_tightness``) at ``t``."""
+        s = self._curve_tightness()
+        t2, t3 = t * t, t * t * t
+        f1 = (s - 1) / 2 * t3 + (1 - s) * t2 + (s - 1) / 2 * t
+        f2 = (s + 3) / 2 * t3 + (-5 - s) / 2 * t2 + 1.0
+        f3 = (-3 - s) / 2 * t3 + (s + 2) * t2 + (1 - s) / 2 * t
+        f4 = (1 - s) / 2 * t3 + (s - 1) / 2 * t2
+        return a * f1 + b * f2 + c * f3 + d * f4
+
+    def curve_tangent(self, a: float, b: float, c: float, d: float, t: float) -> float:
+        """One coordinate of the ``curve`` segment's tangent at ``t``."""
+        s = self._curve_tightness()
+        tt3, t2 = t * t * 3, t * 2
+        f1 = (s - 1) / 2 * tt3 + (1 - s) * t2 + (s - 1) / 2
+        f2 = (s + 3) / 2 * tt3 + (-5 - s) / 2 * t2
+        f3 = (-3 - s) / 2 * tt3 + (s + 2) * t2 + (1 - s) / 2
+        f4 = (1 - s) / 2 * tt3 + (s - 1) / 2 * t2
+        return a * f1 + b * f2 + c * f3 + d * f4
 
     # -- Color values --------------------------------------------------------------
 
@@ -138,52 +221,59 @@ class Canvas(_native.Canvas):
         return Color(*self._color(*args))
 
     def lerp_color(self, c1: Any, c2: Any, amt: float) -> Color:
-        """The color ``amt`` (0..1) of the way from ``c1`` to ``c2`` (sRGB, as p5)."""
-        return lerp_color(self.color(c1), self.color(c2), amt)
+        """The color ``amt`` (0..1) of the way from ``c1`` to ``c2``, mixed in the
+        current color mode as p5 does: RGB channels in RGB mode, hue, saturation and
+        brightness (or lightness) in HSB (HSL) mode."""
+        a, b = self._ch(c1), self._ch(c2)
+        t = min(1.0, max(0.0, float(amt)))
+        space = self._color_mode()[0]
+        if space == "rgb":
+            return lerp_color(a, b, t)
+        conv = _v._hsb if space == "hsb" else _v._hsl
+        fa = (*conv(a), a[3] / 255)
+        fb = (*conv(b), b[3] / 255)
+        h, s_, x, al = (u + (v - u) * t for u, v in zip(fa, fb))
+        m = self._color_maxes(space)
+        return Color(*self._color(h / 360 * m[0], s_ * m[1], x * m[2], al * m[3]))
 
     def _ch(self, c: Any) -> Color:
         return c if isinstance(c, Color) else self.color(c)
 
-    def _scale(self, i: int) -> float:
-        return self._color_mode()[1 + i]
-
     def red(self, c: Any) -> float:
-        """Red of a color, 0..255."""
-        return self._ch(c)[0]
+        """Red of a color in the RGB range (0..255 unless ``color_mode`` changed it)."""
+        return self._ch(c)[0] / 255 * self._color_maxes("rgb")[0]
 
     def green(self, c: Any) -> float:
-        """Green of a color, 0..255."""
-        return self._ch(c)[1]
+        """Green of a color in the RGB range."""
+        return self._ch(c)[1] / 255 * self._color_maxes("rgb")[1]
 
     def blue(self, c: Any) -> float:
-        """Blue of a color, 0..255."""
-        return self._ch(c)[2]
+        """Blue of a color in the RGB range."""
+        return self._ch(c)[2] / 255 * self._color_maxes("rgb")[2]
 
     def alpha(self, c: Any) -> float:
-        """Alpha of a color in the color mode's alpha range."""
-        return self._ch(c)[3] / 255 * self._scale(3)
+        """Alpha of a color in the current color mode's alpha range."""
+        return self._ch(c)[3] / 255 * self._color_mode()[4]
 
     def hue(self, c: Any) -> float:
-        """Hue in degrees (0..360) in HSB/HSL modes, scaled to the mode's maximum."""
-        h = _v._hsb(self._ch(c))[0]
-        mode = self._color_mode()
-        return h if mode[0] == "rgb" else h / 360 * mode[1]
+        """Hue in the HSB range in HSB mode, otherwise in the HSL range (0..360 by
+        default)."""
+        space = "hsb" if self._color_mode()[0] == "hsb" else "hsl"
+        return _v._hsb(self._ch(c))[0] / 360 * self._color_maxes(space)[0]
 
     def saturation(self, c: Any) -> float:
-        """HSB saturation (HSL saturation in HSL mode), 0..100 by default."""
-        mode = self._color_mode()
-        s = _v._hsl(self._ch(c))[1] if mode[0] == "hsl" else _v._hsb(self._ch(c))[1]
-        return s * (mode[2] if mode[0] != "rgb" else 100)
+        """HSB saturation in HSB mode, otherwise HSL saturation (0..100 by default)."""
+        if self._color_mode()[0] == "hsb":
+            return _v._hsb(self._ch(c))[1] * self._color_maxes("hsb")[1]
+        return _v._hsl(self._ch(c))[1] * self._color_maxes("hsl")[1]
 
     def brightness(self, c: Any) -> float:
         """HSB brightness, 0..100 by default."""
-        mode = self._color_mode()
-        return _v._hsb(self._ch(c))[2] * (mode[3] if mode[0] != "rgb" else 100)
+        return _v._hsb(self._ch(c))[2] * self._color_maxes("hsb")[2]
 
     def lightness(self, c: Any) -> float:
         """HSL lightness, 0..100 by default."""
-        mode = self._color_mode()
-        return _v._hsl(self._ch(c))[2] * (mode[3] if mode[0] != "rgb" else 100)
+        return _v._hsl(self._ch(c))[2] * self._color_maxes("hsl")[2]
 
     # -- Angles in the angle mode ----------------------------------------------------
 
@@ -234,13 +324,28 @@ class Canvas(_native.Canvas):
 
     # -- Images ----------------------------------------------------------------------
 
-    def image(self, img: Any, *args: float, fit: str | None = None) -> None:
-        """Draws an image (a Layer, Canvas, file path, numpy array or Pillow image):
-        ``image(img, x, y)`` at its own size, ``image(img, x, y, w, h)`` scaled,
-        ``image(img, dx, dy, dw, dh, sx, sy, sw, sh)`` from a source rectangle in
-        image pixels. Follows ``image_mode`` and ``tint``. ``fit`` CONTAIN or COVER
-        keeps the aspect ratio inside the box."""
-        self._image(to_layer(img), *args, fit=fit)
+    def image(self, img: Any, *args: Any, fit: str | None = None, xalign: str | None = None,
+              yalign: str | None = None, linear: bool = True) -> None:
+        """Draws an image (a Layer, Canvas, file path, numpy array or Pillow image)
+        with p5's argument forms: ``image(img, x, y)`` at its own size,
+        ``image(img, x, y, w[, h])`` scaled (a missing or zero size is the image's
+        own), ``image(img, dx, dy, dw, dh, sx, sy[, sw, sh])`` from a source
+        rectangle in the image's own units (pixels for loaded images), optionally
+        followed by ``fit`` (CONTAIN or COVER, keeping the aspect ratio inside the
+        box) and its alignment (LEFT, CENTER or RIGHT, then TOP, CENTER or
+        BOTTOM). Follows ``image_mode`` and ``tint``. Resampling is filtered in
+        linear light; ``linear=False`` interpolates the stored sRGB values, as a
+        browser does."""
+        nums = list(args)
+        words: list[str] = []
+        while nums and isinstance(nums[-1], str):
+            words.insert(0, nums.pop())
+        if len(words) > 3:
+            raise TypeError("image() takes at most a fit and two alignments after the numbers")
+        fit = words[0] if words else fit
+        xalign = words[1] if len(words) > 1 else xalign
+        yalign = words[2] if len(words) > 2 else yalign
+        self._image(to_layer(img), *nums, fit=fit, xalign=xalign, yalign=yalign, linear=linear)
 
     def load_image(self, src: Any, density: float = 1.0) -> "Canvas":
         """An image from a file path, numpy array or Pillow image, as a Canvas you
@@ -252,6 +357,7 @@ class Canvas(_native.Canvas):
     def wrap(cls, layer: Layer) -> "Canvas":
         """A Canvas sharing a Layer's pixels (copied on the first change)."""
         c = Canvas(1, 1)
+        c.__dict__.pop("_doc_size", None)
         c._assign(layer)
         c._set_origin(0.0, 0.0)
         return c
@@ -275,21 +381,34 @@ class Canvas(_native.Canvas):
         py = int(math.floor((y - oy) * d))
         pw = max(1, int(math.ceil(w * d)))
         ph = max(1, int(math.ceil((h if h is not None else w) * d)))
-        return Canvas.wrap(_native.crop(self, max(px, 0), max(py, 0), pw, ph))
+        # Parts of the rectangle past the canvas edge read as transparent, as in p5.
+        return Canvas.wrap(self._get_region(px, py, pw, ph))
 
     def set(self, x: float, y: float, c: Any) -> None:
-        """Sets the pixels at ``(x, y)`` to a color, or draws an image there at its own
-        size, unblended (p5 ``set``)."""
+        """Sets the pixels at ``(x, y)`` (p5 ``set``): a gray level 0..255, an
+        ``[r, g, b, a]`` list of levels 0..255 (whatever the color mode), a
+        ``color()`` value or color name, or an image placed with its top-left
+        corner there at its own size, replacing what is under it."""
         if isinstance(c, Layer):
             self.push()
-            self.reset_matrix()
-            self.blend_mode("replace")
-            self.no_tint()
-            self.image(c, x, y)
-            self.pop()
+            try:
+                self.reset_matrix()
+                self.image_mode("corner")
+                self.blend_mode("replace")
+                self.no_tint()
+                self.image(c, x, y)
+            finally:
+                self.pop()
+            self.__dict__.pop("_pixels", None)
             return
-        args = tuple(c) if isinstance(c, (list, tuple)) and not isinstance(c, Color) else (c,)
-        self._set_pixel(x, y, *args)
+        if isinstance(c, (int, float)) and not isinstance(c, bool):
+            c = Color(c, c, c, 255)
+        elif isinstance(c, (list, tuple, np.ndarray)) and not isinstance(c, Color):
+            v = [float(t) for t in c]
+            if len(v) not in (3, 4):
+                raise ValueError(f"set() takes a pixel as [r, g, b, a] levels, got {len(v)} values")
+            c = Color(*v)
+        self._set_pixel(x, y, c)
         self.__dict__.pop("_pixels", None)
 
     def load_pixels(self) -> np.ndarray:
@@ -310,18 +429,39 @@ class Canvas(_native.Canvas):
     def pixels(self, value: np.ndarray) -> None:
         self.__dict__["_pixels"] = np.asarray(value)
 
-    def update_pixels(self) -> None:
-        """Writes ``p.pixels`` back to the canvas."""
+    def update_pixels(self, x: float | None = None, y: float | None = None, w: float | None = None,
+                      h: float | None = None) -> None:
+        """Writes ``p.pixels`` back to the canvas: all of it, or only the rectangle
+        ``x, y, w, h`` (document units)."""
         a = self.__dict__.get("_pixels")
-        if a is not None:
+        if a is None:
+            return
+        a = np.asarray(a)
+        if x is None:
             self._put_pixels(np.ascontiguousarray(a))
+            return
+        if y is None or w is None or h is None:
+            raise TypeError("update_pixels() takes no arguments or x, y, w, h")
+        d = self.density
+        ox, oy = self.extent[0], self.extent[1]
+        x0 = max(0, int(math.floor((x - ox) * d)))
+        y0 = max(0, int(math.floor((y - oy) * d)))
+        x1 = min(a.shape[1], int(math.ceil((x + w - ox) * d)))
+        y1 = min(a.shape[0], int(math.ceil((y + h - oy) * d)))
+        if x0 >= x1 or y0 >= y1:
+            return
+        cur = self.load_pixels() if a.dtype == np.uint8 else self.numpy()
+        cur = np.array(cur, dtype=a.dtype)
+        cur[y0:y1, x0:x1] = a[y0:y1, x0:x1]
+        self._put_pixels(np.ascontiguousarray(cur))
+        self.__dict__["_pixels"] = a
 
     def copy(self, *args: Any) -> Any:
         """``copy()``: an independent copy. ``copy(sx, sy, sw, sh, dx, dy, dw, dh)``
         copies a region of this canvas onto itself, scaled;
-        ``copy(src, sx, sy, sw, sh, dx, dy, dw, dh)`` copies from another image.
-        Source rectangles are in the source's pixels, destinations in document
-        units."""
+        ``copy(src, sx, sy, sw, sh, dx, dy, dw, dh)`` copies from another image (or
+        this canvas). Source rectangles are in the source's own units (pixels for
+        loaded images); the copy is drawn through the transform and blend mode."""
         if not args:
             return Canvas.wrap(Layer.copy(self))
         if len(args) == 9:
@@ -330,14 +470,19 @@ class Canvas(_native.Canvas):
             src, rest = Layer.copy(self), args
         else:
             raise TypeError("copy() takes no arguments, 8 numbers, or an image and 8 numbers")
-        sx, sy, sw, sh, dx, dy, dw, dh = rest
+        try:
+            sx, sy, sw, sh, dx, dy, dw, dh = (float(v) for v in rest)
+        except (TypeError, ValueError):
+            raise TypeError("copy() positions and sizes must be numbers") from None
+        # As p5: drawn through the current transform and blend mode, without tint.
         self.push()
-        self.reset_matrix()
-        self.image_mode("corner")
-        self.blend_mode("replace")
-        self.no_tint()
-        self._image(src, dx, dy, dw, dh, sx, sy, sw, sh)
-        self.pop()
+        try:
+            self.image_mode("corner")
+            self.no_tint()
+            self._image(src, dx, dy, dw, dh, sx, sy, sw, sh)
+        finally:
+            self.pop()
+        self.__dict__.pop("_pixels", None)
 
     def resize(self, w: float, h: float) -> None:
         """Resizes the image to ``w x h`` document units (0 keeps the aspect ratio),
@@ -351,6 +496,7 @@ class Canvas(_native.Canvas):
             h = ch * w / cw
         d = self.density
         self._resize_pixels(max(1, round(w * d)), max(1, round(h * d)), True)
+        self.__dict__["_doc_size"] = (float(w), float(h))
         self.__dict__.pop("_pixels", None)
 
     def pattern(
@@ -414,6 +560,12 @@ def _after_install() -> None:
     erasing and clipping work on text just as they do on vector shapes."""
     from .families import text as _text
 
+    # The text constants are canvas attributes too (``p.LEFT``), as in p5.
+    for name in ("LEFT", "RIGHT", "TOP", "BOTTOM", "BASELINE", "JUSTIFY", "NORMAL", "ITALIC", "BOLD", "BOLDITALIC",
+                 "WORD", "CHAR"):
+        if hasattr(_text, name) and not hasattr(Canvas, name):
+            setattr(Canvas, name, getattr(_text, name))
+
     orig_text = getattr(Canvas, "text", None)
     orig_on_path = getattr(Canvas, "text_on_path", None)
     orig_on_circle = getattr(Canvas, "text_on_circle", None)
@@ -424,7 +576,9 @@ def _after_install() -> None:
         kw = _text._state(canvas).kwargs()
         kw.update({k: _text._unwrap(v) for k, v in options.items() if k not in ("fill", "stroke")})
         if one_line:
-            for k in ("align", "valign", "wrap", "leading", "hyphenate"):
+            # The same settings the flat-color text verbs keep for text on a path or
+            # circle: everything but box layout (leading spaces extra lines).
+            for k in ("align", "valign", "wrap", "hyphenate"):
                 if k not in options:
                     kw.pop(k, None)
         paint = canvas._paint_state()

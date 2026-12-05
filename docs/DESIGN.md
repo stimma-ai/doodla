@@ -70,7 +70,7 @@ Not goals: an interactive paint program, a GPU renderer, 3D, a UI.
   common currency: masks, heights, flow, densities, anything an op can be
   driven by.
 - Gradients interpolate in OKLab by default (`space=` selects sRGB, linear or
-  OKLCH). `lerp_color` stays p5-compatible (sRGB).
+  OKLCH). `lerp_color` stays p5-compatible (mixed in the current color mode, as p5 does).
 - Export: PNG 8-bit (with blue-noise or ordered dither on by default to stop
   banding) and 16-bit; JPEG; raw float to numpy.
 

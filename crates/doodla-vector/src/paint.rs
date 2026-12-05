@@ -14,8 +14,11 @@ pub enum Compose {
     /// Composite with a blend mode (source over).
     #[default]
     Over,
-    /// Replace the backdrop wherever the shape covers it (p5 `REPLACE`).
+    /// Replace the backdrop with the shape (p5 `REPLACE`, canvas `copy`): inside
+    /// the clip, everything outside the shape becomes transparent.
     Replace,
+    /// Add color and alpha (p5 `ADD`, canvas `lighter`), clamped to 1.
+    Add,
     /// Remove the backdrop by the painted alpha (p5 `erase()` and `REMOVE`).
     Erase,
 }
@@ -332,6 +335,9 @@ pub struct Pattern {
     pub filter: Filter,
     /// Multiplies every sample (p5 `tint`), straight alpha.
     pub tint: Option<Color>,
+    /// The image holds premultiplied linear-light values: samples are filtered in
+    /// linear light and encoded back to sRGB (then tinted) before compositing.
+    pub linear: bool,
 }
 
 /// Interpolation between image pixels.
@@ -526,7 +532,12 @@ impl<'a> Shader<'a> {
     #[inline]
     pub fn span(&self, y: usize, x0: usize, cov: &[f32], row: &mut [f32]) {
         let p = self.paint;
-        let clip = p.clip.as_ref().map(|c| &c[y * self.width..(y + 1) * self.width]);
+        // A clip on another pixel grid (the target was resized) cannot apply here.
+        let clip = p
+            .clip
+            .as_ref()
+            .filter(|c| c.len() >= (y + 1) * self.width)
+            .map(|c| &c[y * self.width..(y + 1) * self.width]);
         let op = p.opacity;
 
         if p.compose == Compose::Over && p.blend == BlendMode::Normal {
@@ -633,8 +644,15 @@ impl<'a> Shader<'a> {
                 match p.compose {
                     Compose::Over => composite_pixel(p.blend, d, s, k),
                     Compose::Replace => {
+                        // The backdrop was already cleared inside the clip (see
+                        // `prepare_replace`), so the shape is simply added.
                         for c in 0..4 {
-                            d[c] += (s[c] - d[c]) * k;
+                            d[c] += s[c] * k;
+                        }
+                    }
+                    Compose::Add => {
+                        for c in 0..4 {
+                            d[c] = (d[c] + s[c] * k).min(1.0);
                         }
                     }
                     Compose::Erase => {
@@ -696,6 +714,23 @@ fn over_cov(dst: &mut [f32], src: &[[f32; 4]], cov: &[f32], op: f32) {
     }
 }
 
+/// For [`Compose::Replace`]: clears the layer inside the paint's clip (all of it
+/// without one) before the shape is added, which is the canvas `copy` operator.
+pub(crate) fn prepare_replace(layer: &mut Layer, paint: &Paint) {
+    if paint.compose != Compose::Replace {
+        return;
+    }
+    match &paint.clip {
+        Some(clip) if clip.len() == layer.width * layer.height => {
+            for (px, &m) in layer.data.chunks_exact_mut(4).zip(clip.iter()) {
+                let k = 1.0 - m.clamp(0.0, 1.0);
+                px.iter_mut().for_each(|v| *v *= k);
+            }
+        }
+        _ => layer.data.fill(0.0),
+    }
+}
+
 /// Fills an axis-aligned pixel-space rectangle `[px0, px1] x [py0, py1]` directly,
 /// computing exact separable box-filtered coverage without building rasterizer edges.
 pub(crate) fn fill_rect_aa(
@@ -712,7 +747,8 @@ pub(crate) fn fill_rect_aa(
     let x1 = px0.max(px1).min(w as f64);
     let y0 = py0.min(py1).max(0.0);
     let y1 = py0.max(py1).min(h as f64);
-    if x0 >= x1 || y0 >= y1 {
+    if x0 >= x1 || y0 >= y1 || !(x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite()) {
+        prepare_replace(layer, paint);
         return;
     }
     let iy_start = y0.floor() as usize;
@@ -720,8 +756,10 @@ pub(crate) fn fill_rect_aa(
     let ix_start = x0.floor() as usize;
     let ix_end = (x1.ceil() as usize).min(w);
     if ix_start >= ix_end || iy_start >= iy_end {
+        prepare_replace(layer, paint);
         return;
     }
+    prepare_replace(layer, paint);
     let shader = Shader::new(paint, to_pixels, w);
     let row_len = w * 4;
     let bh = iy_end - iy_start;
@@ -994,6 +1032,25 @@ fn catmull(t: f32) -> [f32; 4] {
 }
 
 fn shade_pattern(p: &Pattern, inv: &Affine, y: usize, x0: usize, out: &mut [[f32; 4]]) {
+    shade_pattern_raw(p, inv, y, x0, out);
+    if p.linear {
+        let tint = p.tint.map(|t| [t.r * t.a, t.g * t.a, t.b * t.a, t.a]);
+        for o in out.iter_mut() {
+            let a = o[3];
+            if a > 0.0 {
+                let k = 1.0 / a;
+                for c in &mut o[..3] {
+                    *c = doodla_core::color::linear_to_srgb_fast((*c * k).clamp(0.0, 1.0)) * a;
+                }
+            }
+            if let Some(t) = tint {
+                *o = [o[0] * t[0], o[1] * t[1], o[2] * t[2], o[3] * t[3]];
+            }
+        }
+    }
+}
+
+fn shade_pattern_raw(p: &Pattern, inv: &Affine, y: usize, x0: usize, out: &mut [[f32; 4]]) {
     let m = p.transform * *inv;
     let [a, b, c, d, e, f] = m.as_coeffs();
     let py = y as f64 + 0.5;
@@ -1006,7 +1063,7 @@ fn shade_pattern(p: &Pattern, inv: &Affine, y: usize, x0: usize, out: &mut [[f32
         out.fill([0.0; 4]);
         return;
     }
-    let tint = p.tint.map(|t| [t.r * t.a, t.g * t.a, t.b * t.a, t.a]);
+    let tint = if p.linear { None } else { p.tint.map(|t| [t.r * t.a, t.g * t.a, t.b * t.a, t.a]) };
     let data = &img.data;
     let iw = img.width;
 
@@ -1166,6 +1223,150 @@ mod tests {
         assert!((g.at(0.5)[0] - 0.5).abs() < 1e-3);
         let g = Gradient::new(g.shape, g.stops.clone(), MixSpace::Oklab, Spread::Pad);
         assert!(g.at(0.5)[0] > 0.36 && g.at(0.5)[0] < 0.42, "{:?}", g.at(0.5));
+    }
+
+    fn xorshift(seed: &mut u64) -> f64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn test_gradients() -> Vec<Gradient> {
+        let stops = vec![(0.0, Color::rgb(1.0, 0.2, 0.1)), (0.6, Color::rgba(0.1, 0.4, 1.0, 1.0)), (1.0, Color::WHITE)];
+        let shapes = vec![
+            GradientShape::Linear { p0: Point::new(3.0, 4.0), p1: Point::new(60.0, 20.0) },
+            GradientShape::Radial {
+                center: Point::new(20.0, 18.0),
+                radius: 30.0,
+                focal: Point::new(20.0, 18.0),
+                inner: 2.0,
+            },
+            GradientShape::Radial {
+                center: Point::new(20.0, 18.0),
+                radius: 30.0,
+                focal: Point::new(26.0, 12.0),
+                inner: 0.0,
+            },
+            GradientShape::Conic { center: Point::new(31.0, 17.0), start: 0.4 },
+            GradientShape::Mesh {
+                points: vec![
+                    MeshPoint { pos: Point::new(0.0, 0.0), color: Color::rgb(1.0, 0.0, 0.0), weight: 1.0 },
+                    MeshPoint { pos: Point::new(60.0, 40.0), color: Color::rgb(0.0, 0.0, 1.0), weight: 2.0 },
+                ],
+                power: 2.5,
+            },
+        ];
+        let mut out = Vec::new();
+        for sh in shapes {
+            for spread in [Spread::Pad, Spread::Repeat, Spread::Reflect] {
+                out.push(Gradient::new(sh.clone(), stops.clone(), MixSpace::Oklab, spread));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn direct_gradient_spans_match_the_general_shader() {
+        let inv = Affine::new([0.9, 0.2, -0.1, 1.1, 3.0, -2.0]);
+        for g in test_gradients() {
+            for y in [0usize, 7, 33] {
+                let mut general = vec![[0.0f32; 4]; 50];
+                shade_gradient(&g, &inv, y, 5, &mut general);
+                let mut direct = vec![0.0f32; 200];
+                shade_gradient_direct(&g, &inv, y, 5, 50, &mut direct);
+                for (i, px) in general.iter().enumerate() {
+                    assert_eq!(&direct[i * 4..i * 4 + 4], px, "{:?} pixel {i}", g.shape);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uniform_spans_match_coverage_spans_on_random_inputs() {
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let img = {
+            let mut l = Layer::new(9, 7, 1.0);
+            for (i, v) in l.data.iter_mut().enumerate() {
+                *v = ((i * 37) % 101) as f32 / 101.0;
+            }
+            for px in l.data.chunks_exact_mut(4) {
+                let a = px[3];
+                px[0] *= a;
+                px[1] *= a;
+                px[2] *= a;
+            }
+            Arc::new(l)
+        };
+        let mut sources =
+            vec![Source::Solid(Color::rgba(0.9, 0.3, 0.2, 1.0)), Source::Solid(Color::rgba(0.1, 0.8, 0.4, 0.45))];
+        sources.extend(test_gradients().into_iter().map(|g| Source::Gradient(Arc::new(g))));
+        for filter in [Filter::Nearest, Filter::Bilinear, Filter::Bicubic] {
+            sources.push(Source::Pattern(Arc::new(Pattern {
+                image: img.clone(),
+                transform: Affine::new([0.37, 0.05, -0.04, 0.41, 1.3, 0.2]),
+                repeat: true,
+                filter,
+                tint: Some(Color::rgba(1.0, 0.7, 0.5, 0.8)),
+                linear: false,
+            })));
+        }
+        for src in sources {
+            for _ in 0..6 {
+                let op = [1.0f32, 0.6][(xorshift(&mut seed) * 2.0) as usize];
+                let cov = [1.0f32, 0.73, 0.2][(xorshift(&mut seed) * 3.0) as usize];
+                let paint = Paint { opacity: op, ..Paint::solid(Color::BLACK).with_source(src.clone()) };
+                let shader = Shader::new(&paint, Affine::scale(1.3), 40);
+                let y = (xorshift(&mut seed) * 30.0) as usize;
+                let (x0, len) = (3usize, 30usize);
+                let mut a: Vec<f32> = (0..160).map(|i| ((i * 13) % 17) as f32 / 17.0 * 0.8).collect();
+                for px in a.chunks_exact_mut(4) {
+                    px[3] = px[3].max(px[0]).max(px[1]).max(px[2]);
+                }
+                let mut b = a.clone();
+                shader.span_uniform(y, x0, len, cov, &mut a);
+                shader.span(y, x0, &vec![cov; len], &mut b);
+                for (i, (u, v)) in a.iter().zip(&b).enumerate() {
+                    assert!((u - v).abs() < 2e-5, "{:?} op {op} cov {cov} index {i}: {u} vs {v}", paint.source);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn aligned_image_copies_match_filtered_sampling() {
+        let mut l = Layer::new(6, 5, 1.0);
+        for (i, v) in l.data.iter_mut().enumerate() {
+            *v = ((i * 29) % 97) as f32 / 97.0;
+        }
+        for px in l.data.chunks_exact_mut(4) {
+            let a = px[3];
+            px[..3].iter_mut().for_each(|c| *c *= a);
+        }
+        let img = Arc::new(l);
+        for (dx, dy, repeat) in [(0.0, 0.0, false), (2.0, 1.0, false), (-3.0, -2.0, false), (-3.0, 4.0, true)] {
+            for filter in [Filter::Bilinear, Filter::Bicubic, Filter::Nearest] {
+                let pat = |shift: f64| Pattern {
+                    image: img.clone(),
+                    transform: Affine::translate((dx + shift, dy)),
+                    repeat,
+                    filter,
+                    tint: None,
+                    linear: false,
+                };
+                for y in 0..8 {
+                    let mut fast = vec![[0.0f32; 4]; 10];
+                    shade_pattern(&pat(0.0), &Affine::IDENTITY, y, 0, &mut fast);
+                    let mut slow = vec![[0.0f32; 4]; 10];
+                    shade_pattern(&pat(1e-5), &Affine::IDENTITY, y, 0, &mut slow);
+                    for (f, s) in fast.iter().zip(&slow) {
+                        for k in 0..4 {
+                            assert!((f[k] - s[k]).abs() < 1e-3, "{dx},{dy} {filter:?} row {y}: {f:?} vs {s:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -35,22 +35,114 @@ fn is_color_value(obj: &Bound<'_, PyAny>) -> bool {
     obj.is_instance_of::<PyTuple>() && obj.get_type().name().map(|n| n == "Color").unwrap_or(false)
 }
 
+/// A color from p5 numeric arguments under `mode`, as p5 reads them: one or two
+/// numbers are gray (scaled by the third maximum) and alpha; three or four are the
+/// mode's channels and alpha. Every channel is clamped to its range, as p5 does;
+/// non-finite numbers are refused.
+pub fn p5_color(args: &[f64], mode: &ColorMode) -> PyResult<Color> {
+    if let Some(v) = args.iter().find(|v| !v.is_finite()) {
+        return Err(verr(format!("color arguments must be finite numbers, got {v}")));
+    }
+    let m = mode.max;
+    let n = |v: f64, max: f64| (v / max).clamp(0.0, 1.0) as f32;
+    match args.len() {
+        1 | 2 => {
+            let g = n(args[0], m[2]);
+            let a = if args.len() == 2 { n(args[1], m[3]) } else { 1.0 };
+            Ok(Color::rgba(g, g, g, a))
+        }
+        3 | 4 => {
+            let a = if args.len() == 4 { n(args[3], m[3]) } else { 1.0 };
+            let (x, y, z) = (n(args[0], m[0]), n(args[1], m[1]), n(args[2], m[2]));
+            let c = match mode.space {
+                ColorSpace::Rgb => Color::rgb(x, y, z),
+                ColorSpace::Hsb => doodla_core::color::hsb_to_rgb(x * 360.0, y, z),
+                ColorSpace::Hsl => doodla_core::color::hsl_to_rgb(x * 360.0, y, z),
+            };
+            Ok(c.with_alpha(a))
+        }
+        k => Err(PyTypeError::new_err(format!("a color takes 1 to 4 numbers, got {k}"))),
+    }
+}
+
+/// Parses CSS functional colors as p5 accepts them: `rgb(255, 0, 0)`,
+/// `rgba(255, 0, 0, 0.5)`, `rgb(100%, 0%, 0%)`, `hsl(120, 100%, 50%)`,
+/// `hsla(...)`, `hsb(...)` and `hsba(...)` (commas or spaces, alpha 0..1 or a
+/// percentage). Returns `None` for anything else.
+fn css_color(s: &str) -> Option<Color> {
+    let t = s.trim().to_ascii_lowercase();
+    let open = t.find('(')?;
+    let inner = t.strip_suffix(')')?[open + 1..].replace(['/', ','], " ");
+    let func = t[..open].trim();
+    let parts: Vec<&str> = inner.split_whitespace().collect();
+    if !(3..=4).contains(&parts.len()) {
+        return None;
+    }
+    let num = |p: &str, full: f64| -> Option<f64> {
+        let v = if let Some(pct) = p.strip_suffix('%') {
+            pct.parse::<f64>().ok()? / 100.0 * full
+        } else {
+            p.parse::<f64>().ok()?
+        };
+        v.is_finite().then_some(v)
+    };
+    let alpha = match parts.get(3) {
+        Some(p) => (num(p, 1.0)?).clamp(0.0, 1.0) as f32,
+        None => 1.0,
+    };
+    let pct = |p: &str| -> Option<f32> {
+        // Saturation, lightness and brightness are percentages (a bare number is too).
+        let v = match p.strip_suffix('%') {
+            Some(x) => x.parse::<f64>().ok()?,
+            None => p.parse::<f64>().ok()?,
+        };
+        v.is_finite().then_some((v / 100.0).clamp(0.0, 1.0) as f32)
+    };
+    let hue = |p: &str| -> Option<f32> {
+        let v = p.trim_end_matches("deg").parse::<f64>().ok()?;
+        v.is_finite().then_some(v.rem_euclid(360.0) as f32)
+    };
+    let c = match func {
+        "rgb" | "rgba" => {
+            let ch = |p: &str| -> Option<f32> { Some((num(p, 255.0)? / 255.0).clamp(0.0, 1.0) as f32) };
+            Color::rgb(ch(parts[0])?, ch(parts[1])?, ch(parts[2])?)
+        }
+        "hsl" | "hsla" => doodla_core::color::hsl_to_rgb(hue(parts[0])?, pct(parts[1])?, pct(parts[2])?),
+        "hsb" | "hsba" | "hsv" => doodla_core::color::hsb_to_rgb(hue(parts[0])?, pct(parts[1])?, pct(parts[2])?),
+        _ => return None,
+    };
+    Some(c.with_alpha(alpha))
+}
+
+/// A color name, hex string or CSS functional color.
+pub fn parse_color_str(s: &str) -> PyResult<Color> {
+    if s.contains('(') {
+        return css_color(s)
+            .ok_or_else(|| verr(format!("'{s}' is not a color; use rgb(), rgba(), hsl(), hsla(), hsb() or hsba()")));
+    }
+    Color::parse(s).map_err(to_pyerr)
+}
+
 /// One color argument: a name or hex string, a Color value, a gray number, or a
 /// sequence of 1 to 4 numbers read in `mode`.
 pub fn color_of(obj: &Bound<'_, PyAny>, mode: &ColorMode) -> PyResult<Color> {
     if let Ok(s) = obj.cast::<PyString>() {
-        return Color::parse(s.to_str()?).map_err(to_pyerr);
+        return parse_color_str(s.to_str()?);
     }
     if is_color_value(obj) {
         let t = obj.cast::<PyTuple>()?;
         let n = t.len();
         let g = |i: usize| -> PyResult<f32> {
-            Ok(if i < n { t.get_item(i)?.extract::<f64>()? as f32 / 255.0 } else { 1.0 })
+            let v = if i < n { t.get_item(i)?.extract::<f64>()? } else { 255.0 };
+            if !v.is_finite() {
+                return Err(verr(format!("color channels must be finite numbers, got {v}")));
+            }
+            Ok((v / 255.0).clamp(0.0, 1.0) as f32)
         };
         return Ok(Color::rgba(g(0)?, g(1)?, g(2)?, g(3)?));
     }
     if let Ok(v) = obj.extract::<f64>() {
-        return Color::from_p5(&[v], mode).map_err(to_pyerr);
+        return p5_color(&[v], mode);
     }
     if let Ok(t) = obj.cast::<PyTuple>() {
         let n = t.len();
@@ -67,12 +159,12 @@ pub fn color_of(obj: &Bound<'_, PyAny>, mode: &ColorMode) -> PyResult<Color> {
                 }
             }
             if ok {
-                return Color::from_p5(&buf[..n], mode).map_err(to_pyerr);
+                return p5_color(&buf[..n], mode);
             }
         }
     }
     if let Ok(v) = obj.extract::<Vec<f64>>() {
-        return Color::from_p5(&v, mode).map_err(to_pyerr);
+        return p5_color(&v, mode);
     }
     let v = to_value(obj)?;
     to_color(&v).map_err(to_pyerr)
@@ -81,44 +173,30 @@ pub fn color_of(obj: &Bound<'_, PyAny>, mode: &ColorMode) -> PyResult<Color> {
 /// A color from p5-style arguments: `(gray)`, `(gray, alpha)`, `(a, b, c)`,
 /// `(a, b, c, alpha)`, `(name_or_hex)`, `(name_or_hex, alpha)` or `(Color)`.
 pub fn color_args(args: &Bound<'_, PyTuple>, mode: &ColorMode) -> PyResult<Color> {
+    let num = |i: usize| -> PyResult<f64> {
+        args.get_item(i)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))
+    };
     match args.len() {
         0 => Err(PyTypeError::new_err("a color needs at least one argument")),
         1 => color_of(&args.get_item(0)?, mode),
         2 => {
             let a0 = args.get_item(0)?;
             if let Ok(v0) = a0.extract::<f64>() {
-                let v1: f64 =
-                    args.get_item(1)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
-                Color::from_p5(&[v0, v1], mode).map_err(to_pyerr)
+                p5_color(&[v0, num(1)?], mode)
             } else {
                 let c = color_of(&a0, mode)?;
-                let a: f64 = args.get_item(1)?.extract()?;
-                Ok(c.with_alpha((a / mode.max[3]) as f32))
+                let a = num(1)?;
+                if !a.is_finite() {
+                    return Err(verr(format!("alpha must be a finite number, got {a}")));
+                }
+                Ok(c.with_alpha((a / mode.max[3]).clamp(0.0, 1.0) as f32))
             }
         }
-        3 => {
-            let v0: f64 =
-                args.get_item(0)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
-            let v1: f64 =
-                args.get_item(1)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
-            let v2: f64 =
-                args.get_item(2)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
-            Color::from_p5(&[v0, v1, v2], mode).map_err(to_pyerr)
-        }
-        4 => {
-            let v0: f64 =
-                args.get_item(0)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
-            let v1: f64 =
-                args.get_item(1)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
-            let v2: f64 =
-                args.get_item(2)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
-            let v3: f64 =
-                args.get_item(3)?.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
-            Color::from_p5(&[v0, v1, v2, v3], mode).map_err(to_pyerr)
-        }
+        3 => p5_color(&[num(0)?, num(1)?, num(2)?], mode),
+        4 => p5_color(&[num(0)?, num(1)?, num(2)?, num(3)?], mode),
         _ => {
             let nums: Vec<f64> = args.extract().map_err(|_| PyTypeError::new_err("color arguments must be numbers"))?;
-            Color::from_p5(&nums, mode).map_err(to_pyerr)
+            p5_color(&nums, mode)
         }
     }
 }
@@ -139,6 +217,7 @@ fn source_of_one(a: &Bound<'_, PyAny>, mode: &ColorMode) -> PyResult<Source> {
             repeat: true,
             filter: Filter::Bilinear,
             tint: None,
+            linear: false,
         })));
     }
     Ok(Source::Solid(color_of(a, mode)?))
@@ -373,7 +452,10 @@ impl PyPath {
 
     /// Closes the current subpath with a straight line to its start.
     fn close(mut slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
-        slf.inner.close_path();
+        // Closing with no open subpath does nothing (there is no start to return to).
+        if matches!(slf.inner.elements().last(), Some(el) if !matches!(el, kurbo::PathEl::ClosePath)) {
+            slf.inner.close_path();
+        }
         slf
     }
 
@@ -795,7 +877,10 @@ fn colors_arg(obj: Option<&Bound<'_, PyAny>>, n: usize) -> PyResult<Option<Vec<C
     }
     Ok(Some(
         data.chunks_exact(k)
-            .map(|c| Color::rgba(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, if k == 4 { c[3] / 255.0 } else { 1.0 }))
+            .map(|c| {
+                let ch = |v: f32| if v.is_nan() { 0.0 } else { (v / 255.0).clamp(0.0, 1.0) };
+                Color::rgba(ch(c[0]), ch(c[1]), ch(c[2]), if k == 4 { ch(c[3]) } else { 1.0 })
+            })
             .collect(),
     ))
 }
@@ -810,9 +895,25 @@ pub struct PyCanvas {
     /// The p5 state (style, transform stack, shape and clip recording), boxed so
     /// `PyCanvas::with` swaps a single pointer instead of copying `Style::default()`.
     pub state: Option<Box<Canvas2D>>,
-    noise_seed: u64,
+    noise_seed: u32,
     noise_octaves: u32,
     noise_falloff: f64,
+    /// p5's noise lattice for `noise_seed`, built on first use.
+    perlin: Option<Arc<Vec<f64>>>,
+    /// The maxima last set for RGB, HSB and HSL (p5 keeps one set per mode).
+    maxes: [[f64; 4]; 3],
+}
+
+fn space_index(s: ColorSpace) -> usize {
+    match s {
+        ColorSpace::Rgb => 0,
+        ColorSpace::Hsb => 1,
+        ColorSpace::Hsl => 2,
+    }
+}
+
+fn default_maxes() -> [[f64; 4]; 3] {
+    [ColorMode::new(ColorSpace::Rgb).max, ColorMode::new(ColorSpace::Hsb).max, ColorMode::new(ColorSpace::Hsl).max]
 }
 
 impl PyCanvas {
@@ -874,13 +975,21 @@ impl PyCanvas {
             noise_seed: 0,
             noise_octaves: 4,
             noise_falloff: 0.5,
+            perlin: None,
+            maxes: default_maxes(),
         }))
     }
 
     /// Replaces this canvas's pixels with a layer's (shared until either changes).
-    fn _assign(mut slf: PyRefMut<'_, Self>, layer: &Bound<'_, PyLayer>) {
+    fn _assign(slf: &Bound<'_, Self>, layer: &Bound<'_, PyLayer>) {
+        // Read the source before borrowing this canvas: it may be the same object.
         let l = layer.borrow().inner.clone();
+        let mut slf = slf.borrow_mut();
+        let size_changed = (l.width, l.height) != (slf.as_super().inner.width, slf.as_super().inner.height);
         slf.as_super().inner = l;
+        if size_changed {
+            slf.st_mut().drop_clips();
+        }
     }
 
     // -- Color and style ---------------------------------------------------------
@@ -888,9 +997,10 @@ impl PyCanvas {
     /// Sets the fill: a color (gray, `(r, g, b[, a])` in the color mode, a name or
     /// hex string, a `color()` value), a gradient, or an image to tile.
     #[pyo3(signature = (*args))]
-    fn fill(mut slf: PyRefMut<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let s = source_args(args, &slf.mode())?;
-        slf.st_mut().style.fill = Some(s);
+    fn fill(slf: &Bound<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let mode = slf.borrow().mode();
+        let s = source_args(args, &mode)?;
+        slf.borrow_mut().st_mut().style.fill = Some(s);
         Ok(())
     }
 
@@ -901,9 +1011,10 @@ impl PyCanvas {
 
     /// Sets the stroke color (any fill argument works: colors, gradients, images).
     #[pyo3(signature = (*args))]
-    fn stroke(mut slf: PyRefMut<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let s = source_args(args, &slf.mode())?;
-        slf.st_mut().style.stroke = Some(s);
+    fn stroke(slf: &Bound<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let mode = slf.borrow().mode();
+        let s = source_args(args, &mode)?;
+        slf.borrow_mut().st_mut().style.stroke = Some(s);
         Ok(())
     }
 
@@ -975,20 +1086,29 @@ impl PyCanvas {
         Ok(())
     }
 
-    /// Fills the whole canvas: a color, a gradient (in document coordinates) or an
-    /// image stretched to fit. Ignores the transform, blend mode and clip.
+    /// Fills the whole canvas, as p5 does: a color, a gradient (in document
+    /// coordinates), or an image stretched to fit (`background(img, alpha)` draws it
+    /// at `alpha` out of 255). Ignores the transform; the blend mode and clip apply.
     #[pyo3(signature = (*args))]
-    fn background(mut slf: PyRefMut<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        if args.len() == 1 {
+    fn background(slf: &Bound<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        if (1..=2).contains(&args.len()) {
             if let Ok(l) = args.get_item(0)?.cast::<PyLayer>() {
                 let img = l.borrow().inner.clone();
+                let alpha = if args.len() == 2 {
+                    let a: f64 = args.get_item(1)?.extract()?;
+                    if !a.is_finite() {
+                        return Err(verr("background alpha must be a finite number"));
+                    }
+                    (a / 255.0).clamp(0.0, 1.0) as f32
+                } else {
+                    1.0
+                };
+                let mut slf = slf.borrow_mut();
                 PyCanvas::with(&mut slf, |st, layer| {
                     let saved = st.style.clone();
                     st.style.transform = Affine::IDENTITY;
-                    st.style.clip = None;
-                    st.style.blend = doodla_core::BlendMode::Normal;
-                    st.style.compose = doodla_vector::Compose::Over;
-                    st.style.tint = None;
+                    st.style.erase = None;
+                    st.style.opacity = alpha;
                     let e = layer.extent();
                     st.image(layer, &img, [e.x, e.y, e.w, e.h], [0.0, 0.0, img.width as f64, img.height as f64]);
                     st.style = saved;
@@ -996,7 +1116,9 @@ impl PyCanvas {
                 return Ok(());
             }
         }
-        let src = source_args(args, &slf.mode())?;
+        let mode = slf.borrow().mode();
+        let src = source_args(args, &mode)?;
+        let mut slf = slf.borrow_mut();
         PyCanvas::with(&mut slf, |st, layer| st.background(layer, &src));
         Ok(())
     }
@@ -1009,8 +1131,13 @@ impl PyCanvas {
     /// Shapes drawn from now on erase (make transparent) instead of painting, by
     /// `fill_strength` and `stroke_strength` (0..255).
     #[pyo3(signature = (fill_strength = 255.0, stroke_strength = 255.0))]
-    fn erase(mut slf: PyRefMut<'_, Self>, fill_strength: f64, stroke_strength: f64) {
-        slf.st_mut().style.erase = Some(((fill_strength / 255.0) as f32, (stroke_strength / 255.0) as f32));
+    fn erase(mut slf: PyRefMut<'_, Self>, fill_strength: f64, stroke_strength: f64) -> PyResult<()> {
+        if !(fill_strength.is_finite() && stroke_strength.is_finite()) {
+            return Err(verr("erase strengths must be finite numbers"));
+        }
+        let k = |v: f64| (v / 255.0).clamp(0.0, 1.0) as f32;
+        slf.st_mut().style.erase = Some((k(fill_strength), k(stroke_strength)));
+        Ok(())
     }
 
     /// Back to painting after `erase()`.
@@ -1049,19 +1176,21 @@ impl PyCanvas {
             "hsl" => ColorSpace::Hsl,
             _ => return Err(verr(format!("color_mode takes RGB, HSB or HSL, got '{mode}'"))),
         };
-        let mut m = ColorMode::new(space);
+        // p5 remembers the maxima of each mode: `color_mode(RGB)` brings back the last
+        // RGB maxima, and three maxima keep the mode's alpha maximum.
+        let i = space_index(space);
+        let mut max = slf.maxes[i];
         match (max1, max2, max3, max_a) {
-            (Some(a), None, None, None) => m.max = [a; 4],
-            (Some(a), Some(b), Some(c), d) => {
-                m.max = [a, b, c, d.unwrap_or(m.max[3])];
-            }
-            (None, ..) => {}
+            (Some(a), None, None, None) => max = [a; 4],
+            (Some(a), Some(b), Some(c), d) => max = [a, b, c, d.unwrap_or(max[3])],
+            (None, None, None, None) => {}
             _ => return Err(verr("color_mode takes one maximum or three (plus an optional alpha maximum)")),
         }
-        if m.max.iter().any(|v| !(*v > 0.0)) {
+        if max.iter().any(|v| !(*v > 0.0 && v.is_finite())) {
             return Err(verr("color maxima must be positive"));
         }
-        slf.st_mut().style.color_mode = m;
+        slf.maxes[i] = max;
+        slf.st_mut().style.color_mode = ColorMode { space, max };
         Ok(())
     }
 
@@ -1070,6 +1199,18 @@ impl PyCanvas {
     #[pyo3(signature = (*args))]
     fn _color(slf: PyRef<'_, Self>, args: &Bound<'_, PyTuple>) -> PyResult<(f64, f64, f64, f64)> {
         Ok(color_tuple(color_args(args, &slf.st().style.color_mode)?))
+    }
+
+    /// The maxima p5 keeps for one color mode (`"rgb"`, `"hsb"` or `"hsl"`).
+    fn _color_maxes(slf: PyRef<'_, Self>, space: &str) -> PyResult<(f64, f64, f64, f64)> {
+        let i = match space {
+            "rgb" => 0,
+            "hsb" => 1,
+            "hsl" => 2,
+            _ => return Err(verr(format!("unknown color mode '{space}'"))),
+        };
+        let m = slf.maxes[i];
+        Ok((m[0], m[1], m[2], m[3]))
     }
 
     /// The current color mode as `(space, max1, max2, max3, max_alpha)`.
@@ -1132,6 +1273,11 @@ impl PyCanvas {
         slf.st_mut().style.curve_tightness = amount;
     }
 
+    /// The current `curve_tightness`.
+    fn _curve_tightness(slf: PyRef<'_, Self>) -> f64 {
+        slf.st().style.curve_tightness
+    }
+
     /// Smooth (bicubic, filtered) image drawing, the default.
     fn smooth(mut slf: PyRefMut<'_, Self>) {
         slf.st_mut().style.smooth = true;
@@ -1161,7 +1307,12 @@ impl PyCanvas {
 
     /// Restores the style and transform saved by the matching `push()`.
     fn pop(mut slf: PyRefMut<'_, Self>) -> PyResult<()> {
-        slf.st_mut().pop().map_err(to_pyerr)
+        slf.st_mut().pop().map_err(to_pyerr)?;
+        // The mode comes back with the style; its maxima stay as last set (p5).
+        let space = slf.st().style.color_mode.space;
+        let max = slf.maxes[space_index(space)];
+        slf.st_mut().style.color_mode.max = max;
+        Ok(())
     }
 
     /// Moves the origin by `(x, y)`.
@@ -1184,7 +1335,11 @@ impl PyCanvas {
             (v, sy.unwrap_or(v))
         } else {
             let v: Vec<f64> = sx.extract()?;
-            (v[0], *v.get(1).unwrap_or(&v[0]))
+            match v.as_slice() {
+                [a] => (*a, *a),
+                [a, b, ..] => (*a, *b),
+                [] => return Err(verr("scale() needs at least one factor")),
+            }
         };
         slf.st_mut().scale(a, b);
         Ok(())
@@ -1286,17 +1441,18 @@ impl PyCanvas {
     /// stroke paint (or an explicit `source`: Gradient, Pattern, Layer or color).
     #[pyo3(signature = (mask, stroke = false, source = None))]
     fn _paint_mask(
-        mut slf: PyRefMut<'_, Self>,
+        slf: &Bound<'_, Self>,
         mask: &Bound<'_, PyLayer>,
         stroke: bool,
         source: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let m = mask.borrow().inner.clone();
-        let mode = slf.mode();
+        let mode = slf.borrow().mode();
         let override_src = match source.filter(|s| !s.is_none()) {
             Some(obj) => Some(source_of_one(obj, &mode)?),
             None => None,
         };
+        let mut slf = slf.borrow_mut();
         PyCanvas::with(&mut slf, |st, l| st.paint_mask(l, &m, stroke, override_src.as_ref()));
         Ok(())
     }
@@ -1621,75 +1777,120 @@ impl PyCanvas {
     fn clip_mask(slf: PyRef<'_, Self>) -> Option<PyField> {
         let clip = slf.st().style.clip.clone()?;
         let l = &slf.as_super().inner;
+        if clip.len() != l.width * l.height {
+            return None;
+        }
         Some(PyField { inner: Arc::new(Field::from_data(l.width, l.height, l.extent(), (*clip).clone())) })
     }
 
     // -- Images ----------------------------------------------------------------------
 
-    /// Draws an image (a Layer, Canvas or loaded image): `image(img, x, y)` at its
-    /// own size, `image(img, x, y, w, h)` scaled, or `image(img, dx, dy, dw, dh,
-    /// sx, sy, sw, sh)` with a source rectangle in image pixels. Position and size
-    /// follow `image_mode`. `fit="contain"` or `"cover"` keeps the aspect ratio
-    /// inside the box. Shrinking is filtered; `tint` multiplies colors.
-    #[pyo3(signature = (img, *args, fit = None))]
+    /// Draws an image (a Layer, Canvas or loaded image), with p5's argument forms:
+    /// `image(img, x, y)` at its own size, `image(img, x, y, w[, h])` scaled (a
+    /// missing or zero size is the image's own), or `image(img, dx, dy, dw, dh, sx,
+    /// sy[, sw[, sh]])` from a source rectangle in the image's own units (pixels
+    /// for loaded images). Position and size follow `image_mode`. `fit` CONTAIN or
+    /// COVER keeps the aspect ratio inside the box, placed by `xalign` (LEFT,
+    /// CENTER, RIGHT) and `yalign` (TOP, CENTER, BOTTOM). Shrinking is filtered;
+    /// `tint` multiplies colors.
+    #[pyo3(signature = (img, *args, fit = None, xalign = None, yalign = None, linear = true))]
+    #[allow(clippy::too_many_arguments)]
     fn _image(
-        mut slf: PyRefMut<'_, Self>,
+        slf: &Bound<'_, Self>,
         img: &Bound<'_, PyLayer>,
         args: &Bound<'_, PyTuple>,
         fit: Option<&str>,
+        xalign: Option<&str>,
+        yalign: Option<&str>,
+        linear: bool,
     ) -> PyResult<()> {
+        // Read the source first: drawing a canvas into itself draws a snapshot.
         let src_img = img.borrow().inner.clone();
         let v: Vec<f64> =
             args.extract().map_err(|_| PyTypeError::new_err("image() position and sizes must be numbers"))?;
-        let (iw, ih) = (src_img.width as f64, src_img.height as f64);
-        let (nat_w, nat_h) = (iw / src_img.density, ih / src_img.density);
-        let (a, b, c, d) = match v.len() {
-            2 => (v[0], v[1], None, None),
-            3 => (v[0], v[1], Some(v[2]), Some(v[2] * nat_h / nat_w)),
-            4 | 6 | 8 => (v[0], v[1], Some(v[2]), Some(v[3])),
-            n => {
-                return Err(PyTypeError::new_err(format!(
-                    "image() takes 2, 4, 6 or 8 numbers after the image, got {n}"
-                )));
+        if !(2..=8).contains(&v.len()) {
+            return Err(PyTypeError::new_err(format!(
+                "image() takes 2 to 8 numbers after the image (dx, dy[, dw, dh[, sx, sy[, sw, sh]]]), got {}",
+                v.len()
+            )));
+        }
+        if let Some(x) = v.iter().find(|x| !x.is_finite()) {
+            return Err(verr(format!("image() positions and sizes must be finite, got {x}")));
+        }
+        let den = src_img.density;
+        let (nat_w, nat_h) = (src_img.width as f64 / den, src_img.height as f64 / den);
+        // p5 reads a missing or zero size as the image's own.
+        let or = |i: usize, d: f64| v.get(i).copied().filter(|x| *x != 0.0).unwrap_or(d);
+        let (a, b) = (v[0], v[1]);
+        let (c, d) = (or(2, nat_w), or(3, nat_h));
+        let (mut sx, mut sy) = (v.get(4).copied().unwrap_or(0.0), v.get(5).copied().unwrap_or(0.0));
+        let (mut sw, mut sh) = (or(6, nat_w), or(7, nat_h));
+        let mode = slf.borrow().st().style.image_mode;
+        let (mut dx, mut dy, mut dw, mut dh) = mode.resolve(a, b, c, d);
+        let align = |s: Option<&str>, lo: &str, hi: &str| -> PyResult<f64> {
+            match s.map(|s| s.to_ascii_lowercase()) {
+                None => Ok(0.5),
+                Some(x) if x == "center" => Ok(0.5),
+                Some(x) if x == lo => Ok(0.0),
+                Some(x) if x == hi => Ok(1.0),
+                Some(x) => Err(verr(format!("image alignment must be {lo}, center or {hi}, got '{x}'"))),
             }
         };
-        let mode = slf.st_mut().style.image_mode;
-        let (mut dx, mut dy, mut dw, mut dh) = match (c, d) {
-            (Some(c), Some(d)) => mode.resolve(a, b, c, d),
-            _ => match mode {
-                Mode::Center => (a - nat_w / 2.0, b - nat_h / 2.0, nat_w, nat_h),
-                _ => (a, b, nat_w, nat_h),
-            },
-        };
-        let (mut sx, mut sy, mut sw, mut sh) = (0.0, 0.0, iw, ih);
-        if v.len() >= 6 {
-            sx = v[4];
-            sy = v[5];
-            sw = if v.len() == 8 { v[6] } else { iw - sx };
-            sh = if v.len() == 8 { v[7] } else { ih - sy };
-        }
+        let (ax, ay) = (align(xalign, "left", "right")?, align(yalign, "top", "bottom")?);
         match fit.map(|s| s.to_ascii_lowercase()) {
             None => {}
             Some(f) if f == "contain" => {
                 let k = (dw / sw).min(dh / sh);
                 let (nw, nh) = (sw * k, sh * k);
-                dx += (dw - nw) / 2.0;
-                dy += (dh - nh) / 2.0;
+                dx += (dw - nw) * ax;
+                dy += (dh - nh) * ay;
                 dw = nw;
                 dh = nh;
             }
             Some(f) if f == "cover" => {
                 let k = (dw / sw).max(dh / sh);
                 let (nw, nh) = (dw / k, dh / k);
-                sx += (sw - nw) / 2.0;
-                sy += (sh - nh) / 2.0;
+                sx += (sw - nw) * ax;
+                sy += (sh - nh) * ay;
                 sw = nw;
                 sh = nh;
             }
-            Some(f) => return Err(verr(format!("fit must be 'contain' or 'cover', got '{f}'"))),
+            Some(f) => return Err(verr(format!("fit must be CONTAIN or COVER, got '{f}'"))),
         }
-        PyCanvas::with(&mut slf, |st, l| st.image(l, &src_img, [dx, dy, dw, dh], [sx, sy, sw, sh]));
+        let src = [sx * den, sy * den, sw * den, sh * den];
+        let mut slf = slf.borrow_mut();
+        PyCanvas::with(&mut slf, |st, l| {
+            let saved = st.style.linear_images;
+            st.style.linear_images = linear;
+            st.image(l, &src_img, [dx, dy, dw, dh], src);
+            st.style.linear_images = saved;
+        });
         Ok(())
+    }
+
+    /// A copy of the pixel rectangle `x, y, w, h` (pixels; it may reach past the
+    /// edges, which read as transparent), with this canvas's density.
+    fn _get_region(slf: PyRef<'_, Self>, x: i64, y: i64, w: usize, h: usize) -> PyResult<PyLayer> {
+        let l = &slf.as_super().inner;
+        if w == 0 || h == 0 {
+            return Err(verr("get() needs a positive size"));
+        }
+        let mut out = Layer::new(w, h, l.density);
+        for r in 0..h as i64 {
+            let sy = y + r;
+            if sy < 0 || sy >= l.height as i64 {
+                continue;
+            }
+            let x0 = x.max(0);
+            let x1 = (x + w as i64).min(l.width as i64);
+            if x0 >= x1 {
+                continue;
+            }
+            let src = &l.row(sy as usize)[x0 as usize * 4..x1 as usize * 4];
+            let d0 = ((x0 - x) as usize + r as usize * w) * 4;
+            out.data[d0..d0 + src.len()].copy_from_slice(src);
+        }
+        Ok(PyLayer { inner: Arc::new(out) })
     }
 
     /// The straight-alpha color `(r, g, b, a)` 0..255 of the pixel under the
@@ -1713,10 +1914,17 @@ impl PyCanvas {
         let sup = slf.as_super();
         let l = Arc::make_mut(&mut sup.inner);
         let d = l.density;
-        let x0 = ((x.floor() - l.origin.0) * d).round().max(0.0) as usize;
-        let y0 = ((y.floor() - l.origin.1) * d).round().max(0.0) as usize;
-        let x1 = (((x.floor() + 1.0 - l.origin.0) * d).round().max(0.0) as usize).max(x0 + 1).min(l.width);
-        let y1 = (((y.floor() + 1.0 - l.origin.1) * d).round().max(0.0) as usize).max(y0 + 1).min(l.height);
+        if !(x.is_finite() && y.is_finite()) {
+            return Err(verr("set() needs finite coordinates"));
+        }
+        // The pixels covering the document unit square at (x, y), clipped to the layer.
+        let span = |v: f64, o: f64, n: usize| -> (usize, usize) {
+            let a = ((v.floor() - o) * d).round();
+            let b = ((v.floor() + 1.0 - o) * d).round().max(a + 1.0);
+            (a.clamp(0.0, n as f64) as usize, b.clamp(0.0, n as f64) as usize)
+        };
+        let (x0, x1) = span(x, l.origin.0, l.width);
+        let (y0, y1) = span(y, l.origin.1, l.height);
         for py in y0..y1 {
             for px in x0..x1 {
                 l.set_pixel(px, py, c);
@@ -1738,27 +1946,36 @@ impl PyCanvas {
             return Err(verr(format!("pixels must have shape ({}, {}, 4), got {shape:?}", l.height, l.width)));
         }
         let k = if is_u8 { 1.0 / 255.0 } else { 1.0 };
+        // Like a canvas's clamped pixel bytes: out-of-range values clamp, NaN is 0.
+        let c = |v: f32| if v.is_nan() { 0.0 } else { (v * k).clamp(0.0, 1.0) };
         for (d, s) in l.data.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-            let al = s[3] * k;
-            d.copy_from_slice(&[s[0] * k * al, s[1] * k * al, s[2] * k * al, al]);
+            let al = c(s[3]);
+            d.copy_from_slice(&[c(s[0]) * al, c(s[1]) * al, c(s[2]) * al, al]);
         }
         Ok(())
     }
 
     /// Multiplies the alpha by a mask: a Field (0..1) or another layer's alpha,
     /// stretched to this canvas.
-    fn mask(mut slf: PyRefMut<'_, Self>, mask: &Bound<'_, PyAny>) -> PyResult<()> {
-        let sup = slf.as_super();
-        let l = Arc::make_mut(&mut sup.inner);
-        let f: Field = if let Ok(m) = mask.cast::<PyLayer>() {
-            let ml = m.borrow().inner.clone();
-            let mut f = Field::from_alpha(&ml);
-            f.extent = l.extent();
-            f
+    fn mask(slf: &Bound<'_, Self>, mask: &Bound<'_, PyAny>) -> PyResult<()> {
+        // Read the mask before borrowing this canvas: it may be the same object.
+        let src: Result<Arc<Layer>, Field> = if let Ok(m) = mask.cast::<PyLayer>() {
+            Ok(m.borrow().inner.clone())
         } else if let Ok(m) = mask.cast::<PyField>() {
-            (*m.borrow().inner).clone()
+            Err((*m.borrow().inner).clone())
         } else {
             return Err(PyTypeError::new_err("mask() takes a Layer, Canvas or Field"));
+        };
+        let mut slf = slf.borrow_mut();
+        let sup = slf.as_super();
+        let l = Arc::make_mut(&mut sup.inner);
+        let f: Field = match src {
+            Ok(ml) => {
+                let mut f = Field::from_alpha(&ml);
+                f.extent = l.extent();
+                f
+            }
+            Err(f) => f,
         };
         let g = f.on_grid_of(l);
         for (px, m) in l.data.chunks_exact_mut(4).zip(&g.data) {
@@ -1790,7 +2007,13 @@ impl PyCanvas {
         if keep_density {
             out.density = src.density;
         }
+        let changed = (src.width, src.height) != (w, h);
         sup.inner = Arc::new(out);
+        // Clip masks live on the old pixel grid; a resized surface starts unclipped,
+        // as a resized p5 canvas does.
+        if changed {
+            slf.st_mut().drop_clips();
+        }
         Ok(())
     }
 
@@ -1969,37 +2192,52 @@ impl PyCanvas {
             Some(t) if t.is_none() => None,
             Some(t) => Some(color_of(t, &slf.mode())?),
         };
-        Ok(PyPattern { inner: Arc::new(Pattern { image: layer, transform, repeat, filter: filt, tint: tint_col }) })
+        Ok(PyPattern {
+            inner: Arc::new(Pattern { image: layer, transform, repeat, filter: filt, tint: tint_col, linear: false }),
+        })
     }
 
     // -- Noise -----------------------------------------------------------------------
 
-    /// Seeds `noise` (a render seeds it from the program seed).
-    fn noise_seed(mut slf: PyRefMut<'_, Self>, seed: i128) {
-        slf.noise_seed = (seed as u128) as u64;
+    /// Seeds `noise` (a render seeds it from the program seed). As in p5, the seed
+    /// is taken as an unsigned 32-bit integer.
+    fn noise_seed(mut slf: PyRefMut<'_, Self>, seed: f64) -> PyResult<()> {
+        slf.noise_seed = js_u32(seed)?;
+        slf.perlin = None;
+        Ok(())
     }
 
     /// Octaves (`lod`, default 4) and how much each weaker octave counts
-    /// (`falloff`, default 0.5).
-    #[pyo3(signature = (lod, falloff = 0.5))]
-    fn noise_detail(mut slf: PyRefMut<'_, Self>, lod: i64, falloff: f64) {
-        slf.noise_octaves = lod.max(1) as u32;
-        slf.noise_falloff = falloff;
+    /// (`falloff`, default 0.5). As in p5, a value that is not positive leaves that
+    /// setting as it was.
+    #[pyo3(signature = (lod, falloff = None))]
+    fn noise_detail(mut slf: PyRefMut<'_, Self>, lod: i64, falloff: Option<f64>) {
+        if lod > 0 {
+            slf.noise_octaves = lod.min(64) as u32;
+        }
+        if let Some(f) = falloff.filter(|f| *f > 0.0 && f.is_finite()) {
+            slf.noise_falloff = f;
+        }
     }
 
-    /// Smooth noise in 0..1 at `(x, y, z)`; nearby inputs give nearby values.
-    /// Coordinates may be numbers or numpy arrays (broadcast together).
+    /// p5's `noise`: smooth value noise at `(x, y, z)`, the same numbers p5 gives
+    /// for the same seed (0..1, near 0.5 on average). Coordinates may be numbers or
+    /// numpy arrays (broadcast together).
     #[pyo3(signature = (x, y = None, z = None))]
     fn noise<'py>(
-        slf: PyRef<'py, Self>,
+        mut slf: PyRefMut<'py, Self>,
         py: Python<'py>,
         x: &Bound<'py, PyAny>,
         y: Option<&Bound<'py, PyAny>>,
         z: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        let seed = slf.noise_seed;
+        if slf.perlin.is_none() {
+            slf.perlin = Some(Arc::new(perlin_table(slf.noise_seed)));
+        }
+        let table = slf.perlin.clone().unwrap();
         let octaves = slf.noise_octaves;
         let falloff = slf.noise_falloff;
+        drop(slf);
         if let Ok(xf) = x.extract::<f64>() {
             let yf = match y {
                 None => Some(0.0),
@@ -2010,37 +2248,32 @@ impl PyCanvas {
                 Some(zv) => zv.extract::<f64>().ok(),
             };
             if let (Some(yf), Some(zf)) = (yf, zf) {
-                let n = doodla_core::noise::Noise::new(seed);
-                let v = noise_at(&n, xf, yf, zf, octaves, falloff);
+                let v = p5_noise(&table, xf, yf, zf, octaves, falloff);
                 return Ok(v.into_pyobject(py)?.into_any().unbind());
             }
         }
         let np = py.import("numpy")?;
-        let f32_dt = np.getattr("float32")?;
-        let ax = np.call_method1("asarray", (x, &f32_dt))?;
+        let f64_dt = np.getattr("float64")?;
+        let ax = np.call_method1("asarray", (x, &f64_dt))?;
         let ay = match y {
-            Some(yv) => np.call_method1("asarray", (yv, &f32_dt))?,
-            None => np.call_method1("asarray", (0.0f32, &f32_dt))?,
+            Some(yv) => np.call_method1("asarray", (yv, &f64_dt))?,
+            None => np.call_method1("asarray", (0.0f64, &f64_dt))?,
         };
         let az = match z {
-            Some(zv) => np.call_method1("asarray", (zv, &f32_dt))?,
-            None => np.call_method1("asarray", (0.0f32, &f32_dt))?,
+            Some(zv) => np.call_method1("asarray", (zv, &f64_dt))?,
+            None => np.call_method1("asarray", (0.0f64, &f64_dt))?,
         };
         let bc = np.call_method1("broadcast_arrays", (ax, ay, az))?;
-        let xs = bc.get_item(0)?;
-        let ys = bc.get_item(1)?;
-        let zs = bc.get_item(2)?;
-        let shape = xs.getattr("shape")?;
-        let out = noise_array(
-            py,
-            seed,
-            &xs.call_method0("ravel")?,
-            &ys.call_method0("ravel")?,
-            &zs.call_method0("ravel")?,
-            octaves,
-            falloff,
-        )?;
-        Ok(out.call_method1("reshape", (shape,))?.unbind())
+        let shape = bc.get_item(0)?.getattr("shape")?;
+        let col = |i: usize| -> PyResult<Vec<f64>> {
+            let a = np.call_method1("ascontiguousarray", (bc.get_item(i)?.call_method0("ravel")?, &f64_dt))?;
+            a.extract::<Vec<f64>>()
+        };
+        let (xs, ys, zs) = (col(0)?, col(1)?, col(2)?);
+        let out: Vec<f32> = py.detach(|| {
+            doodla_core::par::map(xs.len(), |i| p5_noise(&table, xs[i], ys[i], zs[i], octaves, falloff) as f32)
+        });
+        Ok(PyArray1::from_vec(py, out).into_any().call_method1("reshape", (shape,))?.unbind())
     }
 
     // -- Batch -------------------------------------------------------------------------
@@ -2301,79 +2534,87 @@ fn width_profile(py: Python<'_>, width: Option<&Bound<'_, PyAny>>, base: f64) ->
 // ---------------------------------------------------------------------------
 // Noise
 
-const GRAD3_XY: [[f32; 2]; 16] = [
-    [1.0, 1.0],
-    [-1.0, 1.0],
-    [1.0, -1.0],
-    [-1.0, -1.0],
-    [1.0, 0.0],
-    [-1.0, 0.0],
-    [1.0, 0.0],
-    [-1.0, 0.0],
-    [0.0, 1.0],
-    [0.0, -1.0],
-    [0.0, 1.0],
-    [0.0, -1.0],
-    [1.0, 1.0],
-    [-1.0, 1.0],
-    [0.0, -1.0],
-    [0.0, -1.0],
-];
-
-/// Exact bit-identical `Noise::gradient3(x, y, 0.0)` using only the 4 `k = 0` corners.
-#[inline(always)]
-fn gradient3_z0(seed: u64, x: f64, y: f64) -> f32 {
-    let fi = x.floor();
-    let fj = y.floor();
-    let (i, fx) = (fi as i64, (x - fi) as f32);
-    let (j, fy) = (fj as i64, (y - fj) as f32);
-    let g = |a: i64, b: i64, dx: f32, dy: f32| {
-        let gr = GRAD3_XY[(doodla_core::rng::hash3(seed, a, b, 0) >> 60) as usize];
-        gr[0] * dx + gr[1] * dy
-    };
-    let u = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
-    let w = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
-    let a = g(i, j, fx, fy);
-    let b = g(i + 1, j, fx - 1.0, fy);
-    let c = g(i, j + 1, fx, fy - 1.0);
-    let d = g(i + 1, j + 1, fx - 1.0, fy - 1.0);
-    let r0 = a + (b - a) * u;
-    let r1 = c + (d - c) * u;
-    r0 + (r1 - r0) * w
+/// A number read as p5 reads a seed (`>>> 0`): truncated, then wrapped to 32 bits.
+fn js_u32(v: f64) -> PyResult<u32> {
+    if !v.is_finite() {
+        return Err(verr(format!("a seed must be a finite number, got {v}")));
+    }
+    Ok((v.trunc().rem_euclid(4294967296.0)) as u32)
 }
 
-/// p5-style noise in 0..1: octaves of 3D gradient noise, each twice the frequency
-/// of the last and `falloff` times as strong, normalized.
-#[pyfunction]
-#[pyo3(signature = (seed, x, y = 0.0, z = 0.0, octaves = 4, falloff = 0.5))]
-pub fn noise(seed: u64, x: f64, y: f64, z: f64, octaves: u32, falloff: f64) -> f64 {
-    noise_at(&doodla_core::noise::Noise::new(seed), x, y, z, octaves, falloff)
+const PERLIN_SIZE: i64 = 4095;
+
+/// p5's noise lattice: 4096 values from its linear congruential generator.
+fn perlin_table(seed: u32) -> Vec<f64> {
+    let (m, a, c) = (4294967296u64, 1664525u64, 1013904223u64);
+    let mut z = seed as u64;
+    (0..=PERLIN_SIZE)
+        .map(|_| {
+            z = (a * z + c) % m;
+            z as f64 / m as f64
+        })
+        .collect()
 }
 
-#[inline]
-fn noise_at(n: &doodla_core::noise::Noise, x: f64, y: f64, z: f64, octaves: u32, falloff: f64) -> f64 {
-    let mut amp = 1.0;
-    let mut freq = 1.0;
-    let mut sum = 0.0;
-    let mut norm = 0.0;
-    let count = octaves.max(1);
-    if z == 0.0 {
-        let seed = n.seed;
-        for _ in 0..count {
-            sum += amp * gradient3_z0(seed, x * freq, y * freq) as f64;
-            norm += amp;
-            amp *= falloff;
-            freq *= 2.0;
+/// p5's `noise`: octaves of cosine-interpolated value noise on its lattice, with
+/// the same integer wrapping as its JavaScript, so results match p5 exactly.
+fn p5_noise(perlin: &[f64], x: f64, y: f64, z: f64, octaves: u32, falloff: f64) -> f64 {
+    let fade = |i: f64| 0.5 * (1.0 - (i * std::f64::consts::PI).cos());
+    let (x, y, z) = (x.abs(), y.abs(), z.abs());
+    if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+        return 0.0;
+    }
+    let to_i = |v: f64| v.floor().min(9e15) as i64;
+    let (mut xi, mut yi, mut zi) = (to_i(x), to_i(y), to_i(z));
+    let (mut xf, mut yf, mut zf) = (x - x.floor(), y - y.floor(), z - z.floor());
+    let shl = |v: i64, k: u32| (v as i32).wrapping_shl(k) as i64;
+    let at = |i: i64| perlin[(i & PERLIN_SIZE) as usize];
+    let (mut r, mut ampl) = (0.0, 0.5);
+    for _ in 0..octaves {
+        let mut of = xi + shl(yi, 4) + shl(zi, 8);
+        let rxf = fade(xf);
+        let ryf = fade(yf);
+        let mut n1 = at(of);
+        n1 += rxf * (at(of + 1) - n1);
+        let mut n2 = at(of + 16);
+        n2 += rxf * (at(of + 16 + 1) - n2);
+        n1 += ryf * (n2 - n1);
+        of += 256;
+        n2 = at(of);
+        n2 += rxf * (at(of + 1) - n2);
+        let mut n3 = at(of + 16);
+        n3 += rxf * (at(of + 16 + 1) - n3);
+        n2 += ryf * (n3 - n2);
+        n1 += fade(zf) * (n2 - n1);
+        r += n1 * ampl;
+        ampl *= falloff;
+        xi = shl(xi, 1);
+        xf *= 2.0;
+        yi = shl(yi, 1);
+        yf *= 2.0;
+        zi = shl(zi, 1);
+        zf *= 2.0;
+        if xf >= 1.0 {
+            xi += 1;
+            xf -= 1.0;
         }
-    } else {
-        for _ in 0..count {
-            sum += amp * n.gradient3(x * freq, y * freq, z * freq) as f64;
-            norm += amp;
-            amp *= falloff;
-            freq *= 2.0;
+        if yf >= 1.0 {
+            yi += 1;
+            yf -= 1.0;
+        }
+        if zf >= 1.0 {
+            zi += 1;
+            zf -= 1.0;
         }
     }
-    (0.5 + 0.5 * sum / norm.max(1e-12)).clamp(0.0, 1.0)
+    r
+}
+
+/// p5's `noise` for a seed, at one point.
+#[pyfunction]
+#[pyo3(signature = (seed, x, y = 0.0, z = 0.0, octaves = 4, falloff = 0.5))]
+pub fn noise(seed: f64, x: f64, y: f64, z: f64, octaves: u32, falloff: f64) -> PyResult<f64> {
+    Ok(p5_noise(&perlin_table(js_u32(seed)?), x, y, z, octaves.min(64), falloff))
 }
 
 /// `noise` for equal-length 1-D arrays of coordinates.
@@ -2381,7 +2622,7 @@ fn noise_at(n: &doodla_core::noise::Noise, x: f64, y: f64, z: f64, octaves: u32,
 #[pyo3(signature = (seed, x, y, z, octaves = 4, falloff = 0.5))]
 pub fn noise_array<'py>(
     py: Python<'py>,
-    seed: u64,
+    seed: f64,
     x: &Bound<'py, PyAny>,
     y: &Bound<'py, PyAny>,
     z: &Bound<'py, PyAny>,
@@ -2394,10 +2635,11 @@ pub fn noise_array<'py>(
     if xs.len() != ys.len() || xs.len() != zs.len() {
         return Err(verr("noise arrays must have the same length"));
     }
-    let n = doodla_core::noise::Noise::new(seed);
+    let table = perlin_table(js_u32(seed)?);
+    let octaves = octaves.min(64);
     let out: Vec<f32> = py.detach(|| {
         doodla_core::par::map(xs.len(), |i| {
-            noise_at(&n, xs[i] as f64, ys[i] as f64, zs[i] as f64, octaves, falloff) as f32
+            p5_noise(&table, xs[i] as f64, ys[i] as f64, zs[i] as f64, octaves, falloff) as f32
         })
     });
     Ok(PyArray1::from_vec(py, out).into_any())
