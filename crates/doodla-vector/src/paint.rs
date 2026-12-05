@@ -265,10 +265,25 @@ pub struct Pattern {
     pub image: Arc<Layer>,
     /// Shape coordinates to image pixel coordinates.
     pub transform: Affine,
-    /// Tile the image instead of leaving transparent outside it.
+    /// Tile the image; otherwise samples past its edge repeat the edge pixels (the
+    /// shape's own outline limits where it is painted).
     pub repeat: bool,
+    /// How samples between pixels are interpolated.
+    pub filter: Filter,
     /// Multiplies every sample (p5 `tint`), straight alpha.
     pub tint: Option<Color>,
+}
+
+/// Interpolation between image pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Filter {
+    /// The nearest pixel (p5 `noSmooth`).
+    Nearest,
+    /// Linear between the four nearest pixels.
+    Bilinear,
+    /// Catmull-Rom over the sixteen nearest pixels: sharp when enlarging.
+    #[default]
+    Bicubic,
 }
 
 /// The color source of a paint.
@@ -482,6 +497,13 @@ fn shade_gradient(g: &Gradient, inv: &Affine, y: usize, x0: usize, out: &mut [[f
     }
 }
 
+#[inline]
+fn catmull(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [0.5 * (-t3 + 2.0 * t2 - t), 0.5 * (3.0 * t3 - 5.0 * t2 + 2.0), 0.5 * (-3.0 * t3 + 4.0 * t2 + t), 0.5 * (t3 - t2)]
+}
+
 fn shade_pattern(p: &Pattern, inv: &Affine, y: usize, x0: usize, out: &mut [[f32; 4]]) {
     let m = p.transform * *inv;
     let [a, b, c, d, e, f] = m.as_coeffs();
@@ -491,35 +513,63 @@ fn shade_pattern(p: &Pattern, inv: &Affine, y: usize, x0: usize, out: &mut [[f32
     let mut v = b * px + d * py + f;
     let img = &*p.image;
     let (w, h) = (img.width as i64, img.height as i64);
-    let tint = p.tint.map(|t| [t.r, t.g, t.b, t.a]);
+    if w == 0 || h == 0 {
+        out.iter_mut().for_each(|o| *o = [0.0; 4]);
+        return;
+    }
+    let tint = p.tint.map(|t| [t.r * t.a, t.g * t.a, t.b * t.a, t.a]);
+    let data = &img.data;
+    let iw = img.width;
+    let tap = |x: i64, y: i64| -> &[f32] {
+        let (x, y) = if p.repeat { (x.rem_euclid(w), y.rem_euclid(h)) } else { (x.clamp(0, w - 1), y.clamp(0, h - 1)) };
+        let i = (y as usize * iw + x as usize) * 4;
+        &data[i..i + 4]
+    };
     for o in out.iter_mut() {
-        // Bilinear between pixel centers.
-        let gx = u - 0.5;
-        let gy = v - 0.5;
-        let fx = gx.floor();
-        let fy = gy.floor();
-        let tx = (gx - fx) as f32;
-        let ty = (gy - fy) as f32;
-        let (ix, iy) = (fx as i64, fy as i64);
-        let tap = |x: i64, y: i64| -> [f32; 4] {
-            let (x, y) = if p.repeat {
-                (x.rem_euclid(w), y.rem_euclid(h))
-            } else if x < 0 || y < 0 || x >= w || y >= h {
-                return [0.0; 4];
-            } else {
-                (x, y)
-            };
-            img.pixel(x as usize, y as usize)
-        };
-        let (p00, p10, p01, p11) = (tap(ix, iy), tap(ix + 1, iy), tap(ix, iy + 1), tap(ix + 1, iy + 1));
         let mut s = [0.0f32; 4];
-        for k in 0..4 {
-            let top = p00[k] + (p10[k] - p00[k]) * tx;
-            let bot = p01[k] + (p11[k] - p01[k]) * tx;
-            s[k] = top + (bot - top) * ty;
+        match p.filter {
+            Filter::Nearest => s.copy_from_slice(tap(u.floor() as i64, v.floor() as i64)),
+            Filter::Bilinear => {
+                let gx = u - 0.5;
+                let gy = v - 0.5;
+                let (fx, fy) = (gx.floor(), gy.floor());
+                let (tx, ty) = ((gx - fx) as f32, (gy - fy) as f32);
+                let (ix, iy) = (fx as i64, fy as i64);
+                let (p00, p10, p01, p11) = (tap(ix, iy), tap(ix + 1, iy), tap(ix, iy + 1), tap(ix + 1, iy + 1));
+                for k in 0..4 {
+                    let top = p00[k] + (p10[k] - p00[k]) * tx;
+                    let bot = p01[k] + (p11[k] - p01[k]) * tx;
+                    s[k] = top + (bot - top) * ty;
+                }
+            }
+            Filter::Bicubic => {
+                let gx = u - 0.5;
+                let gy = v - 0.5;
+                let (fx, fy) = (gx.floor(), gy.floor());
+                let wx = catmull((gx - fx) as f32);
+                let wy = catmull((gy - fy) as f32);
+                let (ix, iy) = (fx as i64, fy as i64);
+                for (j, wyj) in wy.iter().enumerate() {
+                    let mut row = [0.0f32; 4];
+                    for (i, wxi) in wx.iter().enumerate() {
+                        let t = tap(ix + i as i64 - 1, iy + j as i64 - 1);
+                        for k in 0..4 {
+                            row[k] += wxi * t[k];
+                        }
+                    }
+                    for k in 0..4 {
+                        s[k] += wyj * row[k];
+                    }
+                }
+                // Keep the overshoot of the cubic inside premultiplied bounds.
+                s[3] = s[3].clamp(0.0, 1.0);
+                for k in 0..3 {
+                    s[k] = s[k].clamp(0.0, s[3]);
+                }
+            }
         }
         if let Some(t) = tint {
-            s = [s[0] * t[0] * t[3], s[1] * t[1] * t[3], s[2] * t[2] * t[3], s[3] * t[3]];
+            s = [s[0] * t[0], s[1] * t[1], s[2] * t[2], s[3] * t[3]];
         }
         *o = s;
         u += a;
