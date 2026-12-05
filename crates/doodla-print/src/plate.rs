@@ -17,7 +17,7 @@
 //!    of the ink covers it. Debossed paper and raised ink are shaded by raking light.
 
 use crate::screen::{Am, Dot, Fm, ScreenKind};
-use crate::texture::{Fbm, Specks, smoothstep};
+use crate::texture::{Coarse, Fbm, Specks, smoothstep};
 use doodla_core::blur::{self, Edge};
 use doodla_core::color::{linear_to_srgb, srgb_to_linear, to_linear_premul, to_srgb_premul};
 use doodla_core::op::Scalar;
@@ -139,11 +139,12 @@ pub struct Extras {
     pub burnish: f32,
 }
 
-/// Maps canvas pixels to plate pixels (the inverse of the plate's registration).
+/// Maps document pixels (document units times density, so a region render sees the
+/// same coordinates as the full render) to plate pixels: the inverse of the plate's
+/// registration. Skew pivots on the document origin, as a sheet pivots on the
+/// gripper corner.
 #[derive(Clone, Copy)]
 struct Xform {
-    cx: f64,
-    cy: f64,
     cos: f64,
     sin: f64,
     sx: f64,
@@ -151,22 +152,15 @@ struct Xform {
 }
 
 impl Xform {
-    fn new(p: &Plate, w: usize, h: usize) -> Self {
-        Self {
-            cx: w as f64 * 0.5,
-            cy: h as f64 * 0.5,
-            cos: p.rotate.cos(),
-            sin: p.rotate.sin(),
-            sx: p.shift.0,
-            sy: p.shift.1,
-        }
+    fn new(p: &Plate) -> Self {
+        Self { cos: p.rotate.cos(), sin: p.rotate.sin(), sx: p.shift.0, sy: p.shift.1 }
     }
 
     #[inline]
     fn to_plate(self, x: f64, y: f64) -> (f64, f64) {
-        let dx = x - self.cx - self.sx;
-        let dy = y - self.cy - self.sy;
-        (self.cx + dx * self.cos + dy * self.sin, self.cy - dx * self.sin + dy * self.cos)
+        let dx = x - self.sx;
+        let dy = y - self.sy;
+        (dx * self.cos + dy * self.sin, -dx * self.sin + dy * self.cos)
     }
 }
 
@@ -265,24 +259,24 @@ fn show_through(layer: &mut Layer, plates: &[(Plate, &Field)], back: Option<&Fie
 /// The noise sources one plate needs, built once.
 struct Noises {
     tooth: Fbm,
-    mottle: Fbm,
+    mottle: Coarse,
     streaks: Fbm,
-    banding: Fbm,
+    banding: Coarse,
     jitter: Fbm,
-    pressure: Fbm,
+    pressure: Coarse,
     rock_dir: (f64, f64),
     grain_warp: Fbm,
     grain_space: Fbm,
     grain_fiber: Fbm,
     gouge: Fbm,
-    burnish: Fbm,
-    burn: Fbm,
+    burnish: Coarse,
+    burn: Coarse,
     specks: Specks,
     pinholes: Specks,
 }
 
 impl Noises {
-    fn new(p: &Plate) -> Self {
+    fn new(p: &Plate, w: usize, h: usize, o: (f64, f64)) -> Self {
         let mm = p.mm;
         let s = p.plate_seed;
         let e = edge_style(p.process);
@@ -290,18 +284,39 @@ impl Noises {
         let gouge_angle = p.x.wood_angle + FRAC_PI_2 + (unit_f64(hash1(s, 0x90)) - 0.5) * 0.6;
         Self {
             tooth: Fbm::new(p.paper_seed ^ 0x7007, (0.16 * mm).max(1.2), 4.0).gain(0.55),
-            mottle: Fbm::new(s ^ 0x3011, 2.4 * mm, 5.0).gain(0.6),
+            mottle: Coarse::new_if(p.mottle > 0.0, &Fbm::new(s ^ 0x3011, 2.4 * mm, 5.0).gain(0.6), 2.4 * mm, w, h, o),
             streaks: Fbm::stretched(s ^ 0x5123, 0.4 * mm, 50.0, FRAC_PI_2, 3.0),
-            banding: Fbm::stretched(s ^ 0xba2d, 5.0 * mm, 300.0, 0.0, 2.0),
+            banding: Coarse::new_if(
+                p.banding > 0.0,
+                &Fbm::stretched(s ^ 0xba2d, 5.0 * mm, 300.0, 0.0, 2.0),
+                5.0 * mm,
+                w,
+                h,
+                o,
+            ),
             jitter: Fbm::new(s ^ 0x1e7, e.jitter_mm * mm, 3.0),
-            pressure: Fbm::new(s ^ 0x9e55, 5.0 * mm, 3.0),
+            pressure: Coarse::new_if(
+                matches!(p.process, Process::Stamp | Process::Riso | Process::Woodblock),
+                &Fbm::new(s ^ 0x9e55, 5.0 * mm, 3.0),
+                5.0 * mm,
+                w,
+                h,
+                o,
+            ),
             rock_dir: (rock.cos(), rock.sin()),
             grain_warp: Fbm::stretched(s ^ 0x3a7, 5.0 * mm, 6.0, p.x.wood_angle, 3.0),
             grain_space: Fbm::new(s ^ 0x5ac, 18.0, 3.0),
             grain_fiber: Fbm::stretched(s ^ 0xf1b, 0.12 * mm, 30.0, p.x.wood_angle, 3.0),
             gouge: Fbm::stretched(s ^ 0x60a, 0.35 * mm, 7.0, gouge_angle, 3.0),
-            burnish: Fbm::stretched(s ^ 0xb0b, 1.2 * mm, 5.0, 0.8, 3.0),
-            burn: Fbm::new(s ^ 0xb07, 1.8 * mm, 4.0),
+            burnish: Coarse::new_if(
+                p.x.burnish > 0.0,
+                &Fbm::stretched(s ^ 0xb0b, 1.2 * mm, 5.0, 0.8, 3.0),
+                1.2 * mm,
+                w,
+                h,
+                o,
+            ),
+            burn: Coarse::new_if(p.x.burn_px > 0.0, &Fbm::new(s ^ 0xb07, 1.8 * mm, 4.0), 1.8 * mm, w, h, o),
             specks: Specks::new(s ^ 0x5bec, 0.8 * mm, p.x.toner * 0.3, 0.02 * mm, 0.07 * mm),
             pinholes: Specks::new(s ^ 0x9101, 1.6 * mm, p.x.pinholes * 0.6, 0.03 * mm, 0.1 * mm),
         }
@@ -345,10 +360,12 @@ fn mesh_wave(px: f64, py: f64, pitch: f64) -> f32 {
 fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     let (w, h) = (layer.width, layer.height);
     let n = w * h;
-    let xf = Xform::new(p, w, h);
+    let xf = Xform::new(p);
     let (density, origin) = (layer.density, layer.origin);
-    let doc = move |x: f64, y: f64| (origin.0 + x / density, origin.1 + y / density);
-    let nz = Noises::new(p);
+    // Absolute document pixel of this layer's top-left corner.
+    let (ox, oy) = (origin.0 * density, origin.1 * density);
+    let doc = move |x: f64, y: f64| (x / density, y / density);
+    let nz = Noises::new(p, w, h, (ox, oy));
     let mm = p.mm;
 
     // 1. Tone on the plate, moved by registration, through the tone curve.
@@ -359,7 +376,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     let mut tone = vec![0.0f32; n];
     par::rows_mut(&mut tone, w, |y, row| {
         for (x, t) in row.iter_mut().enumerate() {
-            let (px, py) = xf.to_plate(x as f64 + 0.5, y as f64 + 0.5);
+            let (px, py) = xf.to_plate(x as f64 + 0.5 + ox, y as f64 + 0.5 + oy);
             let (dx, dy) = doc(px, py);
             let mut v = sample_art(art, dx, dy);
             if p.process == Process::Photocopy && contrast > 0.0 {
@@ -376,26 +393,39 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
         }
     });
 
-    // 2. Screening.
+    // 2. Screening. Where the tone jumps across about a cell (the edge of type or a
+    // solid shape) the art is line work, which a platemaker images solid, so the
+    // screen gives way to the antialiased edge instead of breaking it into dots.
     let mut cov = vec![0.0f32; n];
+    let screen_at = |x: usize, y: usize, scale: f64, s: &dyn Fn(f32, f32, f32) -> f32| {
+        let t = tone[y * w + x];
+        let (px, py) = xf.to_plate(x as f64 + 0.5 + ox, y as f64 + 0.5 + oy);
+        let c = s(px as f32, py as f32, t);
+        let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
+        let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
+        let gx = tone[y * w + x1] - tone[y * w + x0];
+        let gy = tone[y1 * w + x] - tone[y0 * w + x];
+        let edge = smoothstep(0.5, 1.0, 0.5 * (gx * gx + gy * gy).sqrt() * scale as f32);
+        c + (t - c) * edge
+    };
     match p.screen {
-        ScreenKind::Solid => solid(&tone, &mut cov, w, h, p, &xf, &nz),
+        ScreenKind::Solid => solid(&tone, &mut cov, w, h, p, &xf, &nz, (ox, oy)),
         ScreenKind::Halftone | ScreenKind::Lines => {
             let dot = if p.screen == ScreenKind::Lines { Dot::Line } else { p.dot };
             let am = Am::new(dot, p.cell_px, p.angle);
+            let f = |x: f32, y: f32, t: f32| am.coverage(x, y, t);
             par::rows_mut(&mut cov, w, |y, row| {
                 for (x, c) in row.iter_mut().enumerate() {
-                    let (px, py) = xf.to_plate(x as f64 + 0.5, y as f64 + 0.5);
-                    *c = am.coverage(px as f32, py as f32, tone[y * w + x]);
+                    *c = screen_at(x, y, p.cell_px, &f);
                 }
             });
         }
         ScreenKind::Stochastic => {
             let fm = Fm::new(p.grain_px, p.plate_seed);
+            let f = |x: f32, y: f32, t: f32| fm.coverage(x, y, t);
             par::rows_mut(&mut cov, w, |y, row| {
                 for (x, c) in row.iter_mut().enumerate() {
-                    let (px, py) = xf.to_plate(x as f64 + 0.5, y as f64 + 0.5);
-                    *c = fm.coverage(px as f32, py as f32, tone[y * w + x]);
+                    *c = screen_at(x, y, 3.0 * p.grain_px, &f);
                 }
             });
         }
@@ -433,6 +463,25 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
         blurred(&src, w, h, sigma)
     });
 
+    // The impression crushes the paper flat, so the stock's own texture fades where
+    // the plate pressed it.
+    if let (Process::Letterpress, Some(r)) = (p.process, &relief) {
+        let mut smooth = layer.data.clone();
+        let sigma = (0.1 * mm) as f32;
+        blur::gaussian_planes::<4>(&mut smooth, w, h, sigma, sigma, Edge::Extend);
+        par::rows_mut(&mut layer.data, w * 4, |y, row| {
+            for x in 0..w {
+                let k = 0.85 * r[y * w + x].clamp(0.0, 1.0);
+                if k > 0.0 {
+                    for c in 0..4 {
+                        let i = x * 4 + c;
+                        row[i] += (smooth[y * w * 4 + i] - row[i]) * k;
+                    }
+                }
+            }
+        });
+    }
+
     // 4. Contact, film and overprint.
     let ink = [p.ink.r, p.ink.g, p.ink.b].map(srgb_to_linear);
     let t_ln = ink.map(|v| v.clamp(0.004, 1.0).ln());
@@ -440,8 +489,8 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
         let el: f64 = 0.42;
         [(p.x.light.cos() * el.cos()) as f32, (p.x.light.sin() * el.cos()) as f32, el.sin() as f32]
     };
-    let tooth_field = match &p.tooth {
-        Scalar::Field { field, .. } => Some(field.clone()),
+    let valleys = match &p.tooth {
+        Scalar::Field { field, .. } => Some(fine_valleys(field, w, h, density, (ox, oy), 0.15 * mm)),
         Scalar::Const(_) => None,
     };
     let rough = match &p.tooth {
@@ -451,10 +500,12 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     let (wf, hf) = (w as f64, h as f64);
     let size = wf.max(hf);
     par::rows_mut(&mut layer.data, w * 4, |y, row| {
-        let fy = y as f64 + 0.5;
+        let ly = y as f64 + 0.5;
+        let fy = ly + oy;
         for x in 0..w {
             let i = y * w + x;
-            let fx = x as f64 + 0.5;
+            let lx = x as f64 + 0.5;
+            let fx = lx + ox;
             let (px, py) = xf.to_plate(fx, fy);
             let mut c = cov[i];
 
@@ -463,7 +514,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 Process::Photocopy => {
                     c = c.max(nz.specks.at(fx, fy) * 0.95);
                     if p.x.burn_px > 0.0 {
-                        let d = fx.min(fy).min(wf - fx).min(hf - fy);
+                        let d = lx.min(ly).min(wf - lx).min(hf - ly);
                         let u = 0.5 + 0.5 * nz.burn.at(fx, fy) as f64;
                         let edge = p.x.burn_px * (0.12 + 0.55 * u);
                         let band = 1.0 - smoothstep((edge * 0.55) as f32, edge as f32, d as f32);
@@ -498,16 +549,16 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
 
             // Contact between plate and paper surface: `low` is how far this spot of
             // paper sits below the mean surface (0 at or above it).
-            let low = match &tooth_field {
-                Some(f) => (1.0 - 2.0 * f.sample(dx, dy).clamp(0.0, 1.0)).max(0.0),
+            let low = match &valleys {
+                Some(v) => v[i],
                 None if rough > 0.0 => (-nz.tooth.at(fx, fy)).max(0.0),
                 None => 0.0,
             };
             let mut reach = p.pressure + 0.12 * (p.strength - 1.0);
             match p.process {
                 Process::Stamp => {
-                    let along = ((fx - wf * 0.5) * nz.rock_dir.0 + (fy - hf * 0.5) * nz.rock_dir.1) / size;
-                    reach += 0.16 * nz.pressure.at(fx, fy) + p.x.rock * 1.1 * along as f32;
+                    let along = ((lx - wf * 0.5) * nz.rock_dir.0 + (ly - hf * 0.5) * nz.rock_dir.1) / size;
+                    reach += 0.3 * nz.pressure.at(fx, fy) + p.x.rock * 1.1 * along as f32;
                 }
                 Process::Linocut => reach += p.x.burnish * 0.3 * nz.burnish.at(fx, fy),
                 Process::Riso | Process::Woodblock => reach += 0.1 * nz.pressure.at(fx, fy),
@@ -551,12 +602,12 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
                 let ring = (cov[i] - nb[i]).max(0.0) * 2.0;
                 match p.process {
                     Process::Screenprint => film *= 1.0 + p.x.ridge * 0.6 * ring,
-                    _ => film *= (1.0 + p.x.squash * 1.6 * ring) * (1.0 - 0.14 * p.x.squash * nb[i]),
+                    _ => film *= (1.0 + p.x.squash * 2.2 * ring) * (1.0 - 0.32 * p.x.squash * nb[i]),
                 }
             }
             match p.process {
                 Process::Screenprint => film *= 1.0 - 0.1 * mesh_wave(px, py, p.x.mesh_px),
-                Process::Woodblock => film *= 1.0 - p.x.wood * (0.3 * grain_lines + 0.15 * nz.grain_fiber.at(px, py)),
+                Process::Woodblock => film *= 1.0 - p.x.wood * (0.42 * grain_lines + 0.2 * nz.grain_fiber.at(px, py)),
                 Process::Photocopy => {
                     if let Some(hb) = &hollow {
                         film *= 1.0 - p.x.hollow * 0.55 * smoothstep(0.7, 1.0, hb[i]);
@@ -572,6 +623,7 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     });
 
     // 5. Raking light on debossed paper or raised ink.
+    // TODO(consolidate): shade with the relief crate's height-field shading once it lands.
     if let Some(r) = relief {
         let k = relief_height as f32 * 0.5;
         par::rows_mut(&mut layer.data, w * 4, |y, row| {
@@ -593,10 +645,37 @@ fn lay(layer: &mut Layer, p: &Plate, art: &Field) {
     }
 }
 
+/// How far each pixel of a surface height field sits below its surroundings, in
+/// roughly the units of the tooth noise (0 at or above the local mean). A plate
+/// follows the long waves of a sheet and misses only its fine valleys, so the height
+/// is compared with its own blur over `sigma` pixels and scaled by its spread.
+fn fine_valleys(height: &Field, w: usize, h: usize, density: f64, o: (f64, f64), sigma: f64) -> Vec<f32> {
+    let mut s = vec![0.0f32; w * h];
+    par::rows_mut(&mut s, w, |y, row| {
+        let dy = (y as f64 + 0.5 + o.1) / density;
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = height.sample((x as f64 + 0.5 + o.0) / density, dy);
+        }
+    });
+    let mean = blurred(&s, w, h, sigma.max(0.5));
+    let mut sq = 0.0f64;
+    for (v, m) in s.iter_mut().zip(&mean) {
+        *v -= m;
+        sq += (*v as f64) * (*v as f64);
+    }
+    let rms = ((sq / (w * h).max(1) as f64).sqrt() as f32).max(1e-6);
+    let k = 0.27 / rms;
+    for v in &mut s {
+        *v = (-*v * k).max(0.0);
+    }
+    s
+}
+
 /// Line art: soften the edge a little, wobble the threshold for processes with
 /// ragged edges, and threshold at half coverage with a one-pixel antialiased edge
 /// taken from the local gradient.
-fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xform, nz: &Noises) {
+#[allow(clippy::too_many_arguments)]
+fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xform, nz: &Noises, o: (f64, f64)) {
     let e = edge_style(p.process);
     let sigma = e.soften_mm * p.mm;
     let soft;
@@ -621,7 +700,7 @@ fn solid(tone: &[f32], cov: &mut [f32], w: usize, h: usize, p: &Plate, xf: &Xfor
             let g = (gx * gx + gy * gy).sqrt().max(0.02);
             let mut thr = 0.5;
             if jitter > 0.0 || p.process == Process::Screenprint {
-                let (px, py) = xf.to_plate(x as f64 + 0.5, y as f64 + 0.5);
+                let (px, py) = xf.to_plate(x as f64 + 0.5 + o.0, y as f64 + 0.5 + o.1);
                 if jitter > 0.0 {
                     thr += jitter * nz.jitter.at(px, py);
                 }

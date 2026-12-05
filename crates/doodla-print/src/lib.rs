@@ -100,6 +100,9 @@ macro_rules! process_op {
                     .doc("Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak)."),
                 ParamSpec::scalar("absorbency", $abs).range(0.0, 1.0).sweep(0.0, 1.0)
                     .doc("How much the stock wicks ink outward and dulls it, 0..1 or a Field."),
+                ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
+                    "The dict paper() returned: the ink meets that sheet's real surface ('height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=).",
+                ),
                 ParamSpec::float("opacity", $opacity).range(0.0, 1.0).sweep(0.0, 1.0)
                     .doc("Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent."),
                 ParamSpec::float("strength", $strength).range(0.0, 3.0).sweep(0.5, 1.5).doc("Ink film thickness."),
@@ -202,11 +205,11 @@ process_op!(
     "Rubber stamp: uneven hand pressure, partial contact, ink pooled at the edges and slightly feathered into the paper.",
     Process::Stamp,
     ink: "red.", screen: "solid", lpi: 60.0, angle: 45.0 * DEG, grain: "0.08 mm", misregister: "0",
-    gain: 0.1, mottle: 0.35, streaks: 0.0, banding: 0.0, pressure: 0.58, tooth: 0.6, absorbency: 0.35,
+    gain: 0.1, mottle: 0.55, streaks: 0.0, banding: 0.0, pressure: 0.58, tooth: 0.6, absorbency: 0.35,
     opacity: 0.08, strength: 1.0,
     extra: [
         ParamSpec::float("squash", 0.4).range(0.0, 1.0).sweep(0.0, 1.0).doc("Ink pooled into a darker rim at the edges."),
-        ParamSpec::float("rock", 0.3).range(0.0, 1.0).sweep(0.0, 1.0).doc("Pressure falling off toward one side, as from a tilted stamp."),
+        ParamSpec::float("rock", 0.45).range(0.0, 1.0).sweep(0.0, 1.0).doc("Pressure falling off toward one side, as from a tilted stamp."),
     ]
 );
 
@@ -218,7 +221,7 @@ process_op!(
     gain: 0.1, mottle: 0.35, streaks: 0.0, banding: 0.0, pressure: 0.6, tooth: 0.55, absorbency: 0.35,
     opacity: 0.15, strength: 1.0,
     extra: [
-        ParamSpec::float("wood", 0.6).range(0.0, 1.0).sweep(0.0, 1.0).doc("How strongly the wood grain shows in solids."),
+        ParamSpec::float("wood", 0.85).range(0.0, 1.0).sweep(0.0, 1.0).doc("How strongly the wood grain shows in solids."),
         ParamSpec::angle("wood_angle", 0.0).doc("Direction the grain runs."),
         ParamSpec::float("chatter", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc("Gouge marks left in carved areas near the image."),
     ]
@@ -311,8 +314,8 @@ fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64) -> 
         streaks: f32p(p, "streaks"),
         banding: f32p(p, "banding"),
         pressure: f32p(p, "pressure"),
-        tooth: p.scalar("tooth"),
-        absorbency: p.scalar("absorbency"),
+        tooth: paper_field(p, "height").unwrap_or_else(|| p.scalar("tooth")),
+        absorbency: paper_field(p, "absorbency").unwrap_or_else(|| p.scalar("absorbency")),
         opacity: f32p(p, "opacity"),
         strength: f32p(p, "strength"),
         paper_seed: p.seed("seed"),
@@ -320,6 +323,15 @@ fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64) -> 
         mm,
         x,
     }
+}
+
+/// One Field of the `paper=` dict (what `paper()` returns), as a scalar.
+fn paper_field(p: &Params, key: &str) -> Option<Scalar> {
+    let Value::Dict(items) = p.get("paper") else { return None };
+    items.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
+        Value::Field(f) => Some(Scalar::Field { field: f.clone(), scale: 1.0 }),
+        _ => None,
+    })
 }
 
 /// Turns an `art=` value into a coverage field (Layers are read as camera-ready art).

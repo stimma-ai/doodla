@@ -1,0 +1,116 @@
+{
+  "family": "print",
+  "ops": {
+    "halftone": {
+      "kind": "filter",
+      "ms": {
+        "1024": 8.57,
+        "2048": 22.47
+      },
+      "target_ms": 60.0
+    },
+    "letterpress": {
+      "kind": "material",
+      "ms": {
+        "1024": 13.97,
+        "2048": 70.4
+      },
+      "target_ms": 60.0
+    },
+    "linocut": {
+      "kind": "material",
+      "ms": {
+        "1024": 12.94,
+        "2048": 34.69
+      },
+      "target_ms": 60.0
+    },
+    "newsprint": {
+      "kind": "material",
+      "ms": {
+        "1024": 12.45,
+        "2048": 53.61
+      },
+      "target_ms": 60.0
+    },
+    "offset_print": {
+      "kind": "material",
+      "ms": {
+        "1024": 8.27,
+        "2048": 24.13
+      },
+      "target_ms": 60.0
+    },
+    "photocopy": {
+      "kind": "material",
+      "ms": {
+        "1024": 19.22,
+        "2048": 63.47
+      },
+      "target_ms": 60.0
+    },
+    "riso": {
+      "kind": "material",
+      "ms": {
+        "1024": 8.12,
+        "2048": 25.33
+      },
+      "target_ms": 60.0
+    },
+    "screenprint": {
+      "kind": "material",
+      "ms": {
+        "1024": 13.46,
+        "2048": 60.46
+      },
+      "target_ms": 60.0
+    },
+    "separate": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 10.99,
+        "2048": 35.7
+      },
+      "target_ms": 100.0
+    },
+    "stamp": {
+      "kind": "material",
+      "ms": {
+        "1024": 10.05,
+        "2048": 44.2
+      },
+      "target_ms": 60.0
+    },
+    "woodblock": {
+      "kind": "material",
+      "ms": {
+        "1024": 17.82,
+        "2048": 65.42
+      },
+      "target_ms": 60.0
+    }
+  },
+  "programs": {
+    "offset_photo": {
+      "kind": "program",
+      "ms": {
+        "1024": 47.72,
+        "2048": 268.81
+      },
+      "target_ms": 2000.0
+    },
+    "riso_poster": {
+      "kind": "program",
+      "ms": {
+        "1024": 121.92,
+        "2048": 346.71
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 32
+}

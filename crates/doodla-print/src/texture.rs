@@ -2,6 +2,7 @@
 //! or stretched along a direction) and sparse random specks.
 
 use doodla_core::noise::{Noise, NoiseKind, octaves_for};
+use doodla_core::par;
 use doodla_core::rng::{hash3, unit_f32};
 
 /// Fractal gradient noise with features `scale_px` across, stretched by `stretch`
@@ -49,6 +50,63 @@ impl Fbm {
         let u = (x * self.cos + y * self.sin) * self.inv_u;
         let v = (y * self.cos - x * self.sin) * self.inv_v;
         self.noise.fbm2(NoiseKind::Gradient, u, v, self.octaves, self.gain)
+    }
+}
+
+/// A smooth noise evaluated once on a coarse grid over the canvas and read back
+/// bilinearly. Features at least a few grid steps across lose nothing visible, and
+/// each pixel costs one lookup instead of several octaves.
+#[derive(Clone, Debug)]
+pub struct Coarse {
+    origin: (f64, f64),
+    inv: f64,
+    gw: usize,
+    gh: usize,
+    data: Vec<f32>,
+}
+
+/// How far outside the canvas a coarse grid reaches, in grid steps.
+const MARGIN: f64 = 2.0;
+
+impl Coarse {
+    /// Samples `noise` over a `w x h` pixel canvas whose top-left pixel sits at
+    /// `origin`. The grid step is a quarter of the smallest feature size `scale_px`,
+    /// at least one pixel.
+    pub fn new(noise: &Fbm, scale_px: f64, w: usize, h: usize, origin: (f64, f64)) -> Self {
+        let step = (scale_px * 0.25).max(1.0);
+        let gw = (w as f64 / step + 2.0 * MARGIN).ceil() as usize + 2;
+        let gh = (h as f64 / step + 2.0 * MARGIN).ceil() as usize + 2;
+        let mut data = vec![0.0f32; gw * gh];
+        par::rows_mut(&mut data, gw, |j, row| {
+            let y = origin.1 + (j as f64 - MARGIN) * step;
+            for (i, v) in row.iter_mut().enumerate() {
+                *v = noise.at(origin.0 + (i as f64 - MARGIN) * step, y);
+            }
+        });
+        Self { origin, inv: 1.0 / step, gw, gh, data }
+    }
+
+    /// [`Coarse::new`] when `needed`, else a grid that reads zero everywhere.
+    pub fn new_if(needed: bool, noise: &Fbm, scale_px: f64, w: usize, h: usize, origin: (f64, f64)) -> Self {
+        if needed {
+            Self::new(noise, scale_px, w, h, origin)
+        } else {
+            Self { origin, inv: 0.0, gw: 2, gh: 2, data: vec![0.0; 4] }
+        }
+    }
+
+    /// The noise at pixel `(x, y)`.
+    #[inline]
+    pub fn at(&self, x: f64, y: f64) -> f32 {
+        let u = ((x - self.origin.0) * self.inv + MARGIN).clamp(0.0, (self.gw - 2) as f64);
+        let v = ((y - self.origin.1) * self.inv + MARGIN).clamp(0.0, (self.gh - 2) as f64);
+        let (i, j) = (u as usize, v as usize);
+        let (fu, fv) = ((u - i as f64) as f32, (v - j as f64) as f32);
+        let k = j * self.gw + i;
+        let (a, b) = (self.data[k], self.data[k + 1]);
+        let (c, d) = (self.data[k + self.gw], self.data[k + self.gw + 1]);
+        let top = a + (b - a) * fu;
+        top + (c + (d - c) * fu - top) * fv
     }
 }
 

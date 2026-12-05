@@ -9,7 +9,7 @@
 //! make land on the nearest color they can, which is the look of a two-color print.
 
 use crate::inks;
-use doodla_core::color::srgb_to_linear;
+use doodla_core::color::{linear_to_oklab, srgb_to_linear};
 use doodla_core::{Color, Field, Layer, par};
 
 const MAX_INKS: usize = 6;
@@ -310,12 +310,39 @@ pub fn choose_inks(layer: &Layer, count: usize, palette: &[Color]) -> Vec<Color>
             idx[j] = idx[j - 1] + 1;
         }
     }
-    let scores = par::map(combos.len(), |ci| {
-        let chosen: Vec<Color> = combos[ci].iter().map(|&i| palette[i]).collect();
+    // Each set of inks is scored by how far, perceptually, its best mix lands from
+    // every sample: hue errors (a green face) cost what they look like they cost.
+    let score = |combo: &[usize], stride: usize| {
+        let chosen: Vec<Color> = combo.iter().map(|&i| palette[i]).collect();
         let abs = absorption(&chosen);
-        samples.iter().map(|&(t, a)| a * best_start(&abs, t, [1.0; 3], 8).1).sum::<f32>()
-    });
-    let best = (0..combos.len()).min_by(|&a, &b| scores[a].total_cmp(&scores[b])).unwrap_or(0);
+        samples
+            .iter()
+            .step_by(stride)
+            .map(|&(t, a)| {
+                let (c, _) = best_start(&abs, t, [1.0; 3], 8);
+                let mut refl = [1.0f32; 3];
+                for (i, ab) in abs.iter().enumerate() {
+                    for ch in 0..3 {
+                        refl[ch] *= 1.0 - c[i] * ab[ch];
+                    }
+                }
+                let got = linear_to_oklab(refl[0], refl[1], refl[2]);
+                let want = linear_to_oklab(t[0] * t[0], t[1] * t[1], t[2] * t[2]);
+                let (dl, da, db) = (got.l - want.l, got.a - want.a, got.b - want.b);
+                a * (dl * dl + 2.0 * (da * da + db * db))
+            })
+            .sum::<f32>()
+    };
+    // Many combinations: rank them all on a quarter of the samples, then score the
+    // most promising on every sample.
+    let mut shortlist: Vec<usize> = (0..combos.len()).collect();
+    if combos.len() > 24 {
+        let rough = par::map(combos.len(), |ci| score(&combos[ci], 4));
+        shortlist.sort_by(|&a, &b| rough[a].total_cmp(&rough[b]));
+        shortlist.truncate(8);
+    }
+    let scores = par::map(shortlist.len(), |k| score(&combos[shortlist[k]], 1));
+    let best = (0..shortlist.len()).min_by(|&a, &b| scores[a].total_cmp(&scores[b])).map_or(0, |k| shortlist[k]);
     let mut chosen: Vec<Color> = combos[best].iter().map(|&i| palette[i]).collect();
     chosen.sort_by(|a, b| luminance(*b).total_cmp(&luminance(*a)));
     chosen
