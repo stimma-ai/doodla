@@ -178,8 +178,20 @@ fn vector_text(_: &mut OpCtx, p: &Params) -> Result<Value> {
         return Err(Error::value("vector_text: text is too long"));
     }
     let script = p.s("style") == "script";
-    let spacing = if p.is_set("spacing") { p.f("spacing") } else if script { 0.0 } else { 0.25 };
-    let slant = if p.is_set("slant") { p.f("slant") } else if script { 0.16 } else { 0.0 };
+    let spacing = if p.is_set("spacing") {
+        p.f("spacing")
+    } else if script {
+        0.0
+    } else {
+        0.25
+    };
+    let slant = if p.is_set("slant") {
+        p.f("slant")
+    } else if script {
+        0.16
+    } else {
+        0.0
+    };
     let lines = if script {
         crate::script_font::layout(text, p.f("x"), p.f("y"), p.f("size"), spacing, p.f("leading"), p.s("align"), slant)
     } else {

@@ -159,3 +159,134 @@ def test_glow_scene_matches_golden(golden):
     lay.seven_segment("7", x=90, y=60, size=40, glow=0.5)
     lay.tube_face(reflection=0.3)
     golden(lay, "glow_scene")
+
+
+def test_vector_text_script_joins_words_and_preserves_block_default():
+    block_default = dd.vector_text("pen", x=20, y=100, size=60)
+    block_explicit = dd.vector_text("pen", x=20, y=100, size=60, style="block")
+    assert len(block_default) == len(block_explicit)
+    for a, b in zip(block_default, block_explicit, strict=True):
+        assert np.allclose(a, b)
+
+    script_pen = dd.vector_text("pen", x=20, y=100, size=60, style="script")
+    assert len(script_pen) == 1, f"expected 'pen' in script to merge into 1 continuous tube, got {len(script_pen)}"
+    assert len(script_pen[0]) > 40  # smooth curved polylines, not angular sticks
+
+    script_coffee = dd.vector_text("Coffee", x=20, y=100, size=60, style="script")
+    assert len(script_coffee) == 2
+
+    # Full alphabet + digits + punctuation parses cleanly without error.
+    full = dd.vector_text("AZ az 0123456789 .,!?-&+()/", x=10, y=100, size=40, style="script")
+    assert len(full) >= 10
+
+
+def test_neon_tube_connect_has_no_interior_slash_on_E_and_A():
+    # On a bright grey ground with glow/spill off, a black crossover slashing across the
+    # open counters of 'E' (y=25..115, crossbar at y=70) or 'A' (crossbar at y=85) would
+    # darken interior pixels well below the ground level.
+    for letter, probe in [("E", (98, 48)), ("E", (98, 92)), ("A", (90, 102))]:
+        lay = dark(180, 140, level=0.5)
+        lay.neon_tube(
+            dd.vector_text(letter, 90, 115, size=90, align="center"),
+            width=8,
+            connect=True,
+            glow=0,
+            spill=0,
+            shadow=0,
+            supports=0,
+        )
+        px = lay.numpy()
+        # Probe open counter well away from the strokes — must remain near ground level.
+        assert px[probe[1], probe[0], 0] > 0.35, f"unexpected dark slash inside {letter} at {probe}: {px[probe[1], probe[0]]}"
+
+
+def test_neon_tube_accepts_path_and_svg_string():
+    lay_path = dark(220, 120, level=0.05)
+    p = dd.Path().move_to(20, 60).curve_to(70, 10, 150, 110, 200, 60)
+    lay_path.neon_tube(p, color="#ff3060", width=10, glow=0.5)
+    assert lay_path.numpy()[..., 0].max() > 0.85
+
+    lay_svg = dark(220, 120, level=0.05)
+    lay_svg.neon_tube("M 20,60 C 70,10 150,110 200,60", color="#ff3060", width=10, glow=0.5)
+    assert lay_svg.numpy()[..., 0].max() > 0.85
+    assert np.abs(lay_path.numpy() - lay_svg.numpy()).mean() < 0.01
+
+
+def test_glow_physics_overlap_burns_white_while_halo_keeps_hue():
+    lay = dark(200, 200, level=0.0)
+    lay.beam(
+        [np.array([[20, 100], [180, 100]], float), np.array([[100, 20], [100, 180]], float)],
+        color="#ff2010",
+        width=4,
+        intensity=1.6,
+        glow=1.2,
+        glow_radius=40,
+        whiten=0.9,
+    )
+    px = lay.numpy()
+    cross = px[100, 100]
+    single = px[100, 45]
+    halo = px[100 - 18, 45]
+    # Overlap burns brighter and whiter (higher green/blue) than a single line.
+    assert cross[1] > single[1] + 0.08 and cross[2] > single[2] + 0.05
+    # Halo keeps the saturated red hue.
+    assert halo[0] > 0.10 and halo[0] > halo[1] + 0.08 and halo[0] > halo[2] + 0.08
+
+
+def test_thin_beams_half_density_matches_full_downsampled():
+    def to_linear(arr):
+        return np.where(arr <= 0.04045, arr / 12.92, ((arr + 0.055) / 1.055) ** 2.4)
+
+    for kind in ("beam", "light_trail", "laser_beams"):
+        lo = dark(200, 200, density=0.5, level=0.0)
+        hi = dark(200, 200, density=1.0, level=0.0)
+        for lay in (lo, hi):
+            if kind == "beam":
+                lay.beam(np.array([[20, 100], [180, 100]], float), width=1.2, intensity=0.25, glow=0, haze=0)
+            elif kind == "light_trail":
+                lay.light_trail(np.array([[20, 100], [180, 100]], float), width=1.2, intensity=0.25, glow=0, wobble=0)
+            else:
+                lay.laser_beams(x=100, y=195, count=3, spread=0.6, width=1.5, intensity=0.35, glow=0, haze=0.8, sheet=0.0)
+        lo_e = float(to_linear(lo.numpy())[..., :3].sum())
+        hi_e = float(to_linear(hi.numpy()).reshape(100, 2, 100, 2, 4).mean((1, 3))[..., :3].sum())
+        ratio = lo_e / max(hi_e, 1e-6)
+        assert 0.88 <= ratio <= 1.15, f"{kind} half/full energy ratio out of range: {ratio:.3f}"
+
+
+def test_nixie_renders_warm_tubes_and_is_deterministic():
+    a, b = dark(320, 180, level=0.01), dark(320, 180, level=0.01)
+    for lay in (a, b):
+        lay.nixie("23:59", x=160, y=20, size=140, align="center")
+    pa = a.numpy()
+    assert np.array_equal(pa, b.numpy())
+    # Glowing orange cathodes inside the row; far corner stays dark.
+    assert pa[40:140, 40:280, 0].max() > 0.9
+    orange = (pa[..., 0] > 0.4) & (pa[..., 0] > pa[..., 2] + 0.2)
+    assert orange.sum() > 400
+    assert pa[2, 2, 0] < 0.15
+
+
+def test_flip_dot_renders_field_layer_and_mid_flip():
+    lay = dark(200, 120, level=0.01)
+    f = dd.text_field("HI", x=100, y=95, size=85, align="center", font="sans", weight=800, like=lay)
+    lay.flip_dot(f, pitch=12, seed=4)
+    px = lay.numpy()
+    assert px[..., 1].max() > 0.7  # yellow-green flipped front discs
+    assert np.median(px[..., 1]) < 0.35  # mostly dark charcoal unflipped discs
+
+    # Determinism with seed + mid-flip continuous levels=0
+    m1, m2 = dark(160, 100), dark(160, 100)
+    nf = dd.noise(scale=60, seed=1, like=m1)
+    m1.flip_dot(nf, pitch=16, levels=0, seed=9)
+    m2.flip_dot(nf, pitch=16, levels=0, seed=9)
+    assert np.array_equal(m1.numpy(), m2.numpy())
+
+    # Layer color source: left half pure red (flips ON), right half black (stays OFF)
+    src = np.zeros((100, 160, 4), np.float32)
+    src[..., 3] = 1
+    src[:, :80, 0] = 1
+    col_lay = dark(160, 100)
+    col_lay.flip_dot(dd.Layer.from_numpy(src), pitch=16, seed=2)
+    cp = col_lay.numpy()
+    assert cp[20:80, 16:64, 0].max() > 0.7 and cp[20:80, 96:144, 0].max() < 0.35
+

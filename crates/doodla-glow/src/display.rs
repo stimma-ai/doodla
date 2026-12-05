@@ -18,16 +18,28 @@ const REGION: ParamSpec = ParamSpec::new("region", ParamKind::Any, doodla_core::
 /// IN-18 / IN-14 Nixie cathodes: rounded open bends, curved stems, and crisp loops.
 fn nixie_digit_strokes(c: char) -> Option<&'static str> {
     Some(match c {
-        '0' => "M 2.0,0.2 C 0.5,0.2 0.2,1.8 0.2,3.0 C 0.2,4.4 0.5,5.8 2.0,5.8 C 3.5,5.8 3.8,4.4 3.8,3.0 C 3.8,1.8 3.5,0.2 2.0,0.2",
+        '0' => {
+            "M 2.0,0.2 C 0.5,0.2 0.2,1.8 0.2,3.0 C 0.2,4.4 0.5,5.8 2.0,5.8 C 3.5,5.8 3.8,4.4 3.8,3.0 C 3.8,1.8 3.5,0.2 2.0,0.2"
+        }
         '1' => "M 1.0,1.2 Q 1.8,0.8 2.1,0.2 L 2.1,5.8",
         '2' => "M 0.4,1.6 C 0.5,0.2 2.0,0.0 2.9,0.4 C 3.8,0.8 3.8,2.1 2.9,3.0 C 1.9,4.0 0.7,4.9 0.3,5.8 L 3.8,5.8",
-        '3' => "M 0.5,0.3 L 3.6,0.3 L 1.8,2.5 C 3.1,2.4 3.9,3.3 3.7,4.6 C 3.5,5.7 2.2,6.0 1.2,5.7 C 0.6,5.5 0.3,5.1 0.2,4.7",
+        '3' => {
+            "M 0.5,0.3 L 3.6,0.3 L 1.8,2.5 C 3.1,2.4 3.9,3.3 3.7,4.6 C 3.5,5.7 2.2,6.0 1.2,5.7 C 0.6,5.5 0.3,5.1 0.2,4.7"
+        }
         '4' => "M 3.0,5.8 L 3.0,0.2 C 2.0,1.6 1.0,2.9 0.2,4.1 L 3.9,4.1",
-        '5' => "M 3.6,0.2 L 0.8,0.2 L 0.6,2.6 C 1.6,2.1 3.7,2.4 3.7,4.1 C 3.7,5.6 2.1,6.0 1.0,5.7 C 0.5,5.5 0.3,5.1 0.2,4.8",
-        '6' => "M 3.3,0.4 C 2.3,-0.1 0.8,0.6 0.4,2.3 C 0.1,3.9 0.4,5.8 2.0,5.8 C 3.4,5.8 3.8,4.7 3.7,3.7 C 3.5,2.5 2.0,2.2 0.6,3.2",
+        '5' => {
+            "M 3.6,0.2 L 0.8,0.2 L 0.6,2.6 C 1.6,2.1 3.7,2.4 3.7,4.1 C 3.7,5.6 2.1,6.0 1.0,5.7 C 0.5,5.5 0.3,5.1 0.2,4.8"
+        }
+        '6' => {
+            "M 3.3,0.4 C 2.3,-0.1 0.8,0.6 0.4,2.3 C 0.1,3.9 0.4,5.8 2.0,5.8 C 3.4,5.8 3.8,4.7 3.7,3.7 C 3.5,2.5 2.0,2.2 0.6,3.2"
+        }
         '7' => "M 0.3,0.2 L 3.8,0.2 C 2.9,1.8 1.9,3.9 1.4,5.8",
-        '8' => "M 2.0,2.8 C 3.3,2.5 3.6,1.3 3.1,0.6 C 2.6,0.0 1.4,0.0 0.9,0.6 C 0.4,1.3 0.7,2.5 2.0,2.8 C 3.5,3.1 4.0,4.3 3.4,5.2 C 2.9,6.0 1.1,6.0 0.6,5.2 C 0.0,4.3 0.5,3.1 2.0,2.8",
-        '9' => "M 3.4,2.8 C 2.1,3.7 0.6,3.4 0.4,2.2 C 0.2,1.1 0.9,0.2 2.0,0.2 C 3.5,0.2 3.8,2.0 3.6,3.7 C 3.3,5.3 1.9,6.1 0.7,5.6",
+        '8' => {
+            "M 2.0,2.8 C 3.3,2.5 3.6,1.3 3.1,0.6 C 2.6,0.0 1.4,0.0 0.9,0.6 C 0.4,1.3 0.7,2.5 2.0,2.8 C 3.5,3.1 4.0,4.3 3.4,5.2 C 2.9,6.0 1.1,6.0 0.6,5.2 C 0.0,4.3 0.5,3.1 2.0,2.8"
+        }
+        '9' => {
+            "M 3.4,2.8 C 2.1,3.7 0.6,3.4 0.4,2.2 C 0.2,1.1 0.9,0.2 2.0,0.2 C 3.5,0.2 3.8,2.0 3.6,3.7 C 3.3,5.3 1.9,6.1 0.7,5.6"
+        }
         '-' => "M 0.6,3.0 L 3.4,3.0",
         '.' => "M 1.9,5.3 L 2.1,5.7",
         _ => return None,
@@ -60,9 +72,7 @@ pub const NIXIE: OpSpec = OpSpec {
             .sweep(60.0, 400.0)
             .doc("Height of a tube from exhaust tip to socket base."),
         ParamSpec::choice("align", &["left", "center", "right"], "left").doc("Horizontal alignment around x."),
-        ParamSpec::float("spacing", 0.12)
-            .range(0.0, 2.0)
-            .doc("Gap between tubes, as a fraction of the tube height."),
+        ParamSpec::float("spacing", 0.12).range(0.0, 2.0).doc("Gap between tubes, as a fraction of the tube height."),
         ParamSpec::color("color", "#ff5a14").doc("Warm cathode discharge color."),
         ParamSpec::float("brightness", 1.35)
             .range(0.0, 50.0)
@@ -101,11 +111,7 @@ fn hex_mesh_cov(px: f32, py: f32, pitch: f32) -> f32 {
     let ay = y - (y * INV_SQRT3 + 0.5).floor() * SQRT3;
     let bx = (x - 0.5) - x.floor();
     let by = (y - HALF_SQRT3) - (y * INV_SQRT3).floor() * SQRT3;
-    let (hx, hy) = if ax * ax + ay * ay < bx * bx + by * by {
-        (ax.abs(), ay.abs())
-    } else {
-        (bx.abs(), by.abs())
-    };
+    let (hx, hy) = if ax * ax + ay * ay < bx * bx + by * by { (ax.abs(), ay.abs()) } else { (bx.abs(), by.abs()) };
     // Exact distance to regular hexagon border (apothem = 0.5), zero sqrts!
     let d_px = (0.5 - hx.max(0.5 * hx + HALF_SQRT3 * hy)) * pitch;
     let half_wire = (pitch * 0.085).clamp(0.35, 1.3);
@@ -170,18 +176,30 @@ fn digit_pixel_segs(c: char, dx0: f32, dy0: f32, dw: f32, dh: f32) -> Vec<([f32;
         if pts.len() < 2 {
             continue;
         }
-        // Step by 2 (6 chords per cubic) so splat stays fast while remaining smooth under Gaussian blur.
+        // Keep every sharp corner (L vertices) verbatim; only thin gentle consecutive curve chords.
         let mut prev = map(pts[0]);
-        let mut i = 2usize;
+        let mut i = 1usize;
         while i < pts.len() {
             let cur = map(pts[i]);
-            segs.push((prev, cur));
-            prev = cur;
-            i += 2;
-        }
-        let last = map(*pts.last().unwrap());
-        if (last[0] - prev[0]).hypot(last[1] - prev[1]) > 1e-4 {
-            segs.push((prev, last));
+            if i + 1 < pts.len() {
+                let nxt = map(pts[i + 1]);
+                let (ax, ay) = (cur[0] - prev[0], cur[1] - prev[1]);
+                let (bx, by) = (nxt[0] - cur[0], nxt[1] - cur[1]);
+                let la = ax.hypot(ay);
+                let lb = bx.hypot(by);
+                if la > 1e-4 && lb > 1e-4 && (ax * bx + ay * by) / (la * lb) > 0.94 && la + lb < dw * 0.45 {
+                    // Smooth curve pair: skip `cur` and bridge straight to `nxt`.
+                    segs.push((prev, nxt));
+                    prev = nxt;
+                    i += 2;
+                    continue;
+                }
+            }
+            if (cur[0] - prev[0]).hypot(cur[1] - prev[1]) > 1e-4 {
+                segs.push((prev, cur));
+                prev = cur;
+            }
+            i += 1;
         }
     }
     segs
@@ -337,14 +355,7 @@ fn nixie(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                         count += 1;
                     }
                 }
-                tubes.push(TubeGeom {
-                    cx,
-                    tw: cw,
-                    y_top: y0_doc,
-                    y_bot: y0_doc + size,
-                    is_colon: false,
-                    ghost_segs,
-                });
+                tubes.push(TubeGeom { cx, tw: cw, y_top: y0_doc, y_bot: y0_doc + size, is_colon: false, ghost_segs });
             }
         }
         cur_x += cw + spacing;
@@ -483,11 +494,8 @@ fn nixie(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     let d_dome = ((ex * ex + ey * ey).sqrt() - 1.0) * dome_rx.min(dome_ry);
                     let tx = dx / tip_rx;
                     let ty = (py - y_tip_base) / tip_ry;
-                    let d_tip = if py <= y_tip_base {
-                        ((tx * tx + ty * ty).sqrt() - 1.0) * tip_rx.min(tip_ry)
-                    } else {
-                        1e6
-                    };
+                    let d_tip =
+                        if py <= y_tip_base { ((tx * tx + ty * ty).sqrt() - 1.0) * tip_rx.min(tip_ry) } else { 1e6 };
                     d_dome.min(d_tip)
                 } else if py <= y_sock_top {
                     adx - half_w
@@ -622,8 +630,8 @@ impl FlipSource {
                     return (0.0, front);
                 }
                 let rgb = [0, 1, 2].map(|k| srgb_to_linear_fast((p[k] / a).clamp(0.0, 1.0)));
-                let lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]).clamp(0.0, 1.0) * a;
-                (lum, rgb)
+                let peak = rgb[0].max(rgb[1]).max(rgb[2]).clamp(0.0, 1.0) * a;
+                (peak, rgb)
             }
         }
     }
@@ -640,10 +648,7 @@ pub const FLIP_DOT: OpSpec = OpSpec {
     params: &[
         ParamSpec::new("source", ParamKind::Any, doodla_core::op::DefaultValue::Required)
             .doc("What to show: a Field of 0..1 flip state, or a Layer of colors."),
-        ParamSpec::length("pitch", 18.0)
-            .range(1e-3, 1e6)
-            .sweep(8.0, 40.0)
-            .doc("Distance between dot centers."),
+        ParamSpec::length("pitch", 18.0).range(1e-3, 1e6).sweep(8.0, 40.0).doc("Distance between dot centers."),
         ParamSpec::color("color", "#d8ff2a").doc("Matte front-face color for a Field source."),
         ParamSpec::color("back_color", "#1a1c20").doc("Matte back-face color when a disc is flipped off."),
         ParamSpec::color("board", "#0b0c0e").doc("Chassis frame color between pockets; none to leave the layer."),
@@ -939,6 +944,11 @@ mod tests {
             let segs = digit_pixel_segs(c, 0.0, 0.0, 40.0, 60.0);
             assert!(!segs.is_empty(), "nixie digit {c:?} produced no segments");
         }
+        // Verify sharp L corners on 3 and 5 are preserved on their top bars.
+        let s3 = digit_pixel_segs('3', 0.0, 0.0, 40.0, 60.0);
+        assert!(s3.iter().any(|&(a, b)| a[1] < 5.0 && b[1] < 5.0 && (b[0] - a[0]).abs() > 20.0));
+        let s5 = digit_pixel_segs('5', 0.0, 0.0, 40.0, 60.0);
+        assert!(s5.iter().any(|&(a, b)| a[1] < 5.0 && b[1] < 5.0 && (b[0] - a[0]).abs() > 20.0));
         let mut l = Layer::filled(260, 180, 1.0, Color::rgb(0.01, 0.01, 0.012));
         call(
             "nixie",

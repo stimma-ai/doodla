@@ -240,11 +240,7 @@ fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     let u2 = u * u;
                     let q = (u2 * u2 + v4).sqrt().sqrt();
                     let vig = (1.0 - curv * 0.5 * q * q * q).max(0.0);
-                    let rim = if -sd < rim_band {
-                        1.0 - curv * 0.45 * (1.0 - smooth(0.0, rim_band, -sd))
-                    } else {
-                        1.0
-                    };
+                    let rim = if -sd < rim_band { 1.0 - curv * 0.45 * (1.0 - smooth(0.0, rim_band, -sd)) } else { 1.0 };
                     let k = vig * rim;
                     c[0] = soft(c[0] * k);
                     c[1] = soft(c[1] * k);
@@ -253,16 +249,8 @@ fn tube_face(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                         let wx = (u + 0.42) * (1.0 / 0.36);
                         let wx2 = wx * wx;
                         let w4 = wx2 * wx2 + wy4;
-                        let win = if w4 < 5.0625 {
-                            (1.0 - smooth(0.3, 1.5, w4.sqrt().sqrt())) * win_y
-                        } else {
-                            0.0
-                        };
-                        let glint = if glint_y > 0.0 {
-                            glint_y * (1.0 - smooth(0.3, 0.75, u.abs()))
-                        } else {
-                            0.0
-                        };
+                        let win = if w4 < 5.0625 { (1.0 - smooth(0.3, 1.5, w4.sqrt().sqrt())) * win_y } else { 0.0 };
+                        let glint = if glint_y > 0.0 { glint_y * (1.0 - smooth(0.3, 0.75, u.abs())) } else { 0.0 };
                         let r = refl * (0.02 * win + 0.06 * glint + 0.012 * sheen_y);
                         c[0] += r * 0.92 * (1.0 - c[0]).max(0.0);
                         c[1] += r * 0.96 * (1.0 - c[1]).max(0.0);

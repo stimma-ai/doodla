@@ -81,18 +81,8 @@ fn glyph(c: char) -> Option<Glyph> {
             Low,
             "M 4.2,0.2 C 3.9,2.1 3.7,4.1 3.7,5.5 C 3.8,6.1 4.4,5.7 4.9,5.0; M 1.0,3.2 Q 2.5,2.9 4.0,3.0; M 1.3,0.2 C 1.1,2.1 0.8,4.0 0.6,5.9",
         ),
-        'I' => g(
-            3.3,
-            None,
-            None,
-            "M 1.0,0.6 Q 2.2,0.0 3.2,0.4 C 2.6,1.9 2.2,3.8 1.9,5.4 C 1.7,6.1 0.8,6.1 0.4,5.4",
-        ),
-        'J' => g(
-            3.8,
-            None,
-            None,
-            "M 1.2,0.6 Q 2.6,0.0 3.7,0.3 C 3.3,2.2 3.0,4.3 2.7,5.7 C 2.4,6.7 1.0,6.6 0.4,5.4",
-        ),
+        'I' => g(3.3, None, None, "M 1.0,0.6 Q 2.2,0.0 3.2,0.4 C 2.6,1.9 2.2,3.8 1.9,5.4 C 1.7,6.1 0.8,6.1 0.4,5.4"),
+        'J' => g(3.8, None, None, "M 1.2,0.6 Q 2.6,0.0 3.7,0.3 C 3.3,2.2 3.0,4.3 2.7,5.7 C 2.4,6.7 1.0,6.6 0.4,5.4"),
         'K' => g(
             4.8,
             None,
@@ -159,12 +149,7 @@ fn glyph(c: char) -> Option<Glyph> {
             Low,
             "M 0.9,0.3 C 0.7,2.2 0.5,4.5 1.1,5.5 C 1.8,6.3 3.2,5.8 3.7,4.1 C 4.0,2.7 4.2,1.2 4.3,0.2 C 4.1,2.2 3.9,4.4 4.0,5.5 C 4.1,6.1 4.5,5.7 4.9,5.0",
         ),
-        'V' => g(
-            4.7,
-            None,
-            None,
-            "M 0.5,0.3 C 1.0,2.2 1.5,4.4 2.1,5.9 C 3.0,4.3 3.9,2.1 4.5,0.2",
-        ),
+        'V' => g(4.7, None, None, "M 0.5,0.3 C 1.0,2.2 1.5,4.4 2.1,5.9 C 3.0,4.3 3.9,2.1 4.5,0.2"),
         'W' => g(
             5.7,
             None,
@@ -203,12 +188,9 @@ fn glyph(c: char) -> Option<Glyph> {
             High,
             "M 0.0,5.0 C 0.8,3.7 1.9,1.3 1.7,0.3 C 1.5,-0.1 0.7,0.1 0.6,1.1 C 0.5,2.6 0.4,4.6 0.6,5.4 C 0.9,6.2 2.3,6.2 2.9,5.3 C 3.5,4.5 3.4,3.1 2.6,2.9 C 2.1,2.8 2.4,3.4 3.7,3.1",
         ),
-        'c' => g(
-            3.4,
-            None,
-            Low,
-            "M 2.9,3.2 C 2.5,2.5 1.2,2.5 0.6,3.5 C 0.0,4.5 0.5,6.0 1.8,6.0 C 2.5,6.0 3.0,5.6 3.4,5.0",
-        ),
+        'c' => {
+            g(3.4, None, Low, "M 2.9,3.2 C 2.5,2.5 1.2,2.5 0.6,3.5 C 0.0,4.5 0.5,6.0 1.8,6.0 C 2.5,6.0 3.0,5.6 3.4,5.0")
+        }
         'd' => g(
             4.0,
             None,
@@ -368,12 +350,7 @@ fn glyph(c: char) -> Option<Glyph> {
             None,
             "M 0.8,1.1 C 1.2,0.1 2.9,-0.1 3.5,0.8 C 4.0,1.6 3.2,2.7 1.8,2.9 C 3.3,3.0 4.1,3.9 3.6,5.0 C 3.1,6.1 1.2,6.3 0.5,5.3",
         ),
-        '4' => g(
-            4.3,
-            None,
-            None,
-            "M 3.0,5.9 C 3.0,3.9 3.1,1.9 3.1,0.1 C 2.2,1.5 1.1,2.9 0.3,4.1 Q 2.1,4.0 4.0,4.0",
-        ),
+        '4' => g(4.3, None, None, "M 3.0,5.9 C 3.0,3.9 3.1,1.9 3.1,0.1 C 2.2,1.5 1.1,2.9 0.3,4.1 Q 2.1,4.0 4.0,4.0"),
         '5' => g(
             4.2,
             None,
@@ -442,12 +419,7 @@ fn glyph(c: char) -> Option<Glyph> {
             None,
             "M 3.4,2.5 C 2.6,1.8 1.5,2.2 1.3,3.2 C 1.1,4.1 1.9,4.6 2.7,4.2 C 3.3,3.8 3.5,2.8 3.4,2.1 C 3.3,3.6 3.5,4.7 4.2,4.4 C 4.9,4.0 4.9,1.8 4.1,0.8 C 3.2,-0.2 1.4,-0.1 0.6,1.2 C -0.2,2.6 0.1,5.0 1.5,5.8 C 2.4,6.3 3.5,6.1 4.3,5.6",
         ),
-        '#' => g(
-            4.4,
-            None,
-            None,
-            "M 1.6,0.4 L 1.0,5.6; M 3.4,0.4 L 2.8,5.6; M 0.3,2.2 L 4.1,2.2; M 0.1,4.0 L 3.9,4.0",
-        ),
+        '#' => g(4.4, None, None, "M 1.6,0.4 L 1.0,5.6; M 3.4,0.4 L 2.8,5.6; M 0.3,2.2 L 4.1,2.2; M 0.1,4.0 L 3.9,4.0"),
         '%' => g(
             4.6,
             None,
@@ -531,18 +503,14 @@ fn sample_quad(out: &mut Vec<[f64; 2]>, p0: [f64; 2], c: [f64; 2], p1: [f64; 2],
     for k in 1..=steps {
         let t = k as f64 / steps as f64;
         let u = 1.0 - t;
-        out.push([u * u * p0[0] + 2.0 * u * t * c[0] + t * t * p1[0], u * u * p0[1] + 2.0 * u * t * c[1] + t * t * p1[1]]);
+        out.push([
+            u * u * p0[0] + 2.0 * u * t * c[0] + t * t * p1[0],
+            u * u * p0[1] + 2.0 * u * t * c[1] + t * t * p1[1],
+        ]);
     }
 }
 
-fn sample_cubic(
-    out: &mut Vec<[f64; 2]>,
-    p0: [f64; 2],
-    c1: [f64; 2],
-    c2: [f64; 2],
-    p1: [f64; 2],
-    steps: usize,
-) {
+fn sample_cubic(out: &mut Vec<[f64; 2]>, p0: [f64; 2], c1: [f64; 2], c2: [f64; 2], p1: [f64; 2], steps: usize) {
     for k in 1..=steps {
         let t = k as f64 / steps as f64;
         let u = 1.0 - t;
@@ -620,12 +588,8 @@ pub fn layout(
     let mut out = Vec::new();
 
     for (li, line) in text.split('\n').enumerate() {
-        let glyphs: Vec<Glyph> = line
-            .chars()
-            .map(|c| glyph(c).unwrap_or_else(|| glyph('?').unwrap()))
-            .collect();
-        let width: f64 =
-            glyphs.iter().map(|g| g.adv).sum::<f64>() + gap * glyphs.len().saturating_sub(1) as f64;
+        let glyphs: Vec<Glyph> = line.chars().map(|c| glyph(c).unwrap_or_else(|| glyph('?').unwrap())).collect();
+        let width: f64 = glyphs.iter().map(|g| g.adv).sum::<f64>() + gap * glyphs.len().saturating_sub(1) as f64;
         let x0 = match align {
             "center" => x - width * u / 2.0,
             "right" => x - width * u,
@@ -680,8 +644,7 @@ pub fn layout(
                     prev_exit = Join::Break;
                 }
                 for sec_raw in stroke_iter {
-                    let sec: Vec<[f64; 2]> =
-                        parse_stroke(sec_raw).into_iter().map(|p| [p[0] + pen, p[1]]).collect();
+                    let sec: Vec<[f64; 2]> = parse_stroke(sec_raw).into_iter().map(|p| [p[0] + pen, p[1]]).collect();
                     if sec.len() >= 2 {
                         accents.push(sec);
                     }
@@ -720,12 +683,7 @@ mod tests {
             if c == ' ' {
                 continue;
             }
-            let strokes: Vec<_> = gl
-                .strokes
-                .split(';')
-                .filter(|s| !s.trim().is_empty())
-                .map(parse_stroke)
-                .collect();
+            let strokes: Vec<_> = gl.strokes.split(';').filter(|s| !s.trim().is_empty()).map(parse_stroke).collect();
             assert!(!strokes.is_empty(), "glyph {c:?} has no strokes");
             for (i, st) in strokes.iter().enumerate() {
                 assert!(st.len() >= 2, "glyph {c:?} stroke {i} has {} points", st.len());

@@ -144,17 +144,14 @@ fn led_matrix(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let square = p.s("shape") == "square";
     let unlit = p.f("unlit") as f32;
     let board = if p.is_set("board") { Some(lin(p.color("board"))) } else { None };
-    let board_srgb = board.map(|b| [linear_to_srgb_fast(b[0]), linear_to_srgb_fast(b[1]), linear_to_srgb_fast(b[2]), 1.0]);
+    let board_srgb =
+        board.map(|b| [linear_to_srgb_fast(b[0]), linear_to_srgb_fast(b[1]), linear_to_srgb_fast(b[2]), 1.0]);
     // Unlit lens: a faint, tinted dome.
     let hue = crate::light::hue_of(if matches!(source, Source::Field(_)) { color } else { [1.0, 0.9, 0.85] });
     let unlit_rgb = [unlit * hue[0] * 0.15, unlit * hue[1] * 0.15, unlit * hue[2] * 0.15];
     let lens_base = [0.005 + 0.01 * hue[0], 0.005 + 0.01 * hue[1], 0.005 + 0.01 * hue[2]];
-    let lens_base_srgb = [
-        linear_to_srgb_fast(lens_base[0]),
-        linear_to_srgb_fast(lens_base[1]),
-        linear_to_srgb_fast(lens_base[2]),
-        1.0,
-    ];
+    let lens_base_srgb =
+        [linear_to_srgb_fast(lens_base[0]), linear_to_srgb_fast(lens_base[1]), linear_to_srgb_fast(lens_base[2]), 1.0];
     let mut buf = LightBuf::new(w, h);
     let x0 = rx.floor().max(0.0) as usize;
     let x1 = ((rx + rw).ceil().max(0.0) as usize).min(w);

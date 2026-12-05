@@ -130,7 +130,8 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // Tight bounding box of all runs, padded by reach.
     let reach = rad * 1.5 + 1.0;
     let cover_r = rad * 1.3 + 1.0;
-    let (mut rmin_x, mut rmin_y, mut rmax_x, mut rmax_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let (mut rmin_x, mut rmin_y, mut rmax_x, mut rmax_y) =
+        (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     for r in &runs {
         for &pt in &r.pts {
             rmin_x = rmin_x.min(pt[0]);
@@ -236,11 +237,7 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (wall_tight, wall_half) = if need_wall {
         pyr.as_ref()
             .map(|py| {
-                py.eval(
-                    &emit,
-                    &[glow_r * 0.35, glow_r * 1.0, glow_r * 2.2],
-                    &[0.5 * spill, 0.9 * spill, 0.9 * spill],
-                )
+                py.eval(&emit, &[glow_r * 0.35, glow_r * 1.0, glow_r * 2.2], &[0.5 * spill, 0.9 * spill, 0.9 * spill])
             })
             .unwrap_or((None, None))
     } else {
@@ -681,7 +678,7 @@ impl Shade<'_> {
         let z = (1.0 - r * r).max(0.0).sqrt();
         // Glass normal and a highlight from a window up and to the left.
         // Normalized half-vector for light [-0.36, -0.62, 0.70] + view [0, 0, 1].
-        const HV: [f32; 3] = [-0.195_099_1, -0.336_004_0, 0.921_301_3];
+        const HV: [f32; 3] = [-0.195_099_1, -0.336_004, 0.921_301_3];
         let ndh = (hit.nx * r * HV[0] + hit.ny * r * HV[1] + z * HV[2]).max(0.0);
         let spec = fast_spec(ndh);
         let lit = if in_boot || run.behind { 0.0 } else { ((hit.lit - 0.4) / 0.2).clamp(0.0, 1.0) };

@@ -489,14 +489,8 @@ fn light_trail(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let e = ((fr - 0.7) / 0.3).clamp(0.0, 1.0);
         mix3(cols[i], cols[j], e * e * (3.0 - 2.0 * e))
     };
-    let look = Look {
-        fresh: [intensity; 3],
-        after: [intensity; 3],
-        sigma_nom,
-        sigma,
-        dwell_px: 0.0,
-        per_segment: true,
-    };
+    let look =
+        Look { fresh: [intensity; 3], after: [intensity; 3], sigma_nom, sigma, dwell_px: 0.0, per_segment: true };
     let strobe = p.len("strobe") as f32;
     let gaps = (strobe > 0.0).then(|| (strobe, p.f("duty") as f32));
     let mut prims = trace(&strokes, &look, None, &[], &color_at, gaps);

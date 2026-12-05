@@ -418,11 +418,8 @@ impl Pyramid {
         }
         let f = (1u32 << lvl) as f32;
         let f2 = f * f;
-        let var_added = if lvl == 1 {
-            (f2 - 1.0) / 12.0 + 2.0 / 3.0
-        } else {
-            (f2 - 1.0) / 12.0 + f2 / 24.0 + 2.0 / 3.0
-        };
+        let var_added =
+            if lvl == 1 { (f2 - 1.0) / 12.0 + 2.0 / 3.0 } else { (f2 - 1.0) / 12.0 + f2 / 24.0 + 2.0 / 3.0 };
         (sigma * sigma - var_added).max(0.0).sqrt() / f
     }
 
@@ -445,17 +442,17 @@ impl Pyramid {
         }
         Some(Self { levels, bounds0, w: buf.w, h: buf.h })
     }
+}
 
+/// A cropped full-resolution glow contribution: `([x0, y0, x1, y1], rgba_data)`.
+pub type TightCrop = ([usize; 4], Vec<f32>);
+
+impl Pyramid {
     /// Evaluates `sum_i weights[i] * G(sigmas[i]) * buf` without modifying `buf`:
-    /// returns an optional cropped level-0 contribution `(x0, y0, cw, ch, data)` for
+    /// returns an optional cropped level-0 contribution `([x0, y0, x1, y1], data)` for
     /// tight scales (`L == 0`) and an optional half-resolution buffer for all wider scales
     /// (`L >= 1`).
-    pub fn eval(
-        &self,
-        buf: &LightBuf,
-        sigmas: &[f32],
-        weights: &[f32],
-    ) -> (Option<([usize; 4], Vec<f32>)>, Option<HalfBuf>) {
+    pub fn eval(&self, buf: &LightBuf, sigmas: &[f32], weights: &[f32]) -> (Option<TightCrop>, Option<HalfBuf>) {
         let mut by_lvl: Vec<Vec<(f32, f32)>> = vec![Vec::new(); self.levels.len()];
         for (&s, &wt) in sigmas.iter().zip(weights) {
             if s <= 0.0 || wt <= 0.0 {
@@ -669,16 +666,7 @@ fn add_scaled(dst: &mut [f32], src: &[f32], wt: f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn add_scaled_rect(
-    dst: &mut [f32],
-    dw: usize,
-    src: &[f32],
-    x0: usize,
-    y0: usize,
-    cw: usize,
-    ch: usize,
-    wt: f32,
-) {
+fn add_scaled_rect(dst: &mut [f32], dw: usize, src: &[f32], x0: usize, y0: usize, cw: usize, ch: usize, wt: f32) {
     let start = y0 * dw * 4;
     let end = (y0 + ch) * dw * 4;
     par::rows_mut(&mut dst[start..end], dw * 4, |j, row| {
@@ -776,12 +764,8 @@ fn upsample2_new(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec
 /// by a Gaussian of deviation `sigmas[i]` pixels. Glass, lens and eye scatter at
 /// several scales at once, so a glow is a sum of a few, not one blur.
 pub fn scatter(buf: &mut LightBuf, sigmas: &[f32], weights: &[f32]) {
-    let max_s = sigmas
-        .iter()
-        .zip(weights)
-        .filter(|(s, wt)| **s > 0.0 && **wt > 0.0)
-        .map(|(s, _)| *s)
-        .fold(0.0f32, f32::max);
+    let max_s =
+        sigmas.iter().zip(weights).filter(|(s, wt)| **s > 0.0 && **wt > 0.0).map(|(s, _)| *s).fold(0.0f32, f32::max);
     if max_s <= 0.0 || buf.w == 0 || buf.h == 0 {
         return;
     }
@@ -1165,8 +1149,7 @@ mod tests {
             }
         }
         let peak = exact[(80 * w + 80) * 4];
-        let max_err =
-            b_pyr.data.iter().zip(&exact).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let max_err = b_pyr.data.iter().zip(&exact).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert!(max_err / peak < 0.005, "relative max err {} (abs {max_err} / peak {peak})", max_err / peak);
     }
 

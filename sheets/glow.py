@@ -1,14 +1,15 @@
 """Glow: lines drawn in light. Vector displays in green, amber and white; an
-oscilloscope; a trace drawn once and fading; neon signs on a dark brick wall with a
-close-up of the glass; LED dot matrix and seven-segment displays; laser beams
-through haze; and long-exposure light painting."""
+oscilloscope; a trace drawn once and fading; script and block neon signs on a dark
+brick wall with a close-up of the glass; LED dot matrix and seven-segment displays;
+vintage Nixie tubes and electromagnetic flip-dot boards; laser beams through haze;
+and long-exposure light painting."""
 
 import math
 
 import numpy as np
 from _common import dd, grid, inputs
 
-TITLE = "glow: vector displays, oscilloscopes, neon, LEDs, lasers and light painting"
+TITLE = "glow: vector displays, oscilloscopes, neon, LEDs, Nixie, flip-dot, lasers and light painting"
 
 PX = 512
 DOC = 1000.0
@@ -50,19 +51,23 @@ ARGS = {
         "colors": ["#ff3355", "#ffcc22", "#22ff88", "#3388ff"],
         "sparks": 150,
     },
-    "neon_tube": {"points": dd.vector_text("NEON", 500, 620, size=240, align="center"), "connect": True},
+    "neon_tube": {"points": dd.vector_text("Neon", 500, 620, size=240, align="center", style="script"), "connect": True},
     "led_matrix": {"source": _WORD},
     "seven_segment": {"text": "12:45", "x": 60, "y": 330, "size": 300},
+    "nixie": {"text": "23:59", "x": 500, "y": 310, "size": 300, "align": "center"},
+    "flip_dot": {"source": _WORD, "pitch": 18},
     "vector_text": {"text": "VECTOR TEXT", "x": 100, "y": 500, "size": 60},
 }
 TARGETS = {
-    "beam": 150.0,
-    "light_trail": 150.0,
-    "neon_tube": 150.0,
-    "led_matrix": 100.0,
-    "seven_segment": 100.0,
-    "laser_beams": 150.0,
-    "tube_face": 30.0,
+    "beam": 25.0,
+    "light_trail": 25.0,
+    "neon_tube": 25.0,
+    "led_matrix": 25.0,
+    "seven_segment": 25.0,
+    "nixie": 25.0,
+    "flip_dot": 25.0,
+    "laser_beams": 25.0,
+    "tube_face": 20.0,
     "vector_text": 5.0,
 }
 SKIP_SWEEP = ["vector_text"]
@@ -92,6 +97,8 @@ INPUTS = {
     "laser_beams": _night,
     "led_matrix": _night,
     "seven_segment": _night,
+    "nixie": _night,
+    "flip_dot": _night,
     "neon_tube": _wall,
     "tube_face": _screen,
 }
@@ -298,19 +305,45 @@ def decay(t):
 
 def neon_open():
     lay = bricks(seed=1)
-    lay.neon_tube(dd.vector_text("OPEN", 500, 420, size=210, align="center", spacing=0.3), color="#ff3b22", width=15,
-                  connect=True, supports=170)
-    lay.neon_tube(heart(500, 700, 9.5), color="#ff2f9a", width=13)
+    lay.neon_tube(
+        dd.vector_text("Open", 500, 415, size=240, align="center", style="script"),
+        color="#ff3b22",
+        width=16,
+        connect=True,
+        supports=180,
+    )
+    lay.neon_tube(
+        "M 170,495 Q 500,535 830,495",
+        color="#ff9a2e",
+        width=11,
+    )
+    lay.neon_tube(heart(500, 725, 9.5), color="#ff2f9a", width=13)
     return lay
 
 
 def neon_bar():
     lay = bricks(seed=3)
-    lay.neon_tube(dd.vector_text("BAR", 500, 380, size=230, align="center", slant=0.15), color="#2f6bff", width=15,
-                  connect=True)
-    lay.neon_tube(dd.vector_text("COCKTAILS", 500, 610, size=80, align="center"), color="#ffd23a", width=9,
-                  connect=True, brightness=1.2)
-    lay.neon_tube(arrow(250, 0, 750, 800), color="#38ff8a", width=12)
+    lay.neon_tube(
+        dd.vector_text("Cocktails", 500, 335, size=170, align="center", style="script"),
+        color="#2fd8ff",
+        width=13,
+        connect=True,
+        supports=170,
+    )
+    lay.neon_tube(
+        dd.vector_text("BAR & EATS", 390, 580, size=82, align="center", spacing=0.22),
+        color="#ffd23a",
+        width=10.5,
+        connect=True,
+        brightness=1.15,
+    )
+    lay.neon_tube(
+        "M 795,475 L 925,475 L 860,550 L 795,475 M 860,550 L 860,625 M 822,625 L 898,625",
+        color="#38ff8a",
+        width=10,
+        connect=True,
+    )
+    lay.neon_tube(arrow(210, 0, 790, 795), color="#ff3b7a", width=12)
     return lay
 
 
@@ -360,6 +393,42 @@ def seg_meter():
     lay = ground((0.01, 0.02, 0.025))
     lay.seven_segment("-3.14", x=110, y=240, size=200, color="#33e0ff", slant=0.08)
     lay.seven_segment("A1 F0", x=110, y=600, size=150, color="#56ff6a", slant=0.0, thickness=0.18)
+    return lay
+
+
+def nixie_clock():
+    lay = ground((0.014, 0.011, 0.010))
+    lay.nixie("23:59", x=500, y=310, size=310, align="center")
+    return lay
+
+
+def nixie_digits():
+    lay = ground((0.014, 0.011, 0.010))
+    lay.nixie("0146", x=500, y=125, size=320, align="center", spacing=0.12)
+    lay.nixie("7825", x=500, y=535, size=320, align="center", spacing=0.12)
+    return lay
+
+
+def flip_dot_departures():
+    lay = ground((0.01, 0.01, 0.012))
+    f = dd.text_field("GATE 4\n09:42", x=500, y=420, size=240, align="center", font="sans", weight=800, like=lay)
+    lay.flip_dot(f, pitch=19, seed=3)
+    return lay
+
+
+def flip_dot_wave():
+    lay = ground((0.01, 0.01, 0.012))
+    d = PX / DOC
+    yy, xx = np.mgrid[0:PX, 0:PX].astype(np.float32) / d
+    r = np.hypot(xx - 500.0, yy - 500.0)
+    wave = np.clip(0.5 + 0.55 * np.sin(r * 0.021 - (xx - yy) * 0.006), 0.0, 1.0)
+    src = np.ones((PX, PX, 4), np.float32)
+    # Encode wave as linear brightness in a monochrome Layer for flip_dot continuous mid-flip motion.
+    srgb = np.where(wave <= 0.0031308, wave * 12.92, 1.055 * (wave ** (1.0 / 2.4)) - 0.055)
+    src[..., 0] = srgb * 0.96
+    src[..., 1] = srgb * 0.98
+    src[..., 2] = srgb * 0.92
+    lay.flip_dot(dd.Layer.from_numpy(src, density=d), pitch=28, levels=0, seed=5)
     return lay
 
 
@@ -413,8 +482,8 @@ def raster_tube():
 def paint_word():
     """A word written in the air with a penlight."""
     lay = ground((0.01, 0.01, 0.016))
-    lines = dd.vector_text("hello", 470, 580, size=150, align="center", slant=0.25)
-    lay.light_trail(lines, colors=["#7af0ff", "#c07aff"], cycle=500, width=9, wobble=5, seed=4)
+    lines = dd.vector_text("hello", 485, 585, size=210, align="center", style="script", slant=0.22)
+    lay.light_trail(lines, colors=["#7af0ff", "#c07aff"], cycle=500, width=9, wobble=4, seed=4)
     return lay
 
 
@@ -436,11 +505,11 @@ def sheet():
             (decay(1.05), "t = 1.05 s: done, fading"),
             (decay(1.6), "t = 1.6 s"),
             (raster_tube(), "shadow-mask tube"),
-            (paint_word(), "light painting: a penlight word"),
+            (paint_word(), "light painting: a penlight script word"),
         ]),
         ("neon", [
-            (neon_open(), "neon on a dark brick wall"),
-            (neon_bar(), "blue, yellow and green tubes"),
+            (neon_open(), "script neon & SVG underline on brick"),
+            (neon_bar(), "script + block + SVG martini glass"),
             (neon_off(), "off in room light; flickering"),
             (neon_closeup(), "close-up: core, clip, boot, crossover"),
         ]),
@@ -449,6 +518,12 @@ def sheet():
             (led_color(), "full-color LED panel"),
             (seg_clock(), "seven-segment clock"),
             (seg_meter(), "seven-segment meter"),
+        ]),
+        ("nixie, flip-dot", [
+            (nixie_clock(), "Nixie tube clock: mesh & ghost cathodes"),
+            (nixie_digits(), "Nixie wire-cathode digits"),
+            (flip_dot_departures(), "flip-dot transit departures board"),
+            (flip_dot_wave(), "flip-dot continuous mid-flip wave"),
         ]),
         ("lasers, light painting", [
             (lasers_fan(), "laser fan with sheets in haze"),
