@@ -159,19 +159,15 @@ def layer_facts(layer: Layer, opaque_background: bool = False) -> dict[str, Any]
 
     A named layer (``opaque_background`` false) is measured by its alpha even when it
     is fully opaque: everything on it is ink, there is no paper color to subtract."""
-    f = None
-    if opaque_background or not _fully_opaque(layer):
-        f = _facts_op(layer)
+    f = _facts_op(layer)
+    if f is not None and not opaque_background and f.get("background") is not None:
+        f = None  # the op took the layer for an opaque canvas and subtracted its color
     if f is None:
         f = measure(layer, opaque_background)
     # Rounded coverage can be 0 for a few pixels of ink; an ink box means ink.
     f["empty"] = not f.get("coverage") and not f.get("ink_box")
     return f
 
-
-def _fully_opaque(layer: Layer) -> bool:
-    a = layer.numpy(premultiplied=True)[..., 3]
-    return bool(a.size) and float(a.min()) >= 0.999
 
 
 def collect(canvas: Layer, layers: dict[str, Layer], doc_size: tuple[float, float]) -> dict[str, Any]:
