@@ -198,11 +198,25 @@ def icon_layer(px: int = CELL, color=(0.98, 0.76, 0.2)) -> dd.Layer:
 
 
 def over(layer: dd.Layer, bg) -> Image.Image:
-    """Flattens a layer over a solid color or a checkerboard, as an RGB image."""
+    """Flattens a layer over a solid color or a checkerboard, framed on ``(0, 0, DOC, DOC)``."""
     a = layer.numpy()
+    h, w = a.shape[:2]
+    cw = max(1, round(DOC * layer.density))
+    ch = max(1, round(DOC * layer.density))
+    ox = round(layer.extent[0] * layer.density)
+    oy = round(layer.extent[1] * layer.density)
+    if (ox, oy, w, h) != (0, 0, cw, ch):
+        canvas = np.zeros((ch, cw, 4), np.float32)
+        dx0 = max(0, ox)
+        dy0 = max(0, oy)
+        dx1 = min(cw, ox + w)
+        dy1 = min(ch, oy + h)
+        if dx1 > dx0 and dy1 > dy0:
+            canvas[dy0:dy1, dx0:dx1] = a[dy0 - oy:dy1 - oy, dx0 - ox:dx1 - ox]
+        a = canvas
+        h, w = ch, cw
     rgb = np.clip(a[..., :3], 0, 1)
     al = np.clip(a[..., 3:4], 0, 1)
-    h, w = al.shape[:2]
     if bg == "checker":
         yy, xx = np.mgrid[0:h, 0:w]
         c = (((yy // 12) + (xx // 12)) % 2).astype(np.float32)

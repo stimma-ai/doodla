@@ -48,8 +48,99 @@ const fn blend(default: &'static str) -> ParamSpec {
 
 fn blur1(v: &mut [f32], w: usize, h: usize, sigma: f32) {
     if sigma > 0.0 {
-        blur::gaussian_planes::<1>(v, w, h, sigma, sigma, Edge::Extend);
+        blur::gaussian_planes::<1>(v, w, h, sigma, sigma, Edge::Transparent);
     }
+}
+
+/// Pixel bounding box `[x0, y0, x1, y1]` of pixels with `alpha > 0.0`, or `None` if empty.
+fn alpha_bounds(layer: &Layer) -> Option<[usize; 4]> {
+    let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let rows = par::map(h, |y| {
+        let row = &layer.data[y * w * 4..(y + 1) * w * 4];
+        let mut lo = usize::MAX;
+        let mut hi = 0usize;
+        for x in 0..w {
+            if row[x * 4 + 3] > 0.0 {
+                lo = lo.min(x);
+                hi = x + 1;
+            }
+        }
+        (lo != usize::MAX).then_some((lo, hi))
+    });
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for (y, r) in rows.into_iter().enumerate() {
+        if let Some((lo, hi)) = r {
+            x0 = x0.min(lo);
+            y0 = y0.min(y);
+            x1 = x1.max(hi);
+            y1 = y + 1;
+        }
+    }
+    (x0 != usize::MAX).then_some([x0, y0, x1, y1])
+}
+
+/// Adds transparent pixels around `layer`: `add` is `[left, top, right, bottom]`.
+/// Shifts `layer.origin` so existing pixels keep their document position.
+fn pad_layer(layer: &mut Layer, add: [usize; 4]) {
+    if add == [0; 4] {
+        return;
+    }
+    let (ow, oh) = (layer.width, layer.height);
+    let nw = ow + add[0] + add[2];
+    let nh = oh + add[1] + add[3];
+    let mut out = Layer::new(nw, nh, layer.density);
+    out.origin = (layer.origin.0 - add[0] as f64 / layer.density, layer.origin.1 - add[1] as f64 / layer.density);
+    let src = &layer.data;
+    par::rows_mut(&mut out.data, nw * 4, |y, row| {
+        if y < add[1] || y >= add[1] + oh {
+            return;
+        }
+        let sy = y - add[1];
+        row[add[0] * 4..(add[0] + ow) * 4].copy_from_slice(&src[sy * ow * 4..(sy + 1) * ow * 4]);
+    });
+    *layer = out;
+}
+
+/// Grows `layer` just enough that `need` pixels (`[left, top, right, bottom]`) of empty
+/// space surround its non-transparent content. Returns the pixels added on each side.
+fn ensure_margin(layer: &mut Layer, need: [f32; 4]) -> [usize; 4] {
+    let Some([x0, y0, x1, y1]) = alpha_bounds(layer) else {
+        return [0; 4];
+    };
+    let have = [x0, y0, layer.width - x1, layer.height - y1];
+    let add: [usize; 4] = std::array::from_fn(|i| (need[i].max(0.0).ceil() as usize).saturating_sub(have[i]));
+    pad_layer(layer, add);
+    add
+}
+
+/// Trims unused transparent pixels from `added` margins (never shrinking inside the
+/// original layer bounds).
+fn trim_added_margin(layer: &mut Layer, added: [usize; 4]) {
+    if added == [0; 4] {
+        return;
+    }
+    let Some([x0, y0, x1, y1]) = alpha_bounds(layer) else {
+        return;
+    };
+    let have = [x0, y0, layer.width - x1, layer.height - y1];
+    let trim: [usize; 4] = std::array::from_fn(|i| have[i].saturating_sub(1).min(added[i]));
+    if trim == [0; 4] {
+        return;
+    }
+    let (ow, oh) = (layer.width, layer.height);
+    let nw = ow - trim[0] - trim[2];
+    let nh = oh - trim[1] - trim[3];
+    let mut out = Layer::new(nw, nh, layer.density);
+    out.origin = (layer.origin.0 + trim[0] as f64 / layer.density, layer.origin.1 + trim[1] as f64 / layer.density);
+    let src = &layer.data;
+    par::rows_mut(&mut out.data, nw * 4, |y, row| {
+        let sy = y + trim[1];
+        row.copy_from_slice(&src[(sy * ow + trim[0]) * 4..(sy * ow + trim[0] + nw) * 4]);
+    });
+    *layer = out;
 }
 
 /// `a` moved by `(dx, dy)` pixels, bilinear; `outside` beyond the edges.
@@ -161,11 +252,30 @@ fn grown(a: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
         return a.to_vec();
     }
     let f = Sdf::new(a, w, h, r.abs() + 2.0);
-    if r > 0.0 {
-        f.d.iter().zip(a).map(|(&d, &al)| cover(d, r).max(al)).collect()
-    } else {
-        f.d.iter().zip(a).map(|(&d, &al)| cover(d, r).min(al)).collect()
-    }
+    let mut out = vec![0.0f32; w * h];
+    par::rows_zip_mut(&mut out, w, a, w, |y, orow, arow| {
+        let drow = &f.d[y * w..(y + 1) * w];
+        if r > 0.0 {
+            for x in 0..w {
+                orow[x] = cover(drow[x], r).max(arow[x]);
+            }
+        } else {
+            for x in 0..w {
+                orow[x] = cover(drow[x], r).min(arow[x]);
+            }
+        }
+    });
+    out
+}
+
+#[inline]
+fn pow40(x: f32) -> f32 {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let x8 = x4 * x4;
+    let x16 = x8 * x8;
+    let x32 = x16 * x16;
+    x32 * x8
 }
 
 // ---------------------------------------------------------------------------
@@ -176,7 +286,7 @@ pub const DROP_SHADOW: OpSpec = OpSpec {
     name: "drop_shadow",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "A soft shadow of the layer's shape cast beneath it, offset by (dx, dy).",
+    doc: "A soft shadow of the layer's shape cast beneath it, offset by (dx, dy). Grows the layer's extent if the shadow reaches past its edge.",
     params: &[
         ParamSpec::length("dx", 6.0)
             .range(-1e6, 1e6)
@@ -206,11 +316,13 @@ fn drop_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let op = p.f("opacity") as f32;
     let eo = p.b("effect_only");
     let layer = ctx.layer()?;
+    let pad = spread.max(0.0) + 3.5 * sigma + 1.0;
+    ensure_margin(layer, [(-dx).max(0.0) + pad, (-dy).max(0.0) + pad, dx.max(0.0) + pad, dy.max(0.0) + pad]);
     let (w, h) = (layer.width, layer.height);
     let a = grown(&alpha_of(layer), w, h, spread);
     let mut s = shifted(&a, w, h, dx, dy, 0.0);
     blur1(&mut s, w, h, sigma);
-    s.iter_mut().for_each(|v| *v *= op);
+    par::rows_mut(&mut s, w, |_, row| row.iter_mut().for_each(|v| *v *= op));
     under(layer, &s, c, eo);
     Ok(Value::None)
 }
@@ -248,10 +360,11 @@ fn inner_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let a = grown(&alpha_of(layer), w, h, -choke);
-    let inv: Vec<f32> = a.iter().map(|v| 1.0 - v).collect();
-    let mut s = shifted(&inv, w, h, dx, dy, 1.0);
+    // Blurring `a` with transparent outside and taking `1 - blur(a)` is identical to
+    // blurring `1 - a` with outside = 1, so shapes touching the layer edge still shadow.
+    let mut s = shifted(&a, w, h, dx, dy, 0.0);
     blur1(&mut s, w, h, sigma);
-    atop(layer, m, eo, |x, y| (c, s[y * w + x] * op));
+    atop(layer, m, eo, |x, y| (c, (1.0 - s[y * w + x]) * op));
     Ok(Value::None)
 }
 
@@ -260,7 +373,7 @@ pub const OUTER_GLOW: OpSpec = OpSpec {
     name: "outer_glow",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "Light radiating outward from the shape's edges, beneath it.",
+    doc: "Light radiating outward from the shape's edges, beneath it. Grows the layer's extent if the glow reaches past its edge.",
     params: &[
         ParamSpec::length("radius", 14.0)
             .range(0.0, 1e6)
@@ -284,7 +397,12 @@ fn glow_map(a: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     let mut far = a.to_vec();
     blur1(&mut near, w, h, r * 0.25);
     blur1(&mut far, w, h, r * 0.6);
-    near.iter().zip(&far).map(|(n, f)| (1.25 * n + 0.9 * f).min(1.0)).collect()
+    par::rows_zip_mut(&mut near, w, &far, w, |_, nr, fr| {
+        for (n, &f) in nr.iter_mut().zip(fr) {
+            *n = (1.25 * *n + 0.9 * f).min(1.0);
+        }
+    });
+    near
 }
 
 fn outer_glow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
@@ -294,10 +412,12 @@ fn outer_glow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let op = p.f("opacity") as f32;
     let eo = p.b("effect_only");
     let layer = ctx.layer()?;
+    let need = spread.max(0.0) + 2.2 * r + 1.0;
+    ensure_margin(layer, [need; 4]);
     let (w, h) = (layer.width, layer.height);
     let a = grown(&alpha_of(layer), w, h, spread);
     let mut g = glow_map(&a, w, h, r);
-    g.iter_mut().for_each(|v| *v *= op);
+    par::rows_mut(&mut g, w, |_, row| row.iter_mut().for_each(|v| *v *= op));
     under(layer, &g, c, eo);
     Ok(Value::None)
 }
@@ -309,9 +429,9 @@ pub const INNER_GLOW: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Light glowing inward from the shape's edges (or outward from its center), clipped to the shape.",
     params: &[
-        ParamSpec::length("radius", 10.0)
+        ParamSpec::length("radius", 20.0)
             .range(0.0, 1e6)
-            .sweep(2.0, 40.0)
+            .sweep(4.0, 60.0)
             .doc("How far the glow reaches, in document units."),
         ParamSpec::length("choke", 0.0)
             .range(0.0, 1e6)
@@ -320,7 +440,7 @@ pub const INNER_GLOW: OpSpec = OpSpec {
         ParamSpec::choice("source", &["edge", "center"], "edge")
             .doc("Glow from the edges inward, or from the center outward."),
         ParamSpec::color("color", "#fff3c4").doc("Glow color."),
-        ParamSpec::float("opacity", 0.8).range(0.0, 1.0).sweep(0.0, 1.0).doc("Opacity of the glow."),
+        ParamSpec::float("opacity", 0.9).range(0.0, 1.0).sweep(0.0, 1.0).doc("Opacity of the glow."),
         blend("screen"),
         EFFECT_ONLY,
     ],
@@ -338,10 +458,21 @@ fn inner_glow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let a = grown(&alpha_of(layer), w, h, -choke);
-    let inv: Vec<f32> = a.iter().map(|v| 1.0 - v).collect();
-    let g = glow_map(&inv, w, h, r);
+    // Two-scale blur of `a` with transparent outside; `1 - blur(a)` is the exact blur
+    // of `1 - a` with outside = 1, giving a full luminous rim even at touching edges.
+    let mut near = a.clone();
+    let mut far = a;
+    blur1(&mut near, w, h, r * 0.35);
+    blur1(&mut far, w, h, r * 0.85);
+    par::rows_zip_mut(&mut near, w, &far, w, |_, nr, fr| {
+        for (n, &f) in nr.iter_mut().zip(fr) {
+            let inv_n = (1.0 - *n).clamp(0.0, 1.0);
+            let inv_f = (1.0 - f).clamp(0.0, 1.0);
+            *n = (1.4 * inv_n + 1.15 * inv_f).min(1.0);
+        }
+    });
     atop(layer, m, eo, |x, y| {
-        let v = g[y * w + x];
+        let v = near[y * w + x];
         (c, if center { 1.0 - v } else { v } * op)
     });
     Ok(Value::None)
@@ -355,7 +486,7 @@ pub const OUTLINE: OpSpec = OpSpec {
     name: "outline",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "A crisp outline around the layer's shape at any width, outside, inside or centered on the edge, with round or sharp corners.",
+    doc: "A crisp outline around the layer's shape at any width, outside, inside or centered on the edge, with round or sharp corners. Grows the layer's extent if the outline reaches past its edge.",
     params: &[
         ParamSpec::length("width", 4.0).range(0.0, 1e6).sweep(1.0, 30.0).doc("Outline width, in document units."),
         ParamSpec::color("color", "black").doc("Outline color."),
@@ -364,6 +495,10 @@ pub const OUTLINE: OpSpec = OpSpec {
         ParamSpec::choice("corners", &["round", "sharp"], "round").doc("round, or sharp (mitered) at convex corners."),
         OPACITY,
         EFFECT_ONLY,
+        ParamSpec::float("miter_limit", 6.0)
+            .range(1.0, 50.0)
+            .sweep(1.5, 12.0)
+            .doc("Maximum sharp-corner reach as a multiple of the outline width."),
     ],
     run: outline,
 };
@@ -375,38 +510,60 @@ fn outline(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let sharp = p.s("corners") == "sharp";
     let op = p.f("opacity") as f32;
     let eo = p.b("effect_only");
-    let layer = ctx.layer()?;
-    let (w, h) = (layer.width, layer.height);
-    let a = alpha_of(layer);
-    let f = Sdf::new(&a, w, h, wd + 2.0);
-    let d = if sharp { f.sharp(2.0) } else { f.d };
+    let miter = p.f("miter_limit") as f32;
     let (hi, lo) = match pos.as_str() {
         "inside" => (0.0, -wd),
         "center" => (wd / 2.0, -wd / 2.0),
         _ => (wd, 0.0),
     };
+    let layer = ctx.layer()?;
+    let added = if hi > 0.0 {
+        let reach = if sharp { hi * miter + 2.0 } else { hi + 2.0 };
+        ensure_margin(layer, [reach; 4])
+    } else {
+        [0; 4]
+    };
+    let (w, h) = (layer.width, layer.height);
+    let a = alpha_of(layer);
+    let reach = if sharp { hi.max(-lo) * miter + 2.0 } else { wd + 2.0 };
+    let f = Sdf::new(&a, w, h, reach);
+    let d = if sharp { f.sharp_within(miter, reach) } else { f.d };
     // Outer part: the shape grown to `hi`, beneath the layer (seamless at the edge).
-    let outer: Vec<f32> =
-        d.iter().zip(&a).map(|(&dd, &al)| if hi > 0.0 { cover(dd, hi).max(al) } else { al }).collect();
-    let inner_band: Vec<f32> = d.iter().map(|&dd| if lo < 0.0 { 1.0 - cover(dd, lo) } else { 0.0 }).collect();
     if eo {
-        let ring: Vec<f32> = (0..w * h)
-            .map(|i| {
-                let outside = if hi > 0.0 { (outer[i] - a[i]).max(0.0) } else { 0.0 };
-                (outside + inner_band[i] * a[i]).min(1.0) * op
-            })
-            .collect();
+        let mut ring = vec![0.0f32; w * h];
+        par::rows_zip_mut(&mut ring, w, &d, w, |y, rrow, drow| {
+            let arow = &a[y * w..(y + 1) * w];
+            for x in 0..w {
+                let al = arow[x];
+                let dd = drow[x];
+                let out_c = if hi > 0.0 { (cover(dd, hi).max(al) - al).max(0.0) } else { 0.0 };
+                let in_c = if lo < 0.0 { (1.0 - cover(dd, lo)) * al } else { 0.0 };
+                rrow[x] = (out_c + in_c).min(1.0) * op;
+            }
+        });
         under(layer, &ring, c, true);
+        if sharp {
+            trim_added_margin(layer, added);
+        }
         return Ok(Value::None);
     }
     if lo < 0.0 {
         let cs = rgb(c);
         let k = op * c.a;
-        atop(layer, BlendMode::Normal, false, |x, y| (cs, inner_band[y * w + x] * k));
+        atop(layer, BlendMode::Normal, false, |x, y| (cs, (1.0 - cover(d[y * w + x], lo)) * k));
     }
     if hi > 0.0 {
-        let e: Vec<f32> = outer.iter().map(|v| v * op).collect();
+        let mut e = vec![0.0f32; w * h];
+        par::rows_zip_mut(&mut e, w, &d, w, |y, erow, drow| {
+            let arow = &a[y * w..(y + 1) * w];
+            for x in 0..w {
+                erow[x] = cover(drow[x], hi).max(arow[x]) * op;
+            }
+        });
         under(layer, &e, c, false);
+    }
+    if sharp {
+        trim_added_margin(layer, added);
     }
     Ok(Value::None)
 }
@@ -464,68 +621,82 @@ fn bevel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let sc = p.color("shadow");
     let so = p.f("shadow_opacity") as f32 * sc.a;
     let eo = p.b("effect_only");
+    let soft = soften + if chisel { 0.0 } else { size * 0.08 };
+    let inside_part = side != "outside";
+    let outside_part = side != "inside";
     let layer = ctx.layer()?;
+    if outside_part {
+        let need = size + 3.5 * soft + 2.0;
+        ensure_margin(layer, [need; 4]);
+    }
     let (w, h) = (layer.width, layer.height);
     let a = alpha_of(layer);
     let f = Sdf::new(&a, w, h, size + 2.0);
     // Height profile across the edge, 0 on the surface, `size * depth` at the top.
-    let profile = |t: f32| -> f32 {
-        let t = t.clamp(0.0, 1.0);
-        if chisel { t } else { 1.0 - (1.0 - t) * (1.0 - t) }
+    let mut hf = vec![0.0f32; w * h];
+    let scale = size * depth;
+    let mode_id: u8 = match side.as_str() {
+        "outside" => 1,
+        "both" => 2,
+        _ => 0,
     };
-    let mut hf: Vec<f32> =
-        f.d.iter()
-            .map(|&d| {
-                let t = match side.as_str() {
-                    "outside" => 1.0 - d / size,
-                    "both" => 0.5 - d / (2.0 * size),
+    par::rows_zip_mut(&mut hf, w, &f.d, w, |_, hrow, drow| {
+        for (out, &d) in hrow.iter_mut().zip(drow) {
+            let t = if d.is_finite() {
+                match mode_id {
+                    1 => 1.0 - d / size,
+                    2 => 0.5 - d / (2.0 * size),
                     _ => -d / size,
-                };
-                let d = if d.is_finite() {
-                    t
-                } else if d < 0.0 {
-                    1.0
-                } else {
-                    0.0
-                };
-                profile(d) * size * depth
-            })
-            .collect();
-    let soft = soften + if chisel { 0.0 } else { size * 0.08 };
+                }
+            } else if d < 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+            .clamp(0.0, 1.0);
+            *out = (if chisel { t } else { 1.0 - (1.0 - t) * (1.0 - t) }) * scale;
+        }
+    });
     blur1(&mut hf, w, h, soft);
     let l = [az.cos() * alt.cos(), az.sin() * alt.cos(), alt.sin()];
     let half = [l[0], l[1], l[2] + 1.0];
     let hl_len = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
     let half = [half[0] / hl_len, half[1] / hl_len, half[2] / hl_len];
-    let flat_spec = half[2].powf(40.0);
+    let flat_spec = pow40(half[2]);
+    let inv_hi = 1.0 / (1.0 - l[2]).max(0.05);
+    let inv_lo = 1.2 / l[2].max(0.2);
     // Light and shade per pixel: (highlight, shadow) strengths.
     let mut shade = vec![[0.0f32; 2]; w * h];
     par::rows_mut(&mut shade, w, |y, row| {
         let yu = y.saturating_sub(1);
         let yd = (y + 1).min(h - 1);
+        let inv_dy = 1.0 / (yd - yu).max(1) as f32;
+        let row_c = &hf[y * w..(y + 1) * w];
+        let row_u = &hf[yu * w..(yu + 1) * w];
+        let row_d = &hf[yd * w..(yd + 1) * w];
         for (x, out) in row.iter_mut().enumerate() {
             let xl = x.saturating_sub(1);
             let xr = (x + 1).min(w - 1);
-            let gx = (hf[y * w + xr] - hf[y * w + xl]) / (xr - xl).max(1) as f32;
-            let gy = (hf[yd * w + x] - hf[yu * w + x]) / (yd - yu).max(1) as f32;
+            let gx = (row_c[xr] - row_c[xl]) / (xr - xl).max(1) as f32;
+            let gy = (row_d[x] - row_u[x]) * inv_dy;
             if gx == 0.0 && gy == 0.0 {
                 continue;
             }
-            let n = [-gx, -gy, 1.0];
-            let nl = (n[0] * n[0] + n[1] * n[1] + 1.0).sqrt();
-            let n = [n[0] / nl, n[1] / nl, n[2] / nl];
-            let lit = n[0] * l[0] + n[1] * l[1] + n[2] * l[2] - l[2];
-            let spec = (n[0] * half[0] + n[1] * half[1] + n[2] * half[2]).max(0.0).powf(40.0) - flat_spec;
-            let hi = (lit / (1.0 - l[2]).max(0.05)).max(0.0) + gloss * spec.max(0.0) * 1.5;
-            let lo = (-lit / l[2].max(0.2)).max(0.0) * 1.2;
+            let inv_nl = 1.0 / (gx * gx + gy * gy + 1.0).sqrt();
+            let (nx, ny, nz) = (-gx * inv_nl, -gy * inv_nl, inv_nl);
+            let lit = nx * l[0] + ny * l[1] + nz * l[2] - l[2];
+            let spec = if gloss > 0.0 {
+                (pow40((nx * half[0] + ny * half[1] + nz * half[2]).max(0.0)) - flat_spec).max(0.0) * gloss * 1.5
+            } else {
+                0.0
+            };
+            let hi = (lit * inv_hi).max(0.0) + spec;
+            let lo = (-lit * inv_lo).max(0.0);
             *out = [hi.min(1.0), lo.min(1.0)];
         }
     });
-    let inside_part = side != "outside";
-    let outside_part = side != "inside";
-    let original = layer.clone();
     if eo {
-        layer.data.iter_mut().for_each(|v| *v = 0.0);
+        layer.data.fill(0.0);
     }
     if inside_part && !eo {
         let (hcs, scs) = (rgb(hc), rgb(sc));
@@ -560,7 +731,6 @@ fn bevel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         under_rgba(layer, &eff, eo);
     }
-    let _ = original;
     Ok(Value::None)
 }
 
@@ -801,7 +971,7 @@ pub const LONG_SHADOW: OpSpec = OpSpec {
     name: "long_shadow",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "A flat shadow extruded from the shape far in one direction, the classic flat-design long shadow.",
+    doc: "A flat shadow extruded from the shape far in one direction, the classic flat-design long shadow. Grows the layer's extent if the shadow reaches past its edge.",
     params: &[
         ParamSpec::angle("angle", 0.785)
             .doc("Direction the shadow falls, in radians (default: down and to the right)."),
@@ -825,11 +995,15 @@ fn long_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let c = p.color("color");
     let fade = p.f("fade") as f32;
     let eo = p.b("effect_only");
+    let (dx, dy) = (ang.cos(), ang.sin());
     let layer = ctx.layer()?;
+    ensure_margin(
+        layer,
+        [(-dx * len).max(0.0) + 1.0, (-dy * len).max(0.0) + 1.0, (dx * len).max(0.0) + 1.0, (dy * len).max(0.0) + 1.0],
+    );
     let (w, h) = (layer.width, layer.height);
     let a = alpha_of(layer);
     // Steps of one pixel along the major axis keep most shifts whole-pixel.
-    let (dx, dy) = (ang.cos(), ang.sin());
     let m = dx.abs().max(dy.abs()).max(1e-6);
     let (sx, sy) = (dx / m, dy / m);
     let n = (len * m).round().max(0.0) as usize;
@@ -847,14 +1021,24 @@ fn long_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 Some(prev) => {
                     let sh = shifted(&prev, w, h, sx * block as f32, sy * block as f32, 0.0);
                     let k = q.powi(block as i32);
-                    v.iter().zip(&sh).map(|(&x, &y)| x.max(y * k)).collect()
+                    let mut next = v.clone();
+                    par::rows_zip_mut(&mut next, w, &sh, w, |_, nr, sr| {
+                        for (x, &y) in nr.iter_mut().zip(sr) {
+                            *x = x.max(y * k);
+                        }
+                    });
+                    next
                 }
             });
         }
         if block * 2 <= total {
             let sh = shifted(&v, w, h, sx * block as f32, sy * block as f32, 0.0);
             let k = q.powi(block as i32);
-            v = v.iter().zip(&sh).map(|(&x, &y)| x.max(y * k)).collect();
+            par::rows_zip_mut(&mut v, w, &sh, w, |_, vr, sr| {
+                for (x, &y) in vr.iter_mut().zip(sr) {
+                    *x = x.max(y * k);
+                }
+            });
         }
         block *= 2;
         b += 1;
@@ -875,7 +1059,7 @@ pub const NEON: OpSpec = OpSpec {
     name: "neon",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "Turns the shape into a glowing neon sign: a bright tube along its outline (or the whole shape lit) with a white-hot core and a wide colored glow. Best over a dark background.",
+    doc: "Turns the shape into a glowing neon sign: a bright tube along its outline (or the whole shape lit) with a white-hot core and a wide colored glow. Best over a dark background. Grows the layer's extent if the glow reaches past its edge.",
     params: &[
         ParamSpec::color("color", "#ff2fd0").doc("Color of the gas glow."),
         ParamSpec::length("width", 4.0).range(0.0, 1e6).sweep(1.0, 12.0).doc("Tube width, in document units."),
@@ -895,16 +1079,26 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let tube = p.b("tube");
     let fill = p.f("fill") as f32;
     let layer = ctx.layer()?;
+    let need = wd * 0.5 + 3.5 * g + 2.0;
+    ensure_margin(layer, [need; 4]);
     let (w, h) = (layer.width, layer.height);
     let a = alpha_of(layer);
     let f = Sdf::new(&a, w, h, wd + 2.0);
-    let (body, core): (Vec<f32>, Vec<f32>) = if tube {
-        f.d.iter()
-            .map(|&d| (cover(d.abs(), wd / 2.0), cover(d.abs(), wd / 7.0) * smoothstep(0.0, 1.0, wd / 2.0)))
-            .unzip()
-    } else {
-        f.d.iter().zip(&a).map(|(&d, &al)| (al, cover(d, -wd / 2.0) * al)).unzip()
-    };
+    let mut body = vec![0.0f32; w * h];
+    let mut core = vec![0.0f32; w * h];
+    let core_k = smoothstep(0.0, 1.0, wd / 2.0);
+    par::rows_zip_mut(&mut body, w, &f.d, w, |y, brow, drow| {
+        let arow = &a[y * w..(y + 1) * w];
+        for x in 0..w {
+            brow[x] = if tube { cover(drow[x].abs(), wd / 2.0) } else { arow[x] };
+        }
+    });
+    par::rows_zip_mut(&mut core, w, &f.d, w, |y, crow, drow| {
+        let arow = &a[y * w..(y + 1) * w];
+        for x in 0..w {
+            crow[x] = if tube { cover(drow[x].abs(), wd / 7.0) * core_k } else { cover(drow[x], -wd / 2.0) * arow[x] };
+        }
+    });
     let mut near = body.clone();
     let mut far = body.clone();
     blur1(&mut near, w, h, g * 0.3);
@@ -933,10 +1127,9 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
     });
     if fill > 0.0 {
-        let base: Vec<f32> = layer.data.iter().map(|v| v * fill).collect();
-        par::rows_zip_mut(&mut out, w * 4, &base, w * 4, |_, o, b| {
+        par::rows_zip_mut(&mut out, w * 4, &layer.data, w * 4, |_, o, b| {
             for (op, bp) in o.chunks_exact_mut(4).zip(b.chunks_exact(4)) {
-                let t = 1.0 - op[3];
+                let t = (1.0 - op[3]) * fill;
                 for c in 0..4 {
                     op[c] += bp[c] * t;
                 }
@@ -956,6 +1149,17 @@ mod tests {
         let mut l = Layer::new(64, 64, 1.0);
         for y in 20..44 {
             for x in 20..44 {
+                l.set_pixel(x, y, [1.0, 1.0, 1.0, 1.0]);
+            }
+        }
+        l
+    }
+
+    fn tight_square() -> Layer {
+        let mut l = Layer::new(24, 24, 1.0);
+        l.origin = (100.0, 200.0);
+        for y in 0..24 {
+            for x in 0..24 {
                 l.set_pixel(x, y, [1.0, 1.0, 1.0, 1.0]);
             }
         }
@@ -1029,5 +1233,92 @@ mod tests {
         );
         assert!(l.pixel(53, 30)[3] > 0.99);
         assert!(l.pixel(55, 30)[3] < 0.01);
+    }
+
+    #[test]
+    fn tightly_cropped_styles_grow_extent_and_keep_alignment() {
+        // Drop shadow on a zero-margin 24x24 square at (100, 200).
+        let mut l = tight_square();
+        call(
+            "drop_shadow",
+            &mut l,
+            vec![("dx", Value::Float(10.0)), ("dy", Value::Float(12.0)), ("blur", Value::Float(4.0))],
+        );
+        assert!(l.width > 24 && l.height > 24);
+        assert!(l.origin.0 < 100.0 && l.origin.1 < 200.0);
+        // Original square center at doc (112, 212) stays solid white.
+        let cx = (112.0 - l.origin.0).floor() as usize;
+        let cy = (212.0 - l.origin.1).floor() as usize;
+        assert_eq!(l.pixel(cx, cy), [1.0, 1.0, 1.0, 1.0]);
+        // Shadow extends past the original right/bottom edge (doc 124, 224) cleanly.
+        let sx = (130.0 - l.origin.0).floor() as usize;
+        let sy = (230.0 - l.origin.1).floor() as usize;
+        assert!(l.pixel(sx, sy)[3] > 0.3, "shadow alpha at (130,230) = {}", l.pixel(sx, sy)[3]);
+        // Outer edge of the grown layer fades all the way down to near zero (not clipped).
+        assert!(l.pixel(l.width - 1, cy)[3] < 0.02);
+
+        // Outer glow, outline, bevel(outside), long_shadow, neon all grow past 24x24.
+        for (name, args) in [
+            ("outer_glow", vec![("radius", Value::Float(10.0))]),
+            ("outline", vec![("width", Value::Float(6.0)), ("color", Value::Str("red".into()))]),
+            ("bevel", vec![("size", Value::Float(6.0)), ("side", Value::Str("outside".into()))]),
+            ("long_shadow", vec![("angle", Value::Float(0.0)), ("length", Value::Float(20.0))]),
+            ("neon", vec![("glow", Value::Float(8.0))]),
+        ] {
+            let mut g = tight_square();
+            call(name, &mut g, args);
+            assert!(g.width > 24, "{name} did not grow width");
+            assert!(g.origin.0 <= 100.0 && g.origin.1 <= 200.0, "{name} bad origin {:?}", g.origin);
+        }
+
+        // Inner glow on a zero-margin square still lights the touching edges.
+        let mut ig = tight_square();
+        call("inner_glow", &mut ig, vec![("radius", Value::Float(6.0)), ("effect_only", Value::Bool(true))]);
+        assert_eq!((ig.width, ig.height), (24, 24));
+        assert!(ig.pixel(0, 12)[3] > 0.5, "inner_glow missed touching edge");
+    }
+
+    #[test]
+    fn outline_sharp_respects_miter_limit() {
+        // 30-degree wedge pointing left from x = 90 toward tip at (64, 64).
+        let half = 15.0f32.to_radians().tan();
+        let make = || {
+            let mut l = Layer::new(128, 128, 1.0);
+            for y in 0..128 {
+                for x in 0..128 {
+                    let dx = x as f32 + 0.5 - 64.0;
+                    let dy = (y as f32 + 0.5 - 64.0).abs();
+                    if (0.0..=40.0).contains(&dx) && dy <= dx * half {
+                        l.set_pixel(x, y, [1.0, 1.0, 1.0, 1.0]);
+                    }
+                }
+            }
+            l
+        };
+        let mut l2 = make();
+        call(
+            "outline",
+            &mut l2,
+            vec![
+                ("width", Value::Float(8.0)),
+                ("corners", Value::Str("sharp".into())),
+                ("color", Value::Str("red".into())),
+                ("miter_limit", Value::Float(2.0)),
+            ],
+        );
+        let mut l6 = make();
+        call(
+            "outline",
+            &mut l6,
+            vec![
+                ("width", Value::Float(8.0)),
+                ("corners", Value::Str("sharp".into())),
+                ("color", Value::Str("red".into())),
+                ("miter_limit", Value::Float(6.0)),
+            ],
+        );
+        // 24 px left of the tip: miter=2 clips at 16 px; miter=6 reaches ~30.9 px.
+        assert!(l2.pixel(40, 64)[3] < 0.05, "miter=2 should clip before 24 px");
+        assert!(l6.pixel(40, 64)[3] > 0.95, "miter=6 should reach 24 px");
     }
 }

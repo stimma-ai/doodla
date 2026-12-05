@@ -26,7 +26,7 @@ const BLUE: usize = 64;
 /// A 64 x 64 blue-noise threshold map in `[0, 1)`, every level used once, made with
 /// the void-and-cluster method on a torus. Built once on first use (a few ms) and
 /// identical everywhere: the starting pattern comes from the counter-based rng.
-fn blue_noise() -> &'static [f32] {
+pub fn blue_noise() -> &'static [f32] {
     static MAP: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
     MAP.get_or_init(|| {
         const N: usize = BLUE * BLUE;

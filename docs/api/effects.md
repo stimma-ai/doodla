@@ -54,18 +54,18 @@ layer.bevel(size=8.0, depth=1.0, style='smooth', side='inside', direction='up', 
 
 ### `bloom`
 
-*filter*. Bright parts of the image bleed light into their surroundings, as in a real lens: a tight halo plus a wide, faint skirt.
+*filter*. Bright parts of the image bleed light into their surroundings, as in a real lens: a tight bright core plus wide, soft atmospheric tails that lift the surrounding darkness.
 
 ```python
-layer.bloom(threshold=0.75, knee=0.5, strength=1.0, radius=50.0, color='white', linear=True, *, mask=None, amount=1.0)
+layer.bloom(threshold=0.75, knee=0.5, strength=0.7, radius=30.0, color='white', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `threshold` | float | `0.75` | 0 to 10 | Brightness (0..1, as displayed) above which pixels shed light. |
 | `knee` | float | `0.5` | 0 to 1 | Softness of the threshold, as a fraction of it. |
-| `strength` | float | `1.0` | 0 to 20 | How much light is added. |
-| `radius` | length | `50.0` | 0 to 1e+06 | Reach of the widest glow (a Gaussian deviation), in document units. |
+| `strength` | float | `0.7` | 0 to 20 | How much light is added. |
+| `radius` | length | `30.0` | 0 to 1e+06 | Reach of the bloom (from tight core out to wide veil), in document units. |
 | `color` | color | `'white'` |  | Tint of the bloomed light. |
 | `linear` | bool | `True` |  | Work in linear light, like real light (true), or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -227,7 +227,7 @@ layer.dither(method='blue_noise', levels=2, palette=None, mono=False, size=0.0, 
 
 ### `drop_shadow`
 
-*filter*. A soft shadow of the layer's shape cast beneath it, offset by (dx, dy).
+*filter*. A soft shadow of the layer's shape cast beneath it, offset by (dx, dy). Grows the layer's extent if the shadow reaches past its edge.
 
 ```python
 layer.drop_shadow(dx=6.0, dy=8.0, blur=8.0, spread=0.0, color='black', opacity=0.6, effect_only=False, *, mask=None, amount=1.0)
@@ -365,16 +365,16 @@ layer.halation(threshold=0.6, strength=0.7, radius=10.0, color='#ff4a14', linear
 *filter*. Light glowing inward from the shape's edges (or outward from its center), clipped to the shape.
 
 ```python
-layer.inner_glow(radius=10.0, choke=0.0, source='edge', color='#fff3c4', opacity=0.8, blend='screen', effect_only=False, *, mask=None, amount=1.0)
+layer.inner_glow(radius=20.0, choke=0.0, source='edge', color='#fff3c4', opacity=0.9, blend='screen', effect_only=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `radius` | length | `10.0` | 0 to 1e+06 | How far the glow reaches, in document units. |
+| `radius` | length | `20.0` | 0 to 1e+06 | How far the glow reaches, in document units. |
 | `choke` | length | `0.0` | 0 to 1e+06 | Thickens the glow's edge before it fades, in document units. |
 | `source` | `'edge'` \| `'center'` | `'edge'` |  | Glow from the edges inward, or from the center outward. |
 | `color` | color | `'#fff3c4'` |  | Glow color. |
-| `opacity` | float | `0.8` | 0 to 1 | Opacity of the glow. |
+| `opacity` | float | `0.9` | 0 to 1 | Opacity of the glow. |
 | `blend` | `'normal'` \| `'multiply'` \| `'screen'` \| `'overlay'` \| `'darken'` \| `'lighten'` \| `'color_dodge'` \| `'color_burn'` \| `'hard_light'` \| `'soft_light'` \| `'difference'` \| `'exclusion'` \| `'add'` \| `'hue'` \| `'saturation'` \| `'color'` \| `'luminosity'` | `'screen'` |  | How the effect mixes with the layer's own colors. |
 | `effect_only` | bool | `False` |  | Return only the effect, on a transparent layer, instead of combining it with the layer. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -472,10 +472,10 @@ Also available as `lensFlare`.
 
 ### `light_leak`
 
-*filter*. Warm, uneven light spilling in from one edge, as when light gets into a film camera.
+*filter*. Smooth, saturated warm light washing in from an edge or corner with soft film-direction banding, shifting from deep red-orange through yellow to white where it burns out.
 
 ```python
-layer.light_leak(angle=0.0, size=450.0, strength=0.8, color='#ff8a2a', color2='#ff2d6f', seed=None, linear=True, *, mask=None, amount=1.0)
+layer.light_leak(angle=0.0, size=450.0, strength=0.8, color='#ff7a1a', color2='#c81d0c', seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -483,9 +483,9 @@ layer.light_leak(angle=0.0, size=450.0, strength=0.8, color='#ff8a2a', color2='#
 | `angle` | angle | `0.0` |  | Which edge the light comes from, as a direction from the center in radians (0: right, 1.57: bottom). |
 | `size` | length | `450.0` | 1e-06 to 1e+09 | How far the light reaches in, in document units. |
 | `strength` | float | `0.8` | 0 to 4 | How bright the leak is. |
-| `color` | color | `'#ff8a2a'` |  | Main color of the leak. |
-| `color2` | color | `'#ff2d6f'` |  | Second color it shifts toward. |
-| `seed` | seed | `None` |  | Random seed for the leak's shape; defaults to the program seed. |
+| `color` | color | `'#ff7a1a'` |  | Main color of the leak. |
+| `color2` | color | `'#c81d0c'` |  | Deeper color in the outer fade. |
+| `seed` | seed | `None` |  | Random seed for the leak's lobes and bands; defaults to the program seed. |
 | `linear` | bool | `True` |  | Work in linear light, like real light (true), or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -494,20 +494,20 @@ Also available as `lightLeak`.
 
 ### `light_rays`
 
-*filter*. Shafts of light streaming from a bright point through the scene, like sun through haze or trees.
+*filter*. Clean shafts of light streaming from a bright source through the scene, like sun through clouds or trees.
 
 ```python
-layer.light_rays(x=None, y=None, length=0.7, strength=1.0, threshold=0.6, decay=1.0, color='#fff2d8', linear=True, *, mask=None, amount=1.0)
+layer.light_rays(x=None, y=None, length=0.65, strength=1.0, threshold=0.6, decay=1.0, color='#fff2d8', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | `None` |  | Light source x in document units; defaults to the center. |
-| `y` | length | `None` |  | Light source y in document units; defaults to the center. |
-| `length` | float | `0.7` | 0 to 0.99 | How far the rays reach, as a fraction of the distance to the source. |
+| `x` | length | `None` |  | Light source x in document units; defaults to upper center (50% across). |
+| `y` | length | `None` |  | Light source y in document units; defaults near the top (15% down). |
+| `length` | float | `0.65` | 0 to 0.99 | How far the rays reach, as a fraction of the frame. |
 | `strength` | float | `1.0` | 0 to 20 | Brightness of the rays. |
 | `threshold` | float | `0.6` | 0 to 10 | Brightness (0..1, as displayed) above which pixels send out rays. |
-| `decay` | float | `1.0` | 0 to 10 | How quickly the rays fade with distance (0: not at all). |
+| `decay` | float | `1.0` | 0 to 10 | How quickly the rays fade with distance (0: slow fade across the full length). |
 | `color` | color | `'#fff2d8'` |  | Tint of the rays. |
 | `linear` | bool | `True` |  | Work in linear light, like real light (true), or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -536,7 +536,7 @@ layer.liquify(flow=None, path=None, distance=30.0, radius=40.0, edges='extend', 
 
 ### `long_shadow`
 
-*filter*. A flat shadow extruded from the shape far in one direction, the classic flat-design long shadow.
+*filter*. A flat shadow extruded from the shape far in one direction, the classic flat-design long shadow. Grows the layer's extent if the shadow reaches past its edge.
 
 ```python
 layer.long_shadow(angle=0.785, length=200.0, color='#00000066', fade=0.0, effect_only=False, *, mask=None, amount=1.0)
@@ -616,7 +616,7 @@ layer.mosaic(size=20.0, grout=2.0, grout_color='#d9d3c7', jitter=0.35, variation
 
 ### `neon`
 
-*filter*. Turns the shape into a glowing neon sign: a bright tube along its outline (or the whole shape lit) with a white-hot core and a wide colored glow. Best over a dark background.
+*filter*. Turns the shape into a glowing neon sign: a bright tube along its outline (or the whole shape lit) with a white-hot core and a wide colored glow. Best over a dark background. Grows the layer's extent if the glow reaches past its edge.
 
 ```python
 layer.neon(color='#ff2fd0', width=4.0, glow=24.0, intensity=1.0, tube=True, fill=0.0, *, mask=None, amount=1.0)
@@ -673,7 +673,7 @@ Also available as `oilPaint`.
 
 ### `outer_glow`
 
-*filter*. Light radiating outward from the shape's edges, beneath it.
+*filter*. Light radiating outward from the shape's edges, beneath it. Grows the layer's extent if the glow reaches past its edge.
 
 ```python
 layer.outer_glow(radius=14.0, spread=0.0, color='#ffd76a', opacity=0.9, effect_only=False, *, mask=None, amount=1.0)
@@ -693,10 +693,10 @@ Also available as `outerGlow`.
 
 ### `outline`
 
-*filter*. A crisp outline around the layer's shape at any width, outside, inside or centered on the edge, with round or sharp corners.
+*filter*. A crisp outline around the layer's shape at any width, outside, inside or centered on the edge, with round or sharp corners. Grows the layer's extent if the outline reaches past its edge.
 
 ```python
-layer.outline(width=4.0, color='black', position='outside', corners='round', opacity=1.0, effect_only=False, *, mask=None, amount=1.0)
+layer.outline(width=4.0, color='black', position='outside', corners='round', opacity=1.0, effect_only=False, miter_limit=6.0, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -707,6 +707,7 @@ layer.outline(width=4.0, color='black', position='outside', corners='round', opa
 | `corners` | `'round'` \| `'sharp'` | `'round'` |  | round, or sharp (mitered) at convex corners. |
 | `opacity` | float | `1.0` | 0 to 1 | Opacity of the effect. |
 | `effect_only` | bool | `False` |  | Return only the effect, on a transparent layer, instead of combining it with the layer. |
+| `miter_limit` | float | `6.0` | 1 to 50 | Maximum sharp-corner reach as a multiple of the outline width. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 

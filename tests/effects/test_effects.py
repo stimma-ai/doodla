@@ -133,3 +133,117 @@ def test_pixelate_blocks_are_flat():
     px = photo_like().pixelate(16).numpy()
     block = px[0:16, 0:16]
     assert np.allclose(block, block[0, 0], atol=1e-5)
+
+
+def test_styles_grow_past_tightly_cropped_layer_bounds():
+    tight = dd.Layer.from_numpy(np.full((24, 24, 4), [0.9, 0.3, 0.2, 1.0], np.float32))
+    # Drop shadow must grow right/bottom/all around and stay aligned in document space.
+    shadowed = dd.Layer.copy(tight).drop_shadow(dx=10, dy=12, blur=6, opacity=0.9)
+    x0, y0, x1, y1 = shadowed.extent
+    assert x0 < 0 and y0 < 0 and x1 > 24 and y1 > 24
+    ox, oy = round(-x0 * shadowed.density), round(-y0 * shadowed.density)
+    px = shadowed.numpy()
+    # Original tight square is intact at its exact document coordinates (0..24, 0..24).
+    assert np.allclose(px[oy + 12, ox + 12], [0.9, 0.3, 0.2, 1.0], atol=1e-4)
+    # Shadow draws beyond the original right and bottom edges.
+    assert px[oy + 28, ox + 28, 3] > 0.25
+
+    # Outer glow and outside outline also grow past all four edges.
+    glowed = dd.Layer.copy(tight).outer_glow(radius=12, color="#ffdd44", opacity=1.0)
+    assert glowed.extent[0] < 0 and glowed.extent[1] < 0 and glowed.extent[2] > 24 and glowed.extent[3] > 24
+    outlined = dd.Layer.copy(tight).outline(8, position="outside", color="#111111")
+    assert outlined.extent[0] <= -8 and outlined.extent[2] >= 32
+    ox2, oy2 = round(-outlined.extent[0] * outlined.density), round(-outlined.extent[1] * outlined.density)
+    opx = outlined.numpy()
+    assert opx[oy2 - 4, ox2 + 12, 3] > 0.95  # outline above original top edge
+    assert np.allclose(opx[oy2 + 12, ox2 + 12], [0.9, 0.3, 0.2, 1.0], atol=1e-4)
+
+
+def test_drop_shadow_on_edge_text_in_program_stays_aligned_and_unclipped():
+    grown = []
+
+    @dd.program(size=(200, 120))
+    def edge_label(canvas):
+        canvas.background("white")
+        g = canvas.layer("label")
+        # Place a solid badge right against the left/top edges and text near the right edge
+        # so the shadow extends past the canvas bounds while staying aligned on canvas.
+        g.no_stroke()
+        g.fill("#1f6feb")
+        g.rect(0, 0, 60, 40)
+        g.text("Hi", 185, 70, size=36, align="center", valign="center", fill="#1f6feb")
+        g.drop_shadow(dx=14, dy=12, blur=8, opacity=0.85, color="#000000")
+        grown.append(g.extent)
+
+    res = edge_label.render(width=200)
+    ex = grown[-1]
+    assert ex[0] < 0 and ex[1] < 0 and ex[0] + ex[2] > 200 and ex[1] + ex[3] > 120
+    # Composited output still places the blue badge at (0..60, 0..40) and renders its shadow.
+    out = res.layer.numpy()
+    assert out[20, 20, 2] > 0.8 and out[20, 20, 0] < 0.25  # blue badge aligned at (20, 20)
+    assert out[46, 66, 0] < 0.7  # darkened by shadow beyond the badge
+    # With expand=True, the grown layer origin extends past (0, 0).
+    expanded = edge_label.render(width=200, expand=True)
+    lbl = expanded.layers["label"]
+    assert lbl.extent[0] < 0 and lbl.extent[1] < 0
+
+
+def test_outline_sharp_miter_limit_parameter():
+    # Sharp acute triangle pointing up.
+    a = np.zeros((160, 160, 4), np.float32)
+    yy, xx = np.mgrid[0:160, 0:160]
+    inside = (yy >= 60) & (yy <= 130) & (np.abs(xx - 80) <= (yy - 60) * 0.22)
+    a[inside] = [1.0, 1.0, 1.0, 1.0]
+    lo = dd.Layer.from_numpy(a).outline(12, position="outside", corners="sharp", miter_limit=2.0, color="red")
+    hi = dd.Layer.from_numpy(a).outline(12, position="outside", corners="sharp", miter_limit=8.0, color="red")
+    # Measure highest drawn row in document coordinates.
+    def top_doc_y(layer):
+        ys = np.where(layer.numpy()[..., 3] > 0.5)[0]
+        return layer.extent[1] + ys.min() / layer.density
+
+    assert top_doc_y(hi) < top_doc_y(lo) - 10.0
+
+
+def test_bloom_strong_wide_lifts_darkness_more_than_default():
+    a = np.zeros((256, 256, 4), np.float32)
+    a[..., 3] = 1.0
+    a[116:140, 116:140, :3] = 1.0
+    mild = dd.Layer.from_numpy(a).bloom().numpy()
+    strong = dd.Layer.from_numpy(a).bloom(threshold=0.6, strength=1.6, radius=90).numpy()
+    # Far from the 24x24 lamp (at distance ~72 px), strong wide bloom visibly lifts the dark surround.
+    assert strong[56, 128, 0] > mild[56, 128, 0] * 1.4
+    assert strong[56, 128, 0] > 0.10
+
+
+def test_inner_glow_visible_at_defaults():
+    layer = square(n=128, lo=24, hi=104).inner_glow(color="#ffe08a")
+    px = layer.numpy()
+    # Near the inner edge (x=28, y=64) should be noticeably brighter/warmer than the center (64, 64).
+    assert px[64, 28, 0] > px[64, 64, 0] + 0.25
+
+
+def test_error_diffusion_and_stylize_identical_across_thread_counts():
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import numpy as np, doodla as dd, hashlib\n"
+        "y, x = np.mgrid[0:96, 0:96] / 96.0\n"
+        "a = np.ones((96, 96, 4), np.float32)\n"
+        "a[..., 0], a[..., 1], a[..., 2] = x, 0.5 + 0.4 * np.sin(8 * y), 1 - x * y\n"
+        "out = []\n"
+        "for m in ['floyd_steinberg', 'atkinson', 'blue_noise']:\n"
+        "    out.append(hashlib.sha256(dd.Layer.from_numpy(a).dither(m).numpy().tobytes()).hexdigest())\n"
+        "out.append(hashlib.sha256(dd.Layer.from_numpy(a).oil_paint().numpy().tobytes()).hexdigest())\n"
+        "out.append(hashlib.sha256(dd.Layer.from_numpy(a).cartoon().numpy().tobytes()).hexdigest())\n"
+        "print(','.join(out))\n"
+    )
+    h1 = subprocess.check_output(
+        [sys.executable, "-c", code], env={**os.environ, "RAYON_NUM_THREADS": "1"}, text=True
+    ).strip()
+    h4 = subprocess.check_output(
+        [sys.executable, "-c", code], env={**os.environ, "RAYON_NUM_THREADS": "4"}, text=True
+    ).strip()
+    assert h1 == h4
+

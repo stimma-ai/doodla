@@ -68,7 +68,7 @@ struct Level {
 }
 
 /// Most lookups spread along an anisotropic footprint.
-const MAX_ANISO: f32 = 8.0;
+const MAX_ANISO: f32 = 4.0;
 
 /// A source image prepared for filtered lookups at any scale.
 pub struct Sampler {
@@ -100,34 +100,31 @@ impl Sampler {
         s
     }
 
-    /// Halves a level with a [1, 3, 3, 1] / 8 kernel on each axis.
+    /// Halves a level with a fast single-pass 2x2 box filter.
     fn downsample(&self, l: &Level) -> Level {
         let (w, h) = (l.w, l.h);
         let (w2, h2) = (w.div_ceil(2), h.div_ceil(2));
-        const K: [f32; 4] = [0.125, 0.375, 0.375, 0.125];
-        let mut tmp = vec![0.0f32; w2 * h * 4];
-        par::rows_mut(&mut tmp, w2 * 4, |y, row| {
-            let src = &l.data[y * w * 4..(y + 1) * w * 4];
-            for o in 0..w2 {
-                let mut acc = [0.0f32; 4];
-                for (k, wk) in K.iter().enumerate() {
-                    if let Some(i) = self.ex.index(2 * o as isize - 1 + k as isize, w) {
-                        for c in 0..4 {
-                            acc[c] += wk * src[i * 4 + c];
-                        }
-                    }
-                }
-                row[o * 4..o * 4 + 4].copy_from_slice(&acc);
-            }
-        });
         let mut out = vec![0.0f32; w2 * h2 * 4];
         par::rows_mut(&mut out, w2 * 4, |y, row| {
-            for (k, wk) in K.iter().enumerate() {
-                if let Some(j) = self.ey.index(2 * y as isize - 1 + k as isize, h) {
-                    let src = &tmp[j * w2 * 4..(j + 1) * w2 * 4];
-                    for (o, v) in row.iter_mut().zip(src) {
-                        *o += wk * v;
-                    }
+            let y0 = 2 * y;
+            let y1 = (y0 + 1).min(h - 1);
+            let r0 = &l.data[y0 * w * 4..(y0 + 1) * w * 4];
+            let r1 = &l.data[y1 * w * 4..(y1 + 1) * w * 4];
+            let even_w = w / 2;
+            for x in 0..even_w {
+                let i0 = (2 * x) * 4;
+                let i1 = i0 + 4;
+                let o = &mut row[x * 4..x * 4 + 4];
+                o[0] = 0.25 * (r0[i0] + r0[i1] + r1[i0] + r1[i1]);
+                o[1] = 0.25 * (r0[i0 + 1] + r0[i1 + 1] + r1[i0 + 1] + r1[i1 + 1]);
+                o[2] = 0.25 * (r0[i0 + 2] + r0[i1 + 2] + r1[i0 + 2] + r1[i1 + 2]);
+                o[3] = 0.25 * (r0[i0 + 3] + r0[i1 + 3] + r1[i0 + 3] + r1[i1 + 3]);
+            }
+            if even_w < w2 {
+                let i0 = (w - 1) * 4;
+                let o = &mut row[even_w * 4..even_w * 4 + 4];
+                for c in 0..4 {
+                    o[c] = 0.5 * (r0[i0 + c] + r1[i0 + c]);
                 }
             }
         });
@@ -251,23 +248,39 @@ impl Sampler {
         let la = ax * ax + ay * ay;
         let lb = bx * bx + by * by;
         let (major2, minor2, dx, dy) = if la >= lb { (la, lb, ax, ay) } else { (lb, la, bx, by) };
-        if major2 <= 1.0 || self.levels.len() == 1 {
+        if major2 <= 1.0404 || self.levels.len() == 1 {
             return self.bicubic(x, y);
         }
         let major = major2.sqrt();
         let minor = minor2.sqrt().max(1.0);
-        let n = (major / minor).ceil().clamp(1.0, MAX_ANISO);
+        let ratio = major / minor;
+        let n = if ratio <= 1.4 { 1.0 } else { ratio.round().clamp(2.0, MAX_ANISO) };
         let lod = (major / n).max(minor).log2();
         if n <= 1.0 {
             return self.at_lod(x, y, lod);
         }
         let k = n as usize;
+        let top = (self.levels.len() - 1) as f32;
+        let lod = lod.clamp(0.0, top);
+        let l0 = lod.floor() as usize;
+        let f = lod - l0 as f32;
         let mut acc = [0.0f32; 4];
-        for s in 0..k {
-            let t = (s as f32 + 0.5) / n - 0.5;
-            let p = self.at_lod(x + dx * t, y + dy * t, lod);
-            for c in 0..4 {
-                acc[c] += p[c];
+        if f <= 1e-4 || l0 + 1 >= self.levels.len() {
+            for s in 0..k {
+                let t = (s as f32 + 0.5) / n - 0.5;
+                let p = self.bilinear(l0, x + dx * t, y + dy * t);
+                for c in 0..4 {
+                    acc[c] += p[c];
+                }
+            }
+        } else {
+            for s in 0..k {
+                let t = (s as f32 + 0.5) / n - 0.5;
+                let a = self.bilinear(l0, x + dx * t, y + dy * t);
+                let b = self.bilinear(l0 + 1, x + dx * t, y + dy * t);
+                for c in 0..4 {
+                    acc[c] += a[c] + (b[c] - a[c]) * f;
+                }
             }
         }
         let inv = 1.0 / n;
@@ -357,8 +370,13 @@ pub fn warp_map(layer: &mut Layer, opts: WarpOpts, m: &[[f32; 2]]) {
                 continue;
             }
             let (a, b) = jacobian(m, w, h, x, y);
-            let la = (a[0] * a[0] + a[1] * a[1]).sqrt();
-            let lb = (b[0] * b[0] + b[1] * b[1]).sqrt();
+            let la2 = a[0] * a[0] + a[1] * a[1];
+            let lb2 = b[0] * b[0] + b[1] * b[1];
+            if la2 <= 1.0404 && lb2 <= 1.0404 {
+                continue;
+            }
+            let la = la2.sqrt();
+            let lb = lb2.sqrt();
             let (major, minor) = (la.max(lb), la.min(lb).max(1.0));
             let n = (major / minor).ceil().clamp(1.0, MAX_ANISO);
             hi = hi.max((major / n).max(minor));
@@ -366,28 +384,45 @@ pub fn warp_map(layer: &mut Layer, opts: WarpOpts, m: &[[f32; 2]]) {
         hi
     });
     let foot = rows_max.into_iter().fold(1.0f32, f32::max);
-    let levels = if foot <= 1.0 { 1 } else { foot.log2().ceil() as usize + 2 };
+    let levels = if foot <= 1.02 { 1 } else { foot.log2().ceil() as usize + 2 };
     let mut src = std::mem::take(&mut layer.data);
     if opts.linear {
         color::to_linear_premul(&mut src);
     }
     let sampler = Sampler::new(src, w, h, opts.edges_x, opts.edges_y, levels);
     let mut out = vec![0.0f32; w * h * 4];
-    par::rows_mut(&mut out, w * 4, |y, row| {
-        for x in 0..w {
-            let s = m[y * w + x];
-            if !(s[0].is_finite() && s[1].is_finite()) {
-                continue;
+    if levels == 1 {
+        par::rows_mut(&mut out, w * 4, |y, row| {
+            for x in 0..w {
+                let s = m[y * w + x];
+                if !(s[0].is_finite() && s[1].is_finite()) {
+                    continue;
+                }
+                let mut p = sampler.bicubic(s[0], s[1]);
+                p[3] = p[3].clamp(0.0, 1.0);
+                for c in &mut p[..3] {
+                    *c = c.max(0.0);
+                }
+                row[x * 4..x * 4 + 4].copy_from_slice(&p);
             }
-            let (a, b) = jacobian(m, w, h, x, y);
-            let mut p = sampler.footprint(s[0], s[1], a[0], a[1], b[0], b[1]);
-            p[3] = p[3].clamp(0.0, 1.0);
-            for c in &mut p[..3] {
-                *c = c.max(0.0);
+        });
+    } else {
+        par::rows_mut(&mut out, w * 4, |y, row| {
+            for x in 0..w {
+                let s = m[y * w + x];
+                if !(s[0].is_finite() && s[1].is_finite()) {
+                    continue;
+                }
+                let (a, b) = jacobian(m, w, h, x, y);
+                let mut p = sampler.footprint(s[0], s[1], a[0], a[1], b[0], b[1]);
+                p[3] = p[3].clamp(0.0, 1.0);
+                for c in &mut p[..3] {
+                    *c = c.max(0.0);
+                }
+                row[x * 4..x * 4 + 4].copy_from_slice(&p);
             }
-            row[x * 4..x * 4 + 4].copy_from_slice(&p);
-        }
-    });
+        });
+    }
     if opts.linear {
         color::to_srgb_premul(&mut out);
     }
