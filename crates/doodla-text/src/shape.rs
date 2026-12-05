@@ -76,6 +76,9 @@ pub struct FontInst {
     pub em: f32,
     /// Slant glyphs to fake an italic the face lacks.
     pub synth_italic: bool,
+    /// Extra stroke, in ems, that thickens glyphs to fake a weight the face cannot
+    /// reach (0 for none). The outline grows by this much and so does each advance.
+    pub synth_bold: f32,
 }
 
 /// One shaped glyph. Lengths are in ems; `dy` is positive up (font convention).
@@ -93,6 +96,9 @@ pub struct SGlyph {
     pub dx: f32,
     /// Vertical offset from the pen, up.
     pub dy: f32,
+    /// Breaking the line at this glyph's cluster may change the shaping on either
+    /// side (joining scripts, ligatures, contextual forms): the pieces are re-shaped.
+    pub unsafe_break: bool,
 }
 
 /// A run of glyphs with one bidi level and one font, in visual order within itself.
@@ -144,6 +150,9 @@ pub struct Shaped {
     pub features: Vec<Feature>,
     /// Whether standard ligatures were suppressed for non-joining scripts.
     pub suppress_ligatures: bool,
+    /// Byte offset of each character of `text`, plus `text.len()` at the end: maps
+    /// the character indices of feature ranges (`"smcp[2:5]"`) to bytes.
+    pub char_starts: Vec<usize>,
 }
 
 impl Shaped {
@@ -172,10 +181,12 @@ impl Shaped {
         buf.guess_segment_properties();
         let shaper = ShaperFont::new(&inst.font);
         let feats = effective_features(&self.features, self.suppress_ligatures, script);
+        let feats = features_for_range(&feats, &self.char_starts, base_cluster as usize, fragment.len());
         if harfrust::shape(&shaper, &mut buf, ShapeOptions::new().features(&feats)).is_err() {
             return Vec::new();
         }
         let em = inst.em;
+        let bold = inst.synth_bold;
         buf.glyph_infos()
             .iter()
             .zip(buf.glyph_positions())
@@ -183,9 +194,10 @@ impl Shaped {
                 inst: inst_idx as u16,
                 gid: info.glyph_id,
                 cluster: (base_cluster + info.cluster).min(max_cluster),
-                adv: pos.x_advance as f32 * em,
+                adv: pos.x_advance as f32 * em + if pos.x_advance != 0 { bold } else { 0.0 },
                 dx: pos.x_offset as f32 * em,
                 dy: pos.y_offset as f32 * em,
+                unsafe_break: info.unsafe_to_break(),
             })
             .collect()
     }
@@ -256,22 +268,13 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
         language: language.clone(),
         features: features.clone(),
         suppress_ligatures: style.suppress_ligatures,
+        char_starts: text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())).collect(),
     };
     let bk = book();
     let fallbacks = bk.fallbacks(style.italic);
     // Instance 0 is the requested face.
     out.insts.push(make_inst(&style.face, style, true));
-    let mut start = 0usize;
-    let bytes = text.as_bytes();
-    let mut para_ranges = Vec::new();
-    for (i, b) in bytes.iter().enumerate() {
-        if *b == b'\n' {
-            let end = if i > start && bytes[i - 1] == b'\r' { i - 1 } else { i };
-            para_ranges.push(start..end);
-            start = i + 1;
-        }
-    }
-    para_ranges.push(start..text.len());
+    let para_ranges = paragraph_ranges(text);
 
     const UNRESOLVED: i32 = i32::MIN;
 
@@ -415,6 +418,56 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
     Ok(out)
 }
 
+/// Splits text into paragraphs at every mandatory line break (LF, CR, CR LF, VT,
+/// FF, NEL, LINE SEPARATOR, PARAGRAPH SEPARATOR); the breaks themselves are dropped.
+pub fn paragraph_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut it = text.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        if matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+            out.push(start..i);
+            let mut next = i + c.len_utf8();
+            if c == '\r' && it.peek().is_some_and(|(_, d)| *d == '\n') {
+                it.next();
+                next += 1;
+            }
+            start = next;
+        }
+    }
+    out.push(start..text.len());
+    out
+}
+
+/// The feature list for shaping the text `start..start + len` (bytes of the full
+/// text) on its own: ranged features, written in character indices of the full
+/// text, are moved to the buffer's byte clusters, and dropped where they miss it.
+fn features_for_range(feats: &[Feature], char_starts: &[usize], start: usize, len: usize) -> Vec<Feature> {
+    let n = char_starts.len().saturating_sub(1);
+    let byte_of = |c: u32| -> usize { char_starts.get((c as usize).min(n)).copied().unwrap_or(0) };
+    let mut out = Vec::with_capacity(feats.len());
+    for f in feats {
+        if f.start == Feature::GLOBAL_START && f.end == Feature::GLOBAL_END {
+            out.push(*f);
+            continue;
+        }
+        let a = byte_of(f.start).max(start);
+        let b = if f.end == Feature::GLOBAL_END { start + len } else { byte_of(f.end).min(start + len) };
+        if b > a {
+            out.push(Feature { start: (a - start) as u32, end: (b - start) as u32, ..*f });
+        }
+    }
+    out
+}
+
+/// How much to thicken outlines (in ems) when `weight` is heavier than `face` can
+/// draw: about a twenty-fourth of an em for regular to bold.
+fn synth_bold_for(face: &Face, weight: f32) -> f32 {
+    let (_, hi) = face.weight_range();
+    let over = weight - hi;
+    if over < 50.0 { 0.0 } else { (over / 300.0 * 0.042).min(0.08) }
+}
+
 fn make_inst(face: &Arc<Face>, style: &ShapeStyle, primary: bool) -> FontInst {
     let mut axes = style.axes.clone();
     if let (Some(op), Some(_)) = (style.optical_size, face.axis("opsz")) {
@@ -423,7 +476,13 @@ fn make_inst(face: &Arc<Face>, style: &ShapeStyle, primary: bool) -> FontInst {
         }
     }
     let font = face.instance(style.weight, &axes);
-    FontInst { face: face.clone(), font, em: 1.0 / face.upem, synth_italic: primary && style.italic && !face.italic }
+    FontInst {
+        face: face.clone(),
+        font,
+        em: 1.0 / face.upem,
+        synth_italic: primary && style.italic && !face.italic,
+        synth_bold: synth_bold_for(face, style.weight),
+    }
 }
 
 fn inst_for(insts: &mut Vec<FontInst>, face: &Arc<Face>, style: &ShapeStyle) -> usize {
@@ -462,17 +521,20 @@ fn shape_run(
     }
     buf.guess_segment_properties();
     let shaper = ShaperFont::new(&inst.font);
-    harfrust::shape(&shaper, &mut buf, ShapeOptions::new().features(features))
+    let features = features_for_range(features, &out.char_starts, range.start, range.len());
+    harfrust::shape(&shaper, &mut buf, ShapeOptions::new().features(&features))
         .map_err(|e| doodla_core::Error::runtime(format!("text shaping failed: {e:?}")))?;
     let em = inst.em;
+    let bold = inst.synth_bold;
     for (info, pos) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
         out.glyphs.push(SGlyph {
             inst: inst_idx as u16,
             gid: info.glyph_id,
             cluster: (range.start as u32) + info.cluster,
-            adv: pos.x_advance as f32 * em,
+            adv: pos.x_advance as f32 * em + if pos.x_advance != 0 { bold } else { 0.0 },
             dx: pos.x_offset as f32 * em,
             dy: pos.y_offset as f32 * em,
+            unsafe_break: info.unsafe_to_break(),
         });
     }
     Ok(())

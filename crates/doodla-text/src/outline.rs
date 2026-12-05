@@ -221,9 +221,130 @@ impl OutlineCache {
                 if let Some(g) = fi.font.outline_glyphs().get(GlyphId::new(gid)) {
                     let _ = g.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink);
                 }
+                if fi.synth_bold > 0.0 {
+                    embolden(&mut sink.cmds, fi.synth_bold as f64);
+                }
                 Arc::new(sink.cmds)
             })
             .clone()
+    }
+}
+
+/// Thickens an outline (in ems, y up) by `strength`: every contour moves outward by
+/// half of it along the corner bisectors, holes shrink, and the glyph then shifts
+/// right by half so its left side bearing stays and it grows to the right, as its
+/// advance does. Used to fake a bold a family lacks.
+pub fn embolden(cmds: &mut [Cmd], strength: f64) {
+    // Every point of each contour, control points included, in drawing order.
+    let mut contours: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut cur: Vec<(usize, usize)> = Vec::new();
+    for (i, c) in cmds.iter().enumerate() {
+        match c {
+            Cmd::Move(_) => {
+                if !cur.is_empty() {
+                    contours.push(std::mem::take(&mut cur));
+                }
+                cur.push((i, 0));
+            }
+            Cmd::Line(_) => cur.push((i, 0)),
+            Cmd::Quad(..) => {
+                cur.push((i, 0));
+                cur.push((i, 1));
+            }
+            Cmd::Cubic(..) => {
+                cur.push((i, 0));
+                cur.push((i, 1));
+                cur.push((i, 2));
+            }
+            Cmd::Close => {}
+        }
+    }
+    if !cur.is_empty() {
+        contours.push(cur);
+    }
+    let get = |cmds: &[Cmd], (i, k): (usize, usize)| -> [f64; 2] {
+        match cmds[i] {
+            Cmd::Move(p) | Cmd::Line(p) => p,
+            Cmd::Quad(a, p) => [a, p][k],
+            Cmd::Cubic(a, b, p) => [a, b, p][k],
+            Cmd::Close => [0.0, 0.0],
+        }
+    };
+    // Orientation of the whole glyph: outer contours run counterclockwise (y up) when
+    // the total signed area is positive.
+    let mut area = 0.0;
+    for c in &contours {
+        let n = c.len();
+        for j in 0..n {
+            let (p, q) = (get(cmds, c[j]), get(cmds, c[(j + 1) % n]));
+            area += p[0] * q[1] - q[0] * p[1];
+        }
+    }
+    let o = if area >= 0.0 { 1.0 } else { -1.0 };
+    let d = 0.5 * strength;
+    let mut moved: Vec<((usize, usize), [f64; 2])> = Vec::new();
+    for c in &contours {
+        let pts: Vec<[f64; 2]> = c.iter().map(|&r| get(cmds, r)).collect();
+        // Drop a closing point that repeats the first.
+        let mut n = pts.len();
+        if n > 1 && (pts[0][0] - pts[n - 1][0]).abs() + (pts[0][1] - pts[n - 1][1]).abs() < 1e-12 {
+            n -= 1;
+        }
+        if n < 2 {
+            continue;
+        }
+        let dir = |a: [f64; 2], b: [f64; 2]| -> Option<[f64; 2]> {
+            let (x, y) = (b[0] - a[0], b[1] - a[1]);
+            let l = x.hypot(y);
+            (l > 1e-12).then(|| [x / l, y / l])
+        };
+        for j in 0..pts.len() {
+            let jj = j % n;
+            let p = pts[jj];
+            // Nearest distinct neighbors.
+            let mut pi = (jj + n - 1) % n;
+            let mut din = dir(pts[pi], p);
+            let mut guard = 0;
+            while din.is_none() && guard < n {
+                pi = (pi + n - 1) % n;
+                din = dir(pts[pi], p);
+                guard += 1;
+            }
+            let mut ni = (jj + 1) % n;
+            let mut dout = dir(p, pts[ni]);
+            guard = 0;
+            while dout.is_none() && guard < n {
+                ni = (ni + 1) % n;
+                dout = dir(p, pts[ni]);
+                guard += 1;
+            }
+            let (Some(a), Some(b)) = (din, dout) else { continue };
+            // Outward normals: right of travel for counterclockwise outer contours.
+            let na = [o * a[1], -o * a[0]];
+            let nb = [o * b[1], -o * b[0]];
+            let cos = (na[0] * nb[0] + na[1] * nb[1]).max(-0.75);
+            let k = d / (1.0 + cos);
+            let shift = [(na[0] + nb[0]) * k, (na[1] + nb[1]) * k];
+            moved.push((c[j], [p[0] + shift[0] + d, p[1] + shift[1]]));
+        }
+    }
+    for ((i, k), p) in moved {
+        match &mut cmds[i] {
+            Cmd::Move(q) | Cmd::Line(q) => *q = p,
+            Cmd::Quad(a, q) => {
+                if k == 0 {
+                    *a = p
+                } else {
+                    *q = p
+                }
+            }
+            Cmd::Cubic(a, b, q) => match k {
+                0 => *a = p,
+                1 => *b = p,
+                _ => *q = p,
+            },
+            Cmd::Close => {}
+        }
     }
 }
 

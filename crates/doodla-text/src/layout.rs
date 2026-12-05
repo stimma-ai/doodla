@@ -173,6 +173,7 @@ struct RawLine {
     last_of_paragraph: bool,
     rtl: bool,
     hyphenated: bool,
+    slot: Option<Slot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,13 +220,132 @@ const MAX_SHRINK_FRAC: f64 = 0.25;
 /// Comfortable stretch fraction per justified word space (adjustment ratio = 1.0).
 const STRETCH_FRAC: f64 = 0.50;
 
+/// A line slot inside a shape: where one line may sit and how wide it may be.
+#[derive(Clone, Copy, Debug)]
+pub struct Slot {
+    /// Left edge.
+    pub x: f64,
+    /// Width available.
+    pub w: f64,
+    /// Baseline y.
+    pub baseline: f64,
+}
+
 /// Lays out shaped text.
 pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
+    layout_in(shaped, opts, None)
+}
+
+/// Lays out shaped text, flowing the lines inside the closed outline `inside` (in
+/// document units) when one is given: each line takes the widest span of the shape
+/// across its height, and lines too narrow for text are skipped.
+pub fn layout_in(shaped: &Shaped, opts: &LayoutOpts, inside: Option<&[[f64; 2]]>) -> Layout {
+    let s = opts.size;
+    let m = shaped.insts[shaped.primary].face.metrics;
+    let ascent = m.ascent as f64 * s;
+    let descent = m.descent as f64 * s;
+    let leading = opts.leading.unwrap_or(1.25 * s);
+    let Some(poly) = inside.filter(|p| p.len() >= 3) else {
+        let (raw, overflow) = break_lines(shaped, opts, None);
+        return position(shaped, opts, raw, overflow, ascent, descent, leading);
+    };
+    // Slots from the top of the shape; with valign center, move them down by half of
+    // the room the text leaves at the bottom and lay out again.
+    let top = poly.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    let bottom = poly.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+    let min_w = 1.5 * s;
+    let mut shift = 0.0;
+    let mut best: Option<(Vec<RawLine>, bool)> = None;
+    for _ in 0..3 {
+        let slots = shape_slots(poly, top + shift, bottom, ascent, descent, leading, min_w);
+        let (raw, overflow) = break_lines(shaped, opts, Some(&slots));
+        let last = raw.last().and_then(|r| r.slot).map(|sl| sl.baseline + descent);
+        let room = last.map(|l| bottom - l).unwrap_or(0.0);
+        let centered = opts.valign == VAlign::Center || opts.valign == VAlign::Bottom;
+        if overflow && best.is_some() {
+            break;
+        }
+        best = Some((raw, overflow));
+        if !centered || overflow || room < 0.25 * leading {
+            break;
+        }
+        shift += if opts.valign == VAlign::Bottom { room } else { room / 2.0 };
+    }
+    let (raw, overflow) = best.unwrap_or_default();
+    position(shaped, opts, raw, overflow, ascent, descent, leading)
+}
+
+/// Spans of `poly` (even-odd) on the horizontal line at `y`, sorted.
+fn spans_at(poly: &[[f64; 2]], y: f64) -> Vec<(f64, f64)> {
+    let n = poly.len();
+    let mut xs: Vec<f64> = Vec::new();
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        if (a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y) {
+            xs.push(a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+        }
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+}
+
+/// Line slots inside `poly`: baselines every `leading` from `top`, each with the widest
+/// span that stays inside the shape from the line's ascent to its descent.
+fn shape_slots(
+    poly: &[[f64; 2]],
+    top: f64,
+    bottom: f64,
+    ascent: f64,
+    descent: f64,
+    leading: f64,
+    min_w: f64,
+) -> Vec<Slot> {
+    let mut out = Vec::new();
+    if leading <= 0.0 || !leading.is_finite() {
+        return out;
+    }
+    let mut b = top + ascent;
+    // A shape holds at most this many lines; a tiny leading stops here.
+    let max_lines = 4096;
+    while b + descent <= bottom + 1e-9 && out.len() < max_lines {
+        let mut common: Vec<(f64, f64)> = vec![(f64::NEG_INFINITY, f64::INFINITY)];
+        for k in 0..5 {
+            let y = b - ascent + (ascent + descent) * (k as f64 / 4.0).clamp(0.002, 0.998);
+            let spans = spans_at(poly, y);
+            let mut next = Vec::new();
+            for &(a0, a1) in &common {
+                for &(b0, b1) in &spans {
+                    let (lo, hi) = (a0.max(b0), a1.min(b1));
+                    if hi > lo {
+                        next.push((lo, hi));
+                    }
+                }
+            }
+            common = next;
+            if common.is_empty() {
+                break;
+            }
+        }
+        if let Some(&(x0, x1)) = common.iter().max_by(|p, q| (p.1 - p.0).total_cmp(&(q.1 - q.0))) {
+            if x1 - x0 >= min_w {
+                out.push(Slot { x: x0, w: x1 - x0, baseline: b });
+            }
+        }
+        b += leading;
+    }
+    out
+}
+
+/// Breaks every paragraph into lines: to the box width, to the given slots, or only at
+/// line feeds. Returns the lines and whether some text did not fit.
+fn break_lines(shaped: &Shaped, opts: &LayoutOpts, slots: Option<&[Slot]>) -> (Vec<RawLine>, bool) {
     let s = opts.size;
     let track = opts.tracking / 1000.0 * s;
-    let max_w = match opts.wrap {
-        Wrap::None => None,
-        _ => opts.width,
+    let max_w = match (slots, opts.wrap) {
+        (Some(_), _) => None,
+        (None, Wrap::None) => None,
+        (None, _) => opts.width,
     };
     let use_hyphen = match opts.hyphenate {
         Hyphenate::Auto => opts.align == HAlign::Justify && opts.wrap == Wrap::Word,
@@ -236,6 +356,7 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
     let mut hyphen_em: HashMap<u16, f64> = HashMap::new();
     let mut raw: Vec<RawLine> = Vec::new();
     let mut overflow = false;
+    let mut next_slot = 0usize;
 
     for para in &shaped.paragraphs {
         let p0 = para.text.start;
@@ -288,14 +409,41 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
             e
         };
 
-        let chosen: Vec<LineBreak> = match max_w {
-            None => vec![LineBreak {
+        let mut para_slots: Vec<Slot> = Vec::new();
+        let chosen: Vec<LineBreak> = match (slots, max_w) {
+            (Some(all), _) => {
+                let avail = &all[next_slot.min(all.len())..];
+                if avail.is_empty() {
+                    overflow = true;
+                    break;
+                }
+                let bps = build_breakpoints(shaped, para, ptext, n, s, track, use_hyphen, &visible_end, &mut hyphen_em);
+                let lig_widths = compute_ligature_split_widths(shaped, para, ptext, &bps, &cluster_start, s, track);
+                let widths: Vec<f64> = avail.iter().map(|sl| sl.w).collect();
+                let (placed, complete) = slot_break(
+                    &bps,
+                    &widths,
+                    s,
+                    opts.align == HAlign::Justify,
+                    &width_of,
+                    &space_prefix,
+                    &space_w_prefix,
+                    &lig_widths,
+                );
+                if !complete {
+                    overflow = true;
+                }
+                para_slots = placed.iter().map(|&(_, k)| avail[k]).collect();
+                next_slot += placed.last().map_or(1, |&(_, k)| k + 1);
+                placed.into_iter().map(|(lb, _)| lb).collect()
+            }
+            (None, None) => vec![LineBreak {
                 start: 0,
                 vis_end: visible_end(0, n),
                 starts_after_hyphen: None,
                 ends_with_hyphen: None,
             }],
-            Some(w) => {
+            (None, Some(w)) => {
                 // Build candidate breakpoints.
                 let mut bps =
                     build_breakpoints(shaped, para, ptext, n, s, track, use_hyphen, &visible_end, &mut hyphen_em);
@@ -313,7 +461,7 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
                 );
                 // Handle Wrap::Char for any single unbreakable word that still overflows `w`.
                 if opts.wrap == Wrap::Char {
-                    lines = split_overflowing_lines(lines, ptext, w, &width_of, &adv);
+                    lines = split_overflowing_lines(lines, ptext, w, &width_of, &adv, &cluster_start, track);
                 }
                 bps.clear();
                 lines
@@ -328,11 +476,17 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
             let spaces = shaped.text[a..b].chars().filter(|c| *c == ' ' || *c == '\u{3000}').count();
             let space_w_total = space_w_prefix[lb.vis_end] - space_w_prefix[lb.start];
             let last_of_paragraph = li + 1 == count;
-            if let Some(w) = max_w {
+            let slot = para_slots.get(li).copied();
+            // The box width limits every line, wrapped or not.
+            let limit = slot.map(|sl| sl.w).or(opts.width);
+            if let Some(w) = limit {
+                // Lines are chosen by summed advances; the drawn line can differ by a
+                // kerning pair lost or gained at its edges, which is not an overflow.
+                let slack = if slot.is_some() { 0.05 * s } else { 1e-4 };
                 let allowed = if opts.align == HAlign::Justify && !last_of_paragraph && spaces > 0 {
-                    w + MAX_SHRINK_FRAC * space_w_total + 1e-4
+                    w + MAX_SHRINK_FRAC * space_w_total + slack
                 } else {
-                    w + 1e-4
+                    w + slack
                 };
                 if width > allowed {
                     overflow = true;
@@ -346,14 +500,26 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
                 last_of_paragraph,
                 rtl: para.rtl,
                 hyphenated: lb.ends_with_hyphen.is_some(),
+                slot,
             });
         }
     }
+    (raw, overflow)
+}
 
-    let m = shaped.insts[shaped.primary].face.metrics;
-    let ascent = m.ascent as f64 * s;
-    let descent = m.descent as f64 * s;
-    let leading = opts.leading.unwrap_or(1.25 * s);
+/// Places broken lines: baselines, alignment and justification, glyph positions, bounds.
+fn position(
+    shaped: &Shaped,
+    opts: &LayoutOpts,
+    raw: Vec<RawLine>,
+    overflow: bool,
+    ascent: f64,
+    descent: f64,
+    leading: f64,
+) -> Layout {
+    let s = opts.size;
+    let track = opts.tracking / 1000.0 * s;
+    let in_shape = raw.iter().any(|r| r.slot.is_some());
     let n_lines = raw.len().max(1);
     let block_h = ascent + descent + leading * (n_lines as f64 - 1.0);
     let mut first = match (opts.height, opts.valign) {
@@ -369,6 +535,9 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
         // p5: text in a box without a height starts at the box top.
         first = opts.y + ascent;
     }
+    if let Some(sl) = raw.first().and_then(|r| r.slot) {
+        first = sl.baseline;
+    }
     let mut out = Layout {
         size: s,
         leading,
@@ -381,31 +550,35 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
     };
     let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
     for (li, rl) in raw.iter().enumerate() {
-        let baseline = first + leading * li as f64;
-        if let Some(h) = opts.height {
-            if baseline + descent > opts.y + h + 1e-6 && li > 0 {
+        let baseline = rl.slot.map(|sl| sl.baseline).unwrap_or(first + leading * li as f64);
+        if let (Some(h), false) = (opts.height, in_shape) {
+            // Lines that do not fit the box height are dropped, the first one too.
+            if baseline + descent > opts.y + h + 1e-6 {
                 out.overflow = true;
                 break;
             }
         }
-        let box_w = opts.width;
+        let (box_x, box_w) = match rl.slot {
+            Some(sl) => (sl.x, Some(sl.w)),
+            None => (opts.x, opts.width),
+        };
         let justify = opts.align == HAlign::Justify && !rl.last_of_paragraph && rl.spaces > 0 && box_w.is_some();
         let lw = if justify { box_w.unwrap_or(rl.width) } else { rl.width };
         let start_side_right = rl.rtl;
         let lx = match (box_w, opts.align) {
-            (Some(_), HAlign::Left) => opts.x,
-            (Some(w), HAlign::Center) => opts.x + (w - lw) / 2.0,
-            (Some(w), HAlign::Right) => opts.x + w - lw,
+            (Some(_), HAlign::Left) => box_x,
+            (Some(w), HAlign::Center) => box_x + (w - lw) / 2.0,
+            (Some(w), HAlign::Right) => box_x + w - lw,
             (Some(w), HAlign::Justify) => {
                 if !justify && start_side_right {
-                    opts.x + w - lw
+                    box_x + w - lw
                 } else {
-                    opts.x
+                    box_x
                 }
             }
-            (None, HAlign::Left | HAlign::Justify) => opts.x,
-            (None, HAlign::Center) => opts.x - lw / 2.0,
-            (None, HAlign::Right) => opts.x - lw,
+            (None, HAlign::Left | HAlign::Justify) => box_x,
+            (None, HAlign::Center) => box_x - lw / 2.0,
+            (None, HAlign::Right) => box_x - lw,
         };
         let stretch = if justify { (lw - rl.width) / rl.spaces as f64 } else { 0.0 };
         let g0 = out.glyphs.len();
@@ -430,7 +603,7 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
                 x: pen + g.dx as f64 * s,
                 y: baseline - g.dy as f64 * s,
                 advance: a,
-                line: li as u32,
+                line: out.lines.len() as u32,
             });
             pen += a;
         }
@@ -445,14 +618,159 @@ pub fn layout(shaped: &Shaped, opts: &LayoutOpts) -> Layout {
             hyphenated: rl.hyphenated,
         });
     }
-    if out.lines.is_empty() {
-        x0 = opts.x;
-        x1 = opts.x;
+    match (out.lines.first(), out.lines.last()) {
+        (Some(f), Some(l)) => {
+            let top = f.baseline - ascent;
+            out.bounds = (x0, top, (x1 - x0).max(0.0), l.baseline + descent - top);
+        }
+        _ => {
+            // Nothing drawn: an empty box at the anchor.
+            out.bounds = (opts.x, first - ascent, 0.0, 0.0);
+        }
     }
-    let top = first - ascent;
-    let bottom = out.lines.last().map(|l| l.baseline).unwrap_or(first) + descent;
-    out.bounds = (x0, top, (x1 - x0).max(0.0), bottom - top);
     out
+}
+
+/// Line breaking into lines of varying width (slots in a shape): the same demerits as
+/// [`optimal_break`] without fitness classes, minimized over breakpoints and slots. A
+/// slot may stay empty (a narrow tip of the shape that no word fits). Returns each
+/// line with the index of its slot, and whether the whole paragraph fit.
+#[allow(clippy::too_many_arguments)]
+fn slot_break(
+    bps: &[Bp],
+    widths: &[f64],
+    s: f64,
+    justify: bool,
+    width_of: &impl Fn(usize, usize) -> f64,
+    space_prefix: &[usize],
+    space_w_prefix: &[f64],
+    lig_widths: &HashMap<usize, (f64, f64)>,
+) -> (Vec<(LineBreak, usize)>, bool) {
+    let m = bps.len();
+    let k_max = widths.len();
+    let empty = LineBreak { start: 0, vis_end: 0, starts_after_hyphen: None, ends_with_hyphen: None };
+    if m <= 1 || k_max == 0 {
+        return (vec![(empty, 0)], m <= 1);
+    }
+    // State (j, k): the text up to breakpoint j set in the first k slots.
+    const SKIP: usize = usize::MAX;
+    const SKIP_COST: f64 = 1e7;
+    let idx = |j: usize, k: usize| j * (k_max + 1) + k;
+    let mut cost = vec![f64::INFINITY; m * (k_max + 1)];
+    let mut prev = vec![0usize; m * (k_max + 1)];
+    cost[idx(0, 0)] = 0.0;
+    for i in 0..m - 1 {
+        let start = bps[i].byte;
+        let post_delta = lig_widths.get(&i).map(|x| x.1).unwrap_or(0.0);
+        for k in 0..k_max {
+            let ci = cost[idx(i, k)];
+            if !ci.is_finite() {
+                continue;
+            }
+            // Leave slot k empty.
+            if ci + SKIP_COST < cost[idx(i, k + 1)] {
+                cost[idx(i, k + 1)] = ci + SKIP_COST;
+                prev[idx(i, k + 1)] = SKIP;
+            }
+            let w = widths[k];
+            for j in i + 1..m {
+                let end = bps[j].vis_end;
+                if end < start {
+                    continue;
+                }
+                let pre_delta = lig_widths.get(&j).map(|x| x.0).unwrap_or(0.0);
+                let raw_w = (width_of(start, end) + bps[j].hyphen_w + pre_delta + post_delta).max(0.0);
+                let spaces = space_prefix[end].saturating_sub(space_prefix[start]);
+                let space_w = (space_w_prefix[end] - space_w_prefix[start]).max(0.0);
+                let is_last = bps[j].kind == BreakKind::End;
+                let forced = j == i + 1;
+                let shrink = if justify && !is_last { MAX_SHRINK_FRAC * space_w } else { 0.0 };
+                let too_wide = raw_w > w + shrink + 1e-6;
+                if too_wide && !forced {
+                    break;
+                }
+                let demerit = if too_wide {
+                    1e11
+                } else if is_last {
+                    1.0
+                } else {
+                    let diff = w - raw_w;
+                    let r = if justify {
+                        if diff >= 0.0 {
+                            diff / (STRETCH_FRAC * space_w).max(0.15 * s)
+                        } else {
+                            -diff / shrink.max(1e-9)
+                        }
+                    } else {
+                        (diff / w.max(1e-6)).max(0.0) * 3.0
+                    };
+                    let badness =
+                        if justify && spaces == 0 && diff > 1e-6 { 1e5 } else { (100.0 * r * r * r.max(1.0)).min(1e5) };
+                    let penalty = match bps[j].kind {
+                        BreakKind::SoftHyphen => 50.0,
+                        BreakKind::ExplicitHyphen => 15.0,
+                        _ => 0.0,
+                    };
+                    (1.0 + badness + penalty).powi(2)
+                };
+                let extra = if bps[i].kind.is_hyphen() && bps[j].kind.is_hyphen() { 3000.0 } else { 0.0 };
+                let total = ci + demerit + extra;
+                if total < cost[idx(j, k + 1)] {
+                    cost[idx(j, k + 1)] = total;
+                    prev[idx(j, k + 1)] = i;
+                }
+                if too_wide {
+                    break;
+                }
+            }
+        }
+    }
+    // The cheapest way to the end, or, when the slots run out first, the furthest point
+    // reached.
+    let mut end = (m - 1, SKIP);
+    let mut best = f64::INFINITY;
+    for k in 1..=k_max {
+        if cost[idx(m - 1, k)] < best {
+            best = cost[idx(m - 1, k)];
+            end = (m - 1, k);
+        }
+    }
+    let complete = end.1 != SKIP;
+    if !complete {
+        'outer: for j in (1..m - 1).rev() {
+            for k in (1..=k_max).rev() {
+                if cost[idx(j, k)].is_finite() {
+                    end = (j, k);
+                    break 'outer;
+                }
+            }
+        }
+        if end.1 == SKIP {
+            return (Vec::new(), false);
+        }
+    }
+    let mut lines = Vec::new();
+    let (mut j, mut k) = end;
+    while k > 0 {
+        let i = prev[idx(j, k)];
+        k -= 1;
+        if i == SKIP {
+            continue;
+        }
+        let (a, b) = (bps[i], bps[j]);
+        lines.push((
+            LineBreak {
+                start: a.byte,
+                vis_end: b.vis_end,
+                starts_after_hyphen: (a.kind == BreakKind::SoftHyphen).then_some(a.word),
+                ends_with_hyphen: (b.kind == BreakKind::SoftHyphen).then_some(b.word),
+            },
+            k,
+        ));
+        j = i;
+    }
+    lines.reverse();
+    (lines, complete)
 }
 
 /// Builds the sorted list of candidate breakpoints (Unicode linebreaks + hyphenation points).
@@ -791,7 +1109,35 @@ fn split_overflowing_lines(
     w: f64,
     width_of: &impl Fn(usize, usize) -> f64,
     adv: &[f64],
+    cluster_start: &[bool],
+    track: f64,
 ) -> Vec<LineBreak> {
+    // Per-character widths: a cluster of several characters (a ligature) shares its
+    // advance among them, so a cut inside it is measured fairly; the pieces are
+    // re-shaped when the line is emitted.
+    let n = ptext.len();
+    let mut char_prefix = vec![0.0f64; n + 1];
+    {
+        let mut i = 0;
+        while i < n {
+            let mut j = i + 1;
+            while j < n && !cluster_start[j] {
+                j += 1;
+            }
+            let chars: Vec<usize> = ptext[i..j].char_indices().map(|(k, _)| i + k).collect();
+            let share = adv[i] / chars.len().max(1) as f64;
+            for (k, &c) in chars.iter().enumerate() {
+                let next = chars.get(k + 1).copied().unwrap_or(j);
+                char_prefix[next] = char_prefix[c] + share;
+                for b in c + 1..next {
+                    char_prefix[b] = char_prefix[c];
+                }
+            }
+            i = j;
+        }
+    }
+    let char_width =
+        |a: usize, b: usize| -> f64 { if b <= a { 0.0 } else { (char_prefix[b] - char_prefix[a] - track).max(0.0) } };
     let mut out = Vec::with_capacity(lines.len());
     for lb in lines {
         if lb.ends_with_hyphen.is_some()
@@ -812,16 +1158,26 @@ fn split_overflowing_lines(
                 });
                 break;
             }
+            if char_width(ls, lb.vis_end) <= w + 1e-9 {
+                out.push(LineBreak {
+                    start: ls,
+                    vis_end: lb.vis_end,
+                    starts_after_hyphen: None,
+                    ends_with_hyphen: None,
+                });
+                break;
+            }
             let mut cut = ls;
             for (ci, ch) in ptext[ls..lb.vis_end].char_indices() {
                 let end = ls + ci + ch.len_utf8();
-                if width_of(ls, end) > w && cut > ls {
+                if char_width(ls, end) > w && cut > ls {
                     break;
                 }
                 cut = end;
             }
-            while cut < lb.vis_end && cut > ls && adv[cut] == 0.0 && !ptext.is_char_boundary(cut) {
-                cut += 1;
+            // Keep combining marks with their base letter.
+            while cut < lb.vis_end && ptext[cut..].chars().next().is_some_and(is_mark) {
+                cut += ptext[cut..].chars().next().map_or(1, char::len_utf8);
             }
             if cut == ls {
                 cut = lb.vis_end;
@@ -831,6 +1187,16 @@ fn split_overflowing_lines(
         }
     }
     out
+}
+
+/// Combining marks and joiners that never start a line.
+fn is_mark(c: char) -> bool {
+    matches!(c as u32,
+        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5
+        | 0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06DC | 0x06DF..=0x06E4
+        | 0x06E7..=0x06E8 | 0x06EA..=0x06ED | 0x0900..=0x0903 | 0x093A..=0x094F | 0x0951..=0x0957
+        | 0x0962..=0x0963 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x200C..=0x200D | 0x20D0..=0x20FF
+        | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x1F3FB..=0x1F3FF | 0xE0100..=0xE01EF)
 }
 
 fn find_run_for_byte<'a>(shaped: &'a Shaped, para: &Paragraph, abs_byte: usize) -> Option<&'a SRun> {
@@ -916,12 +1282,19 @@ fn emit_line_glyphs(shaped: &Shaped, para: &Paragraph, p0: usize, ptext: &str, l
             }
         }
 
+        let run_g = &shaped.glyphs[run.glyphs.clone()];
         let mid_g: Vec<SGlyph> = if slice_a < slice_b {
-            shaped.glyphs[run.glyphs.clone()]
-                .iter()
-                .filter(|g| (g.cluster as usize) >= slice_a && (g.cluster as usize) < slice_b)
-                .copied()
-                .collect()
+            // A line edge inside the run that is not a safe break (inside a ligature, or
+            // between letters that join or change form) needs the slice shaped on its
+            // own, so the letters take the forms they have at a line end.
+            let cut_a = slice_a > run.text.start && !safe_break(run_g, rtl_run, slice_a);
+            let cut_b = slice_b < run.text.end && !safe_break(run_g, rtl_run, slice_b);
+            if cut_a || cut_b {
+                let frag = strip_soft_hyphens(&ptext[slice_a - p0..slice_b - p0]);
+                shaped.shape_fragment(&frag, run.inst as usize, rtl_run, run.script, slice_a as u32, max_cl)
+            } else {
+                run_g[cluster_slice(run_g, rtl_run, slice_a, slice_b)].to_vec()
+            }
         } else {
             Vec::new()
         };
@@ -942,6 +1315,38 @@ fn emit_line_glyphs(shaped: &Shaped, para: &Paragraph, p0: usize, ptext: &str, l
     }
     reorder_visual(&mut parts);
     parts.into_iter().flat_map(|(_, g)| g).collect()
+}
+
+/// The glyphs of a run (in visual order) whose clusters lie in `a..b`. Clusters rise
+/// along a left-to-right run and fall along a right-to-left one, so this is a range.
+fn cluster_slice(glyphs: &[SGlyph], rtl: bool, a: usize, b: usize) -> Range<usize> {
+    if rtl {
+        let i0 = glyphs.partition_point(|g| g.cluster as usize >= b);
+        let i1 = glyphs.partition_point(|g| g.cluster as usize >= a);
+        i0..i1.max(i0)
+    } else {
+        let i0 = glyphs.partition_point(|g| (g.cluster as usize) < a);
+        let i1 = glyphs.partition_point(|g| (g.cluster as usize) < b);
+        i0..i1.max(i0)
+    }
+}
+
+/// Whether a run can be cut before byte `x` and its two sides drawn with the glyphs
+/// shaped for the whole run: `x` starts a cluster and the shaper did not mark the
+/// cluster unsafe to break.
+fn safe_break(glyphs: &[SGlyph], rtl: bool, x: usize) -> bool {
+    let r = cluster_slice(glyphs, rtl, x, x + 1);
+    let mut any = false;
+    for g in &glyphs[r] {
+        if g.cluster as usize != x {
+            continue;
+        }
+        any = true;
+        if g.unsafe_break {
+            return false;
+        }
+    }
+    any
 }
 
 /// Exact natural width of a visual glyph sequence at `size` with `track`.
@@ -1007,51 +1412,82 @@ pub enum Fit {
 
 /// Lays out with fitting. Leading scales with the size when it was given.
 pub fn layout_fit(shaped: &Shaped, opts: &LayoutOpts, fit: Fit) -> Layout {
+    layout_fit_in(shaped, opts, fit, None)
+}
+
+/// The longest piece of a paragraph that cannot be broken, at size 1.
+fn longest_piece(shaped: &Shaped, opts: &LayoutOpts) -> f64 {
+    let o = LayoutOpts { size: 1.0, width: Some(1e-9), height: None, leading: Some(1.0), ..*opts };
+    layout(shaped, &o).lines.iter().map(|l| l.width).fold(0.0, f64::max)
+}
+
+/// Lays out with fitting, optionally flowing inside a shape (see [`layout_in`]).
+pub fn layout_fit_in(shaped: &Shaped, opts: &LayoutOpts, fit: Fit, inside: Option<&[[f64; 2]]>) -> Layout {
     let base = opts.size.max(1e-6);
     let scaled = |size: f64| LayoutOpts { size, leading: opts.leading.map(|l| l * size / base), ..*opts };
+    let m = shaped.insts[shaped.primary].face.metrics;
+    let line_h = (m.ascent + m.descent).max(1e-3) as f64;
+    let inside = inside.filter(|p| p.len() >= 3);
     match fit {
-        Fit::None => layout(shaped, opts),
+        Fit::None => layout_in(shaped, opts, inside),
         Fit::Width => {
-            let Some(w) = opts.width else { return layout(shaped, opts) };
+            let Some(w) = opts.width else { return layout_in(shaped, opts, inside) };
             let nw = natural_width(shaped, opts);
             let size = if nw > 0.0 { w / nw } else { base };
             let o = LayoutOpts { wrap: Wrap::None, ..scaled(size) };
             layout(shaped, &o)
         }
         Fit::Box | Fit::Shrink => {
-            let (Some(w), h) = (opts.width, opts.height) else { return layout(shaped, opts) };
-            let fits = |size: f64| -> bool {
-                let o = LayoutOpts { height: None, ..scaled(size) };
-                let l = layout(shaped, &o);
-                let tall = h.is_none_or(|h| l.bounds.3 <= h + 1e-9);
-                tall && !l.overflow && l.lines.iter().all(|ln| ln.width <= w + 1e-9)
+            let longest = longest_piece(shaped, opts);
+            let (fits, mut hi): (Box<dyn Fn(f64) -> bool>, f64) = match (inside, opts.width) {
+                (Some(poly), _) => {
+                    let top = poly.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+                    let bottom = poly.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+                    let f = move |size: f64| !layout_in(shaped, &scaled(size), Some(poly)).overflow;
+                    (Box::new(f), (bottom - top).max(0.0) / line_h)
+                }
+                (None, Some(w)) => {
+                    let h = opts.height;
+                    let f = move |size: f64| -> bool {
+                        let o = LayoutOpts { height: None, ..scaled(size) };
+                        let l = layout(shaped, &o);
+                        let tall = h.is_none_or(|h| l.bounds.3 <= h + 1e-9);
+                        tall && !l.overflow && l.lines.iter().all(|ln| ln.width <= w + 1e-9)
+                    };
+                    // No word may be wider than the box; nor a line taller than it.
+                    let mut hi = if longest > 0.0 { w / longest } else { base * 4.0 };
+                    if let Some(h) = h {
+                        hi = hi.min(h / line_h);
+                    }
+                    (Box::new(f), hi)
+                }
+                (None, None) => return layout(shaped, opts),
             };
-            let nw = natural_width(shaped, opts);
-            let mut hi = if nw > 0.0 { w / nw } else { base * 4.0 };
-            if let Some(h) = h {
-                hi = hi.max(h);
-            }
             if fit == Fit::Shrink {
                 hi = hi.min(base);
-                if fits(hi) {
-                    return layout(shaped, &scaled(hi));
-                }
             }
-            let mut lo = 0.0;
-            for _ in 0..30 {
-                let mid = 0.5 * (lo + hi);
-                if fits(mid) {
-                    lo = mid;
-                } else {
-                    hi = mid;
+            let size = if fits(hi) {
+                hi
+            } else {
+                let mut lo = 0.0;
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if fits(mid) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                    if hi - lo < 1e-4 * hi {
+                        break;
+                    }
                 }
-                if hi - lo < 1e-4 * hi {
-                    break;
-                }
+                if lo > 0.0 { lo } else { hi * 0.5 }
+            };
+            if inside.is_some() {
+                return layout_in(shaped, &scaled(size), inside);
             }
-            let size = if lo > 0.0 { lo } else { hi * 0.5 };
             // Keep the box height so vertical alignment places the block in the box.
-            layout(shaped, &LayoutOpts { height: h.map(|h| h + 1e-6), ..scaled(size) })
+            layout(shaped, &LayoutOpts { height: opts.height.map(|h| h + 1e-6), ..scaled(size) })
         }
     }
 }

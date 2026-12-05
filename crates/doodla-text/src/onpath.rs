@@ -2,7 +2,7 @@
 //! to its direction or bent smoothly along it.
 
 use crate::layout::Layout;
-use crate::outline::{Affine, Cmd, OutlineCache, Path, SYNTH_SLANT};
+use crate::outline::{OutlineCache, Path, SYNTH_SLANT};
 use crate::shape::Shaped;
 use std::f64::consts::TAU;
 
@@ -21,6 +21,7 @@ pub enum PathAlign {
 }
 
 /// A polyline with arc length and $C^1$ interpolated vertex tangents.
+#[derive(Clone)]
 pub struct Polyline {
     pts: Vec<[f64; 2]>,
     cum: Vec<f64>,
@@ -127,6 +128,15 @@ impl Polyline {
         if l > 1e-9 { [x / l, y / l] } else { a }
     }
 
+    /// The parallel polyline `d` to the left of the direction of travel (toward the
+    /// letter tops in y-down coordinates); negative `d` goes right.
+    pub fn offset(&self, d: f64) -> Polyline {
+        let n = if self.closed && self.pts.len() > 2 { self.pts.len() - 1 } else { self.pts.len() };
+        let pts: Vec<[f64; 2]> =
+            (0..n).map(|i| [self.pts[i][0] + self.tans[i][1] * d, self.pts[i][1] - self.tans[i][0] * d]).collect();
+        Polyline::new(&pts, self.closed)
+    }
+
     /// Unit direction around `s`, averaged over `window` so corners turn smoothly.
     pub fn tangent(&self, s: f64, window: f64) -> [f64; 2] {
         let h = (window * 0.5).max(self.length() * 1e-4).max(1e-6);
@@ -176,7 +186,7 @@ impl CirclePath {
 
 /// Either a polyline or an exact circle along which glyphs are placed.
 enum Curve<'a> {
-    Poly(&'a Polyline),
+    Poly(std::borrow::Cow<'a, Polyline>),
     Circle(CirclePath),
 }
 
@@ -215,6 +225,18 @@ impl Curve<'_> {
             Curve::Circle(c) => c.tangent(s),
         }
     }
+
+    /// The parallel curve `d` toward the letter tops (negative: below the baseline).
+    fn offset(&self, d: f64) -> Curve<'static> {
+        match self {
+            Curve::Poly(p) => Curve::Poly(std::borrow::Cow::Owned(p.offset(d))),
+            Curve::Circle(c) => {
+                // Clockwise text stands outward, counterclockwise text inward.
+                let r = if c.clockwise { c.r + d } else { c.r - d };
+                Curve::Circle(CirclePath { r: r.max(0.0), ..*c })
+            }
+        }
+    }
 }
 
 /// How the glyphs follow the path.
@@ -232,26 +254,30 @@ pub struct OnPathOpts {
     pub tolerance: f64,
 }
 
-/// Places a single-line layout along `line`. Returns one path for all glyphs and
-/// whether text ran past the end of an open path.
+/// Glyph outlines placed along a curve: one list of closed contours per glyph, in
+/// document units, and whether text ran past the end of an open path.
+pub type OnPath = (Vec<Vec<Vec<[f64; 2]>>>, bool);
+
+/// Places a layout along `line`. The first line of text stands on the path; each
+/// further line follows the parallel curve one leading below the one before.
 pub fn text_on_path(
     shaped: &Shaped,
     layout: &Layout,
     line: &Polyline,
     opts: &OnPathOpts,
     cache: &mut OutlineCache,
-) -> (Path, bool) {
-    place_on_curve(shaped, layout, &Curve::Poly(line), opts, cache)
+) -> OnPath {
+    place_on_curve(shaped, layout, &Curve::Poly(std::borrow::Cow::Borrowed(line)), opts, cache)
 }
 
-/// Places a single-line layout around an exact circle.
+/// Places a layout around an exact circle (further lines on smaller or larger circles).
 pub fn text_on_circle(
     shaped: &Shaped,
     layout: &Layout,
     circle: CirclePath,
     opts: &OnPathOpts,
     cache: &mut OutlineCache,
-) -> (Path, bool) {
+) -> OnPath {
     place_on_curve(shaped, layout, &Curve::Circle(circle), opts, cache)
 }
 
@@ -285,95 +311,113 @@ fn place_on_curve(
     curve: &Curve<'_>,
     opts: &OnPathOpts,
     cache: &mut OutlineCache,
-) -> (Path, bool) {
+) -> OnPath {
     let size = layout.size;
-    let n = layout.glyphs.len();
-    if n == 0 {
-        return (Path::default(), false);
-    }
-
-    // Group contiguous glyphs belonging to the same cluster (or trailing zero-advance
-    // combining marks) so diacritics always rotate and stretch with their base letter.
-    let mut groups: Vec<(usize, usize)> = Vec::with_capacity(n);
-    let mut gi = 0;
-    while gi < n {
-        let start_g = gi;
-        let cl = layout.glyphs[gi].cluster;
-        gi += 1;
-        while gi < n && (layout.glyphs[gi].cluster == cl || layout.glyphs[gi].advance == 0.0) {
-            gi += 1;
-        }
-        groups.push((start_g, gi));
-    }
-
-    let x_min = layout.glyphs.iter().map(|g| g.x).fold(f64::INFINITY, f64::min);
-    let total = layout.lines.iter().map(|l| l.width).fold(0.0, f64::max);
-    let len = curve.length();
-    let ng = groups.len();
-    let mut extra = 0.0;
-    let start = match opts.align {
-        PathAlign::Start => opts.offset,
-        PathAlign::Center => (len - total) / 2.0 + opts.offset,
-        PathAlign::End => len - total - opts.offset,
-        PathAlign::Stretch => {
-            if ng > 1 {
-                let span = if curve.closed() { len } else { len - opts.offset };
-                extra = (span - total) / if curve.closed() { ng as f64 } else { (ng - 1) as f64 };
-            }
-            opts.offset
-        }
-    };
-
-    let max_warp_step = (opts.tolerance * 8.0).clamp(0.5, (size * 0.04).max(0.5));
-    let mut out = Path::default();
+    let mut out: Vec<Vec<Vec<[f64; 2]>>> = Vec::with_capacity(layout.glyphs.len());
     let mut past_end = false;
+    let max_warp_step = (opts.tolerance * 8.0).clamp(0.5, (size * 0.04).max(0.5));
+    let base0 = layout.lines.first().map(|l| l.baseline).unwrap_or(0.0);
+    // Flattened outlines per glyph, in ems with y up, shared across lines.
+    let mut flat: std::collections::HashMap<(u16, u32), Vec<Vec<[f64; 2]>>> = std::collections::HashMap::new();
+    let tol_em = opts.tolerance / size.max(1e-9);
 
-    for (ci, &(g0, g1)) in groups.iter().enumerate() {
-        let base = &layout.glyphs[g0];
-        let cluster_adv: f64 = layout.glyphs[g0..g1].iter().map(|g| g.advance).sum();
-        let cluster_x = base.x - x_min + extra * ci as f64;
-        let mid = start + cluster_x + cluster_adv * 0.5;
-        if !curve.closed() && (start + cluster_x < -1e-6 || start + cluster_x + cluster_adv > len + 1e-6) {
-            past_end = true;
+    for line in &layout.lines {
+        let glyphs = &layout.glyphs[line.glyphs.clone()];
+        let n = glyphs.len();
+        if n == 0 {
+            continue;
+        }
+        let below = line.baseline - base0;
+        let owned;
+        let curve: &Curve<'_> = if below.abs() > 1e-12 {
+            owned = curve.offset(-below);
+            &owned
+        } else {
+            curve
+        };
+
+        // Group contiguous glyphs belonging to the same cluster (or trailing zero-advance
+        // combining marks) so diacritics always rotate and stretch with their base letter.
+        let mut groups: Vec<(usize, usize)> = Vec::with_capacity(n);
+        let mut gi = 0;
+        while gi < n {
+            let start_g = gi;
+            let cl = glyphs[gi].cluster;
+            gi += 1;
+            while gi < n && (glyphs[gi].cluster == cl || glyphs[gi].advance == 0.0) {
+                gi += 1;
+            }
+            groups.push((start_g, gi));
         }
 
-        if opts.warp {
-            for g in &layout.glyphs[g0..g1] {
-                let cmds = cache.get(&shaped.insts, g.inst, g.gid);
-                let slant = if shaped.insts[g.inst as usize].synth_italic { SYNTH_SLANT } else { 0.0 };
-                let dy_base = opts.baseline_shift - (g.y - layout.lines[g.line as usize].baseline);
-                let rel_x = (g.x - base.x) - cluster_adv * 0.5;
-                let gt = Affine([size, 0.0, slant * size, size, rel_x, dy_base]);
-                let mut local = Path::default();
-                local.extend_transformed(&cmds, &gt);
-                for contour in local.flatten(opts.tolerance) {
-                    let dense = densify_contour(&contour, max_warp_step);
-                    for (k, p) in dense.iter().enumerate() {
-                        let s = mid + p[0];
-                        let c = curve.at(s);
-                        let t = curve.warp_tangent(s);
-                        // Normal pointing to the glyph tops: left of the direction of travel
-                        // in y-down coordinates.
-                        let nrm = [t[1], -t[0]];
-                        let q = [c[0] + nrm[0] * p[1], c[1] + nrm[1] * p[1]];
-                        out.cmds.push(if k == 0 { Cmd::Move(q) } else { Cmd::Line(q) });
-                    }
-                    out.cmds.push(Cmd::Close);
+        let x_min = glyphs.iter().map(|g| g.x).fold(f64::INFINITY, f64::min);
+        let total = line.width;
+        let len = curve.length();
+        let ng = groups.len();
+        let mut extra = 0.0;
+        let start = match opts.align {
+            PathAlign::Start => opts.offset,
+            PathAlign::Center => (len - total) / 2.0 + opts.offset,
+            PathAlign::End => len - total - opts.offset,
+            PathAlign::Stretch => {
+                if ng > 1 {
+                    let span = if curve.closed() { len } else { len - opts.offset };
+                    extra = (span - total) / if curve.closed() { ng as f64 } else { (ng - 1) as f64 };
                 }
+                opts.offset
             }
-        } else {
+        };
+
+        for (ci, &(g0, g1)) in groups.iter().enumerate() {
+            let base = &glyphs[g0];
+            let cluster_adv: f64 = glyphs[g0..g1].iter().map(|g| g.advance).sum();
+            let cluster_x = base.x - x_min + extra * ci as f64;
+            let mid = start + cluster_x + cluster_adv * 0.5;
+            if !curve.closed() && (start + cluster_x < -1e-6 || start + cluster_x + cluster_adv > len + 1e-6) {
+                past_end = true;
+            }
             let c = curve.at(mid);
             let t = curve.rigid_tangent(mid, cluster_adv.max(size * 0.25));
             let nrm = [t[1], -t[0]];
-            // Columns: glyph x maps to the tangent, glyph y (up) to the normal.
-            let place = Affine([t[0], t[1], nrm[0], nrm[1], c[0], c[1]]);
-            for g in &layout.glyphs[g0..g1] {
-                let cmds = cache.get(&shaped.insts, g.inst, g.gid);
+            for g in &glyphs[g0..g1] {
+                let contours = flat.entry((g.inst, g.gid)).or_insert_with(|| {
+                    let cmds = cache.get(&shaped.insts, g.inst, g.gid);
+                    Path { cmds: (*cmds).clone() }.flatten(tol_em)
+                });
                 let slant = if shaped.insts[g.inst as usize].synth_italic { SYNTH_SLANT } else { 0.0 };
-                let dy_base = opts.baseline_shift - (g.y - layout.lines[g.line as usize].baseline);
+                let dy_base = opts.baseline_shift - (g.y - line.baseline);
                 let rel_x = (g.x - base.x) - cluster_adv * 0.5;
-                let gt = place.then(&Affine([size, 0.0, slant * size, size, rel_x, dy_base]));
-                out.extend_transformed(&cmds, &gt);
+                // Glyph space (ems, y up) to the local frame: x along the path from the
+                // cluster middle, y up from the baseline.
+                let local = |q: [f64; 2]| [rel_x + size * (q[0] + slant * q[1]), dy_base + size * q[1]];
+                let mut placed = Vec::with_capacity(contours.len());
+                for contour in contours.iter() {
+                    let pts: Vec<[f64; 2]> = contour.iter().map(|&q| local(q)).collect();
+                    if opts.warp {
+                        let dense = densify_contour(&pts, max_warp_step);
+                        placed.push(
+                            dense
+                                .iter()
+                                .map(|p| {
+                                    let s = mid + p[0];
+                                    let c = curve.at(s);
+                                    let t = curve.warp_tangent(s);
+                                    // Normal toward the glyph tops: left of travel, y down.
+                                    let nrm = [t[1], -t[0]];
+                                    [c[0] + nrm[0] * p[1], c[1] + nrm[1] * p[1]]
+                                })
+                                .collect(),
+                        );
+                    } else {
+                        // Columns: local x maps to the tangent, local y (up) to the normal.
+                        placed.push(
+                            pts.iter()
+                                .map(|p| [c[0] + t[0] * p[0] + nrm[0] * p[1], c[1] + t[1] * p[0] + nrm[1] * p[1]])
+                                .collect(),
+                        );
+                    }
+                }
+                out.push(placed);
             }
         }
     }

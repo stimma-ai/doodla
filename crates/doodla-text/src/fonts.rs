@@ -34,6 +34,9 @@ pub struct Face {
     pub bundled: bool,
     /// Position in the book, a stable id for this process.
     pub id: usize,
+    /// Hash and length of the source bytes and the font's index in them, so that
+    /// registering the same file twice returns the same face.
+    pub source: (u64, usize, u32),
     /// Metrics per em (ascent and cap height positive up).
     pub metrics: FaceMetrics,
 }
@@ -75,11 +78,14 @@ impl std::fmt::Debug for Face {
 impl Face {
     /// Builds a face from font data. `index` picks a font in a collection.
     pub fn from_bytes(data: Arc<Vec<u8>>, index: u32, bundled: bool) -> Result<Face> {
+        let source = (bytes_hash(&data), data.len(), index);
         let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = data;
         let font = HrFont::new(harfrust::font::Blob::from(blob), index).ok_or_else(|| {
             Error::value("the data is not a font doodla can read (TrueType, OpenType or a collection)")
         })?;
-        Ok(Self::from_font(font, bundled))
+        let mut f = Self::from_font(font, bundled);
+        f.source = source;
+        Ok(f)
     }
 
     /// Builds a face from build-time deflate-compressed static bytes.
@@ -136,7 +142,7 @@ impl Face {
             cap_height: cap / upem,
             x_height: xh / upem,
         };
-        Face { font, family, style_name, weight, italic, axes, upem, bundled, id: 0, metrics }
+        Face { font, family, style_name, weight, italic, axes, upem, bundled, id: 0, source: (0, 0, 0), metrics }
     }
 
     /// The axis with this tag, if the face is variable along it.
@@ -199,6 +205,16 @@ impl Face {
             vars.iter().filter_map(|(t, v)| tag_from_str(t).map(|t| Variation::new(t, *v))).collect();
         self.font.instance_builder().variations(vars).build()
     }
+}
+
+/// A 64-bit FNV-1a hash of font bytes (deterministic across runs and machines).
+fn bytes_hash(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }
 
 /// A four-letter tag from text, padded with spaces.
@@ -325,12 +341,9 @@ impl FontBook {
         let mut faces = self.faces.write().map_err(|_| Error::runtime("font book is poisoned"))?;
         let mut out = Vec::new();
         for mut f in added {
-            if let Some(existing) = faces.iter().find(|g| {
-                !g.bundled
-                    && g.family == f.family
-                    && g.style_name == f.style_name
-                    && g.font.num_glyphs() == f.font.num_glyphs()
-            }) {
+            // Only identical bytes are the same face; a different file that happens to
+            // share the names (an edited or older version) is a face of its own.
+            if let Some(existing) = faces.iter().find(|g| g.source == f.source) {
                 out.push(existing.clone());
                 continue;
             }
@@ -360,6 +373,10 @@ impl FontBook {
         let faces = self.faces();
         let want = norm(family);
         let want = GENERIC_FAMILIES.iter().find(|(g, _)| norm(g) == want).map(|(_, f)| norm(f)).unwrap_or(want);
+        // Generic names ("serif", "sans", the default) always mean the bundled faces,
+        // so a registered font never changes what an unrelated program draws.
+        let generic = GENERIC_FAMILIES.iter().any(|(g, _)| norm(g) == norm(family));
+        let faces: Vec<Arc<Face>> = if generic { faces.into_iter().filter(|f| f.bundled).collect() } else { faces };
         // Later registrations win over earlier ones with the same family.
         let mut cands: Vec<&Arc<Face>> = faces.iter().rev().filter(|f| norm(&f.family) == want).collect();
         if cands.is_empty() {
@@ -391,7 +408,10 @@ impl FontBook {
                 0.0
             };
             let style = if f.italic == italic { 0.0 } else { 10_000.0 };
-            style + wd
+            // A bundled face wins a tie, so registering a font with a bundled family's
+            // name only adds the weights and styles the bundled family lacks.
+            let registered = if f.bundled { 0.0 } else { 0.5 };
+            style + wd + registered
         };
         let best = cands
             .iter()

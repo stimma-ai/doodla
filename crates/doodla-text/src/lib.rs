@@ -12,6 +12,7 @@ pub mod field;
 pub mod fonts;
 pub mod hyphen;
 pub mod layout;
+pub mod merge;
 pub mod onpath;
 pub mod ops;
 pub mod outline;

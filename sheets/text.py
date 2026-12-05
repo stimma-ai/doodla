@@ -402,6 +402,98 @@ def strokes():
     return L
 
 
+def canvas_paint():
+    """Canvas text takes the canvas paint: gradients, strokes, transforms, blend."""
+    p = dd.Canvas(W, W, background=PAPER)
+    p.no_stroke()
+    p.fill(INK)
+    p.text("Canvas paint", 40, 60, size=30, font="Inter", weight=700)
+    p.fill(MUTED)
+    p.text("gradient fill, gradient stroke, rotation, multiply", 40, 86, size=13, font="Inter")
+    p.fill(p.linear_gradient(40, 0, 600, 0, ["#e4572e", "#f3a712", "#29335c"]))
+    p.text("SUNSET", 40, 230, size=150, font="Inter", weight=900, tracking=-20)
+    p.no_fill()
+    p.stroke(p.linear_gradient(0, 260, 0, 400, ["#29335c", "#a8822f"]))
+    p.stroke_weight(2.5)
+    p.text("Outline", 40, 390, size=130, font="Playfair Display", weight=900)
+    p.push()
+    p.translate(330, 560)
+    p.rotate(-0.1)
+    p.no_stroke()
+    p.blend_mode("multiply")
+    for i, c in enumerate(("#f3a712", "#4cb5ae", "#e4572e")):
+        p.fill(c)
+        p.text("overprint", 9 * i - 3, 8 * i - 8, size=96, font="EB Garamond", style="italic", weight=700,
+               align="center")
+    p.pop()
+    return p
+
+
+def synthetic():
+    L = card()
+    L.text("Synthetic bold and oblique", 40, 60, size=30, font="Inter", weight=700, fill=INK)
+    L.text("Great Vibes has one face; the rest is drawn from it", 40, 86, size=13, font="Inter", fill=MUTED)
+    rows = (("regular", {}), ("bold (synthetic)", {"weight": 700}), ("oblique (synthetic)", {"style": "italic"}),
+            ("bold oblique", {"weight": 800, "style": "italic"}))
+    y = 190
+    for label, kw in rows:
+        L.text(label, 40, y - 62, size=12, font="JetBrains Mono", fill=MUTED)
+        L.text("Evening Garden", 40, y, size=64, font="Great Vibes", fill=INK, **kw)
+        y += 118
+    return L
+
+
+def multiline_paths():
+    L = card()
+    L.text("Lines along paths", 40, 60, size=30, font="Inter", weight=700, fill=INK)
+    L.text("each further line follows the parallel curve", 40, 86, size=13, font="Inter", fill=MUTED)
+    xs = np.linspace(30, 610, 300)
+    pts = [(float(x), 190 + 40 * math.sin((x - 30) / 90.0)) for x in xs]
+    L.text_on_path("The river runs along its banks\nand the meadow follows it down\nto the sea at evening",
+                   pts, size=22, leading=30, font="EB Garamond", align="center", fill=INK)
+    L = ring(L, 320, 470, 150, 1.2, "#c9c2b6")
+    L.text_on_circle("SEASIDE ROWING CLUB\nFOUNDED IN THE SPRING", 320, 470, 128, size=22, leading=30,
+                     font="Inter", weight=700, tracking=120, fill="#23395d")
+    L.text_on_circle("EST. MMXXV", 320, 470, 150, angle="90deg", direction="counterclockwise", size=18,
+                     font="Inter", weight=600, tracking=200, shift=-18, fill="#23395d")
+    L.text("1925", 320, 470, size=44, font="Playfair Display", weight=900, align="center", valign="center",
+           fill="#b5452b")
+    return L
+
+
+def _poly_circle(cx, cy, r, n=180):
+    return [(cx + r * math.cos(t), cy + r * math.sin(t)) for t in np.linspace(0, 2 * math.pi, n, endpoint=False)]
+
+
+def _hexagon(cx, cy, r):
+    return [(cx + r * math.cos(math.pi / 6 + k * math.pi / 3), cy + r * math.sin(math.pi / 6 + k * math.pi / 3))
+            for k in range(6)]
+
+
+def in_shapes():
+    L = card()
+    L.text("Text inside shapes", 40, 60, size=30, font="Inter", weight=700, fill=INK)
+    L.text("each line as wide as the shape at its height", 40, 86, size=13, font="Inter", fill=MUTED)
+    circ = _poly_circle(180, 330, 150)
+    hexa = _hexagon(470, 330, 150)
+    cov = np.zeros((W, W), np.float32)
+    for shape_pts in (circ, hexa):
+        n = len(shape_pts)
+        for i in range(n):
+            (x0, y0), (x1, y1) = shape_pts[i], shape_pts[(i + 1) % n]
+            for t in np.linspace(0, 1, 60):
+                x, y = x0 + (x1 - x0) * t, y0 + (y1 - y0) * t
+                cov[int(y), int(x)] = 0.5
+    L = paint(L, cov, "#d06a4e")
+    words = WORDS.strip()
+    L.text(words, size=12.5, font="EB Garamond", inside=circ, align="justify", valign="center", fill=INK)
+    L.text(words, size=40, font="Inter", inside=hexa, fit="box", align="center", valign="center", fill="#23395d")
+    tri = [(320, 500), (600, 620), (40, 620)]
+    L.text("a pyramid of words widening toward its base, set with no hyphens", size=40, font="Playfair Display",
+           inside=tri, fit="box", align="center", hyphenate="off", fill="#b5452b")
+    return L
+
+
 def tiny():
     """Small sizes at 300 dpi: document units are points (inch = 72)."""
     density = 300 / 72
@@ -441,6 +533,10 @@ def sheet():
         ("Text as a height: bevel field", emboss()),
         ("Text as a mask; text to points", mask()),
         ("Outline, inline, shadow, sticker", strokes()),
+        ("Canvas paint: gradients, rotation, multiply", canvas_paint()),
+        ("Synthetic bold and oblique", synthetic()),
+        ("Multi-line text on a path and a circle", multiline_paths()),
+        ("Text flowing inside a circle, hexagon, triangle", in_shapes()),
         ("6 to 9 pt at 300 dpi, actual pixels", t),
         ("6 pt detail, 4x enlarged pixels", tiny_zoom(t)),
     ]

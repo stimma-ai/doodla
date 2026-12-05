@@ -103,8 +103,9 @@ class TextState:
     leading: float | None = None
     align: str = "left"
     valign: str = "baseline"
-    style: str = "normal"
-    weight: float | None = None
+    #: None until ``text_style`` is called, so a Font passed to ``text_font`` keeps
+    #: its own style and weight.
+    style: str | None = None
     wrap: str = "word"
     hyphenate: str = "auto"
     tracking: float = 0.0
@@ -112,13 +113,15 @@ class TextState:
     axes: dict = field(default_factory=dict)
     language: str = ""
 
+    weight: float | None = None
+
     def kwargs(self) -> dict:
         """The state as keyword arguments for the text ops."""
-        italic = self.style in ("italic", "bolditalic")
         weight = self.weight if self.weight is not None else (700.0 if self.style in ("bold", "bolditalic") else None)
         kw = dict(font=self.font, size=self.size, align=self.align, valign=self.valign, wrap=self.wrap,
-                  hyphenate=self.hyphenate, tracking=self.tracking, features=self.features, language=self.language,
-                  style="italic" if italic else "normal")
+                  hyphenate=self.hyphenate, tracking=self.tracking, features=self.features, language=self.language)
+        if self.style is not None:
+            kw["style"] = "italic" if self.style in ("italic", "bolditalic") else "normal"
         if weight is not None:
             kw["weight"] = weight
         if self.leading is not None:
@@ -226,6 +229,23 @@ def _install(ns: dict) -> None:
         for n in {name, camel(name)}:
             if n in ns:
                 ns[n] = _wrap_text_fn(ns[n])
+
+    def _field_needs_grid(orig):
+        @functools.wraps(orig)
+        def wrapped(*args, **kwargs):
+            from .._ops import ENV
+
+            if kwargs.get("like") is None and "_like" not in ENV.get():
+                raise TypeError(
+                    "text_field() needs a canvas grid: pass like=<layer> (here size= is the font size), or call "
+                    "it on a canvas as p.text_field(...)")
+            return orig(*args, **kwargs)
+
+        return wrapped
+
+    for n in ("text_field", "textField"):
+        if n in ns:
+            ns[n] = _field_needs_grid(ns[n])
 
     if "font" in ns:
         orig_font = ns["font"]
@@ -338,7 +358,7 @@ def _install(ns: dict) -> None:
         """Sets 'normal', 'italic', 'bold' or 'bolditalic', or returns it."""
         st = _state(self)
         if style is None:
-            return st.style
+            return st.style or "normal"
         s = str(style).lower().replace(" ", "").replace("_", "")
         if s not in ("normal", "italic", "bold", "bolditalic"):
             raise ValueError(f"text_style takes 'normal', 'italic', 'bold' or 'bolditalic', got '{style}'")
@@ -350,7 +370,7 @@ def _install(ns: dict) -> None:
         returns it. Variable fonts take any value."""
         st = _state(self)
         if weight is None:
-            return st.weight if st.weight is not None else (700.0 if "bold" in st.style else 400.0)
+            return st.weight if st.weight is not None else (700.0 if "bold" in (st.style or "") else 400.0)
         st.weight = float(weight)
         return self
 
@@ -407,14 +427,23 @@ def _install(ns: dict) -> None:
         kw.update({k: _unwrap(v) for k, v in overrides.items()})
         return kw
 
+    def _measure_kw(self, overrides: dict) -> dict:
+        """Text settings plus this surface's density, so lengths such as '20px'
+        measure as they draw."""
+        kw = _kw(self, overrides)
+        d = getattr(self, "density", None)
+        if d:
+            kw.setdefault("_density", float(d))
+        return kw
+
     def text(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None, height: float | None = None,
              **options):
-        """Draws text at ``(x, y)`` with the current text settings and fill. With
-        ``width`` (and ``height``) the text wraps in that box. Any keyword of
-        ``doodla.help('text')`` overrides the settings for this call."""
+        """Draws text at ``(x, y)`` with the current text settings and the canvas's
+        paint. With ``width`` (and ``height``) the text wraps in that box; with
+        ``inside=`` it flows inside a shape. Any keyword of ``doodla.help('text')``
+        overrides the settings for this call."""
         kw = _kw(self, options)
-        paint = _paint(self)
-        for k, v in paint.items():
+        for k, v in _paint(self).items():
             kw.setdefault(k, v)
         return _Layer.text(self, str(text), x, y, width, height, **kw)
 
@@ -422,40 +451,40 @@ def _install(ns: dict) -> None:
                     height: float | None = None, **options) -> dict:
         """Lays out text with the current settings without drawing. Returns bounds,
         ink bounds, size, lines and glyph positions (see ``doodla.help('text_layout')``)."""
-        return text_layout_op(str(text), x, y, width, height, **_kw(self, options))
+        return text_layout_op(str(text), x, y, width, height, **_measure_kw(self, options))
 
     def text_bounds(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None,
                     height: float | None = None, **options) -> dict:
         """The box ``{'x', 'y', 'w', 'h'}`` the text would take (p5 textBounds)."""
-        r = text_layout_op(str(text), x, y, width, height, glyphs=False, **_kw(self, options))
+        r = text_layout_op(str(text), x, y, width, height, glyphs=False, **_measure_kw(self, options))
         bx, by, bw, bh = r["bounds"]
         return {"x": bx, "y": by, "w": bw, "h": bh}
 
     def text_width(self, text, **options) -> float:
         """Width of the text's widest line with the current settings."""
-        kw = _kw(self, options)
+        kw = _measure_kw(self, options)
         kw["wrap"] = "none"
         r = text_layout_op(str(text), 0.0, 0.0, None, None, glyphs=False, **kw)
         return max((ln["width"] for ln in r["lines"]), default=0.0)
 
     def text_ascent(self, **options) -> float:
         """Height of the font above the baseline at the current size."""
-        return text_layout_op("x", glyphs=False, **_kw(self, options))["ascent"]
+        return text_layout_op("x", glyphs=False, **_measure_kw(self, options))["ascent"]
 
     def text_descent(self, **options) -> float:
         """Depth of the font below the baseline at the current size (positive)."""
-        return text_layout_op("x", glyphs=False, **_kw(self, options))["descent"]
+        return text_layout_op("x", glyphs=False, **_measure_kw(self, options))["descent"]
 
     def text_paths(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None,
                    height: float | None = None, **options) -> dict:
         """Letter outlines as point contours, one entry per glyph (see
         ``doodla.help('text_paths')``)."""
-        return text_paths_op(str(text), x, y, width, height, **_kw(self, options))
+        return text_paths_op(str(text), x, y, width, height, **_measure_kw(self, options))
 
     def text_to_points(self, text, x: float = 0.0, y: float = 0.0, spacing: float = 2.0, **options) -> list:
         """Evenly spaced points along the letter outlines (p5 textToPoints), as a
         list of ``(x, y)``."""
-        r = text_paths_op(str(text), x, y, spacing=spacing, **_kw(self, options))
+        r = text_paths_op(str(text), x, y, spacing=spacing, **_measure_kw(self, options))
         pts: list = []
         for g in r["glyphs"]:
             for c in g["contours"]:
@@ -474,24 +503,25 @@ def _install(ns: dict) -> None:
 
     def _one_line_kw(self, options: dict) -> dict:
         kw = _kw(self, options)
-        for k in ("align", "valign", "wrap", "leading", "hyphenate"):
+        for k in ("align", "valign", "wrap", "hyphenate"):
             if k not in options:
                 kw.pop(k, None)
-        paint = _paint(self)
-        for k, v in paint.items():
+        for k, v in _paint(self).items():
             kw.setdefault(k, v)
         return kw
 
     def text_on_path(self, text, path, **options):
-        """Draws one line of text along ``path`` (a list of (x, y) points) with the
-        current text settings (see ``doodla.help('text_on_path')``)."""
+        """Draws text along ``path`` (a list of (x, y) points) with the current text
+        settings and paint; line feeds start further lines one leading below (see
+        ``doodla.help('text_on_path')``)."""
         kw = _one_line_kw(self, options)
         if "align" not in options:
             kw["align"] = "start"
         return _Layer.text_on_path(self, str(text), path, **kw)
 
     def text_on_circle(self, text, cx: float, cy: float, radius: float, **options):
-        """Draws one line of text around a circle (see ``doodla.help('text_on_circle')``)."""
+        """Draws text around a circle with the current text settings and paint (see
+        ``doodla.help('text_on_circle')``)."""
         kw = _one_line_kw(self, options)
         return _Layer.text_on_circle(self, str(text), cx, cy, radius, **kw)
 

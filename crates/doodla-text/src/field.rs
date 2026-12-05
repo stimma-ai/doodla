@@ -341,6 +341,16 @@ fn scanline_inside(raw: &[RawSeg], w: usize, h: usize) -> Vec<u8> {
 /// Splits raw segments at pairwise intersections and keeps only true boundary edges
 /// (those separating NonZero winding == 0 from winding != 0).
 fn extract_true_boundary(raw: &[RawSeg]) -> Vec<Seg> {
+    true_pieces(raw).into_iter().filter_map(|[x0, y0, x1, y1]| Seg::new(x0, y0, x1, y1)).collect()
+}
+
+/// The pieces `[x0, y0, x1, y1]` of closed contours that lie on the boundary of their
+/// NonZero-filled union, in contour order and direction (overlaps removed).
+pub(crate) fn boundary_pieces(contours: &[Vec<[f64; 2]>]) -> Vec<[f64; 4]> {
+    true_pieces(&collect_raw_segments(contours))
+}
+
+fn true_pieces(raw: &[RawSeg]) -> Vec<[f64; 4]> {
     if raw.is_empty() {
         return Vec::new();
     }
@@ -418,9 +428,7 @@ fn extract_true_boundary(raw: &[RawSeg]) -> Vec<Seg> {
         let sp = &mut splits[i];
         if sp.is_empty() {
             if is_true_boundary(s.x0, s.y0, s.x1, s.y1, &winding_at) {
-                if let Some(seg) = Seg::new(s.x0, s.y0, s.x1, s.y1) {
-                    out.push(seg);
-                }
+                out.push([s.x0, s.y0, s.x1, s.y1]);
             }
             continue;
         }
@@ -433,9 +441,7 @@ fn extract_true_boundary(raw: &[RawSeg]) -> Vec<Seg> {
                 let bx = s.x0 + (s.x1 - s.x0) * t;
                 let by = s.y0 + (s.y1 - s.y0) * t;
                 if is_true_boundary(ax, ay, bx, by, &winding_at) {
-                    if let Some(seg) = Seg::new(ax, ay, bx, by) {
-                        out.push(seg);
-                    }
+                    out.push([ax, ay, bx, by]);
                 }
                 prev_t = t;
             }

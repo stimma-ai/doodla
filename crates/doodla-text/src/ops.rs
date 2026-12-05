@@ -2,13 +2,15 @@
 
 use crate::field::signed_distance_from_contours;
 use crate::fonts::{Face, book};
-use crate::layout::{Fit, HAlign, Hyphenate, Layout, LayoutOpts, VAlign, Wrap, layout_fit};
+use crate::layout::{Fit, HAlign, Hyphenate, Layout, LayoutOpts, VAlign, Wrap, layout_fit_in};
+use crate::merge::{Loop, merge_contours, merge_glyphs};
 use crate::onpath::{CirclePath, OnPathOpts, PathAlign, Polyline, text_on_circle, text_on_path};
 use crate::outline::{OutlineCache, Path, ink_bounds, text_path};
 use crate::shape::{BaseDirection, ShapeStyle, Shaped, shape};
 use doodla_core::op::{Array, Object, OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
 use doodla_core::{Error, Field, Layer, Result};
 use doodla_vector::{FillRule, Join, Paint, StrokeStyle};
+use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -60,7 +62,7 @@ const STYLE: [ParamSpec; 9] = [
 ];
 
 /// Parameters placing a block of text.
-const LAYOUT: [ParamSpec; 10] = [
+const LAYOUT: [ParamSpec; 11] = [
     ParamSpec::length("x", 0.0).doc("Anchor x, or the box's left edge when width is given."),
     ParamSpec::length("y", 0.0)
         .doc("Anchor y, placed as valign says; with a box (width and height) the box's top edge."),
@@ -81,18 +83,27 @@ const LAYOUT: [ParamSpec; 10] = [
     ),
     ParamSpec::choice("hyphenate", &["auto", "on", "off"], "auto")
         .doc("Word hyphenation in wrapped boxes: 'auto' hyphenates justified text, 'on' always, 'off' never."),
+    ParamSpec::new("inside", doodla_core::op::ParamKind::Points, doodla_core::op::DefaultValue::None).doc(
+        "A closed outline (points (x, y)) the lines flow inside, such as a circle or a polygon: each line \
+             takes the widest span of the shape across its height. Replaces the box; valign 'center' centers \
+             the text in the shape, fit 'box' sizes it to fill the shape.",
+    ),
 ];
 
 /// Parameters painting glyphs.
-const PAINT: [ParamSpec; 6] = [
+const PAINT: [ParamSpec; 7] = [
     ParamSpec::color("fill", "black").doc("Letter color; None for outlines only."),
     ParamSpec::color("stroke", "black").optional().doc("Outline color; None for no outline."),
     ParamSpec::length("stroke_weight", 1.0).range(0.0, 1e6).sweep(0.0, 8.0).doc("Outline width in document units."),
     ParamSpec::choice("stroke_join", &["round", "miter", "bevel"], "round").doc("How outline corners are drawn."),
     ParamSpec::bool("stroke_behind", false)
         .doc("Draw the outline under the letters, so only its outer half shows (poster style)."),
-    ParamSpec::new("transform", doodla_core::op::ParamKind::Array, doodla_core::op::DefaultValue::None)
+    ParamSpec::new("transform", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::None)
         .doc("Affine transform [a, b, c, d, e, f] applied to the text (x' = a x + c y + e, y' = b x + d y + f)."),
+    ParamSpec::bool("svg", false).doc(
+        "Return the letters as SVG path data instead of drawing: {'fill': the outlines (nonzero), 'stroke': the \
+             merged outline without the overlaps inside letters, for stroking} in document units.",
+    ),
 ];
 
 /// Joins parameter lists into one array at compile time.
@@ -114,10 +125,32 @@ const fn join<const N: usize>(parts: &[&[ParamSpec]]) -> [ParamSpec; N] {
 }
 
 const TEXT_ARG: [ParamSpec; 1] = [ParamSpec::str("text", "").required().doc("The text; line feeds start new lines.")];
-const TEXT_PARAMS: [ParamSpec; 26] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &PAINT]);
+const TEXT_PARAMS: [ParamSpec; 28] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &PAINT]);
 
 // ---------------------------------------------------------------------------
 // Reading parameters
+
+/// A number, or `default` when the argument is None (an explicit None means "the
+/// default" for every text parameter).
+fn num(p: &Params, name: &str, default: f64) -> f64 {
+    p.get(name).as_f64().unwrap_or(default)
+}
+
+/// A choice or text, or `default` when None.
+fn text_arg<'a>(p: &'a Params, name: &str, default: &'a str) -> &'a str {
+    match p.get(name) {
+        Value::Str(v) => v,
+        _ => default,
+    }
+}
+
+/// A flag, or `default` when None.
+fn flag(p: &Params, name: &str, default: bool) -> bool {
+    match p.get(name) {
+        Value::Bool(v) => *v,
+        _ => default,
+    }
+}
 
 /// A font chosen by name or object, with its weight and style.
 #[derive(Clone)]
@@ -170,8 +203,11 @@ fn font_ref_of(obj: &Object) -> Result<FontRef> {
 
 /// The font a call asks for.
 fn read_font(p: &Params) -> Result<FontRef> {
-    let weight = if p.is_set("weight") { Some(p.f("weight") as f32) } else { None };
-    let italic = if p.is_set("style") { Some(p.s("style") == "italic") } else { None };
+    let weight = p.get("weight").as_f64().map(|w| w as f32);
+    let italic = match p.get("style") {
+        Value::Str(s) => Some(s == "italic"),
+        _ => None,
+    };
     let mut axes = read_axes(p.get("axes"))?;
     match p.get("font") {
         Value::Object(o) => {
@@ -220,14 +256,14 @@ fn read_style(p: &Params, ctx: &OpCtx, size: f64) -> Result<ShapeStyle> {
     st.weight = f.weight;
     st.italic = f.italic;
     st.axes = f.axes;
-    st.features = p.s("features").to_string();
-    st.language = p.s("language").to_string();
-    st.direction = match p.s("direction") {
+    st.features = text_arg(p, "features", "").to_string();
+    st.language = text_arg(p, "language", "").to_string();
+    st.direction = match text_arg(p, "direction", "auto") {
         "ltr" => BaseDirection::Ltr,
         "rtl" => BaseDirection::Rtl,
         _ => BaseDirection::Auto,
     };
-    st.suppress_ligatures = should_suppress_ligatures(p.f("tracking"), &st.features);
+    st.suppress_ligatures = should_suppress_ligatures(num(p, "tracking", 0.0), &st.features);
     // Optical size follows the printed size in points.
     let inch = if ctx.inch > 0.0 { ctx.inch } else { 96.0 };
     st.optical_size = Some((size * 72.0 / inch) as f32);
@@ -235,42 +271,42 @@ fn read_style(p: &Params, ctx: &OpCtx, size: f64) -> Result<ShapeStyle> {
 }
 
 fn opt_len(p: &Params, name: &str) -> Option<f64> {
-    p.is_set(name).then(|| p.f(name)).filter(|v| *v > 0.0)
+    p.get(name).as_f64().filter(|v| *v > 0.0)
 }
 
 fn read_layout(p: &Params) -> (LayoutOpts, Fit) {
     let opts = LayoutOpts {
-        size: p.f("size"),
-        x: p.f("x"),
-        y: p.f("y"),
+        size: num(p, "size", 12.0),
+        x: num(p, "x", 0.0),
+        y: num(p, "y", 0.0),
         width: opt_len(p, "width"),
         height: opt_len(p, "height"),
-        align: match p.s("align") {
+        align: match text_arg(p, "align", "left") {
             "center" => HAlign::Center,
             "right" => HAlign::Right,
             "justify" => HAlign::Justify,
             _ => HAlign::Left,
         },
-        valign: match p.s("valign") {
+        valign: match text_arg(p, "valign", "baseline") {
             "top" => VAlign::Top,
             "center" => VAlign::Center,
             "bottom" => VAlign::Bottom,
             _ => VAlign::Baseline,
         },
         leading: opt_len(p, "leading"),
-        tracking: p.f("tracking"),
-        wrap: match p.s("wrap") {
+        tracking: num(p, "tracking", 0.0),
+        wrap: match text_arg(p, "wrap", "word") {
             "char" => Wrap::Char,
             "none" => Wrap::None,
             _ => Wrap::Word,
         },
-        hyphenate: match p.s("hyphenate") {
+        hyphenate: match text_arg(p, "hyphenate", "auto") {
             "on" => Hyphenate::On,
             "off" => Hyphenate::Off,
             _ => Hyphenate::Auto,
         },
     };
-    let fit = match p.s("fit") {
+    let fit = match text_arg(p, "fit", "none") {
         "width" => Fit::Width,
         "box" => Fit::Box,
         "shrink" => Fit::Shrink,
@@ -280,38 +316,67 @@ fn read_layout(p: &Params) -> (LayoutOpts, Fit) {
 }
 
 fn read_transform(p: &Params) -> Result<doodla_vector::Affine> {
-    match p.get("transform") {
-        Value::None => Ok(doodla_vector::Affine::IDENTITY),
+    let d = match p.get("transform") {
+        Value::None => return Ok(doodla_vector::Affine::IDENTITY),
         Value::Array(a) if a.data.len() == 6 => {
-            let d: Vec<f64> = a.data.iter().map(|&v| v as f64).collect();
-            Ok(doodla_vector::Affine::new([d[0], d[1], d[2], d[3], d[4], d[5]]))
+            let mut d = [0.0; 6];
+            for (o, v) in d.iter_mut().zip(&a.data) {
+                *o = *v as f64;
+            }
+            d
         }
         Value::List(items) if items.len() == 6 => {
             let mut d = [0.0; 6];
             for (o, v) in d.iter_mut().zip(items) {
                 *o = v.as_f64().ok_or_else(|| Error::type_("transform needs six numbers"))?;
             }
-            Ok(doodla_vector::Affine::new(d))
+            d
         }
-        v => Err(Error::type_(format!("transform expects six numbers [a, b, c, d, e, f], got {}", v.type_name()))),
+        v => {
+            return Err(Error::type_(format!(
+                "transform expects six numbers [a, b, c, d, e, f], got {}",
+                v.type_name()
+            )));
+        }
+    };
+    if d.iter().any(|v| !v.is_finite()) {
+        return Err(Error::value("transform needs six finite numbers"));
+    }
+    Ok(doodla_vector::Affine::new(d))
+}
+
+/// The closed outline text flows inside, if given.
+fn read_inside(p: &Params) -> Result<Option<Vec<[f64; 2]>>> {
+    match p.get("inside") {
+        Value::None => Ok(None),
+        Value::Points(v) if v.len() >= 3 => Ok(Some(v.clone())),
+        Value::Points(_) => Err(Error::value("inside needs at least three points (x, y) of a closed outline")),
+        v => Err(Error::type_(format!("inside expects a list of (x, y) points, got {}", v.type_name()))),
     }
 }
 
 /// Shapes and lays out the text a call describes.
 fn read_text(ctx: &OpCtx, p: &Params) -> Result<(Shaped, Layout)> {
     let (opts, fit) = read_layout(p);
+    let inside = read_inside(p)?;
+    let text = text_arg(p, "text", "");
     let mut style = read_style(p, ctx, opts.size)?;
-    let mut shaped = shape(p.s("text"), &style)?;
-    let mut lay = layout_fit(&shaped, &opts, fit);
+    let mut shaped = shape(text, &style)?;
+    let mut lay = layout_fit_in(&shaped, &opts, fit, inside.as_deref());
     if fit != Fit::None && !style.axes.iter().any(|(t, _)| t == "opsz") {
         if let Some(opsz) = style.face.axis("opsz") {
+            // The optical size follows the fitted size; fitting again with the new
+            // shapes moves the size a little, so repeat until the two agree.
             let inch = if ctx.inch > 0.0 { ctx.inch } else { 96.0 };
-            let old_pt = style.optical_size.unwrap_or(opsz.default).clamp(opsz.min, opsz.max);
-            let new_pt = ((lay.size * 72.0 / inch) as f32).clamp(opsz.min, opsz.max);
-            if (new_pt - old_pt).abs() > 0.25 {
+            for _ in 0..4 {
+                let old_pt = style.optical_size.unwrap_or(opsz.default).clamp(opsz.min, opsz.max);
+                let new_pt = ((lay.size * 72.0 / inch) as f32).clamp(opsz.min, opsz.max);
+                if (new_pt - old_pt).abs() <= 0.05 {
+                    break;
+                }
                 style.optical_size = Some(new_pt);
-                shaped = shape(p.s("text"), &style)?;
-                lay = layout_fit(&shaped, &opts, fit);
+                shaped = shape(text, &style)?;
+                lay = layout_fit_in(&shaped, &opts, fit, inside.as_deref());
             }
         }
     }
@@ -336,88 +401,189 @@ pub fn to_bez(path: &Path) -> doodla_vector::BezPath {
     b
 }
 
-/// Fills and strokes a glyph path as the paint parameters say.
-fn paint_path(
-    layer: &mut Layer,
-    path: Option<&Path>,
-    p: &Params,
-    fill_polys: Option<&[doodla_vector::Polyline]>,
-) -> Result<()> {
+/// A contour: closed polygon points.
+type Contour = Vec<[f64; 2]>;
+
+/// A glyph's outline cache key `(inst, gid)` and its placement `[x, y, size, slant]`.
+type GlyphKey = ((u16, u32), [f64; 4]);
+
+/// Placed glyphs ready to paint: each glyph's contours in document units, and for
+/// each glyph the cache key and placement of its outline in ems, so its merged
+/// outline can come from a per-glyph cache.
+struct GlyphShapes {
+    glyphs: Vec<Vec<Contour>>,
+    /// `(inst, gid)` and `[x, y, size, slant]` per glyph, when placed by a plain
+    /// translation and scale (not on a path).
+    keys: Vec<Option<GlyphKey>>,
+    /// Flattened outlines in ems.
+    flat: HashMap<(u16, u32), Arc<Vec<Contour>>>,
+}
+
+impl GlyphShapes {
+    /// Glyphs of a block layout, flattened to `tol_em`.
+    fn of_layout(shaped: &Shaped, lay: &Layout, cache: &mut OutlineCache, tol_em: f64) -> Self {
+        let s = lay.size;
+        let mut flat: HashMap<(u16, u32), Arc<Vec<Contour>>> = HashMap::new();
+        let mut glyphs = Vec::with_capacity(lay.glyphs.len());
+        let mut keys = Vec::with_capacity(lay.glyphs.len());
+        for g in &lay.glyphs {
+            let key = (g.inst, g.gid);
+            let contours = flat
+                .entry(key)
+                .or_insert_with(|| {
+                    let cmds = cache.get(&shaped.insts, g.inst, g.gid);
+                    Arc::new(Path { cmds: (*cmds).clone() }.flatten(tol_em))
+                })
+                .clone();
+            let k = if shaped.insts[g.inst as usize].synth_italic { crate::outline::SYNTH_SLANT } else { 0.0 };
+            let place = [g.x, g.y, s, k];
+            glyphs.push(contours.iter().map(|c| c.iter().map(|&q| map_em(q, place)).collect()).collect());
+            keys.push(Some((key, place)));
+        }
+        Self { glyphs, keys, flat }
+    }
+
+    /// Glyphs already placed (on a path).
+    fn placed(glyphs: Vec<Vec<Contour>>) -> Self {
+        let keys = vec![None; glyphs.len()];
+        Self { glyphs, keys, flat: HashMap::new() }
+    }
+
+    /// Every contour, for filling.
+    fn fill_contours(&self) -> impl Iterator<Item = &Contour> {
+        self.glyphs.iter().flatten()
+    }
+
+    /// The merged outlines of all glyphs, for stroking.
+    fn stroke_loops(&self) -> Vec<Loop> {
+        let mut merged: HashMap<(u16, u32), Arc<Vec<Loop>>> = HashMap::new();
+        let mut alone = |i: usize| -> Vec<Loop> {
+            match self.keys[i] {
+                Some((key, place)) => {
+                    let em = merged
+                        .entry(key)
+                        .or_insert_with(|| Arc::new(self.flat.get(&key).map(|c| merge_contours(c)).unwrap_or_default()))
+                        .clone();
+                    em.iter().map(|(pts, closed)| (pts.iter().map(|&q| map_em(q, place)).collect(), *closed)).collect()
+                }
+                None => merge_contours(&self.glyphs[i]),
+            }
+        };
+        merge_glyphs(&self.glyphs, &mut alone)
+    }
+}
+
+/// A point of an outline in ems (y up) placed at `[x, y, size, slant]`.
+#[inline]
+fn map_em(q: [f64; 2], place: [f64; 4]) -> [f64; 2] {
+    let [x, y, s, k] = place;
+    [x + s * (q[0] + k * q[1]), y - s * q[1]]
+}
+
+fn to_polylines<'a>(contours: impl Iterator<Item = &'a Contour>) -> Vec<doodla_vector::Polyline> {
+    use doodla_vector::Point;
+    contours
+        .filter(|c| c.len() >= 2)
+        .map(|c| doodla_vector::Polyline::from_points(c.iter().map(|q| Point::new(q[0], q[1])).collect(), true))
+        .collect()
+}
+
+/// Paints glyphs as the paint parameters say: fill, and a stroke along the merged
+/// outline (so the overlapping contours of variable and script fonts never show).
+fn paint_glyphs(layer: &mut Layer, shapes: &GlyphShapes, p: &Params) -> Result<()> {
+    use doodla_vector::Point;
     let xf = read_transform(p)?;
-    let stroke = p.is_set("stroke").then(|| p.color("stroke")).filter(|_| p.f("stroke_weight") > 0.0);
-    let bez = if stroke.is_some() || fill_polys.is_none() { path.map(to_bez) } else { None };
+    let weight = num(p, "stroke_weight", 1.0);
+    let stroke = p.is_set("stroke").then(|| p.color("stroke")).filter(|_| weight > 0.0);
     let style = StrokeStyle {
-        width: p.f("stroke_weight"),
-        join: Join::parse(p.s("stroke_join")).unwrap_or(Join::Round),
+        width: weight,
+        join: Join::parse(text_arg(p, "stroke_join", "round")).unwrap_or(Join::Round),
         ..StrokeStyle::default()
     };
-    let behind = p.b("stroke_behind");
-    // Variable fonts keep overlapping contours; stroking them as is would draw the
-    // overlaps inside the letters. Limit the stroke to within half its width of the
-    // outline of the filled shape.
-    let paint_for = |layer: &Layer, path: &Path, bez: &doodla_vector::BezPath, c| -> Paint {
-        let mut paint = Paint::solid(c);
-        paint.clip = stroke_clip(layer, path, bez, xf, style.width);
-        paint
+    let behind = flag(p, "stroke_behind", false);
+    let stroke_lines = || -> Vec<doodla_vector::Polyline> {
+        shapes
+            .stroke_loops()
+            .into_iter()
+            .filter(|(pts, _)| pts.len() >= 2)
+            .map(|(pts, closed)| {
+                doodla_vector::Polyline::from_points(pts.iter().map(|q| Point::new(q[0], q[1])).collect(), closed)
+            })
+            .collect()
     };
-    if let (Some(c), true, Some(path), Some(bez)) = (stroke, behind, path, bez.as_ref()) {
-        let paint = paint_for(layer, path, bez, c);
-        doodla_vector::stroke_path(layer, bez, &paint, &style, xf);
+    let lines = stroke.map(|_| stroke_lines());
+    if let (Some(c), true, Some(lines)) = (stroke, behind, lines.as_ref()) {
+        doodla_vector::stroke_polylines(layer, lines, &Paint::solid(c), &style, xf);
     }
     if p.is_set("fill") {
-        let paint = Paint::solid(p.color("fill"));
-        match fill_polys {
-            Some(polys) => doodla_vector::fill_polylines(layer, polys, &paint, xf, FillRule::NonZero),
-            None => {
-                if let Some(bez) = bez.as_ref() {
-                    doodla_vector::fill_path(layer, bez, &paint, xf, FillRule::NonZero);
-                }
-            }
-        }
+        let polys = to_polylines(shapes.fill_contours());
+        doodla_vector::fill_polylines(layer, &polys, &Paint::solid(p.color("fill")), xf, FillRule::NonZero);
     }
-    if let (Some(c), false, Some(path), Some(bez)) = (stroke, behind, path, bez.as_ref()) {
-        let paint = paint_for(layer, path, bez, c);
-        doodla_vector::stroke_path(layer, bez, &paint, &style, xf);
+    if let (Some(c), false, Some(lines)) = (stroke, behind, lines.as_ref()) {
+        doodla_vector::stroke_polylines(layer, lines, &Paint::solid(c), &style, xf);
     }
     Ok(())
 }
 
-/// A clip on `layer`'s pixel grid that keeps a stroke of `width` to the band around
-/// the outline of the filled `path`, hiding the parts along overlapping inner contours.
-fn stroke_clip(
-    layer: &Layer,
-    path: &Path,
-    bez: &doodla_vector::BezPath,
-    xf: doodla_vector::Affine,
-    width: f64,
-) -> Option<Arc<Vec<f32>>> {
-    use doodla_vector::kurbo::Shape;
-    let to_px = doodla_vector::doc_to_pixels(layer) * xf;
-    let half_px = (width * 0.5 * doodla_vector::max_scale(to_px)) as f32;
-    let bb = to_px.transform_rect_bbox(bez.bounding_box());
-    let pad = half_px as f64 + 3.0;
-    let x0 = (bb.x0 - pad).floor().max(0.0) as usize;
-    let y0 = (bb.y0 - pad).floor().max(0.0) as usize;
-    let x1 = ((bb.x1 + pad).ceil().max(0.0) as usize).min(layer.width);
-    let y1 = ((bb.y1 + pad).ceil().max(0.0) as usize).min(layer.height);
-    if x1 <= x0 || y1 <= y0 {
-        return None;
+/// Appends `v` with three decimals (enough for any print density) without the
+/// cost of float formatting.
+fn push_num(out: &mut String, v: f64) {
+    use std::fmt::Write;
+    let k = (v * 1000.0).round();
+    if !k.is_finite() || k.abs() > 9.0e15 {
+        let _ = write!(out, "{v}");
+        return;
     }
-    let (w, h) = (x1 - x0, y1 - y0);
-    let [a, b, c, d, e, f] = to_px.as_coeffs();
-    let local_xf = crate::outline::Affine([a, b, c, d, e - x0 as f64, f - y0 as f64]);
-    let mut px_path = Path::default();
-    px_path.extend_transformed(&path.cmds, &local_xf);
-    let contours = px_path.flatten(0.05);
-    let sd = signed_distance_from_contours(&contours, w, h, Some(half_px + 2.0));
-    let mut clip = vec![0.0f32; layer.width * layer.height];
-    for y in 0..h {
-        let row = &mut clip[(y0 + y) * layer.width + x0..(y0 + y) * layer.width + x1];
-        for (o, s) in row.iter_mut().zip(&sd[y * w..(y + 1) * w]) {
-            *o = (s + half_px + 0.5).clamp(0.0, 1.0);
+    let k = k as i64;
+    if k < 0 {
+        out.push('-');
+    }
+    let a = k.unsigned_abs();
+    let _ = write!(out, "{}", a / 1000);
+    let frac = a % 1000;
+    if frac != 0 {
+        let _ = write!(out, ".{:03}", frac);
+        while out.ends_with('0') {
+            out.pop();
         }
     }
-    Some(Arc::new(clip))
+}
+
+/// SVG path data for polylines (`closed` adds `Z`), with `xf` applied.
+fn svg_of<'a>(lines: impl Iterator<Item = (&'a Contour, bool)>, xf: doodla_vector::Affine) -> String {
+    let mut out = String::new();
+    let [a, b, c, d, e, f] = xf.as_coeffs();
+    let identity = xf == doodla_vector::Affine::IDENTITY;
+    for (pts, closed) in lines {
+        if pts.len() < 2 {
+            continue;
+        }
+        for (i, q) in pts.iter().enumerate() {
+            let (x, y) = if identity { (q[0], q[1]) } else { (a * q[0] + c * q[1] + e, b * q[0] + d * q[1] + f) };
+            out.push(if i == 0 { 'M' } else { 'L' });
+            push_num(&mut out, x);
+            out.push(' ');
+            push_num(&mut out, y);
+        }
+        if closed {
+            out.push('Z');
+        }
+    }
+    out
+}
+
+/// The `svg=True` answer: fill outlines, and the merged stroke outline when a
+/// stroke is set.
+fn svg_dict(shapes: &GlyphShapes, p: &Params) -> Result<Value> {
+    let xf = read_transform(p)?;
+    let fill = svg_of(shapes.fill_contours().map(|c| (c, true)), xf);
+    let stroke = if p.is_set("stroke") {
+        let loops = shapes.stroke_loops();
+        Value::Str(svg_of(loops.iter().map(|(pts, closed)| (pts, *closed)), xf))
+    } else {
+        Value::None
+    };
+    Ok(Value::Dict(vec![("fill".into(), Value::Str(fill)), ("stroke".into(), stroke)]))
 }
 
 // ---------------------------------------------------------------------------
@@ -429,68 +595,55 @@ pub const TEXT: OpSpec = OpSpec {
     family: "text",
     kind: OpKind::Filter,
     doc: "Draws text with real shaping (kerning, ligatures, any script, right to left). With width (and height) \
-          the text wraps in a box; align, valign, leading, tracking and fit control the block.",
+          the text wraps in a box, with inside= it flows inside a shape; align, valign, leading, tracking and fit \
+          control the block.",
     params: &TEXT_PARAMS,
     run: run_text,
 };
 
+/// Flattening tolerance in ems for drawing `lay` into `layer` through `xf`: a small
+/// fraction of a pixel.
+fn tol_em_for(layer: &Layer, xf: doodla_vector::Affine, size: f64, px: f64) -> f64 {
+    let scale = doodla_vector::max_scale(doodla_vector::doc_to_pixels(layer) * xf) * size;
+    px / scale.max(1e-9)
+}
+
 fn run_text(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (shaped, lay) = read_text(ctx, p)?;
     let mut cache = OutlineCache::default();
-    let needs_path = p.is_set("stroke") && p.f("stroke_weight") > 0.0;
-    let path = needs_path.then(|| text_path(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache));
     let layer = ctx.layer()?;
     let xf = read_transform(p)?;
-    let px = doodla_vector::max_scale(doodla_vector::doc_to_pixels(layer) * xf) * lay.size;
-    let polys = glyph_polylines(&shaped, &lay, &mut cache, 0.05 / px.max(1e-9));
-    paint_path(layer, path.as_ref(), p, Some(&polys))?;
-    Ok(Value::None)
-}
-
-/// The glyphs of a layout as closed polygons in document units. Each distinct glyph is
-/// flattened once (to `tol_em`, in ems) and then placed, which keeps long paragraphs
-/// fast: they repeat a few dozen shapes thousands of times.
-fn glyph_polylines(
-    shaped: &Shaped,
-    lay: &Layout,
-    cache: &mut OutlineCache,
-    tol_em: f64,
-) -> Vec<doodla_vector::Polyline> {
-    use doodla_vector::Point;
-    let mut flat: std::collections::HashMap<(u16, u32), Vec<Vec<[f64; 2]>>> = std::collections::HashMap::new();
-    let s = lay.size;
-    let mut out = Vec::new();
-    for g in &lay.glyphs {
-        let contours = flat.entry((g.inst, g.gid)).or_insert_with(|| {
-            let cmds = cache.get(&shaped.insts, g.inst, g.gid);
-            Path { cmds: (*cmds).clone() }.flatten(tol_em)
-        });
-        let k = if shaped.insts[g.inst as usize].synth_italic { crate::outline::SYNTH_SLANT } else { 0.0 };
-        for c in contours.iter() {
-            let pts = c.iter().map(|q| Point::new(g.x + s * (q[0] + k * q[1]), g.y - s * q[1])).collect();
-            out.push(doodla_vector::Polyline::from_points(pts, true));
-        }
+    let svg = flag(p, "svg", false);
+    let tol_em = tol_em_for(layer, xf, lay.size, if svg { 0.02 } else { 0.05 });
+    let shapes = GlyphShapes::of_layout(&shaped, &lay, &mut cache, tol_em);
+    if svg {
+        return svg_dict(&shapes, p);
     }
-    out
+    paint_glyphs(layer, &shapes, p)?;
+    Ok(Value::None)
 }
 
 // ---------------------------------------------------------------------------
 // text_on_path and text_on_circle
 
 const ON_PATH_HEAD: [ParamSpec; 3] = [
-    ParamSpec::str("text", "").required().doc("The text, one line."),
+    ParamSpec::str("text", "").required().doc("The text; line feeds start further lines below the path."),
     ParamSpec::new("path", doodla_core::op::ParamKind::Points, doodla_core::op::DefaultValue::Required)
         .doc("Points (x, y) the baseline follows, in order; dense points give smooth curves."),
     ParamSpec::bool("closed", false).doc("Join the last point back to the first (a loop)."),
 ];
-const ON_PATH_ALL: [ParamSpec; 22] = join(&[&ON_PATH_HEAD, &ON_PATH_PARAMS, &STYLE, &PAINT]);
-const ON_PATH_PARAMS: [ParamSpec; 4] = [
+const ON_PATH_ALL: [ParamSpec; 24] = join(&[&ON_PATH_HEAD, &ON_PATH_PARAMS, &STYLE, &PAINT]);
+const ON_PATH_PARAMS: [ParamSpec; 5] = [
     ParamSpec::choice("align", &["start", "center", "end", "stretch"], "start")
-        .doc("Where the text sits along the path; 'stretch' spaces the letters to fill it."),
+        .doc("Where each line sits along the path; 'stretch' spaces the letters to fill it."),
     ParamSpec::length("offset", 0.0).doc("Shift along the path in document units."),
     ParamSpec::length("shift", 0.0)
         .doc("Lift the baseline off the path toward the letter tops (negative moves it below)."),
     ParamSpec::bool("warp", false).doc("Bend each letter along the curve instead of turning it as a rigid piece."),
+    ParamSpec::length("leading", 0.0)
+        .optional()
+        .range(0.0, 1e6)
+        .doc("Distance between the parallel curves of further lines (default 1.25 x size)."),
 ];
 
 /// Draws text along a path.
@@ -498,14 +651,14 @@ pub const TEXT_ON_PATH: OpSpec = OpSpec {
     name: "text_on_path",
     family: "text",
     kind: OpKind::Filter,
-    doc: "Draws one line of text along a path given as points. Letters stand on the path, upright toward the \
-          left of the direction of travel.",
+    doc: "Draws text along a path given as points. Letters stand on the path, upright toward the left of the \
+          direction of travel; each further line (after a line feed) follows the parallel curve one leading below.",
     params: &ON_PATH_ALL,
     run: run_text_on_path,
 };
 
-const CIRCLE_HEAD: [ParamSpec; 17] = [
-    ParamSpec::str("text", "").required().doc("The text, one line."),
+const CIRCLE_HEAD: [ParamSpec; 18] = [
+    ParamSpec::str("text", "").required().doc("The text; line feeds start further rings below the first."),
     ParamSpec::length("cx", 0.0).doc("Circle center x."),
     ParamSpec::length("cy", 0.0).doc("Circle center y."),
     ParamSpec::length("radius", 100.0).range(0.0, 1e9).sweep(20.0, 400.0).doc("Radius of the baseline."),
@@ -516,6 +669,10 @@ const CIRCLE_HEAD: [ParamSpec; 17] = [
     ParamSpec::bool("stretch", false).doc("Space the letters to go all the way around."),
     ParamSpec::length("shift", 0.0).doc("Lift the baseline off the circle toward the letter tops."),
     ParamSpec::bool("warp", false).doc("Bend each letter along the circle instead of turning it rigidly."),
+    ParamSpec::length("leading", 0.0)
+        .optional()
+        .range(0.0, 1e6)
+        .doc("Distance between the rings of further lines (default 1.25 x size)."),
     // Shaping parameters (direction here is the circle's, so text direction is fixed to auto).
     ParamSpec::new("font", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::Str("sans"))
         .doc("Font family name, generic name, or a Font."),
@@ -528,31 +685,39 @@ const CIRCLE_HEAD: [ParamSpec; 17] = [
     ParamSpec::float("tracking", 0.0).range(-500.0, 5000.0).sweep(0.0, 400.0).doc("Letter spacing in 1/1000 em."),
     ParamSpec::str("language", "").doc("Language tag."),
 ];
-const CIRCLE_ALL: [ParamSpec; 23] = join(&[&CIRCLE_HEAD, &PAINT]);
+const CIRCLE_ALL: [ParamSpec; 25] = join(&[&CIRCLE_HEAD, &PAINT]);
 
 /// Draws text around a circle.
 pub const TEXT_ON_CIRCLE: OpSpec = OpSpec {
     name: "text_on_circle",
     family: "text",
     kind: OpKind::Filter,
-    doc: "Draws one line of text around a circle, centered at an angle. Clockwise text reads over the top with \
-          letters pointing out; counterclockwise reads along the bottom with letters pointing in.",
+    doc: "Draws text around a circle, centered at an angle. Clockwise text reads over the top with letters \
+          pointing out; counterclockwise reads along the bottom with letters pointing in. Further lines (after a \
+          line feed) sit on rings one leading below.",
     params: &CIRCLE_ALL,
     run: run_text_on_circle,
 };
 
-fn single_line(ctx: &OpCtx, p: &Params, text_dir: &str) -> Result<(Shaped, Layout)> {
-    let size = p.f("size");
+/// Shapes the text of an on-path op and lays it out unwrapped, one line per line feed.
+fn path_lines(ctx: &OpCtx, p: &Params, text_dir: &str) -> Result<(Shaped, Layout)> {
+    let size = num(p, "size", 12.0);
     let mut style = read_style_partial(p, ctx, size)?;
     style.direction = match text_dir {
         "rtl" => BaseDirection::Rtl,
         "ltr" => BaseDirection::Ltr,
         _ => BaseDirection::Auto,
     };
-    let text: String = p.s("text").replace(['\n', '\r'], " ");
-    let shaped = shape(&text, &style)?;
-    let opts = LayoutOpts { size, tracking: p.f("tracking"), wrap: Wrap::None, ..LayoutOpts::default() };
-    Ok((shaped.clone(), crate::layout::layout(&shaped, &opts)))
+    let shaped = shape(text_arg(p, "text", ""), &style)?;
+    let opts = LayoutOpts {
+        size,
+        tracking: num(p, "tracking", 0.0),
+        leading: opt_len(p, "leading"),
+        wrap: Wrap::None,
+        ..LayoutOpts::default()
+    };
+    let lay = crate::layout::layout(&shaped, &opts);
+    Ok((shaped, lay))
 }
 
 /// Like `read_style` for ops without `direction` among their shaping params.
@@ -562,16 +727,34 @@ fn read_style_partial(p: &Params, ctx: &OpCtx, size: f64) -> Result<ShapeStyle> 
     st.weight = f.weight;
     st.italic = f.italic;
     st.axes = f.axes;
-    st.features = p.s("features").to_string();
-    st.language = p.s("language").to_string();
-    st.suppress_ligatures = should_suppress_ligatures(p.f("tracking"), &st.features);
+    st.features = text_arg(p, "features", "").to_string();
+    st.language = text_arg(p, "language", "").to_string();
+    st.suppress_ligatures = should_suppress_ligatures(num(p, "tracking", 0.0), &st.features);
     let inch = if ctx.inch > 0.0 { ctx.inch } else { 96.0 };
     st.optical_size = Some((size * 72.0 / inch) as f32);
     Ok(st)
 }
 
+/// Draws (or, with `svg=True`, returns) glyphs placed on a path.
+fn finish_on_path(ctx: &mut OpCtx, p: &Params, placed: Vec<Vec<Contour>>) -> Result<Value> {
+    let shapes = GlyphShapes::placed(placed);
+    if flag(p, "svg", false) {
+        return svg_dict(&shapes, p);
+    }
+    paint_glyphs(ctx.layer()?, &shapes, p)?;
+    Ok(Value::None)
+}
+
+fn on_path_tolerance(ctx: &mut OpCtx, p: &Params) -> Result<f64> {
+    let xf = read_transform(p)?;
+    let layer = ctx.layer()?;
+    let scale = doodla_vector::max_scale(doodla_vector::doc_to_pixels(layer) * xf);
+    let px = if flag(p, "svg", false) { 0.02 } else { 0.05 };
+    Ok(px / scale.max(1e-9))
+}
+
 fn run_text_on_path(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let (shaped, lay) = single_line(ctx, p, p.s("direction"))?;
+    let (shaped, lay) = path_lines(ctx, p, text_arg(p, "direction", "auto"))?;
     let pts = match p.get("path") {
         Value::Points(v) => v.clone(),
         _ => return Err(Error::type_("text_on_path: path needs a list of (x, y) points")),
@@ -579,50 +762,48 @@ fn run_text_on_path(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if pts.len() < 2 {
         return Err(Error::value("text_on_path: path needs at least two points"));
     }
-    let line = Polyline::new(&pts, p.b("closed"));
+    let line = Polyline::new(&pts, flag(p, "closed", false));
     let opts = OnPathOpts {
-        align: match p.s("align") {
+        align: match text_arg(p, "align", "start") {
             "center" => PathAlign::Center,
             "end" => PathAlign::End,
             "stretch" => PathAlign::Stretch,
             _ => PathAlign::Start,
         },
-        offset: p.f("offset"),
-        baseline_shift: p.f("shift"),
-        warp: p.b("warp"),
-        tolerance: 0.15 / ctx.density.max(1e-9),
+        offset: num(p, "offset", 0.0),
+        baseline_shift: num(p, "shift", 0.0),
+        warp: flag(p, "warp", false),
+        tolerance: on_path_tolerance(ctx, p)?,
     };
     let mut cache = OutlineCache::default();
-    let (path, _) = text_on_path(&shaped, &lay, &line, &opts, &mut cache);
-    paint_path(ctx.layer()?, Some(&path), p, None)?;
-    Ok(Value::None)
+    let (placed, _) = text_on_path(&shaped, &lay, &line, &opts, &mut cache);
+    finish_on_path(ctx, p, placed)
 }
 
 fn run_text_on_circle(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let (shaped, lay) = single_line(ctx, p, "auto")?;
-    let (cx, cy, r, a) = (p.f("cx"), p.f("cy"), p.f("radius"), p.angle("angle"));
-    let cw = p.s("direction") != "counterclockwise";
+    let (shaped, lay) = path_lines(ctx, p, "auto")?;
+    let (cx, cy, r, a) = (num(p, "cx", 0.0), num(p, "cy", 0.0), num(p, "radius", 100.0), num(p, "angle", -PI / 2.0));
+    let cw = text_arg(p, "direction", "clockwise") != "counterclockwise";
     // Start opposite the center angle so the middle of the loop is at `angle`.
     let start = if cw { a - PI } else { a + PI };
     let circle = CirclePath { cx, cy, r, start, clockwise: cw };
     let opts = OnPathOpts {
-        align: if p.b("stretch") { PathAlign::Stretch } else { PathAlign::Center },
+        align: if flag(p, "stretch", false) { PathAlign::Stretch } else { PathAlign::Center },
         offset: 0.0,
-        baseline_shift: p.f("shift"),
-        warp: p.b("warp"),
-        tolerance: 0.15 / ctx.density.max(1e-9),
+        baseline_shift: num(p, "shift", 0.0),
+        warp: flag(p, "warp", false),
+        tolerance: on_path_tolerance(ctx, p)?,
     };
     let mut cache = OutlineCache::default();
-    let (path, _) = text_on_circle(&shaped, &lay, circle, &opts, &mut cache);
-    paint_path(ctx.layer()?, Some(&path), p, None)?;
-    Ok(Value::None)
+    let (placed, _) = text_on_circle(&shaped, &lay, circle, &opts, &mut cache);
+    finish_on_path(ctx, p, placed)
 }
 
 // ---------------------------------------------------------------------------
 // text_layout and text_paths
 
 const LAYOUT_TAIL: [ParamSpec; 1] = [ParamSpec::bool("glyphs", true).doc("Include per-glyph positions.")];
-const LAYOUT_ALL: [ParamSpec; 21] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &LAYOUT_TAIL]);
+const LAYOUT_ALL: [ParamSpec; 22] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &LAYOUT_TAIL]);
 
 /// Measures text without drawing.
 pub const TEXT_LAYOUT: OpSpec = OpSpec {
@@ -660,7 +841,8 @@ fn cluster_texts(shaped: &Shaped, lay: &Layout) -> Vec<(usize, usize)> {
 }
 
 fn layout_dict(shaped: &Shaped, lay: &Layout, glyphs: bool, ink: Option<(f64, f64, f64, f64)>) -> Value {
-    let char_index = |byte: usize| shaped.text[..byte.min(shaped.text.len())].chars().count() as i64;
+    // Character index of a byte offset (`char_starts` is sorted).
+    let char_index = |byte: usize| shaped.char_starts.partition_point(|&b| b < byte) as i64;
     let lines: Vec<Value> = lay
         .lines
         .iter()
@@ -715,14 +897,14 @@ fn run_text_layout(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut cache = OutlineCache::default();
     let path = text_path(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache);
     let ink = ink_bounds(&path, lay.size * 0.002);
-    Ok(layout_dict(&shaped, &lay, p.b("glyphs"), ink))
+    Ok(layout_dict(&shaped, &lay, flag(p, "glyphs", true), ink))
 }
 
 const PATHS_TAIL: [ParamSpec; 2] = [
     ParamSpec::length("tolerance", 0.05).range(1e-6, 1e6).doc("Largest distance from the true curve."),
     ParamSpec::length("spacing", 0.0).optional().range(0.0, 1e6).doc("Distance between evenly spaced points."),
 ];
-const PATHS_ALL: [ParamSpec; 22] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &PATHS_TAIL]);
+const PATHS_ALL: [ParamSpec; 23] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &PATHS_TAIL]);
 
 /// Text as outlines.
 pub const TEXT_PATHS: OpSpec = OpSpec {
@@ -735,6 +917,9 @@ pub const TEXT_PATHS: OpSpec = OpSpec {
     params: &PATHS_ALL,
     run: run_text_paths,
 };
+
+/// The most points `text_paths(spacing=...)` returns.
+const MAX_POINTS: usize = 4_000_000;
 
 fn resample(contour: &[[f64; 2]], spacing: f64) -> Vec<[f64; 2]> {
     let mut out = Vec::new();
@@ -768,16 +953,24 @@ fn run_text_paths(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (shaped, lay) = read_text(ctx, p)?;
     let mut cache = OutlineCache::default();
     let paths = crate::outline::glyph_paths(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache);
-    let tol = p.f("tolerance");
+    let tol = num(p, "tolerance", 0.05).max(1e-6);
     let spacing = opt_len(p, "spacing");
+    let flat: Vec<Vec<Contour>> = paths.iter().map(|path| path.flatten(tol)).collect();
+    if let Some(sp) = spacing {
+        let perimeter: f64 = flat
+            .iter()
+            .flatten()
+            .map(|c| c.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum::<f64>())
+            .sum();
+        ctx.check_count_f64("points at this spacing (use a larger spacing)", (perimeter / sp).ceil(), MAX_POINTS)?;
+    }
     let texts = cluster_texts(&shaped, &lay);
-    let glyphs: Vec<Value> = paths
-        .iter()
+    let glyphs: Vec<Value> = flat
+        .into_iter()
         .zip(&lay.glyphs)
         .zip(&texts)
-        .map(|((path, g), &(a, b))| {
-            let contours: Vec<Value> = path
-                .flatten(tol)
+        .map(|((flat, g), &(a, b))| {
+            let contours: Vec<Value> = flat
                 .into_iter()
                 .map(|c| {
                     let c = match spacing {
@@ -817,10 +1010,10 @@ fn run_text_paths(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 const FIELD_TAIL: [ParamSpec; 3] = [
     ParamSpec::choice("kind", &["coverage", "distance", "bevel", "halo"], "coverage").doc("What the field holds."),
     ParamSpec::length("spread", 4.0).range(0.0, 1e6).sweep(0.5, 20.0).doc("Width of the bevel or halo ramp."),
-    ParamSpec::new("transform", doodla_core::op::ParamKind::Array, doodla_core::op::DefaultValue::None)
+    ParamSpec::new("transform", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::None)
         .doc("Affine transform [a, b, c, d, e, f] applied to the text."),
 ];
-const FIELD_ALL: [ParamSpec; 23] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &FIELD_TAIL]);
+const FIELD_ALL: [ParamSpec; 24] = join(&[&TEXT_ARG, &LAYOUT, &STYLE, &FIELD_TAIL]);
 
 /// Text as a field.
 pub const TEXT_FIELD: OpSpec = OpSpec {
@@ -839,7 +1032,7 @@ fn run_text_field(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut cache = OutlineCache::default();
     let xf = read_transform(p)?;
     let (w, h) = ctx.grid();
-    let kind = p.s("kind");
+    let kind = text_arg(p, "kind", "coverage");
     if kind == "coverage" {
         let path = text_path(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache);
         let f: Field = doodla_vector::coverage_on(&to_bez(&path), xf, FillRule::NonZero, w, h, ctx.extent);
@@ -856,7 +1049,7 @@ fn run_text_field(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let px_contours = glyph_px_contours(&shaped, &lay, &mut cache, tol_em, [a, b, c, d, e, f_t]);
     let px_per_unit = w as f64 / ctx.extent.w.max(1e-12);
     let to_doc = (1.0 / px_per_unit) as f32;
-    let spread = (p.f("spread") as f32).max(1e-6);
+    let spread = (num(p, "spread", 4.0) as f32).max(1e-6);
     let max_dist = match kind {
         "distance" => None,
         _ => Some(spread * (px_per_unit as f32) + 1.0),
@@ -931,9 +1124,9 @@ fn font_object(f: FontRef) -> Value {
 }
 
 fn run_font(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let weight = p.f("weight") as f32;
-    let italic = p.s("style") == "italic";
-    let face = book().find(p.s("family"), weight, italic)?;
+    let weight = num(p, "weight", 400.0) as f32;
+    let italic = text_arg(p, "style", "normal") == "italic";
+    let face = book().find(text_arg(p, "family", "sans"), weight, italic)?;
     Ok(font_object(FontRef { face, weight, italic, axes: read_axes(p.get("axes"))? }))
 }
 

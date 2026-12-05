@@ -53,17 +53,17 @@ Also available as `registerFont`.
 
 ### `text`
 
-*filter*. Draws text with real shaping (kerning, ligatures, any script, right to left). With width (and height) the text wraps in a box; align, valign, leading, tracking and fit control the block.
+*filter*. Draws text with real shaping (kerning, ligatures, any script, right to left). With width (and height) the text wraps in a box, with inside= it flows inside a shape; align, valign, leading, tracking and fit control the block.
 
 ```python
-layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, *, mask=None, amount=1.0)
+layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | The text; line feeds start new lines. |
 | `x` | length | `0.0` |  | Anchor x, or the box's left edge when width is given. |
-| `y` | length | `0.0` |  | Anchor y (see valign), or the box's top edge when width is given. |
+| `y` | length | `0.0` |  | Anchor y, placed as valign says; with a box (width and height) the box's top edge. |
 | `width` | length | `None` | 0 to 1e+09 | Box width: lines wrap to it. |
 | `height` | length | `None` | 0 to 1e+09 | Box height: lines that do not fit are dropped. |
 | `align` | `'left'` \| `'center'` \| `'right'` \| `'justify'` | `'left'` |  | Horizontal alignment. |
@@ -71,6 +71,8 @@ layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='ba
 | `leading` | length | `None` | 0 to 1e+06 | Distance between baselines in document units (default 1.25 x size). |
 | `wrap` | `'word'` \| `'char'` \| `'none'` | `'word'` |  | Where lines may break in a box. |
 | `fit` | `'none'` \| `'width'` \| `'box'` \| `'shrink'` | `'none'` |  | Size the text to the box: 'width' makes the longest line exactly the box width, 'box' the largest size that fits, 'shrink' like 'box' but never larger than size. |
+| `hyphenate` | `'auto'` \| `'on'` \| `'off'` | `'auto'` |  | Word hyphenation in wrapped boxes: 'auto' hyphenates justified text, 'on' always, 'off' never. |
+| `inside` | points | `None` |  | A closed outline (points (x, y)) the lines flow inside, such as a circle or a polygon: each line takes the widest span of the shape across its height. Replaces the box; valign 'center' centers the text in the shape, fit 'box' sizes it to fill the shape. |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
 | `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
@@ -85,7 +87,8 @@ layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='ba
 | `stroke_weight` | length | `1.0` | 0 to 1e+06 | Outline width in document units. |
 | `stroke_join` | `'round'` \| `'miter'` \| `'bevel'` | `'round'` |  | How outline corners are drawn. |
 | `stroke_behind` | bool | `False` |  | Draw the outline under the letters, so only its outer half shows (poster style). |
-| `transform` | array | `None` |  | Affine transform [a, b, c, d, e, f] applied to the text (x' = a x + c y + e, y' = b x + d y + f). |
+| `transform` | any | `None` |  | Affine transform [a, b, c, d, e, f] applied to the text (x' = a x + c y + e, y' = b x + d y + f). |
+| `svg` | bool | `False` |  | Return the letters as SVG path data instead of drawing: {'fill': the outlines (nonzero), 'stroke': the merged outline without the overlaps inside letters, for stroking} in document units. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -94,14 +97,14 @@ layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='ba
 *field*. Text as a Field on the canvas grid, to emboss, foil, print, ink or mask with: 'coverage' (0..1 ink), 'distance' (signed distance in document units, negative inside the letters), 'bevel' (0 at the edge rising to 1 at spread inside) or 'halo' (1 at the edge falling to 0 at spread outside).
 
 ```python
-dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, size=None, density=None)
+dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, size=None, density=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | The text; line feeds start new lines. |
 | `x` | length | `0.0` |  | Anchor x, or the box's left edge when width is given. |
-| `y` | length | `0.0` |  | Anchor y (see valign), or the box's top edge when width is given. |
+| `y` | length | `0.0` |  | Anchor y, placed as valign says; with a box (width and height) the box's top edge. |
 | `width` | length | `None` | 0 to 1e+09 | Box width: lines wrap to it. |
 | `height` | length | `None` | 0 to 1e+09 | Box height: lines that do not fit are dropped. |
 | `align` | `'left'` \| `'center'` \| `'right'` \| `'justify'` | `'left'` |  | Horizontal alignment. |
@@ -109,6 +112,8 @@ dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign=
 | `leading` | length | `None` | 0 to 1e+06 | Distance between baselines in document units (default 1.25 x size). |
 | `wrap` | `'word'` \| `'char'` \| `'none'` | `'word'` |  | Where lines may break in a box. |
 | `fit` | `'none'` \| `'width'` \| `'box'` \| `'shrink'` | `'none'` |  | Size the text to the box: 'width' makes the longest line exactly the box width, 'box' the largest size that fits, 'shrink' like 'box' but never larger than size. |
+| `hyphenate` | `'auto'` \| `'on'` \| `'off'` | `'auto'` |  | Word hyphenation in wrapped boxes: 'auto' hyphenates justified text, 'on' always, 'off' never. |
+| `inside` | points | `None` |  | A closed outline (points (x, y)) the lines flow inside, such as a circle or a polygon: each line takes the widest span of the shape across its height. Replaces the box; valign 'center' centers the text in the shape, fit 'box' sizes it to fill the shape. |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
 | `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
@@ -120,7 +125,7 @@ dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign=
 | `direction` | `'auto'` \| `'ltr'` \| `'rtl'` | `'auto'` |  | Paragraph direction; 'auto' follows the first strong letter. |
 | `kind` | `'coverage'` \| `'distance'` \| `'bevel'` \| `'halo'` | `'coverage'` |  | What the field holds. |
 | `spread` | length | `4.0` | 0 to 1e+06 | Width of the bevel or halo ramp. |
-| `transform` | array | `None` |  | Affine transform [a, b, c, d, e, f] applied to the text. |
+| `transform` | any | `None` |  | Affine transform [a, b, c, d, e, f] applied to the text. |
 
 Also available as `textField`.
 
@@ -129,14 +134,14 @@ Also available as `textField`.
 *constructor*. Lays out text without drawing and returns its measurements: bounds (x, y, w, h) of the block, ink bounds of the letters, the size used, each line (text, x, baseline, width) and each glyph (text, x, y, advance, line).
 
 ```python
-dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', glyphs=True)
+dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', glyphs=True)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | The text; line feeds start new lines. |
 | `x` | length | `0.0` |  | Anchor x, or the box's left edge when width is given. |
-| `y` | length | `0.0` |  | Anchor y (see valign), or the box's top edge when width is given. |
+| `y` | length | `0.0` |  | Anchor y, placed as valign says; with a box (width and height) the box's top edge. |
 | `width` | length | `None` | 0 to 1e+09 | Box width: lines wrap to it. |
 | `height` | length | `None` | 0 to 1e+09 | Box height: lines that do not fit are dropped. |
 | `align` | `'left'` \| `'center'` \| `'right'` \| `'justify'` | `'left'` |  | Horizontal alignment. |
@@ -144,6 +149,8 @@ dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign
 | `leading` | length | `None` | 0 to 1e+06 | Distance between baselines in document units (default 1.25 x size). |
 | `wrap` | `'word'` \| `'char'` \| `'none'` | `'word'` |  | Where lines may break in a box. |
 | `fit` | `'none'` \| `'width'` \| `'box'` \| `'shrink'` | `'none'` |  | Size the text to the box: 'width' makes the longest line exactly the box width, 'box' the largest size that fits, 'shrink' like 'box' but never larger than size. |
+| `hyphenate` | `'auto'` \| `'on'` \| `'off'` | `'auto'` |  | Word hyphenation in wrapped boxes: 'auto' hyphenates justified text, 'on' always, 'off' never. |
+| `inside` | points | `None` |  | A closed outline (points (x, y)) the lines flow inside, such as a circle or a polygon: each line takes the widest span of the shape across its height. Replaces the box; valign 'center' centers the text in the shape, fit 'box' sizes it to fill the shape. |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
 | `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
@@ -159,15 +166,15 @@ Also available as `textLayout`.
 
 ### `text_on_circle`
 
-*filter*. Draws one line of text around a circle, centered at an angle. Clockwise text reads over the top with letters pointing out; counterclockwise reads along the bottom with letters pointing in.
+*filter*. Draws text around a circle, centered at an angle. Clockwise text reads over the top with letters pointing out; counterclockwise reads along the bottom with letters pointing in. Further lines (after a line feed) sit on rings one leading below.
 
 ```python
-layer.text_on_circle(text, cx=0.0, cy=0.0, radius=100.0, angle=-1.5707963267948966, direction='clockwise', stretch=False, shift=0.0, warp=False, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, *, mask=None, amount=1.0)
+layer.text_on_circle(text, cx=0.0, cy=0.0, radius=100.0, angle=-1.5707963267948966, direction='clockwise', stretch=False, shift=0.0, warp=False, leading=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `text` | str | required |  | The text, one line. |
+| `text` | str | required |  | The text; line feeds start further rings below the first. |
 | `cx` | length | `0.0` |  | Circle center x. |
 | `cy` | length | `0.0` |  | Circle center y. |
 | `radius` | length | `100.0` | 0 to 1e+09 | Radius of the baseline. |
@@ -176,6 +183,7 @@ layer.text_on_circle(text, cx=0.0, cy=0.0, radius=100.0, angle=-1.57079632679489
 | `stretch` | bool | `False` |  | Space the letters to go all the way around. |
 | `shift` | length | `0.0` |  | Lift the baseline off the circle toward the letter tops. |
 | `warp` | bool | `False` |  | Bend each letter along the circle instead of turning it rigidly. |
+| `leading` | length | `None` | 0 to 1e+06 | Distance between the rings of further lines (default 1.25 x size). |
 | `font` | any | `'sans'` |  | Font family name, generic name, or a Font. |
 | `size` | length | `12.0` | 0 to 1e+06 | Font size in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight 100..900. |
@@ -189,7 +197,8 @@ layer.text_on_circle(text, cx=0.0, cy=0.0, radius=100.0, angle=-1.57079632679489
 | `stroke_weight` | length | `1.0` | 0 to 1e+06 | Outline width in document units. |
 | `stroke_join` | `'round'` \| `'miter'` \| `'bevel'` | `'round'` |  | How outline corners are drawn. |
 | `stroke_behind` | bool | `False` |  | Draw the outline under the letters, so only its outer half shows (poster style). |
-| `transform` | array | `None` |  | Affine transform [a, b, c, d, e, f] applied to the text (x' = a x + c y + e, y' = b x + d y + f). |
+| `transform` | any | `None` |  | Affine transform [a, b, c, d, e, f] applied to the text (x' = a x + c y + e, y' = b x + d y + f). |
+| `svg` | bool | `False` |  | Return the letters as SVG path data instead of drawing: {'fill': the outlines (nonzero), 'stroke': the merged outline without the overlaps inside letters, for stroking} in document units. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -197,21 +206,22 @@ Also available as `textOnCircle`.
 
 ### `text_on_path`
 
-*filter*. Draws one line of text along a path given as points. Letters stand on the path, upright toward the left of the direction of travel.
+*filter*. Draws text along a path given as points. Letters stand on the path, upright toward the left of the direction of travel; each further line (after a line feed) follows the parallel curve one leading below.
 
 ```python
-layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.0, warp=False, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, *, mask=None, amount=1.0)
+layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.0, warp=False, leading=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `text` | str | required |  | The text, one line. |
+| `text` | str | required |  | The text; line feeds start further lines below the path. |
 | `path` | points | required |  | Points (x, y) the baseline follows, in order; dense points give smooth curves. |
 | `closed` | bool | `False` |  | Join the last point back to the first (a loop). |
-| `align` | `'start'` \| `'center'` \| `'end'` \| `'stretch'` | `'start'` |  | Where the text sits along the path; 'stretch' spaces the letters to fill it. |
+| `align` | `'start'` \| `'center'` \| `'end'` \| `'stretch'` | `'start'` |  | Where each line sits along the path; 'stretch' spaces the letters to fill it. |
 | `offset` | length | `0.0` |  | Shift along the path in document units. |
 | `shift` | length | `0.0` |  | Lift the baseline off the path toward the letter tops (negative moves it below). |
 | `warp` | bool | `False` |  | Bend each letter along the curve instead of turning it as a rigid piece. |
+| `leading` | length | `None` | 0 to 1e+06 | Distance between the parallel curves of further lines (default 1.25 x size). |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
 | `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
@@ -226,7 +236,8 @@ layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.
 | `stroke_weight` | length | `1.0` | 0 to 1e+06 | Outline width in document units. |
 | `stroke_join` | `'round'` \| `'miter'` \| `'bevel'` | `'round'` |  | How outline corners are drawn. |
 | `stroke_behind` | bool | `False` |  | Draw the outline under the letters, so only its outer half shows (poster style). |
-| `transform` | array | `None` |  | Affine transform [a, b, c, d, e, f] applied to the text (x' = a x + c y + e, y' = b x + d y + f). |
+| `transform` | any | `None` |  | Affine transform [a, b, c, d, e, f] applied to the text (x' = a x + c y + e, y' = b x + d y + f). |
+| `svg` | bool | `False` |  | Return the letters as SVG path data instead of drawing: {'fill': the outlines (nonzero), 'stroke': the merged outline without the overlaps inside letters, for stroking} in document units. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -237,14 +248,14 @@ Also available as `textOnPath`.
 *constructor*. Returns the letter outlines as point contours, one entry per glyph: {'text', 'x', 'y', 'contours'} where each contour is an (n, 2) array. With spacing, points are evenly spaced along the outlines (for dots, particles and stitching).
 
 ```python
-dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', tolerance=0.05, spacing=None)
+dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', tolerance=0.05, spacing=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | The text; line feeds start new lines. |
 | `x` | length | `0.0` |  | Anchor x, or the box's left edge when width is given. |
-| `y` | length | `0.0` |  | Anchor y (see valign), or the box's top edge when width is given. |
+| `y` | length | `0.0` |  | Anchor y, placed as valign says; with a box (width and height) the box's top edge. |
 | `width` | length | `None` | 0 to 1e+09 | Box width: lines wrap to it. |
 | `height` | length | `None` | 0 to 1e+09 | Box height: lines that do not fit are dropped. |
 | `align` | `'left'` \| `'center'` \| `'right'` \| `'justify'` | `'left'` |  | Horizontal alignment. |
@@ -252,6 +263,8 @@ dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign=
 | `leading` | length | `None` | 0 to 1e+06 | Distance between baselines in document units (default 1.25 x size). |
 | `wrap` | `'word'` \| `'char'` \| `'none'` | `'word'` |  | Where lines may break in a box. |
 | `fit` | `'none'` \| `'width'` \| `'box'` \| `'shrink'` | `'none'` |  | Size the text to the box: 'width' makes the longest line exactly the box width, 'box' the largest size that fits, 'shrink' like 'box' but never larger than size. |
+| `hyphenate` | `'auto'` \| `'on'` \| `'off'` | `'auto'` |  | Word hyphenation in wrapped boxes: 'auto' hyphenates justified text, 'on' always, 'off' never. |
+| `inside` | points | `None` |  | A closed outline (points (x, y)) the lines flow inside, such as a circle or a polygon: each line takes the widest span of the shape across its height. Replaces the box; valign 'center' centers the text in the shape, fit 'box' sizes it to fill the shape. |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
 | `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
