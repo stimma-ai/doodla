@@ -9,11 +9,11 @@
 //! result is smooth enough to differentiate: slanted and curved edges give clean
 //! normals with no pixel-step ripples.
 //!
-//! TODO(consolidate): the fields family has an exact distance transform too
-//! (`doodla_fields::distance`). It corrects distances by the nearest site's
-//! coverage along one axis, which leaves pixel-step ripples on slanted edges that
-//! show up as terracing once lit; this one measures to sub-pixel edge points.
-//! Fold this into core (or fields) so both families share it.
+//! TODO(consolidate): the core now has the same transform (`doodla_core::distance`,
+//! negative inside). Switching to it lights slanted edges identically, but at 4
+//! threads it is about a quarter slower here (`relief_height` of a 2048 px shape:
+//! 21 to 22 ms with this copy, 27 to 29 ms with the core's), and every material
+//! that raises a shape pays it. Move to the core once it is as fast.
 
 use doodla_core::par;
 

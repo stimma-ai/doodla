@@ -79,7 +79,8 @@ impl Window {
 
 /// Heights (document units) of a bevel: `profile` rising over `bevel` to `depth`.
 pub(crate) fn bevel_heights(win: &Window, density: f64, profile: Profile, bevel: f64, depth: f64) -> Vec<f32> {
-    let spec = HeightSpec { profile, width: bevel, depth, soften: 0.0, offset: 0.0 };
+    // A little softening keeps mirror bevels from sparkling along stepped edges.
+    let spec = HeightSpec { profile, width: bevel, depth, soften: 1.5 / density, offset: 0.0 };
     heights_from_px_buf(&win.sd, win.bw, win.bh, density as f32, &spec)
 }
 
