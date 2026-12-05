@@ -343,9 +343,11 @@ impl Wind {
         };
         let uniform_spread = uniform_temp.map_or(1.0, temp_spread_factor) as f32;
 
-        // Static per-cell quantities: mean flow, turbulence envelope, and local spread scale.
+        // Static per-cell quantities: mean flow, turbulence factor, laminar ratio, and spread scale.
         let mut mean = vec![0f32; n * 2];
-        let mut env = vec![0f32; n];
+        let mut turb_fac = vec![0f32; n];
+        let use_cascade = air.laminar > 1e-6;
+        let mut lam_ratio = if use_cascade { vec![0f32; n] } else { Vec::new() };
         let mut spread_scale = if uniform_temp.is_some() { Vec::new() } else { vec![1f32; n] };
         par::rows_mut(&mut mean, nx * 2, |j, row| {
             let y = y0 + j as f64 * h;
@@ -365,19 +367,25 @@ impl Wind {
                 }
             });
         }
-        par::rows_mut(&mut env, nx, |j, row| {
+        par::rows_mut(&mut turb_fac, nx, |j, row| {
             let y = y0 + j as f64 * h;
             for (i, o) in row.iter_mut().enumerate() {
                 let x = x0 + i as f64 * h;
                 let temp = uniform_temp.unwrap_or_else(|| temperature_at(spec.heat, x, y, reach));
-                let lam_eff = air.laminar * temp_laminar_factor(temp);
-                let d = (spec.source_distance)(x, y);
-                let r = if lam_eff > 0.0 { (d / lam_eff).clamp(0.0, 1.0) } else { 1.0 };
-                // Smooth onset: a laminar thread first wavers, then breaks into curls.
-                let ramp = r * r * (3.0 - 2.0 * r);
-                *o = (ramp * temp_turb_factor(temp)) as f32;
+                *o = temp_turb_factor(temp) as f32;
             }
         });
+        if use_cascade {
+            par::rows_mut(&mut lam_ratio, nx, |j, row| {
+                let y = y0 + j as f64 * h;
+                for (i, o) in row.iter_mut().enumerate() {
+                    let x = x0 + i as f64 * h;
+                    let temp = uniform_temp.unwrap_or_else(|| temperature_at(spec.heat, x, y, reach));
+                    let lam_eff = (air.laminar * temp_laminar_factor(temp)).max(1e-6);
+                    *o = ((spec.source_distance)(x, y) / lam_eff) as f32;
+                }
+            });
+        }
 
         // Obstacles: raw solidity (for anti-tunneling), narrow skin blur, and wide
         // deflection/pooling boundary layer with its outward normal gradient.
@@ -447,7 +455,7 @@ impl Wind {
             // Damp turbulence inside the solid so eddies don't punch through while keeping
             // the pooling boundary layer natural and active.
             for c in 0..n {
-                env[c] *= (1.0 - raw_solid[c]).max(0.0);
+                turb_fac[c] *= (1.0 - raw_solid[c]).max(0.0);
             }
             (bn, bf, gx, gy, stag_dir)
         };
@@ -489,24 +497,72 @@ impl Wind {
         let has_turb = air.turbulence > 1e-6;
         let hf = h as f32;
 
+        // Precompute per-octave progressive laminar ramps: large sweeping sinuous waves
+        // develop first past `laminar`, followed smoothly by smaller rolling curls.
+        let oct_envs: Vec<Vec<f32>> = if has_turb && use_cascade {
+            (0..octaves.len())
+                .map(|o| {
+                    let lo = 0.25 + 0.55 * o as f32;
+                    let hi = 1.55 + 0.85 * o as f32;
+                    let inv_span = 1.0 / (hi - lo);
+                    let mut e = vec![0f32; n];
+                    for c in 0..n {
+                        let u = ((lam_ratio[c] - lo) * inv_span).clamp(0.0, 1.0);
+                        // Quintic smootherstep keeps both curl velocity and its shear gradient smooth.
+                        let s = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+                        e[c] = s * turb_fac[c];
+                    }
+                    e
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let slices: Vec<Vec<f32>> = par::map(spec.times.len(), |k| {
             let tau = spec.times[k];
             let mut v = mean.clone();
             if has_turb {
                 let mut psi = vec![0f32; n];
-                for &(len, w, rate, oct_seed) in &octaves {
-                    let inv_len = 1.0 / len;
-                    let plane = ZPlane::new(oct_seed, tau * rate);
-                    plane.add_grid(
-                        (x0 - advx * tau) * inv_len,
-                        h * inv_len,
-                        nx,
-                        (y0 - advy * tau) * inv_len,
-                        h * inv_len,
-                        ny,
-                        (w * len) as f32,
-                        &mut psi,
-                    );
+                if use_cascade {
+                    let mut oct_psi = vec![0f32; n];
+                    for (o, &(len, w, rate, oct_seed)) in octaves.iter().enumerate() {
+                        oct_psi.fill(0.0);
+                        let inv_len = 1.0 / len;
+                        let plane = ZPlane::new(oct_seed, tau * rate);
+                        plane.add_grid(
+                            (x0 - advx * tau) * inv_len,
+                            h * inv_len,
+                            nx,
+                            (y0 - advy * tau) * inv_len,
+                            h * inv_len,
+                            ny,
+                            (w * len) as f32,
+                            &mut oct_psi,
+                        );
+                        let oe = &oct_envs[o];
+                        for c in 0..n {
+                            psi[c] += oct_psi[c] * oe[c];
+                        }
+                    }
+                } else {
+                    for &(len, w, rate, oct_seed) in &octaves {
+                        let inv_len = 1.0 / len;
+                        let plane = ZPlane::new(oct_seed, tau * rate);
+                        plane.add_grid(
+                            (x0 - advx * tau) * inv_len,
+                            h * inv_len,
+                            nx,
+                            (y0 - advy * tau) * inv_len,
+                            h * inv_len,
+                            ny,
+                            (w * len) as f32,
+                            &mut psi,
+                        );
+                    }
+                    for c in 0..n {
+                        psi[c] *= turb_fac[c];
+                    }
                 }
                 let k2 = (amp / (2.0 * h)) as f32;
                 for j in 0..ny {
@@ -514,16 +570,14 @@ impl Wind {
                     let r_a = &psi[ja * nx..];
                     let r_m = &psi[j * nx..];
                     let r_b = &psi[jb * nx..];
-                    let e_row = &env[j * nx..];
                     let v_row = &mut v[j * nx * 2..(j + 1) * nx * 2];
                     for i in 0..nx {
                         let (ia, ib) = (i.saturating_sub(1), (i + 1).min(nx - 1));
-                        let e = e_row[i] * k2;
                         let dpy = r_b[i] - r_a[i];
                         let dpx = r_m[ib] - r_m[ia];
-                        // Curl of ψ: (∂ψ/∂y, −∂ψ/∂x).
-                        v_row[i * 2] += e * dpy;
-                        v_row[i * 2 + 1] -= e * dpx;
+                        // Curl of ψ: (∂ψ/∂y, −∂ψ/∂x) — strictly divergence-free.
+                        v_row[i * 2] += k2 * dpy;
+                        v_row[i * 2 + 1] -= k2 * dpx;
                     }
                 }
             }

@@ -12,6 +12,7 @@ pub mod atmosphere;
 pub(crate) mod fast_noise;
 pub mod flow;
 pub mod plume;
+pub mod ring;
 pub mod shade;
 pub mod source;
 
@@ -82,54 +83,58 @@ struct Preset {
     color: &'static str,
     opacity: f64,
     shadow: f64,
+    filament: f64,
 }
 
 fn preset(kind: &str) -> Preset {
     match kind {
         "billows" => Preset {
             rise: 0.15,
-            turbulence: 0.4,
-            scale: 0.3,
-            detail: 0.25,
+            turbulence: 0.36,
+            scale: 0.28,
+            detail: 0.44,
             laminar: 0.0,
-            spread: 0.14,
+            spread: 0.16,
             life: 7.0,
-            size: 0.05,
-            puff: 0.7,
-            texture: 0.8,
-            color: "#d6d1ca",
-            opacity: 3.5,
-            shadow: 1.5,
+            size: 0.055,
+            puff: 0.82,
+            texture: 0.85,
+            color: "#dcd8d2",
+            opacity: 3.4,
+            shadow: 1.55,
+            filament: 0.0,
         },
         "steam" => Preset {
             rise: 0.28,
             turbulence: 0.44,
             scale: 0.34,
-            detail: 0.18,
+            detail: 0.24,
             laminar: 0.10,
             spread: 0.28,
             life: 0.85,
             size: 0.040,
             puff: 0.20,
-            texture: 0.15,
+            texture: 0.18,
             color: "#ffffff",
             opacity: 1.0,
             shadow: 0.18,
+            filament: 0.2,
         },
         _ => Preset {
-            rise: 0.2,
-            turbulence: 0.55,
-            scale: 0.2,
-            detail: 0.55,
-            laminar: 0.22,
-            spread: 0.012,
+            rise: 0.20,
+            turbulence: 0.48,
+            scale: 0.25,
+            detail: 0.58,
+            laminar: 0.21,
+            spread: 0.022,
             life: 6.0,
-            size: 0.0035,
+            size: 0.0052,
             puff: 0.0,
             texture: 0.0,
-            color: "#e6e4e0",
-            opacity: 1.6,
-            shadow: 0.15,
+            color: "#eef2f7",
+            opacity: 1.65,
+            shadow: 0.18,
+            filament: 1.0,
         },
     }
 }
@@ -275,6 +280,7 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // A rolling puff or smoke ring holds together in calm air and has a thick rim:
     // unless told otherwise, quiet the eddies and size the rim from the ring.
     let rolling = sources.iter().any(|s| s.roll > 0.0);
+    let has_toroidal = sources.iter().any(ring::is_toroidal_ring);
     for s in sources.iter_mut().filter(|s| s.roll > 0.0 && s.size.is_none() && !p.is_set("size")) {
         s.size = Some(match s.ring_radii {
             Some([rx, ry]) => 0.3 * rx.max(ry),
@@ -302,6 +308,7 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         texture: or(p, "texture", pre.texture),
         texture_scale: scale * 0.5,
         edge: 0.35 / or(p, "opacity", pre.opacity).max(1e-6),
+        filament: if rolling { 0.0 } else { pre.filament },
     };
     let obstacle = field_arg(p, "obstacle")?;
     let lin = p.b("linear");
@@ -310,6 +317,7 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ang = p.angle("light").rem_euclid(std::f64::consts::TAU);
     let key = shade::working(p.color("light_color"), lin);
     let back = p.f("backlight") as f32;
+    let default_shadow = if has_toroidal { pre.shadow.max(0.65) } else { pre.shadow };
     let lit = shade::Lighting {
         albedo,
         opacity,
@@ -317,7 +325,7 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         light_front: 0.45,
         key,
         ambient: shade::working(p.color("ambient"), lin),
-        shadow: or(p, "shadow", pre.shadow) as f32,
+        shadow: or(p, "shadow", default_shadow) as f32,
         depth: (motion.size.max(scale * 0.25)) as f32,
         shadow_len: (scale * 0.8) as f32,
         back: (back > 0.0).then(|| {
@@ -608,6 +616,7 @@ mod density_tests {
             texture: 0.0,
             texture_scale: 10.0,
             edge: 0.3,
+            filament: pre.filament,
         };
         let scene = plume::Scene {
             sources: &sources,

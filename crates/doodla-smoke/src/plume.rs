@@ -12,7 +12,8 @@
 
 use crate::fast_noise::{grad2, seed_key};
 use crate::flow::{Air, Heat, VortexRing, Wind, WindSpec, temp_spread_factor};
-use crate::source::{Geo, Prim, Shape, Source, prims};
+use crate::ring::{add_toroidal_rings, is_toroidal_ring};
+use crate::source::{Geo, Prim, Shape, Source, point_gauss_integral, prims};
 use doodla_core::op::{MAX_BYTES, check_alloc, check_count, check_grid};
 use doodla_core::{Field, Rect, Result, par};
 use std::sync::Arc;
@@ -36,6 +37,8 @@ pub struct Motion {
     pub texture_scale: f64,
     /// Column density at the smoke's visible edge, where the texture bites.
     pub edge: f64,
+    /// Braided multi-strand silk filament structure (1 for wisps, 0 for billboards/billows).
+    pub filament: f64,
 }
 
 /// The resolved inputs of one render.
@@ -84,7 +87,7 @@ fn vortex_rings_of(
 ) -> Vec<VortexRing> {
     let mut out = Vec::new();
     for s in sources {
-        if s.roll <= 0.0 {
+        if s.roll <= 0.0 || is_toroidal_ring(s) {
             continue;
         }
         let (cx, cy) = source_center(s);
@@ -217,9 +220,22 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         let (vx, vy) = air.mean_at(&heat, x, y);
         (vx * vx + vy * vy).sqrt().max(air.scale * 0.02).max(1e-6)
     };
-    // Broad organic patch scale along lines/rings so long edges don't form narrow zebra bars.
+
+    let has_toroidal = scene.sources.iter().any(is_toroidal_ring);
+    let traced_sources: Vec<Source> = if has_toroidal {
+        scene.sources.iter().filter(|s| !is_toroidal_ring(s)).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let active_sources: &[Source] = if has_toroidal { &traced_sources } else { scene.sources };
+
+    // Organic breakup along lines/paths/areas: puffs always break up edges, and wisps in
+    // turbulent air break contours and areas into delicate curling tendrils instead of solid walls.
+    let wisp_patch = if air.turbulence > 1e-4 { m.filament * 0.85 } else { 0.0 };
+    let patch_amt = m.puff.max(wisp_patch);
+    let patch_len = if m.filament > 0.5 && m.puff < 0.2 { air.scale * 0.24 } else { air.scale * 0.42 };
     let mut prims =
-        prims(scene.sources, scene.t, m.size, (m.puff, air.scale * 0.45, air.seed ^ 0x9a7c), ring_period, speed_at);
+        prims(active_sources, scene.t, m.size, (patch_amt, patch_len, air.seed ^ 0x9a7c), ring_period, speed_at);
     check_count("smoke", "source segments", prims.len(), MAX_PRIMS)?;
     let c = scene.canvas;
     let long = c.w.max(c.h);
@@ -238,12 +254,6 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
             (gx * gx + gy * gy).sqrt() <= travel + blur
         });
     }
-    if prims.is_empty() {
-        return Ok(vec![0.0; width * height]);
-    }
-    let sb = bbox_of(&prims);
-    let (cx, cy) = (((sb[0] + sb[2]) * 0.5) as f64, ((sb[1] + sb[3]) * 0.5) as f64);
-    let (mvx, mvy) = air.mean_at(&heat, cx, cy);
     let v_base = (air.wind * air.wind + air.rise * air.rise).sqrt().max(air.scale * 0.02).max(1e-6);
 
     // Measure min and max source speeds across all sources (hot + cool may coexist).
@@ -258,6 +268,33 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         v_max = v_base;
         v_min = v_base;
     }
+
+    if prims.is_empty() {
+        let mut out = vec![0.0; width * height];
+        if has_toroidal {
+            let far = (c.w * c.w + c.h * c.h).sqrt();
+            let ring_age = (m.life * 3.5).min(1.4 * (far + long * 0.3) / v_min.max(v_base * 0.25));
+            add_toroidal_rings(
+                scene.sources,
+                air,
+                &heat,
+                m,
+                scene.obstacle.as_deref(),
+                scene.t,
+                ring_age,
+                ring_period,
+                width,
+                height,
+                origin,
+                dens,
+                &mut out,
+            );
+        }
+        return Ok(out);
+    }
+    let sb = bbox_of(&prims);
+    let (cx, cy) = (((sb[0] + sb[2]) * 0.5) as f64, ((sb[1] + sb[3]) * 0.5) as f64);
+    let (mvx, mvy) = air.mean_at(&heat, cx, cy);
     let vref = (mvx * mvx + mvy * mvy).sqrt().max(v_max * 0.5).max(1e-6);
 
     // How far back in time to look: until the smoke has thinned away or it has crossed
@@ -272,10 +309,28 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     // Emission that has not started yet adds nothing, so the trace can stop there.
     let earliest = prims.iter().map(|p| p.start).fold(f32::INFINITY, f32::min) as f64;
     if earliest >= 0.0 || !(age > 0.0) {
-        return Ok(vec![0.0; width * height]);
+        let mut out = vec![0.0; width * height];
+        if has_toroidal && age > 0.0 {
+            add_toroidal_rings(
+                scene.sources,
+                air,
+                &heat,
+                m,
+                scene.obstacle.as_deref(),
+                scene.t,
+                age,
+                ring_period,
+                width,
+                height,
+                origin,
+                dens,
+                &mut out,
+            );
+        }
+        return Ok(out);
     }
 
-    let rings = vortex_rings_of(scene.sources, air, &heat, m.size, ring_period, age, scene.t);
+    let rings = vortex_rings_of(active_sources, air, &heat, m.size, ring_period, age, scene.t);
     let has_rings = !rings.is_empty();
     let has_obstacle = scene.obstacle.is_some();
 
@@ -287,7 +342,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         let y1 = ((c.y + c.h) as f32).max(sb[3]) as f64 + long * 0.15;
         [x0, y0, x1 - x0, y1 - y0]
     };
-    let max_cells = 210.0 * 210.0;
+    let max_cells = 240.0 * 240.0;
     let mut air = air.clone();
     let mut smallest = air.scale / 2f64.powf(air.octaves.max(1.0) - 1.0);
     let mut cell = (smallest / 3.5).max((region[2] * region[3] / max_cells).sqrt());
@@ -335,7 +390,25 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         a += dt;
     }
     if sched.is_empty() {
-        return Ok(vec![0.0; width * height]);
+        let mut out = vec![0.0; width * height];
+        if has_toroidal {
+            add_toroidal_rings(
+                scene.sources,
+                &air,
+                &heat,
+                m,
+                scene.obstacle.as_deref(),
+                scene.t,
+                age,
+                ring_period,
+                width,
+                height,
+                origin,
+                dens,
+                &mut out,
+            );
+        }
+        return Ok(out);
     }
 
     let nodes = check_grid(
@@ -404,7 +477,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     // Puffs come in sizes from the largest eddy down to a couple of pixels; which
     // sizes show depends on how wide the plume has grown where the smoke is.
     let lam_max = m.texture_scale.max(1e-6);
-    let lam_min = (5.0 / dens).max(lam_max / 14.0);
+    let lam_min = (2.8 / dens).max(lam_max / 24.0);
     let tex_octs = ((lam_max / lam_min).log2().floor() as usize + 1).clamp(1, 6);
     let sig0_mean = prims.iter().map(|p| p.sigma0).sum::<f32>() / prims.len() as f32;
     let tex_norm = 1.0 / (w1 * w1 + (1.0 - w1) * (1.0 - w1)).sqrt();
@@ -426,6 +499,8 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
     let spread_v = (m.spread * v_base) as f32;
     let puff = m.puff as f32;
     let texture = m.texture as f32;
+    let filament = if air.turbulence > 1e-4 { m.filament.clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let perp = [-uy, ux];
     let inv_edge = 1.0 / m.edge.max(1e-9) as f32;
     let air_scale_f = air.scale as f32;
     let wind_has_ob = wind.has_obstacle();
@@ -439,18 +514,21 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         _ => 0.0,
     };
 
-    // Trace on a grid as coarse as the narrowest source allows: the result is smooth
-    // at that scale, so it is interpolated to pixels, where the texture is added.
+    // Trace on a grid as coarse as the narrowest source allows: wisps trace adaptively
+    // at 1x1 (`f == 1`), while broad billows stay crisp at `f <= 4`.
     let min_sigma_px = prims.iter().map(|p| p.sigma0).fold(f32::MAX, f32::min) as f64 * dens;
-    let f = if has_rings {
+    let f = if filament > 0.2 {
+        1
+    } else if has_rings {
         ((min_sigma_px / 4.5).floor() as usize).clamp(1, 3)
     } else if has_obstacle {
         ((min_sigma_px / 3.5).floor() as usize).clamp(1, 2)
     } else {
-        ((min_sigma_px / 1.75).floor() as usize).clamp(1, 12)
+        ((min_sigma_px / 3.5).floor() as usize).clamp(1, 4)
     };
-    let sig_px2 = (0.6 * f as f32 / dens as f32).powi(2);
+    let sig_px2 = (0.76 * f as f32 / dens as f32).powi(2);
     let dens_f = dens as f32;
+    let lam_age = ((air.laminar / vref).max(0.28)) as f32;
 
     // Conservative forward-advected reachability mask on a coarse grid (~140x140):
     // skips empty space cleanly in ~1-2 ms without exploding curl-noise Jacobian bounds.
@@ -528,12 +606,15 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         }
         let mut fro =
             0.5 * (st.jac[0] * st.jac[0] + st.jac[1] * st.jac[1] + st.jac[2] * st.jac[2] + st.jac[3] * st.jac[3]);
-        if wind_has_ob && fro > 144.0 {
-            fro = relax_ob_jac(&mut st.jac, fro);
+        // Smoothly saturate extreme shear stretching (mimicking molecular diffusion
+        // thickening stretched smoke sheets) instead of dropping traces or aliasing.
+        let fro_cap = if wind_has_ob { 96.0 } else { 72.0 };
+        if fro > fro_cap {
+            fro = relax_jac(&mut st.jac, fro, fro_cap);
         }
-        if fro > 1e6 {
-            st.alive = false;
-            return;
+        if !fro.is_finite() {
+            st.jac = [1.0, 0.0, 0.0, 1.0];
+            fro = 1.0;
         }
         let pe = [st.p[0] - v1[0] * dtf, st.p[1] - v1[1] * dtf];
         let v2 = wind.at_slice(s1, pe[0], pe[1]);
@@ -575,7 +656,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         }
         let widen2 = fro * (st.kacc[0] + st.kacc[2] + 2.0 * sig_px2);
         st.widen2 = widen2;
-        if !(widen2 < 1e12) {
+        if !widen2.is_finite() {
             st.alive = false;
             return;
         }
@@ -584,16 +665,15 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         // Squared-distance check avoids sqrt on all steps that do not touch any source.
         let gx = (sb[0] - hi[0]).max(lo[0] - sb[2]).max(0.0);
         let gy = (sb[1] - hi[1]).max(lo[1] - sb[3]).max(0.0);
-        // `2 * widen2` bounds the footprint's largest variance (`|J|^2 <= |J|_F^2`).
-        // Contributions are cut at 5 sigma, where they are negligible, so a trace
-        // moving across the cut changes nothing visible.
-        let reach2 = 25.0 * (sig_max * sig_max + 2.0 * widen2);
-        if gx * gx + gy * gy <= reach2 {
+        let fil_pad = if filament > 0.0 { 4.5 * sig_max } else { 0.0 };
+        let reach_r =
+            5.0 * (sig_max * sig_max + 2.0 * widen2 * if filament > 0.0 { 2.2 } else { 1.0 }).sqrt() + fil_pad;
+        if gx * gx + gy * gy <= reach_r * reach_r {
             // Emission times relative to `t`.
             let te0 = -a0 - dtf;
             let te1 = -a0;
-            let cov = {
-                let (kx, kxy, ky) = (st.kacc[0] + sig_px2, st.kacc[1], st.kacc[2] + sig_px2);
+            let cov_from = |kscale: f32| -> [f32; 3] {
+                let (kx, kxy, ky) = (st.kacc[0] * kscale + sig_px2, st.kacc[1] * kscale, st.kacc[2] * kscale + sig_px2);
                 let t00 = ja * kx + jb * kxy;
                 let t01 = ja * kxy + jb * ky;
                 let t10 = jc * kx + je * kxy;
@@ -604,9 +684,15 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                 let xy = (t00 * jc + t01 * je).clamp(-lim, lim);
                 [xx, xy, yy]
             };
+            let cov = cov_from(1.0);
             let cov_max = 0.5 * (cov[0] + cov[2]) + (0.25 * (cov[0] - cov[2]).powi(2) + cov[1] * cov[1]).sqrt();
             for pr in &prims {
-                let pr_reach = 5.0 * (pr.sigma0 * pr.sigma0 + cov_max).sqrt();
+                let extra = if filament > 0.0 && matches!(pr.geo, Geo::Point { .. }) {
+                    10.5 * pr.sigma0 + 0.6 * cov_max.sqrt()
+                } else {
+                    0.0
+                };
+                let pr_reach = 5.0 * (pr.sigma0 * pr.sigma0 + cov_max).sqrt() + extra;
                 if !pr.within(st.p, np, lo, hi, pr_reach) {
                     continue;
                 }
@@ -615,27 +701,116 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                 if win <= 0.0 {
                     continue;
                 }
-                let mut q = pr.q;
-                if puff > 0.0 && pr.period <= 0.0 {
-                    let qp = widen2.sqrt() * inv_puff_len;
-                    let atten = (-2.2 * qp * qp).exp();
-                    if atten > 1e-3 {
-                        let te = 0.5 * (te0 + te1);
-                        let sp =
-                            (0.5 * (st.p[0] + np[0]) + 0.37 * (st.p[1] + np[1])) as f64 / (air.scale * 0.55).max(1e-6);
-                        let n = grad2(puff_sk, (t + te as f64) * puff_rate, pr.id as f64 * 7.31 + sp);
-                        q *= (1.0 + puff * 1.15 * atten * n).max(0.05);
-                    }
-                }
                 let (pa, pb) = if win < 1.0 {
                     let lerp = |frac: f32| [st.p[0] + (np[0] - st.p[0]) * frac, st.p[1] + (np[1] - st.p[1]) * frac];
                     (lerp(s_lo), lerp(s_hi))
                 } else {
                     (st.p, np)
                 };
-                let (val, at) = pr.integral(pa, pb, cov);
+                let (mut val, at) = if filament > 0.0 {
+                    match pr.geo {
+                        Geo::Point { c } => {
+                            // Folded translucent silk curtain: rises as one sleek cohesive needle
+                            // in the laminar stem (`unfurl = 0`), then unfurls into distinct gossamer
+                            // caustic silk folds bridged by a delicate sheer veil.
+                            let u_unf = ((amid - 0.35 * lam_age) / (1.05 * lam_age)).clamp(0.0, 1.0);
+                            let unfurl = u_unf * u_unf * (3.0 - 2.0 * u_unf);
+                            let cov_sharp = cov_from(0.24);
+                            let cov_veil = cov_from(2.4);
+                            let te_mid = 0.5 * (te0 + te1);
+                            let ph_em = ((t + te_mid as f64) * 1.15).rem_euclid(std::f64::consts::TAU) as f32
+                                + pr.id as f32 * 2.13;
+                            let s0 = pr.sigma0;
+                            let sep = s0 * (0.10 + 4.2 * unfurl);
+                            let off_l = -sep * (0.64 + 0.36 * ph_em.cos());
+                            let off_r = sep * (0.66 + 0.34 * (ph_em + 1.25).cos());
+                            let off_sat =
+                                1.68 * sep * (0.62 * (ph_em * 0.65 + 2.1).sin() + 0.38 * (ph_em * 1.25).cos());
+                            let shift = |o: f32| [c[0] + perp[0] * o, c[1] + perp[1] * o];
+                            // Smooth caustic intensity weaving across the folded silk sheet.
+                            let w_l = 0.25 * (0.52 + 0.48 * (ph_em * 0.85 + 0.4).sin());
+                            let w_r = 0.25 * (0.52 + 0.48 * (ph_em * 0.85 + 3.2).sin());
+                            let w_s = 0.18 * unfurl * (0.50 + 0.50 * (ph_em * 1.1 + 1.7).cos());
+                            let w_0 = 0.52 - 0.20 * unfurl;
+                            let w_v = 0.28 + 0.24 * unfurl;
+                            let (v0, a0p) = point_gauss_integral(c, 0.92 * s0, pa, pb, cov_sharp);
+                            let (v1, a1p) = point_gauss_integral(shift(off_l), 0.74 * s0, pa, pb, cov_sharp);
+                            let (v2, a2p) = point_gauss_integral(shift(off_r), 0.74 * s0, pa, pb, cov_sharp);
+                            let (v3, a3p) = if w_s > 1e-4 {
+                                point_gauss_integral(shift(off_sat), 0.68 * s0, pa, pb, cov_sharp)
+                            } else {
+                                (0.0, 0.5)
+                            };
+                            let (vv, avp) = point_gauss_integral(c, (2.0 + 3.0 * unfurl) * s0, pa, pb, cov_veil);
+                            let v_fil = w_0 * v0 + w_l * v1 + w_r * v2 + w_s * v3 + w_v * vv;
+                            let a_fil = if v_fil > 1e-12 {
+                                (w_0 * v0 * a0p + w_l * v1 * a1p + w_r * v2 * a2p + w_s * v3 * a3p + w_v * vv * avp)
+                                    / v_fil
+                            } else {
+                                0.5
+                            };
+                            if filament >= 0.999 {
+                                (v_fil, a_fil)
+                            } else {
+                                let (vb, ab) = pr.integral(pa, pb, cov);
+                                (vb + (v_fil - vb) * filament, ab + (a_fil - ab) * filament)
+                            }
+                        }
+                        Geo::Area { .. } => {
+                            let (mut va, aa) = pr.integral(pa, pb, cov);
+                            if va > 0.0 {
+                                // Time-advected wispy modulation breaks filled areas into airy swirling
+                                // tendrils without creating static vertical comb streaks.
+                                let px = (pa[0] + (pb[0] - pa[0]) * aa) as f64;
+                                let py = (pa[1] + (pb[1] - pa[1]) * aa) as f64;
+                                let te_mid = 0.5 * (te0 + te1) as f64;
+                                let inv_l = 1.0 / (air.scale * 0.24).max(1e-6);
+                                let fx = px * inv_l;
+                                let fy = (py + (t + te_mid) * vref * 0.65) * inv_l;
+                                let n1 = grad2(puff_sk ^ 0xa3c1, fx, fy);
+                                let n2 = grad2(puff_sk ^ 0x1b7e, fx * 2.1 + 5.3, fy * 2.1 - 3.7);
+                                let mod_v = (0.86 + 0.36 * n1 + 0.18 * n2).clamp(0.32, 1.45);
+                                va *= 1.0 + (mod_v - 1.0) * filament;
+                            }
+                            (va, aa)
+                        }
+                        Geo::Seg { .. } => pr.integral(pa, pb, cov),
+                    }
+                } else {
+                    pr.integral(pa, pb, cov)
+                };
+                // Grazing normalization on polyline segments: prevents vertical edges parallel
+                // to the rise direction from piling up 10-30x density into a solid white border.
+                if val > 0.0 {
+                    if let Geo::Seg { e, .. } = &pr.geo {
+                        let dx = pb[0] - pa[0];
+                        let dy = pb[1] - pa[1];
+                        let step_l = (dx * dx + dy * dy).sqrt();
+                        if step_l > 1e-6 {
+                            let cross = (-dx * e[1] + dy * e[0]).abs() / step_l;
+                            val *= cross + 0.22 * (1.0 - cross);
+                        }
+                    }
+                }
                 if val > 0.0 {
                     let age = a0 + (s_lo + at * win) * dtf;
+                    let mut q = pr.q;
+                    if puff > 0.0 && pr.period <= 0.0 {
+                        let qp = widen2.sqrt() * inv_puff_len;
+                        let atten = (-2.2 * qp * qp).exp();
+                        if atten > 1e-3 {
+                            // Evaluate puff at the exact continuous source crossing time & position
+                            // so line/ring emitters never show step-size horizontal banding.
+                            let hx = (pa[0] + (pb[0] - pa[0]) * at) as f64;
+                            let hy = (pa[1] + (pb[1] - pa[1]) * at) as f64;
+                            let sp = (hx * 1.15 + hy * 0.43) / (air.scale * 0.35).max(1e-6);
+                            let tt = (t - age as f64) * puff_rate;
+                            let n1 = grad2(puff_sk, tt, pr.id as f64 * 7.31 + sp);
+                            let n2 = grad2(puff_sk ^ 0x517c, tt * 1.9 + 4.2, pr.id as f64 * 3.17 - sp * 1.7);
+                            let n = 0.72 * n1 + 0.28 * n2;
+                            q *= (1.0 + puff * 1.05 * atten * n).max(0.08);
+                        }
+                    }
                     let c = q * win * val * dtf * (-age / life).exp() * horizon_fade(age);
                     st.d += c;
                     st.age_w += c * age;
@@ -644,7 +819,8 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                     let diff_k = st.kacc[0] - st.kacc[2];
                     let disc = (diff_k * diff_k + 4.0 * st.kacc[1] * st.kacc[1]).sqrt();
                     let lam_min = 0.5 * (tr_k - disc).max(0.0);
-                    let local_sig2 = (pr.sigma0 * pr.sigma0 / (2.0 * fro).max(1.0) + lam_min).max(1e-12);
+                    let k_ref = if filament > 0.0 && matches!(pr.geo, Geo::Point { .. }) { 0.24 } else { 1.0 };
+                    let local_sig2 = (pr.sigma0 * pr.sigma0 / (2.0 * fro).max(1.0) + lam_min * k_ref).max(1e-12);
                     st.sig_w += c / (local_sig2 * local_sig2);
                     st.fro_w += c * (fro * fro) * (fro * fro);
                 }
@@ -684,27 +860,31 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         out.extend(sts.iter().map(finish));
     };
 
-    let eval_tv = |q1: [f32; 2], q2: [f32; 2], age: f32| -> f32 {
+    let eval_tv = |q1: [f32; 2], q2: [f32; 2], age: f32, fro: f32| -> f32 {
         let width = (sig0_mean * sig0_mean + (spread_v * age).powi(2)).sqrt();
-        let amps = puff_sizes(lam_max as f32, tex_octs, 1.8 * width);
+        // Smoothly filter out fine Lagrangian octaves and damp texture amplitude under
+        // strong vortex shear so upper billows stay velvety instead of marbling into stripes.
+        let stretch = fro.max(1.0).sqrt();
+        let eff_dens = dens_f / (1.0 + 1.55 * (stretch - 1.0));
+        let shear_fade = 1.0 / (1.0 + 0.22 * (fro - 1.4).max(0.0));
+        let amps = puff_sizes(lam_max as f32, tex_octs, 1.85 * width, eff_dens);
         let t1 = if w1 > 1e-4 { billow(sk1, q1, lam_max as f32, &amps[..tex_octs]) } else { 0.0 };
         let t2 = if (1.0 - w1) > 1e-4 { billow(sk2, q2, lam_max as f32, &amps[..tex_octs]) } else { 0.0 };
-        (w1 * t1 + (1.0 - w1) * t2) * tex_norm
+        (w1 * t1 + (1.0 - w1) * t2) * tex_norm * shear_fade
     };
 
     let apply_tv = |d: f32, tv: f32| -> f32 {
-        // Soften edge carving when texture is gentle (steam) so thin edges stay smooth
-        // rather than grainy.
-        let s = ((d * inv_edge).ln() + (1.4 + 1.0 * texture) * tv) / (0.85 - 0.15 * texture);
+        // Organic volumetric billow carving with smooth dissolving edges (no terraced contours).
+        let s = ((d * inv_edge).ln() + (1.05 + 0.68 * texture) * tv) / (0.98 - 0.10 * texture);
         let keep = 1.0 / (1.0 + (-s).exp());
-        d * (1.0 - texture + texture * keep) * (1.0 + 0.30 * texture * tv).max(0.0)
+        d * (1.0 - texture + texture * keep) * (1.0 + 0.34 * texture * tv).max(0.14)
     };
 
-    let tex_at = |d: f32, q1: [f32; 2], q2: [f32; 2], age: f32| -> f32 {
+    let tex_at = |d: f32, q1: [f32; 2], q2: [f32; 2], age: f32, fro: f32| -> f32 {
         if !tex_on || d <= 1e-5 {
             return d;
         }
-        apply_tv(d, eval_tv(q1, q2, age))
+        apply_tv(d, eval_tv(q1, q2, age, fro))
     };
 
     let mut out = vec![0f32; width * height];
@@ -726,7 +906,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
         let nx2 = width.div_ceil(2);
         let gx2_cnt = nx2 + 1;
         let nx4 = width.div_ceil(4);
-        let src_pad = (8.0 * inv_dens) as f32 + sig_max * 4.5;
+        let src_pad = (8.0 * inv_dens) as f32 + sig_max * (4.5 + 8.5 * filament);
 
         par::bands_mut(&mut out, width, BAND_H, |y0, band| {
             let band_h = band.len() / width;
@@ -964,7 +1144,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                         let w = blend_weight(score);
                         // Top-left pixel (sx0, sy0) was already traced as `c00`: reuse it.
                         if cs[0].d > 1e-6 {
-                            band[sy0 * width + sx0] = tex_at(cs[0].d, cs[0].q1, cs[0].q2, cs[0].age);
+                            band[sy0 * width + sx0] = tex_at(cs[0].d, cs[0].q1, cs[0].q2, cs[0].age, cs[0].fro_max);
                         }
                         for ly in sy0..sy1 {
                             let py = (origin.1 + ((y0 + ly) as f64 + 0.5) * inv_dens) as f32;
@@ -984,7 +1164,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
             if !px_pts.is_empty() {
                 trace_batch(&px_pts, &mut scratch_tr, &mut scratch_res);
                 for (&(lx, ly, v, w), r) in px_coords.iter().zip(&scratch_res) {
-                    let traced = if r.d > 1e-6 { tex_at(r.d, r.q1, r.q2, r.age) } else { 0.0 };
+                    let traced = if r.d > 1e-6 { tex_at(r.d, r.q1, r.q2, r.age, r.fro_max) } else { 0.0 };
                     band[ly * width + lx] = v + (traced - v) * w;
                 }
             }
@@ -1023,19 +1203,37 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                 }
             }
         });
+        if has_toroidal {
+            add_toroidal_rings(
+                scene.sources,
+                &air,
+                &heat,
+                m,
+                scene.obstacle.as_deref(),
+                scene.t,
+                age,
+                ring_period,
+                width,
+                height,
+                origin,
+                dens,
+                &mut out,
+            );
+        }
         return Ok(out);
     }
 
     // Soft/wide sources (`f > 1`): coarse samples at the centers of `f x f` blocks,
     // one extra ring for Catmull-Rom interpolation, skipping unreachable empty points.
+    const CSTRIDE: usize = 7;
     let (gw, gh) = (width.div_ceil(f) + 2, height.div_ceil(f) + 2);
-    let mut coarse = vec![0f32; gw * gh * 6];
+    let mut coarse = vec![0f32; gw * gh * CSTRIDE];
     let cell_c = f as f64 / dens;
     let (gx0, gy0) = (origin.0 + 0.5 * cell_c - cell_c, origin.1 + 0.5 * cell_c - cell_c);
     let pad_c = cell_c as f32 * 1.2;
     par::rows_mut_init(
         &mut coarse,
-        gw * 6,
+        gw * CSTRIDE,
         || {
             (
                 Vec::<usize>::with_capacity(gw),
@@ -1060,7 +1258,8 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
             }
             trace_batch(pts, sts, res);
             for (&i, r) in cols.iter().zip(res.iter()) {
-                row[i * 6..i * 6 + 6].copy_from_slice(&[r.d, r.q1[0], r.q1[1], r.q2[0], r.q2[1], r.age]);
+                row[i * CSTRIDE..i * CSTRIDE + CSTRIDE]
+                    .copy_from_slice(&[r.d, r.q1[0], r.q1[1], r.q2[0], r.q2[1], r.age, r.fro_max]);
             }
         },
     );
@@ -1076,7 +1275,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
             let i1 = (i + 2).min(gw - 1);
             'scan: for jj in j0..=j1 {
                 for ii in i0..=i1 {
-                    if coarse[(jj * gw + ii) * 6] > 1e-6 {
+                    if coarse[(jj * gw + ii) * CSTRIDE] > 1e-6 {
                         non_empty[j * gw + i] = true;
                         break 'scan;
                     }
@@ -1087,7 +1286,7 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
 
     // Subsample smooth billow noise when its smallest wavelength is many pixels wide
     // (~5 samples per shortest wavelength), while keeping the crisp edge sigmoid per-pixel.
-    let tf = if tex_on { ((lam_min * dens / 4.5).floor() as usize).clamp(1, 4) } else { 1 };
+    let tf = if tex_on { ((lam_min * dens / 4.5).floor() as usize).clamp(1, 2) } else { 1 };
     let (tw, th, tv_grid) = if tex_on && tf > 1 {
         let tw = width.div_ceil(tf) + 1;
         let th = height.div_ceil(tf) + 1;
@@ -1106,16 +1305,17 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                     continue;
                 }
                 let tx = (fx - i as f32).clamp(0.0, 1.0);
-                let c00 = &coarse[(j * gw + i) * 6..];
-                let c10 = &coarse[(j * gw + i + 1) * 6..];
-                let c01 = &coarse[((j + 1) * gw + i) * 6..];
-                let c11 = &coarse[((j + 1) * gw + i + 1) * 6..];
+                let c00 = &coarse[(j * gw + i) * CSTRIDE..];
+                let c10 = &coarse[(j * gw + i + 1) * CSTRIDE..];
+                let c01 = &coarse[((j + 1) * gw + i) * CSTRIDE..];
+                let c11 = &coarse[((j + 1) * gw + i + 1) * CSTRIDE..];
                 let q1 =
                     [bilerp(c00[1], c10[1], c01[1], c11[1], tx, ty), bilerp(c00[2], c10[2], c01[2], c11[2], tx, ty)];
                 let q2 =
                     [bilerp(c00[3], c10[3], c01[3], c11[3], tx, ty), bilerp(c00[4], c10[4], c01[4], c11[4], tx, ty)];
                 let age = bilerp(c00[5], c10[5], c01[5], c11[5], tx, ty);
-                *o = eval_tv(q1, q2, age);
+                let fro = bilerp(c00[6], c10[6], c01[6], c11[6], tx, ty).max(1.0);
+                *o = eval_tv(q1, q2, age, fro);
             }
         });
         (tw, th, g)
@@ -1150,10 +1350,10 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
             let mut d = 0.0;
             for b in 0..4 {
                 let rbase = jj[b] * gw;
-                let row_sum = wx[0] * coarse[(rbase + ii[0]) * 6]
-                    + wx[1] * coarse[(rbase + ii[1]) * 6]
-                    + wx[2] * coarse[(rbase + ii[2]) * 6]
-                    + wx[3] * coarse[(rbase + ii[3]) * 6];
+                let row_sum = wx[0] * coarse[(rbase + ii[0]) * CSTRIDE]
+                    + wx[1] * coarse[(rbase + ii[1]) * CSTRIDE]
+                    + wx[2] * coarse[(rbase + ii[2]) * CSTRIDE]
+                    + wx[3] * coarse[(rbase + ii[3]) * CSTRIDE];
                 d += wy[b] * row_sum;
             }
             let d = d.max(0.0);
@@ -1179,18 +1379,35 @@ pub fn density(scene: &Scene, width: usize, height: usize, origin: (f64, f64), d
                 *o = apply_tv(d, tv);
                 continue;
             }
-            let c00 = &coarse[(j * gw + i) * 6..];
-            let c10 = &coarse[(j * gw + i + 1) * 6..];
-            let c01 = &coarse[((j + 1) * gw + i) * 6..];
-            let c11 = &coarse[((j + 1) * gw + i + 1) * 6..];
+            let c00 = &coarse[(j * gw + i) * CSTRIDE..];
+            let c10 = &coarse[(j * gw + i + 1) * CSTRIDE..];
+            let c01 = &coarse[((j + 1) * gw + i) * CSTRIDE..];
+            let c11 = &coarse[((j + 1) * gw + i + 1) * CSTRIDE..];
             let lerp = |k: usize| {
                 let a = c00[k] + (c10[k] - c00[k]) * tx;
                 let b = c01[k] + (c11[k] - c01[k]) * tx;
                 a + (b - a) * ty
             };
-            *o = tex_at(d, [lerp(1), lerp(2)], [lerp(3), lerp(4)], lerp(5));
+            *o = tex_at(d, [lerp(1), lerp(2)], [lerp(3), lerp(4)], lerp(5), lerp(6).max(1.0));
         }
     });
+    if has_toroidal {
+        add_toroidal_rings(
+            scene.sources,
+            &air,
+            &heat,
+            m,
+            scene.obstacle.as_deref(),
+            scene.t,
+            age,
+            ring_period,
+            width,
+            height,
+            origin,
+            dens,
+            &mut out,
+        );
+    }
     Ok(out)
 }
 
@@ -1254,7 +1471,7 @@ struct Cell {
 impl Cell {
     /// The interpolated (and textured) value at pixel `(lx, ly)` of the band.
     #[inline]
-    fn value(&self, lx: usize, ly: usize, tex_at: &impl Fn(f32, [f32; 2], [f32; 2], f32) -> f32) -> f32 {
+    fn value(&self, lx: usize, ly: usize, tex_at: &impl Fn(f32, [f32; 2], [f32; 2], f32, f32) -> f32) -> f32 {
         let [c00, c10, c01, c11] = &self.cs;
         let tx = (lx - self.sx0) as f32 * self.inv_dx;
         let ty = (ly - self.sy0) as f32 * self.inv_dy;
@@ -1267,11 +1484,13 @@ impl Cell {
         };
         let q1 = lerp2(c00.q1, c10.q1, c01.q1, c11.q1);
         let q2 = lerp2(c00.q2, c10.q2, c01.q2, c11.q2);
-        tex_at(d, q1, q2, bilerp(c00.age, c10.age, c01.age, c11.age, tx, ty))
+        let age = bilerp(c00.age, c10.age, c01.age, c11.age, tx, ty);
+        let fro = bilerp(c00.fro_max, c10.fro_max, c01.fro_max, c11.fro_max, tx, ty).max(1.0);
+        tex_at(d, q1, q2, age, fro)
     }
 
     /// Writes the interpolated values into the band.
-    fn fill(&self, band: &mut [f32], width: usize, tex_at: &impl Fn(f32, [f32; 2], [f32; 2], f32) -> f32) {
+    fn fill(&self, band: &mut [f32], width: usize, tex_at: &impl Fn(f32, [f32; 2], [f32; 2], f32, f32) -> f32) {
         for ly in self.sy0..self.sy1 {
             for lx in self.sx0..self.sx1 {
                 band[ly * width + lx] = self.value(lx, ly, tex_at);
@@ -1514,35 +1733,55 @@ fn bilerp(v00: f32, v10: f32, v01: f32, v11: f32, tx: f32, ty: f32) -> f32 {
     (b - a).mul_add(ty, a)
 }
 
-/// Amplitude of each puff size (octave `o` has size `lam_max / 2^o`): a fractal
-/// falloff toward small puffs, with sizes much larger than the plume's local
-/// `width` suppressed.
+/// Amplitude of each puff size (octave `o` has size `lam_max / 2^o`): a Kolmogorov-like
+/// fractal falloff toward small puffs, with sizes much larger than the plume's local
+/// `width` suppressed and sub-pixel octaves smoothly band-limited without shifting
+/// lower-octave gain.
 #[inline]
-fn puff_sizes(lam_max: f32, octs: usize, width: f32) -> [f32; 8] {
+fn puff_sizes(lam_max: f32, octs: usize, width: f32, dens: f32) -> [f32; 8] {
     let mut a = [0f32; 8];
-    let mut norm = 0.0;
-    for (o, ao) in a.iter_mut().enumerate().take(octs) {
+    let mut raw_norm = 0.0f32;
+    let mut band = [0f32; 8];
+    for o in 0..octs.min(8) {
         let lam = lam_max / (1u32 << o) as f32;
         let fit = (width / lam).min(1.0);
-        *ao = (lam / lam_max).powf(1.35) * fit * fit;
-        norm += *ao;
+        let raw = (lam / lam_max).powf(0.78) * fit * fit;
+        raw_norm += raw;
+        let px = lam * dens;
+        let u = ((px - 2.2) / (5.0 - 2.2)).clamp(0.0, 1.0);
+        band[o] = u * u * (3.0 - 2.0 * u);
+        a[o] = raw;
     }
-    if norm > 0.0 {
-        a.iter_mut().for_each(|v| *v /= norm);
+    if raw_norm > 0.0 {
+        let inv = 1.0 / raw_norm;
+        for o in 0..octs.min(8) {
+            a[o] = a[o] * inv * band[o];
+        }
     }
     a
 }
 
-/// The texture smoke carries: octaves of gradient noise with the given amplitudes,
-/// roughly `-1..1`.
+/// The texture smoke carries: gently domain-warped octaves of bulbous cauliflower noise
+/// (rounded lobes with crisp recessed creases) with the given amplitudes, roughly `-1..1`.
 #[inline]
 fn billow(sk: u64, q: [f32; 2], lam_max: f32, amps: &[f32]) -> f32 {
+    // Low-frequency domain warp twists puff coordinates into rolling swirls.
+    let inv_l = 1.0 / lam_max as f64;
+    let wx = grad2(sk ^ 0x9e37_79b9_7f4a_7c15, q[0] as f64 * inv_l * 1.15 + 3.1, q[1] as f64 * inv_l * 1.15 - 5.7);
+    let wy = grad2(sk ^ 0xbf58_476d_1ce4_e5b9, q[0] as f64 * inv_l * 1.15 - 7.3, q[1] as f64 * inv_l * 1.15 + 2.9);
+    let warp = 0.24 * lam_max as f64;
+    let qx = q[0] as f64 + warp * wx as f64;
+    let qy = q[1] as f64 + warp * wy as f64;
+
     let mut sum = 0.0;
-    let mut freq = 1.0 / lam_max as f64;
+    let mut freq = inv_l;
     for (o, &a) in amps.iter().enumerate() {
         if a > 1e-4 {
-            let v = grad2(sk, q[0] as f64 * freq + o as f64 * 17.3, q[1] as f64 * freq - o as f64 * 9.1);
-            sum += a * v * 1.5;
+            let v = grad2(sk, qx * freq + o as f64 * 17.3, qy * freq - o as f64 * 9.1);
+            // Smooth zero-mean blend of gradient noise and rounded cumulus domes.
+            let lobe = 0.72 - 1.85 * (v * v + 0.065).sqrt();
+            let shape = 0.72 * v + 0.28 * lobe;
+            sum += a * shape * 1.55;
         }
         freq *= 2.0;
     }
@@ -1573,11 +1812,12 @@ fn clamp_ob_grad(g: &mut [f32; 4], dtf: f32) {
     }
 }
 
-/// Relaxes extreme wall-shear stretching near obstacles so pooled smoke stays full.
+/// Smoothly relaxes extreme shear stretching so strong LCS ridges or obstacle walls
+/// never collapse into dark hairline cracks.
 #[cold]
 #[inline(never)]
-fn relax_ob_jac(jac: &mut [f32; 4], fro: f32) -> f32 {
-    let b = (144.0 / fro).sqrt();
+fn relax_jac(jac: &mut [f32; 4], fro: f32, cap: f32) -> f32 {
+    let b = (cap / fro).sqrt();
     *jac = [jac[0] * b + (1.0 - b), jac[1] * b, jac[2] * b, jac[3] * b + (1.0 - b)];
     let det = (jac[0] * jac[3] - jac[1] * jac[2]).max(1e-4);
     let rs = 1.0 / det.sqrt();
@@ -1635,6 +1875,7 @@ mod tests {
             texture: 0.0,
             texture_scale: 40.0,
             edge: 0.35 / 1.6,
+            filament: 1.0,
         };
         let scene = Scene {
             sources: &sources,

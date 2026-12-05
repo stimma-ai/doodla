@@ -108,6 +108,121 @@ def field(c, fn):
 # Cells
 
 
+def _heart_points(cx: float = 500.0, cy: float = 700.0, scale: float = 11.5, n: int = 96):
+    """Parametric heart contour in document coordinates (y down)."""
+    th = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
+    hx = 16.0 * np.sin(th) ** 3
+    hy = -(13.0 * np.cos(th) - 5.0 * np.cos(2.0 * th) - 2.0 * np.cos(3.0 * th) - np.cos(4.0 * th))
+    return [(float(cx + scale * x), float(cy + scale * y)) for x, y in zip(hx, hy)]
+
+
+def hero_dark():
+    """Top row: iconic smoke forms studied cleanly on dark/black backgrounds."""
+    out = []
+
+    c = canvas("#040507")
+    c.smoke(
+        sources=[(500, 965)],
+        kind="wisps",
+        t=3.4,
+        light=-2.5,
+        light_color="#f5f8ff",
+        ambient="#323844",
+    )
+    out.append(("wisps on black", c))
+
+    c = canvas("#040507")
+    c.smoke(
+        sources=[
+            dd.smoke_point(445, 965, amount=0.95),
+            dd.smoke_point(545, 965, amount=0.85, temperature=1.15),
+        ],
+        kind="wisps",
+        t=4.2,
+        turbulence=0.58,
+        light=-0.6,
+        light_color="#e8f2ff",
+        ambient="#262c38",
+        seed=7,
+    )
+    out.append(("curling twin wisps", c))
+
+    c = canvas("#040507")
+    c.smoke(
+        sources=[dd.smoke_ring(500, 845, 118, radius_y=52, size=30, start=0.0, stop=0.35, roll=1.0)],
+        kind="wisps",
+        t=2.0,
+        rise=160,
+        spread=0.015,
+        life=6.0,
+        opacity=2.25,
+        light=-2.2,
+        light_color="#fff7ea",
+        ambient="#2b313e",
+        backlight=1.25,
+        backlight_x=500,
+        backlight_y=450,
+        backlight_color="#d8e6ff",
+    )
+    out.append(("smoke ring on black", c))
+
+    c = canvas("#040507")
+    c.smoke(
+        sources=[dd.smoke_ring(500, 910, 56, radius_y=26, size=18, roll=1.0)],
+        kind="wisps",
+        t=4.6,
+        rise=155,
+        spread=0.015,
+        life=5.8,
+        opacity=2.2,
+        light=-2.1,
+        light_color="#f7f9ff",
+        ambient="#29303c",
+        backlight=0.8,
+        backlight_x=500,
+        backlight_y=360,
+        backlight_color="#cde0ff",
+    )
+    out.append(("rising smoke rings", c))
+
+    c = canvas("#050608")
+    c.smoke(
+        sources=[dd.smoke_line(430, 955, 570, 955, size=52)],
+        kind="billows",
+        t=4.0,
+        wind=35,
+        color="#d4d8e0",
+        light=-2.35,
+        light_color="#fff4e4",
+        ambient="#1f2530",
+        shadow=1.65,
+        backlight=1.3,
+        backlight_x=520,
+        backlight_y=420,
+        backlight_color="#dce8ff",
+    )
+    out.append(("billows on black", c))
+
+    c = canvas("#040507")
+    heart = _heart_points(500.0, 720.0, scale=11.5, n=96)
+    c.smoke(
+        sources=dd.smoke_path(heart, closed=True, amount=0.22, size=5.0, start=0.0, stop=0.75),
+        kind="wisps",
+        t=1.15,
+        rise=145,
+        turbulence=0.58,
+        laminar=40,
+        spread=0.040,
+        puff=0.72,
+        opacity=1.75,
+        light=-2.2,
+        light_color="#f4f8ff",
+        ambient="#2a303b",
+    )
+    out.append(("rising smoke heart", c))
+    return out
+
+
 def characters():
     out = []
     c = canvas("#121419", "#24272f")
@@ -374,7 +489,7 @@ def behaviors():
 
 
 def sheet():
-    cells = characters() + times() + colored_and_lit() + obstacles() + fog_cells() + shaped() + behaviors()
+    cells = hero_dark() + characters() + times() + colored_and_lit() + obstacles() + fog_cells() + shaped() + behaviors()
     return grid([c for _, c in cells], [lab for lab, _ in cells], cols=6, cell=CELL, title=TITLE)
 
 

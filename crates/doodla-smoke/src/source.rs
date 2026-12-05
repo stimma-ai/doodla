@@ -335,6 +335,35 @@ fn gauss_line_integral(h0: f32, h1: f32, sigma: f32) -> f32 {
     (sigma * (PI / 2.0).sqrt() / dh) * (erf(h1 * k) - erf(h0 * k))
 }
 
+/// Closed-form integral of an elliptical 2D Gaussian centered at `c` with variance
+/// `sigma0^2 I + cov` along the segment `p0 -> p1`. Returns `(integral, s_peak)`.
+#[inline]
+pub(crate) fn point_gauss_integral(c: [f32; 2], sigma0: f32, p0: [f32; 2], p1: [f32; 2], cov: [f32; 3]) -> (f32, f32) {
+    let s0 = sigma0 * sigma0;
+    let (cxx, cxy, cyy) = (s0 + cov[0], cov[1], s0 + cov[2]);
+    let det = (cxx * cyy - cxy * cxy).max(1e-20);
+    let m = [cyy / det, -cxy / det, cxx / det];
+    let d = [p1[0] - p0[0], p1[1] - p0[1]];
+    let r = [p0[0] - c[0], p0[1] - c[1]];
+    let quad = |u: [f32; 2], v: [f32; 2]| u[0] * (m[0] * v[0] + m[1] * v[1]) + u[1] * (m[1] * v[0] + m[2] * v[1]);
+    let a = quad(d, d);
+    let b = quad(d, r);
+    let c0 = quad(r, r);
+    let norm = 1.0 / (2.0 * PI * det.sqrt());
+    if a < 1e-9 {
+        return (norm * (-0.5 * c0).exp(), 0.5);
+    }
+    let base = (c0 - b * b / a).max(0.0);
+    let lateral = (-0.5 * base).exp();
+    if lateral < 1e-7 {
+        return (0.0, 0.5);
+    }
+    let k = (0.5 * a).sqrt();
+    let sstar = -b / a;
+    let s = (PI / (2.0 * a)).sqrt() * (erf(k * (1.0 - sstar)) - erf(-k * sstar));
+    (norm * lateral * s, sstar.clamp(0.0, 1.0))
+}
+
 impl Prim {
     /// Fraction `[s_lo, s_hi]` of a backward step (emission time from `te1` down to `te0`,
     /// both relative to the image time) during which this primitive was emitting.
@@ -372,31 +401,7 @@ impl Prim {
         let s0 = self.sigma0 * self.sigma0;
         let (cxx, cxy, cyy) = (s0 + cov[0], cov[1], s0 + cov[2]);
         match &self.geo {
-            Geo::Point { c } => {
-                // An elliptical Gaussian integrated along the step, in closed form.
-                let det = (cxx * cyy - cxy * cxy).max(1e-20);
-                let m = [cyy / det, -cxy / det, cxx / det];
-                let d = [p1[0] - p0[0], p1[1] - p0[1]];
-                let r = [p0[0] - c[0], p0[1] - c[1]];
-                let quad =
-                    |u: [f32; 2], v: [f32; 2]| u[0] * (m[0] * v[0] + m[1] * v[1]) + u[1] * (m[1] * v[0] + m[2] * v[1]);
-                let a = quad(d, d);
-                let b = quad(d, r);
-                let c0 = quad(r, r);
-                let norm = 1.0 / (2.0 * PI * det.sqrt());
-                if a < 1e-9 {
-                    return (norm * (-0.5 * c0).exp(), 0.5);
-                }
-                let base = (c0 - b * b / a).max(0.0);
-                let lateral = (-0.5 * base).exp();
-                if lateral < 1e-7 {
-                    return (0.0, 0.5);
-                }
-                let k = (0.5 * a).sqrt();
-                let sstar = -b / a;
-                let s = (PI / (2.0 * a)).sqrt() * (erf(k * (1.0 - sstar)) - erf(-k * sstar));
-                (norm * lateral * s, sstar.clamp(0.0, 1.0))
-            }
+            Geo::Point { c } => point_gauss_integral(*c, self.sigma0, p0, p1, cov),
             Geo::Seg { a, e, len, u0: arc0 } => {
                 let n = [-e[1], e[0]];
                 let sig_n = (n[0] * n[0] * cxx + 2.0 * n[0] * n[1] * cxy + n[1] * n[1] * cyy).max(1e-12).sqrt();
@@ -423,17 +428,19 @@ impl Prim {
                 let mut patch = 1.0;
                 if let Some((amt, inv_len, sk)) = self.patch {
                     // Diffuse along-line unevenness analytically as the smoke spreads
-                    // so broad lines soften naturally instead of staying striped/marbled.
+                    // so broad lines soften naturally while narrow wisps break into tendrils.
                     let q1 = sig_e * inv_len;
-                    let atten1 = (-2.6 * q1 * q1).exp();
+                    let atten1 = (-2.2 * q1 * q1).exp();
                     if atten1 > 1e-3 {
                         let coord = ((arc0 + um) * inv_len) as f64;
                         let row = self.id as f64 * 3.7;
                         let v1 = grad2(sk, coord, row);
-                        let atten2 = (-2.6 * (q1 * 2.13).powi(2)).exp();
-                        let v2 = if atten2 > 1e-3 { grad2(sk, coord * 2.13 + 11.7, row + 5.3) * atten2 } else { 0.0 };
-                        let v = 0.76 * v1 * atten1 + 0.24 * v2;
-                        patch = (1.0 + amt * 0.85 * v).max(0.05);
+                        let atten2 = (-2.2 * (q1 * 2.27).powi(2)).exp();
+                        let v2 = if atten2 > 1e-3 { grad2(sk, coord * 2.27 + 11.7, row + 5.3) * atten2 } else { 0.0 };
+                        let atten3 = (-2.2 * (q1 * 4.7).powi(2)).exp();
+                        let v3 = if atten3 > 1e-3 { grad2(sk, coord * 4.7 - 6.1, row + 13.9) * atten3 } else { 0.0 };
+                        let v = 0.58 * v1 * atten1 + 0.28 * v2 + 0.14 * v3;
+                        patch = (1.0 + amt * 1.15 * v).clamp(0.06, 2.2);
                     }
                 }
                 (norm * cap * patch * gauss_line_integral(h0, h1, sig_n), sm)
@@ -441,16 +448,19 @@ impl Prim {
             Geo::Area { levels } => {
                 // Pick the blur level matching how far the smoke has spread: the
                 // geometric mean width, which stretching by the flow leaves alone.
-                let want = (cxx * cyy - cxy * cxy).max(0.0).sqrt().sqrt() / self.sigma0.max(1e-6);
+                let eff_sig = (cxx * cyy - cxy * cxy).max(0.0).sqrt().sqrt();
+                let want = eff_sig / self.sigma0.max(1e-6);
                 let k = want.max(1.0).log2().min((levels.len() - 1) as f32);
                 let k0 = k.floor() as usize;
                 let f = k - k0 as f32;
                 let (v0, a0) = levels[k0].along(p0, p1);
-                if f < 1e-3 || k0 + 1 >= levels.len() {
-                    return (v0, a0);
-                }
-                let (v1, a1) = levels[k0 + 1].along(p0, p1);
-                (v0 + (v1 - v0) * f, a0 + (a1 - a0) * f)
+                let (val, at) = if f < 1e-3 || k0 + 1 >= levels.len() {
+                    (v0, a0)
+                } else {
+                    let (v1, a1) = levels[k0 + 1].along(p0, p1);
+                    (v0 + (v1 - v0) * f, a0 + (a1 - a0) * f)
+                };
+                (val, at)
             }
         }
     }
@@ -568,8 +578,6 @@ pub fn prims(
             Shape::Area { field } => {
                 let e = field.extent;
                 let v = speed_at(e.x + e.w * 0.5, e.y + e.h * 0.5, s.temperature);
-                // A region the flow crosses in about `size`: amount per crossing.
-                let q = s.amount * v / (2.0 * sigma0).max(1e-6);
                 // The source's size softens the field, which also lets the tracer
                 // sample it at that spacing without aliasing.
                 // A blur wider than the field itself only flattens it; capping it keeps a
@@ -587,15 +595,22 @@ pub fn prims(
                     field.clone()
                 };
                 // The box of where the field actually emits (a text field covers the
-                // whole canvas but emits only inside the letters).
+                // whole canvas but emits only inside the letters), plus the mean
+                // active chord length so tall filled shapes stay airy rather than
+                // saturating to solid white.
                 let (mut i0, mut j0, mut i1, mut j1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+                let mut sum_val = 0.0f64;
+                let mut col_active = vec![false; field.width];
                 for j in 0..field.height {
-                    for i in 0..field.width {
-                        if field.data[j * field.width + i] > 1e-3 {
+                    let row = &field.data[j * field.width..(j + 1) * field.width];
+                    for (i, &val) in row.iter().enumerate() {
+                        if val > 1e-3 {
                             i0 = i0.min(i);
                             i1 = i1.max(i);
                             j0 = j0.min(j);
                             j1 = j1.max(j);
+                            sum_val += val as f64;
+                            col_active[i] = true;
                         }
                     }
                 }
@@ -603,6 +618,10 @@ pub fn prims(
                     continue;
                 }
                 let (cw, chh) = (e.w / field.width as f64, e.h / field.height as f64);
+                let active_cols = col_active.iter().filter(|&&b| b).count().max(1) as f64;
+                let mean_chord = (sum_val / active_cols) * chh;
+                let eff_thick = (2.0 * sigma0).max(mean_chord * 0.55).max(1e-6);
+                let q = s.amount * v / eff_thick;
                 let bbox = [
                     (e.x + i0 as f64 * cw) as f32,
                     (e.y + j0 as f64 * chh) as f32,
