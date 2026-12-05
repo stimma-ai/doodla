@@ -307,7 +307,12 @@ pub fn to_bez(path: &Path) -> doodla_vector::BezPath {
 }
 
 /// Fills and strokes a glyph path as the paint parameters say.
-fn paint_path(layer: &mut Layer, path: &Path, p: &Params) -> Result<()> {
+fn paint_path(
+    layer: &mut Layer,
+    path: &Path,
+    p: &Params,
+    fill_polys: Option<&[doodla_vector::Polyline]>,
+) -> Result<()> {
     let xf = read_transform(p)?;
     let bez = to_bez(path);
     let stroke = p.is_set("stroke").then(|| p.color("stroke")).filter(|_| p.f("stroke_weight") > 0.0);
@@ -317,16 +322,70 @@ fn paint_path(layer: &mut Layer, path: &Path, p: &Params) -> Result<()> {
         ..StrokeStyle::default()
     };
     let behind = p.b("stroke_behind");
+    // Variable fonts keep overlapping contours; stroking them as is would draw the
+    // overlaps inside the letters. Limit the stroke to within half its width of the
+    // outline of the filled shape.
+    let paint_for = |layer: &Layer, c| -> Paint {
+        let mut paint = Paint::solid(c);
+        paint.clip = stroke_clip(layer, &bez, xf, style.width);
+        paint
+    };
     if let (Some(c), true) = (stroke, behind) {
-        doodla_vector::stroke_path(layer, &bez, &Paint::solid(c), &style, xf);
+        let paint = paint_for(layer, c);
+        doodla_vector::stroke_path(layer, &bez, &paint, &style, xf);
     }
     if p.is_set("fill") {
-        doodla_vector::fill_path(layer, &bez, &Paint::solid(p.color("fill")), xf, FillRule::NonZero);
+        let paint = Paint::solid(p.color("fill"));
+        match fill_polys {
+            Some(polys) => doodla_vector::fill_polylines(layer, polys, &paint, xf, FillRule::NonZero),
+            None => doodla_vector::fill_path(layer, &bez, &paint, xf, FillRule::NonZero),
+        }
     }
     if let (Some(c), false) = (stroke, behind) {
-        doodla_vector::stroke_path(layer, &bez, &Paint::solid(c), &style, xf);
+        let paint = paint_for(layer, c);
+        doodla_vector::stroke_path(layer, &bez, &paint, &style, xf);
     }
     Ok(())
+}
+
+/// A clip on `layer`'s pixel grid that keeps a stroke of `width` to the band around
+/// the outline of the filled `bez`, hiding the parts along overlapping inner contours.
+fn stroke_clip(
+    layer: &Layer,
+    bez: &doodla_vector::BezPath,
+    xf: doodla_vector::Affine,
+    width: f64,
+) -> Option<Arc<Vec<f32>>> {
+    use doodla_vector::kurbo::Shape;
+    let to_px = doodla_vector::doc_to_pixels(layer) * xf;
+    let half_px = (width * 0.5 * doodla_vector::max_scale(to_px)) as f32;
+    let bb = to_px.transform_rect_bbox(bez.bounding_box());
+    let pad = half_px as f64 + 3.0;
+    let x0 = (bb.x0 - pad).floor().max(0.0) as usize;
+    let y0 = (bb.y0 - pad).floor().max(0.0) as usize;
+    let x1 = ((bb.x1 + pad).ceil().max(0.0) as usize).min(layer.width);
+    let y1 = ((bb.y1 + pad).ceil().max(0.0) as usize).min(layer.height);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let d = layer.density;
+    let ext = doodla_core::Rect::new(
+        layer.origin.0 + x0 as f64 / d,
+        layer.origin.1 + y0 as f64 / d,
+        w as f64 / d,
+        h as f64 / d,
+    );
+    let cov = doodla_vector::coverage_on(bez, xf, FillRule::NonZero, w, h, ext);
+    let sd = signed_distance(&cov.data, w, h);
+    let mut clip = vec![0.0f32; layer.width * layer.height];
+    for y in 0..h {
+        let row = &mut clip[(y0 + y) * layer.width + x0..(y0 + y) * layer.width + x1];
+        for (o, s) in row.iter_mut().zip(&sd[y * w..(y + 1) * w]) {
+            *o = (s + half_px + 0.5).clamp(0.0, 1.0);
+        }
+    }
+    Some(Arc::new(clip))
 }
 
 // ---------------------------------------------------------------------------
@@ -347,8 +406,39 @@ fn run_text(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (shaped, lay) = read_text(ctx, p)?;
     let mut cache = OutlineCache::default();
     let path = text_path(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache);
-    paint_path(ctx.layer()?, &path, p)?;
+    let layer = ctx.layer()?;
+    let xf = read_transform(p)?;
+    let px = doodla_vector::max_scale(doodla_vector::doc_to_pixels(layer) * xf) * lay.size;
+    let polys = glyph_polylines(&shaped, &lay, &mut cache, 0.05 / px.max(1e-9));
+    paint_path(layer, &path, p, Some(&polys))?;
     Ok(Value::None)
+}
+
+/// The glyphs of a layout as closed polygons in document units. Each distinct glyph is
+/// flattened once (to `tol_em`, in ems) and then placed, which keeps long paragraphs
+/// fast: they repeat a few dozen shapes thousands of times.
+fn glyph_polylines(
+    shaped: &Shaped,
+    lay: &Layout,
+    cache: &mut OutlineCache,
+    tol_em: f64,
+) -> Vec<doodla_vector::Polyline> {
+    use doodla_vector::Point;
+    let mut flat: std::collections::HashMap<(u16, u32), Vec<Vec<[f64; 2]>>> = std::collections::HashMap::new();
+    let s = lay.size;
+    let mut out = Vec::new();
+    for g in &lay.glyphs {
+        let contours = flat.entry((g.inst, g.gid)).or_insert_with(|| {
+            let cmds = cache.get(&shaped.insts, g.inst, g.gid);
+            Path { cmds: (*cmds).clone() }.flatten(tol_em)
+        });
+        let k = if shaped.insts[g.inst as usize].synth_italic { crate::outline::SYNTH_SLANT } else { 0.0 };
+        for c in contours.iter() {
+            let pts = c.iter().map(|q| Point::new(g.x + s * (q[0] + k * q[1]), g.y - s * q[1])).collect();
+            out.push(doodla_vector::Polyline::from_points(pts, true));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -470,7 +560,7 @@ fn run_text_on_path(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let mut cache = OutlineCache::default();
     let (path, _) = text_on_path(&shaped, &lay, &line, &opts, &mut cache);
-    paint_path(ctx.layer()?, &path, p)?;
+    paint_path(ctx.layer()?, &path, p, None)?;
     Ok(Value::None)
 }
 
@@ -492,7 +582,7 @@ fn run_text_on_circle(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let mut cache = OutlineCache::default();
     let (path, _) = text_on_path(&shaped, &lay, &line, &opts, &mut cache);
-    paint_path(ctx.layer()?, &path, p)?;
+    paint_path(ctx.layer()?, &path, p, None)?;
     Ok(Value::None)
 }
 

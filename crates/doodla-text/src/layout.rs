@@ -487,7 +487,8 @@ pub fn layout_fit(shaped: &Shaped, opts: &LayoutOpts, fit: Fit) -> Layout {
                 }
             }
             let size = if lo > 0.0 { lo } else { hi * 0.5 };
-            layout(shaped, &LayoutOpts { height: None, ..scaled(size) })
+            // Keep the box height so vertical alignment places the block in the box.
+            layout(shaped, &LayoutOpts { height: h.map(|h| h + 1e-6), ..scaled(size) })
         }
     }
 }

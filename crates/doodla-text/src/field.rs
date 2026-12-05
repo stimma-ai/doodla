@@ -94,6 +94,22 @@ fn edt_2d(seed: impl Fn(usize) -> bool + Sync, w: usize, h: usize) -> Vec<f32> {
 /// outside, zero on the edge. Partly covered pixels use their coverage to place the
 /// edge within the pixel.
 pub fn signed_distance(cov: &[f32], w: usize, h: usize) -> Vec<f32> {
+    // Running-sum rasterizers leave float residue of about 1e-7 beside edges; it is
+    // not ink and must not count as a partly covered edge pixel.
+    const EPS: f32 = 1e-3;
+    let cov: Vec<f32> = cov
+        .iter()
+        .map(|&c| {
+            if c < EPS {
+                0.0
+            } else if c > 1.0 - EPS {
+                1.0
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cov = &cov[..];
     let (din, dout) = par::join(|| edt_2d(|i| cov[i] < 0.5, w, h), || edt_2d(|i| cov[i] >= 0.5, w, h));
     let mut out = vec![0.0f32; w * h];
     par::rows_mut(&mut out, w, |y, row| {

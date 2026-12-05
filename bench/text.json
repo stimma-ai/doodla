@@ -1,0 +1,83 @@
+{
+  "family": "text",
+  "ops": {
+    "font": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.06,
+        "2048": 0.06
+      },
+      "target_ms": 150.0
+    },
+    "fonts": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.07,
+        "2048": 0.07
+      },
+      "target_ms": 150.0
+    },
+    "register_font": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.27,
+        "2048": 0.3
+      },
+      "target_ms": 150.0
+    },
+    "text": {
+      "kind": "filter",
+      "ms": {
+        "1024": 5.57,
+        "2048": 7.57
+      },
+      "target_ms": 30.0
+    },
+    "text_field": {
+      "kind": "field",
+      "ms": {
+        "1024": 3.43,
+        "2048": 18.55
+      },
+      "target_ms": 50.0
+    },
+    "text_layout": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 3.44,
+        "2048": 3.49
+      },
+      "target_ms": 30.0
+    },
+    "text_on_circle": {
+      "kind": "filter",
+      "ms": {
+        "1024": 0.49,
+        "2048": 0.82
+      },
+      "target_ms": 30.0
+    },
+    "text_on_path": {
+      "kind": "filter",
+      "ms": {
+        "1024": 0.67,
+        "2048": 0.82
+      },
+      "target_ms": 30.0
+    },
+    "text_paths": {
+      "kind": "constructor",
+      "ms": {
+        "1024": 0.09,
+        "2048": 0.09
+      },
+      "target_ms": 150.0
+    }
+  },
+  "programs": {},
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 32
+}
