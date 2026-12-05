@@ -1,0 +1,353 @@
+//! Visible fibers and flecks, scattered procedurally and drawn band by band.
+//!
+//! The sheet is divided into cells about one fiber long. Each cell's fibers are a
+//! pure function of the seed and the cell index, so every band of rows can find
+//! and draw the fibers that cross it independently: the result does not depend on
+//! the thread count. Fibers and flecks thinner than a pixel are drawn one pixel
+//! wide with proportionally less strength, so their average effect is the same at
+//! every density.
+
+use crate::common::{Grid, lin3, resolve, sub_seed};
+use doodla_core::rng::{Rng, hash};
+
+/// One population of fibers in a stock.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FiberSet {
+    /// Visible fibers per square inch.
+    pub per_in2: f64,
+    /// Mean length in inches.
+    pub len: f64,
+    /// Mean width in inches.
+    pub width: f64,
+    /// Bend, as a fraction of the length.
+    pub curl: f32,
+    /// 0: any direction; 1: all along the machine direction (x).
+    pub align: f32,
+    /// Brightness change: positive is lighter than the sheet, negative darker.
+    pub light: f32,
+    /// How far a fiber stands up from the surface, in relief units.
+    pub height: f32,
+    /// Extra opacity a fiber gives a translucent sheet.
+    pub alpha: f32,
+    /// Absolute fiber colors; empty means fibers take the sheet's own tone.
+    pub palette: &'static [[u8; 3]],
+    /// Opacity of colored fibers.
+    pub opacity: f32,
+}
+
+/// One population of flecks (bark, dirt, ink specks, plant inclusions).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FleckSet {
+    /// Flecks per square inch.
+    pub per_in2: f64,
+    /// Mean diameter in inches.
+    pub size: f64,
+    /// Elongation: 1 is round, larger is longer.
+    pub aspect: f32,
+    /// Colors to choose from.
+    pub palette: &'static [[u8; 3]],
+    /// Opacity.
+    pub opacity: f32,
+}
+
+/// What fibers and flecks leave at one pixel.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Mark {
+    /// Relief added (relief units).
+    pub h: f32,
+    /// Lightening, 0..1.
+    pub light: f32,
+    /// Darkening, 0..1.
+    pub dark: f32,
+    /// Coverage by an absolute color, 0..1.
+    pub cover: f32,
+    /// That color, linear.
+    pub color: [f32; 3],
+    /// Opacity added to a translucent sheet.
+    pub alpha: f32,
+}
+
+/// Multipliers the caller applies to a stock's populations.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Amounts {
+    pub fibers: f64,
+    pub flecks: f64,
+    pub scale: f64,
+}
+
+const BAND: usize = 24;
+
+/// Draws every fiber and fleck population onto a buffer the size of the grid.
+pub(crate) fn scatter(g: &Grid, seed: u64, fibers: &[FiberSet], flecks: &[FleckSet], amt: Amounts) -> Vec<Mark> {
+    let mut buf = vec![Mark::default(); g.w * g.h];
+    let any =
+        fibers.iter().any(|f| f.per_in2 * amt.fibers > 0.0) || flecks.iter().any(|f| f.per_in2 * amt.flecks > 0.0);
+    if !any || g.w == 0 {
+        return buf;
+    }
+    let palettes: Vec<Vec<[f32; 3]>> = fibers
+        .iter()
+        .map(|f| f.palette.iter().map(|&c| lin3(c)).collect())
+        .chain(flecks.iter().map(|f| f.palette.iter().map(|&c| lin3(c)).collect()))
+        .collect();
+    doodla_core::par::bands_mut(&mut buf, g.w, BAND, |y0, band| {
+        let rows = band.len() / g.w;
+        let mut b = Band { g, y0, rows, buf: band };
+        for (si, f) in fibers.iter().enumerate() {
+            let n = f.per_in2 * amt.fibers;
+            if n > 0.0 {
+                b.fibers(seed, si as i64, f, n, amt.scale, &palettes[si]);
+            }
+        }
+        for (si, f) in flecks.iter().enumerate() {
+            let n = f.per_in2 * amt.flecks;
+            if n > 0.0 {
+                b.flecks(seed, 100 + si as i64, f, n, amt.scale, &palettes[fibers.len() + si]);
+            }
+        }
+    });
+    buf
+}
+
+struct Band<'a> {
+    g: &'a Grid,
+    y0: usize,
+    rows: usize,
+    buf: &'a mut [Mark],
+}
+
+/// Cells of about `cell` inches that cover the band's rows, widened by `reach`.
+/// Calls `f(cell_rng, x0, y0, cw, ch)` with the cell's corner and size in inches.
+fn cells(
+    g: &Grid,
+    y0: usize,
+    rows: usize,
+    cell: f64,
+    reach: f64,
+    seed: u64,
+    stream: i64,
+    mut f: impl FnMut(Rng, f64, f64, f64, f64),
+) {
+    let (wi, hi) = g.size_in();
+    let (ncx, ncy, cw, ch) = match g.tile {
+        Some(_) => {
+            let ncx = (wi / cell).round().max(1.0);
+            let ncy = (hi / cell).round().max(1.0);
+            (ncx as i64, ncy as i64, wi / ncx, hi / ncy)
+        }
+        None => (0, 0, cell, cell),
+    };
+    let v0 = g.oy + y0 as f64 / g.ppi - reach;
+    let v1 = g.oy + (y0 + rows) as f64 / g.ppi + reach;
+    let u0 = g.ox - reach;
+    let u1 = g.ox + wi + reach;
+    let (j0, j1) = ((v0 / ch).floor() as i64, (v1 / ch).floor() as i64);
+    let (i0, i1) = ((u0 / cw).floor() as i64, (u1 / cw).floor() as i64);
+    for j in j0..=j1 {
+        let jw = if ncy > 0 { j.rem_euclid(ncy) } else { j };
+        for i in i0..=i1 {
+            let iw = if ncx > 0 { i.rem_euclid(ncx) } else { i };
+            let r = Rng::new(hash(seed, &[stream, iw, jw]), 7);
+            f(r, i as f64 * cw, j as f64 * ch, cw, ch);
+        }
+    }
+}
+
+/// A count with the right mean: `floor(n)` plus one more with probability `fract(n)`.
+#[inline]
+fn count(r: &mut Rng, n: f64) -> usize {
+    let c = n.floor();
+    c as usize + (r.f64() < n - c) as usize
+}
+
+impl Band<'_> {
+    fn fibers(&mut self, seed: u64, stream: i64, f: &FiberSet, per_in2: f64, scale: f64, palette: &[[f32; 3]]) {
+        let g = *self.g;
+        let len = f.len * scale;
+        let width = f.width * scale.sqrt();
+        // Fibers too short to see are left to the sheet's fine grain.
+        let shown = resolve(len * g.ppi);
+        if shown <= 0.0 {
+            return;
+        }
+        let cell = len.max(0.01);
+        let seed = sub_seed(seed, 0xf1be);
+        let (y0, rows) = (self.y0, self.rows);
+        cells(&g, y0, rows, cell, len * 1.6, seed, stream, |mut r, cx, cy, cw, ch| {
+            let n = count(&mut r, per_in2 * cw * ch);
+            for _ in 0..n {
+                let ax = cx + r.f64() * cw;
+                let ay = cy + r.f64() * ch;
+                let l = len * (0.45 + 1.1 * r.f64());
+                let theta = if r.f32() < f.align { r.normal() * 0.22 } else { r.f64() * std::f64::consts::PI };
+                let bend1 = r.normal() * f.curl as f64 * l * 0.6;
+                let bend2 = r.normal() * f.curl as f64 * l * 0.6;
+                let wig_amp = f.curl as f64 * l * 0.05 * r.f64();
+                let wig_n = 1.0 + 3.0 * r.f64();
+                let wig_ph = r.f64() * std::f64::consts::TAU;
+                let vis_n = 0.6 + 1.8 * r.f64();
+                let vis_ph = r.f64() * std::f64::consts::TAU;
+                let wpx = width * (0.55 + 0.9 * r.f64()) * g.ppi;
+                let strength = (0.45 + 0.55 * r.f32()) * shown;
+                let colored = !palette.is_empty();
+                let color = if colored { palette[r.below(palette.len() as u64) as usize] } else { [0.0; 3] };
+                let (dx, dy) = (theta.cos(), theta.sin());
+                let (nx, ny) = (-dy, dx);
+                // A cubic through the anchor with two independent bends.
+                let p0 = (ax - dx * l * 0.5, ay - dy * l * 0.5);
+                let p3 = (ax + dx * l * 0.5, ay + dy * l * 0.5);
+                let p1 = (p0.0 + dx * l / 3.0 + nx * bend1, p0.1 + dy * l / 3.0 + ny * bend1);
+                let p2 = (p0.0 + dx * l * 2.0 / 3.0 + nx * bend2, p0.1 + dy * l * 2.0 / 3.0 + ny * bend2);
+                let to_px = |p: (f64, f64)| ((p.0 - g.ox) * g.ppi, (p.1 - g.oy) * g.ppi);
+                let (q0, q1, q2, q3) = (to_px(p0), to_px(p1), to_px(p2), to_px(p3));
+                let (wnx, wny) = (nx * g.ppi * wig_amp, ny * g.ppi * wig_amp);
+                let lpx = l * g.ppi;
+                let segs = ((lpx / 5.0).ceil() as usize).clamp(1, 48);
+                let eff = wpx.max(1.0);
+                let k = (wpx / eff) as f32 * strength;
+                if k < 0.004 {
+                    continue;
+                }
+                let point = |t: f64| {
+                    let mt = 1.0 - t;
+                    let wg = (std::f64::consts::TAU * t * wig_n + wig_ph).sin();
+                    (
+                        mt * mt * mt * q0.0
+                            + 3.0 * mt * mt * t * q1.0
+                            + 3.0 * mt * t * t * q2.0
+                            + t * t * t * q3.0
+                            + wnx * wg,
+                        mt * mt * mt * q0.1
+                            + 3.0 * mt * mt * t * q1.1
+                            + 3.0 * mt * t * t * q2.1
+                            + t * t * t * q3.1
+                            + wny * wg,
+                    )
+                };
+                let mut prev = point(0.0);
+                for s in 1..=segs {
+                    let t = s as f64 / segs as f64;
+                    let pt = point(t);
+                    // Fibers dip in and out of the mat and taper at their ends.
+                    let tm = t - 0.5 / segs as f64;
+                    let taper = (std::f64::consts::PI * tm).sin().max(0.0).sqrt();
+                    let dip = 0.5 + 0.5 * (std::f64::consts::TAU * tm * vis_n + vis_ph).sin();
+                    let ks = k * (taper * (0.2 + 0.8 * dip)) as f32;
+                    self.segment(prev, pt, eff, |m, cov| {
+                        let c = cov * ks;
+                        m.h = m.h.max(c * f.height);
+                        if colored {
+                            let a = c * f.opacity;
+                            if a > m.cover {
+                                m.cover = a;
+                                m.color = color;
+                            }
+                        } else if f.light >= 0.0 {
+                            m.light = m.light.max(c * f.light);
+                        } else {
+                            m.dark = m.dark.max(-c * f.light);
+                        }
+                        m.alpha = m.alpha.max(c * f.alpha);
+                    });
+                    prev = pt;
+                }
+            }
+        });
+    }
+
+    fn flecks(&mut self, seed: u64, stream: i64, f: &FleckSet, per_in2: f64, scale: f64, palette: &[[f32; 3]]) {
+        let g = *self.g;
+        let size = f.size * scale;
+        let cell = (size * 8.0).max(0.05);
+        let seed = sub_seed(seed, 0xf1ec);
+        let (y0, rows) = (self.y0, self.rows);
+        cells(&g, y0, rows, cell, size * 2.0, seed, stream, |mut r, cx, cy, cw, ch| {
+            let n = count(&mut r, per_in2 * cw * ch);
+            for _ in 0..n {
+                let ax = (cx + r.f64() * cw - g.ox) * g.ppi;
+                let ay = (cy + r.f64() * ch - g.oy) * g.ppi;
+                // Sizes are skewed: many small specks, a few larger ones.
+                let u = r.f64();
+                let d = size * (0.35 + 1.6 * u * u * u) * g.ppi;
+                let aspect = 1.0 + (f.aspect as f64 - 1.0) * r.f64();
+                let rx = (d * 0.5 * aspect.sqrt()).max(0.5);
+                let ry = (d * 0.5 / aspect.sqrt()).max(0.5);
+                // Specks smaller than a pixel keep their area by fading.
+                let area_k = ((d * d * 0.25) / (rx * ry)).min(1.0) as f32;
+                let theta = r.f64() * std::f64::consts::PI;
+                let (c, s) = (theta.cos(), theta.sin());
+                let wob =
+                    [r.f64() * 0.25, r.f64() * std::f64::consts::TAU, r.f64() * 0.15, r.f64() * std::f64::consts::TAU];
+                let color = palette[r.below(palette.len().max(1) as u64) as usize % palette.len().max(1)];
+                let op = f.opacity * (0.6 + 0.4 * r.f32()) * area_k;
+                let reach = rx.max(ry) * 1.3 + 1.0;
+                self.area(ax, ay, reach, |m, px, py| {
+                    let (qx, qy) = (px - ax, py - ay);
+                    let (lx, ly) = (qx * c + qy * s, -qx * s + qy * c);
+                    let ang = ly.atan2(lx);
+                    let rr = 1.0 + wob[0] * (2.0 * ang + wob[1]).cos() + wob[2] * (3.0 * ang + wob[3]).cos();
+                    let e = ((lx / rx).powi(2) + (ly / ry).powi(2)).sqrt() / rr;
+                    let cov = ((1.0 - e) * rx.min(ry) + 0.5).clamp(0.0, 1.0) as f32;
+                    if cov > 0.0 {
+                        let a = cov * op;
+                        if a > m.cover {
+                            m.cover = a;
+                            m.color = color;
+                        }
+                        m.h = m.h.max(cov * 0.25 * area_k);
+                        m.alpha = m.alpha.max(a);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Calls `f(mark, coverage)` for pixels near a segment in this band, with a
+    /// box-filtered coverage for a stroke `width` pixels wide.
+    fn segment(&mut self, a: (f64, f64), b: (f64, f64), width: f64, mut f: impl FnMut(&mut Mark, f32)) {
+        let r = width * 0.5 + 0.5;
+        let (w, y0, y1) = (self.g.w, self.y0, self.y0 + self.rows);
+        let ymin = ((a.1.min(b.1) - r).floor().max(y0 as f64)) as isize;
+        let ymax = ((a.1.max(b.1) + r).ceil().min(y1 as f64 - 1.0)) as isize;
+        if ymax < ymin {
+            return;
+        }
+        let xmin = ((a.0.min(b.0) - r).floor().max(0.0)) as isize;
+        let xmax = ((a.0.max(b.0) + r).ceil().min(w as f64 - 1.0)) as isize;
+        if xmax < xmin {
+            return;
+        }
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+        let ll = (ex * ex + ey * ey).max(1e-12);
+        for y in ymin..=ymax {
+            let py = y as f64 + 0.5;
+            let row = (y as usize - y0) * w;
+            for x in xmin..=xmax {
+                let px = x as f64 + 0.5;
+                let t = (((px - a.0) * ex + (py - a.1) * ey) / ll).clamp(0.0, 1.0);
+                let (qx, qy) = (a.0 + ex * t - px, a.1 + ey * t - py);
+                let d = (qx * qx + qy * qy).sqrt();
+                let cov = (r - d).clamp(0.0, 1.0) as f32;
+                if cov > 0.0 {
+                    f(&mut self.buf[row + x as usize], cov);
+                }
+            }
+        }
+    }
+
+    /// Calls `f(mark, px, py)` for every pixel of this band within `reach` pixels
+    /// of `(cx, cy)` (a square), wrapping around when the grid tiles.
+    fn area(&mut self, cx: f64, cy: f64, reach: f64, mut f: impl FnMut(&mut Mark, f64, f64)) {
+        let (w, y0, y1) = (self.g.w, self.y0, self.y0 + self.rows);
+        let ymin = ((cy - reach).floor().max(y0 as f64)) as isize;
+        let ymax = ((cy + reach).ceil().min(y1 as f64 - 1.0)) as isize;
+        let xmin = ((cx - reach).floor().max(0.0)) as isize;
+        let xmax = ((cx + reach).ceil().min(w as f64 - 1.0)) as isize;
+        for y in ymin..=ymax {
+            let row = (y as usize - y0) * w;
+            for x in xmin..=xmax {
+                f(&mut self.buf[row + x as usize], x as f64 + 0.5, y as f64 + 0.5);
+            }
+        }
+    }
+}
