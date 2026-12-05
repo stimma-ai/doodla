@@ -2,8 +2,9 @@
 //!
 //! Coordinates are in lattice cells (one feature per unit). Gradient, value and
 //! simplex noise return roughly `-1..1`. A [`Noise`] with a `period` wraps the lattice
-//! so value, gradient and cellular noise tile exactly with that period in cells.
-//! Simplex noise lives on a skewed lattice and does not tile; it ignores `period`.
+//! so value, gradient, cellular and 2D simplex noise tile exactly with that period in
+//! cells. Tiled 2D simplex noise is rotated and stretched by a few percent so its
+//! triangular lattice repeats; 3D simplex noise ignores `period`.
 
 use crate::rng::{hash2, hash3, unit_f32};
 
@@ -185,6 +186,41 @@ impl Noise {
     pub fn simplex2(&self, x: f64, y: f64) -> f32 {
         const F2: f64 = 0.366_025_403_784_438_6; // (sqrt(3) - 1) / 2
         const G2: f64 = 0.211_324_865_405_187_1; // (3 - sqrt(3)) / 6
+        // Tiling: the triangular lattice has rows along its edge vector e1 (length
+        // sqrt(2/3)) and repeats across them every e1 + 2 e2 (length sqrt(2)), which is
+        // perpendicular. Map x onto whole rows of e1 and y onto whole steps of e1 + 2 e2,
+        // then reduce lattice indices by those two periods before hashing.
+        let (px, py) = (self.period[0], self.period[1]);
+        let tiled = px > 0 && py > 0;
+        let (m, n) = if tiled {
+            (
+                ((px as f64) / (2.0f64 / 3.0).sqrt()).round().max(1.0),
+                ((py as f64) / std::f64::consts::SQRT_2).round().max(1.0),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let (x, y) = if tiled {
+            let u = x * m * (2.0f64 / 3.0).sqrt() / px as f64; // along e1
+            let v = y * n * std::f64::consts::SQRT_2 / py as f64; // along e1 + 2 e2
+            // Unit vectors of e1 and of e1 + 2 e2 in the unskewed plane.
+            let a = (1.0 - G2) / (2.0f64 / 3.0).sqrt();
+            let b = -G2 / (2.0f64 / 3.0).sqrt();
+            let c = (1.0 - 3.0 * G2) / std::f64::consts::SQRT_2;
+            let d = (2.0 - 3.0 * G2) / std::f64::consts::SQRT_2;
+            (u * a + v * c, u * b + v * d)
+        } else {
+            (x, y)
+        };
+        let (mi, ni) = (m as i64, n as i64);
+        let key = |a: i64, b: i64| {
+            if tiled {
+                let k = b.div_euclid(2 * ni);
+                hash2(self.seed, (a - ni * k).rem_euclid(mi), b - 2 * ni * k)
+            } else {
+                hash2(self.seed, a, b)
+            }
+        };
         let s = (x + y) * F2;
         let i = (x + s).floor();
         let j = (y + s).floor();
@@ -202,7 +238,7 @@ impl Noise {
             if t <= 0.0 {
                 return 0.0;
             }
-            let gr = GRAD2[(hash2(self.seed, a, b) >> 61) as usize];
+            let gr = GRAD2[(key(a, b) >> 61) as usize];
             let t2 = t * t;
             t2 * t2 * (gr[0] * dx + gr[1] * dy)
         };
@@ -417,7 +453,7 @@ mod tests {
     #[test]
     fn tiled_noise_repeats() {
         let n = Noise::tiled(9, 4, 3, 0);
-        for kind in [NoiseKind::Value, NoiseKind::Gradient, NoiseKind::Cellular] {
+        for kind in [NoiseKind::Value, NoiseKind::Gradient, NoiseKind::Cellular, NoiseKind::Simplex] {
             for &(x, y) in &[(0.3, 0.7), (1.9, 2.2), (3.99, 0.01)] {
                 let a = n.fbm2(kind, x, y, 3.0, 0.5);
                 let b = n.fbm2(kind, x + 4.0, y + 3.0, 3.0, 0.5);

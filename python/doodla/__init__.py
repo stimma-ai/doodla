@@ -15,3 +15,7 @@ __version__ = _native.__version__
 
 __all__ = ["Canvas", "Field", "Layer", "help", "load_image", "ops"]
 __all__ += _install(globals())
+
+from .families import fields as _fields  # noqa: E402
+
+_fields._install(globals())

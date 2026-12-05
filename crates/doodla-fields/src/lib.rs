@@ -7,9 +7,17 @@ use doodla_core::noise::{Noise, NoiseKind, octaves_for};
 use doodla_core::op::{OpCtx, OpKind, OpSpec, ParamSpec, Params, Registry, Value};
 use std::sync::Arc;
 
+pub mod facts;
+pub mod util;
+
+pub use facts::measure;
+
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
     reg.add(NOISE);
+    reg.add(facts::FACTS);
+    reg.add(facts::CONTRAST);
+    reg.add(facts::SEAM_ERROR);
 }
 
 /// Fractal noise field.
