@@ -1,6 +1,5 @@
-"""Marbling: every traditional pattern in two palettes, a pattern built step by step,
-each bath tool on its own, suminagashi, high-density close-ups, and endpapers on
-real paper stock."""
+"""Marbling: geological stone marble slabs and countertops alongside traditional Ebru
+paper marbling patterns, bath tools, suminagashi, high-density close-ups, and endpapers."""
 
 import math
 
@@ -14,6 +13,8 @@ TITLE = "marble"
 
 PATTERNS = [c for s in dd.ops() if s["name"] == "marble" for p in s["params"] if p["name"] == "pattern"
             for c in p["choices"]]
+VARIETIES = [c for s in dd.ops() if s["name"] == "marble_stone" for p in s["params"] if p["name"] == "variety"
+             for c in p["choices"]]
 
 #: Palettes as (color, weight) lists. The first color floods the bath; the last is
 #: sprinkled last and sits on top as round stones.
@@ -30,12 +31,13 @@ SUMI_INDIGO = [("#141414", 1.0), ("#23395b", 1.0)]
 
 ARGS = {
     "marble": {"pattern": "nonpareil"},
+    "marble_stone": {"variety": "calacatta_gold"},
     "marble_bath": {"colors": ["#1c2a4a", "#d2a04a", "#ece2c8"]},
     "bath.drop": {"x": 500.0, "y": 500.0, "radius": 60.0},
     "bath.spiral": {"x": 500.0, "y": 500.0, "radius": 200.0, "width": 30.0},
 }
 OBJECTS = {"bath": lambda base: dd.marble_bath(width=base.extent[2], height=base.extent[3])._handle}
-TARGETS = {"marble": 300.0, "marble_bath": 5.0}
+TARGETS = {"marble": 300.0, "marble_stone": 300.0, "marble_bath": 5.0}
 SKIP_SWEEP = ["marble_bath"]
 
 
@@ -201,6 +203,86 @@ def closeups(px):
     return cells, labels
 
 
+def stone_slab(variety, inches=10.0, px=420, seed=4, at=(0.0, 0.0), **kw):
+    """A geological stone marble slab (or a macro window into one when `at` is set)."""
+    lay = square(inches, px, at=at)
+    lay.marble_stone(variety=variety, _inch=INCH, _seed=seed, **kw)
+    return lay
+
+
+def stone_slabs(px):
+    """All six built-in stone marble varieties plus finish, tiling, density, scale and custom-color controls."""
+    cells, labels = [], []
+    # Row 1: all six natural varieties, polished countertop slabs (10 in x 10 in).
+    seeds = {
+        "carrara": 4,
+        "calacatta": 7,
+        "calacatta_gold": 5,
+        "nero_marquina": 9,
+        "verde_alpi": 6,
+        "emperador": 8,
+    }
+    for name in VARIETIES:
+        cells.append(stone_slab(name, inches=10.0, px=px, seed=seeds.get(name, 4)))
+        labels.append(f"{name} (polished)")
+
+    # Row 2: honed matte comparisons, seamless 2x2 tile proof, parameter controls & custom palette.
+    cells.append(stone_slab("calacatta_gold", inches=10.0, px=px, seed=5, finish="honed"))
+    labels.append("calacatta_gold (honed)")
+
+    cells.append(stone_slab("nero_marquina", inches=10.0, px=px, seed=9, finish="honed"))
+    labels.append("nero_marquina (honed)")
+
+    half = px // 2
+    tile_unit = stone_slab("calacatta_gold", inches=10.0, px=half, seed=7, tile=True)
+    tiled = np.tile(tile_unit.numpy(), (2, 2, 1))
+    cells.append(dd.Layer.from_numpy(tiled, density=half / (10.0 * INCH)))
+    labels.append("calacatta_gold, tile=True (2x2)")
+
+    cells.append(stone_slab("carrara", inches=10.0, px=px, seed=4, vein_density=1.8, vein_contrast=1.3))
+    labels.append("carrara, heavy veins")
+
+    cells.append(stone_slab("verde_alpi", inches=10.0, px=px, seed=11, scale=1.45, angle="25deg"))
+    labels.append("verde_alpi, scale=1.45, 25deg")
+
+    cells.append(
+        stone_slab(
+            "calacatta_gold",
+            inches=10.0,
+            px=px,
+            seed=12,
+            base="#f3e6e1",
+            vein="#8d666b",
+            accent="#c7954b",
+        )
+    )
+    labels.append("custom rose & gold")
+    return cells, labels
+
+
+def stone_closeups(px):
+    """High-resolution 2-inch macro windows revealing hairline fissures, smoky halos and crystal grain."""
+    specs = [
+        ("calacatta_gold", (320.0, 260.0), 5, {"finish": "polished"}, "calacatta_gold macro (polished)"),
+        ("nero_marquina", (240.0, 240.0), 9, {"finish": "polished"}, "nero_marquina macro (polished)"),
+        ("verde_alpi", (260.0, 260.0), 6, {"finish": "polished"}, "verde_alpi macro (polished)"),
+        ("emperador", (260.0, 260.0), 8, {"finish": "honed"}, "emperador macro (honed)"),
+    ]
+    size = 2.0
+    cells, labels = [], []
+    for name, at, seed, kw, title in specs:
+        lay = stone_slab(name, inches=size, px=px, seed=seed, at=at, **kw)
+        cells.append(lay)
+        labels.append(f"{title}, {size:g} in at {px / size:.0f} px/in")
+    return cells, labels
+
+
+@dd.program(size=("10in", "6in"))
+def stone_countertop(p, variety: str = "calacatta_gold", finish: str = "polished", seed: int = 5):
+    """An architectural stone marble countertop slab."""
+    p.marble_stone(variety=variety, finish=finish)
+
+
 @dd.program(size=("6in", "9in"))
 def endpaper(p, pattern: str = "nonpareil", stock: str = "laid", seed: int = 7):
     """A marbled endpaper: the pattern lifted onto real paper, ink sitting in its tooth."""
@@ -225,7 +307,12 @@ def french_curl_sheet(p, seed: int = 3):
     p.marble(pattern="french_curl")
 
 
-PROGRAMS = {"endpaper": endpaper, "nonpareil_sheet": nonpareil_sheet, "french_curl_sheet": french_curl_sheet}
+PROGRAMS = {
+    "stone_countertop": stone_countertop,
+    "endpaper": endpaper,
+    "nonpareil_sheet": nonpareil_sheet,
+    "french_curl_sheet": french_curl_sheet,
+}
 
 
 def endpapers(px):
@@ -242,8 +329,12 @@ def sheet():
 
     px = 420
     sections = []
+    c, l = stone_slabs(px)
+    sections.append(grid(c, l, cols=6, cell=px, title="Stone marble slabs & countertops (10 inches)"))
+    c, l = stone_closeups(int(px * 1.4))
+    sections.append(grid(c, l, cols=4, cell=int(px * 1.4), title="Stone marble macro close-ups (hairline veins & crystal grain)"))
     c, l = pattern_cells(px)
-    sections.append(grid(c, l, cols=6, cell=px, title="Traditional patterns, two palettes each (4 inches)"))
+    sections.append(grid(c, l, cols=6, cell=px, title="Traditional Ebru paper patterns, two palettes each (4 inches)"))
     c, l = steps(px)
     sections.append(grid(c, l, cols=6, cell=px, title="Step by step: drops, rakes, combs"))
     c, l = tools(px)
@@ -251,7 +342,7 @@ def sheet():
     c, l = suminagashi(int(px * 1.4))
     sections.append(grid(c, l, cols=3, cell=int(px * 1.4), title="Suminagashi"))
     c, l = closeups(int(px * 1.4))
-    sections.append(grid(c, l, cols=4, cell=int(px * 1.4), title="High-density close-ups"))
+    sections.append(grid(c, l, cols=4, cell=int(px * 1.4), title="Paper marbling high-density close-ups"))
     c, l = endpapers(int(px * 1.6))
     sections.append(grid(c, l, cols=3, cell=(int(px * 1.6), int(px * 2.4)), title="Endpapers on paper stock",
                          backdrop="white"))

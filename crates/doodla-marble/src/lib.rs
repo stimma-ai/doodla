@@ -1,17 +1,25 @@
-//! The `marble` family: paper marbling. Inks floated on a bath, combed, stirred and
-//! blown with exact closed-form deformations, then lifted onto paper.
+//! The `marble` family: both traditional Ebru paper marbling and geological stone marble.
 //!
+//! Paper marbling (inks floated on a bath, combed, stirred and blown with exact
+//! closed-form deformations, then lifted onto paper):
 //! - `marble_bath(...)` makes a [`bath::Bath`] object; its methods (`drop`,
 //!   `sprinkle`, `rings`, `tine`, `comb`, `stir`, `vortex`, `stylus`, `spiral`,
 //!   `blow`, `rock`, `pattern`) add operations and return the bath for chaining.
 //! - `marble(...)` is a material: it renders a bath, or a named traditional
 //!   pattern, onto a layer.
 //!
-//! See `bath` for the math and `render` for how a pattern becomes pixels.
+//! Geological stone marble (architectural countertops and metamorphic slabs):
+//! - `marble_stone(...)` is a material: it renders realistic stone marble
+//!   (`carrara`, `calacatta`, `calacatta_gold`, `nero_marquina`, `verde_alpi`,
+//!   `emperador`) with mineral strata, smoky dolomite halos, tectonic fissures,
+//!   crystalline grain, and a `polished` or `honed` surface finish.
+//!
+//! See `bath` and `render` for paper marbling, and `stone` for geological stone marble.
 
 pub mod bath;
 pub mod patterns;
 pub mod render;
+pub mod stone;
 
 use bath::Bath;
 use doodla_core::op::{
@@ -26,6 +34,7 @@ pub fn register(reg: &mut Registry) {
     for op in [
         MARBLE_BATH,
         MARBLE,
+        stone::MARBLE_STONE,
         DROP,
         SPRINKLE,
         RINGS,
@@ -42,9 +51,11 @@ pub fn register(reg: &mut Registry) {
         INFO,
     ] {
         reg.add(op);
-        // Rendering traces each pixel back on its own, and every bath and pattern is
-        // laid out on the whole document (`ctx.canvas`), so each output pixel depends
-        // only on its own document point. Methods and the constructor draw nothing.
+        // Rendering traces each pixel back on its own (and stone marble computes
+        // its own 1-pixel document-space height border), and every bath, pattern,
+        // and tiled slab is laid out on the whole document (`ctx.canvas`), so each
+        // output pixel depends only on its own document point. Methods and the
+        // constructor draw nothing.
         reg.set_reach(op.name, Reach::Local);
     }
 }
@@ -784,9 +795,10 @@ pub const MARBLE: OpSpec = OpSpec {
     name: "marble",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Lays marbled ink onto the layer, as when a sheet is lowered onto the bath and lifted. Renders `bath` \
-          (from marble_bath) or, without one, a traditional `pattern` in `colors`. Sharp at any size. Lay it on \
-          a paper layer and pass the paper's tooth and absorbency fields for the ink to sit in the paper.",
+    doc: "Lays traditional Ebru marbled paper ink onto the layer, as when a sheet is lowered onto a bath and lifted. \
+          Renders `bath` (from marble_bath) or, without one, a traditional bookbinding `pattern` in `colors`. Sharp \
+          at any size. Lay it on a paper layer and pass the paper's tooth and absorbency fields for the ink to sit \
+          in the paper. For realistic geological stone marble slabs and countertops, use `marble_stone()`.",
     params: &[
         ParamSpec::new("bath", ParamKind::Object, DefaultValue::None).doc("A bath from marble_bath()."),
         ParamSpec::choice("pattern", PATTERNS, "stone").doc(

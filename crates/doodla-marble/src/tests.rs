@@ -384,3 +384,97 @@ fn a_combed_thread_thinner_than_a_pixel_has_no_gaps() {
     let min = cols.iter().copied().fold(f32::INFINITY, f32::min);
     assert!(mean > 0.3 && min > 0.1, "mean {mean}, min {min}: {cols:?}");
 }
+
+fn render_stone_layer(r: &Registry, variety: &str, px: usize, size: f64, extra: &[(&str, Value)]) -> Layer {
+    let mut l = Layer::with_doc_size(size, size, px as f64 / size);
+    let e = Env { inch: 100.0, seed: 5, ..Default::default() };
+    let mut a = vec![("variety".to_string(), Value::Str(variety.into()))];
+    for (k, v) in extra {
+        a.push(((*k).to_string(), v.clone()));
+    }
+    r.call("marble_stone", Target::Layer(&mut l), a, e).unwrap();
+    l
+}
+
+#[test]
+fn stone_every_variety_renders_opaque_and_finite() {
+    let r = reg();
+    for variety in stone::VARIETIES {
+        let l = render_stone_layer(&r, variety, 64, 800.0, &[]);
+        assert!(l.data.iter().all(|v| v.is_finite()), "{variety}");
+        let min_a = l.data.chunks_exact(4).map(|p| p[3]).fold(1.0f32, f32::min);
+        assert!(min_a > 0.999, "{variety}: min alpha {min_a}");
+    }
+}
+
+#[test]
+fn stone_polished_and_honed_differ_and_tile_wraps_smoothly() {
+    let r = reg();
+    let pol = render_stone_layer(&r, "calacatta_gold", 64, 800.0, &[("finish", Value::Str("polished".into()))]);
+    let hon = render_stone_layer(&r, "calacatta_gold", 64, 800.0, &[("finish", Value::Str("honed".into()))]);
+    let diff: f32 = pol
+        .data
+        .chunks_exact(4)
+        .zip(hon.data.chunks_exact(4))
+        .map(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs())
+        .sum::<f32>()
+        / (64.0 * 64.0 * 3.0);
+    assert!(diff > 0.008, "polished vs honed diff too small: {diff}");
+
+    let tiled = render_stone_layer(&r, "calacatta_gold", 96, 1000.0, &[("tile", Value::Bool(true))]);
+    let mut seam_x = 0.0f32;
+    let mut seam_y = 0.0f32;
+    for i in 0..96 {
+        let l0 = (i * 96) * 4;
+        let l1 = (i * 96 + 95) * 4;
+        let t0 = i * 4;
+        let t1 = (95 * 96 + i) * 4;
+        for c in 0..3 {
+            seam_x += (tiled.data[l0 + c] - tiled.data[l1 + c]).abs();
+            seam_y += (tiled.data[t0 + c] - tiled.data[t1 + c]).abs();
+        }
+    }
+    seam_x /= 96.0 * 3.0;
+    seam_y /= 96.0 * 3.0;
+    assert!(seam_x < 0.025 && seam_y < 0.025, "tile seam too high: x={seam_x} y={seam_y}");
+}
+
+#[test]
+fn stone_deterministic_across_threads_and_preview_matches_final() {
+    let r = reg();
+    for variety in ["calacatta_gold", "verde_alpi"] {
+        let a = doodla_core::par::with_threads(1, || render_stone_layer(&r, variety, 96, 800.0, &[]));
+        let b = doodla_core::par::with_threads(7, || render_stone_layer(&r, variety, 96, 800.0, &[]));
+        assert_eq!(a.data, b.data, "{variety} differed across thread counts");
+    }
+
+    const LO: usize = 64;
+    let lo = render_stone_layer(&r, "calacatta_gold", LO, 800.0, &[]);
+    let hi = render_stone_layer(&r, "calacatta_gold", LO * 4, 800.0, &[]);
+    let mut err = 0.0f64;
+    for y in 0..LO {
+        for x in 0..LO {
+            for c in 0..3 {
+                let mut s = 0.0;
+                for j in 0..4 {
+                    for i in 0..4 {
+                        s += hi.data[((y * 4 + j) * LO * 4 + x * 4 + i) * 4 + c];
+                    }
+                }
+                err += (s / 16.0 - lo.data[(y * LO + x) * 4 + c]).abs() as f64;
+            }
+        }
+    }
+    let mean = err / (LO * LO * 3) as f64;
+    assert!(mean < 0.045, "stone preview vs hi-res diff {mean}");
+}
+
+#[test]
+fn stone_bad_variety_is_explained() {
+    let r = reg();
+    let mut l = Layer::new(16, 16, 1.0);
+    let e = r
+        .call("marble_stone", Target::Layer(&mut l), args(&[("variety", Value::Str("carara".into()))]), env(16.0, 16.0))
+        .unwrap_err();
+    assert!(e.message.contains("carrara"), "{}", e.message);
+}
