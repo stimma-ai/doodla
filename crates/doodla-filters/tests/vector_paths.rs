@@ -152,13 +152,10 @@ fn vector_paths_match_scalar_paths() {
     }
     eprintln!("{}", report.join("\n"));
     assert!(worst.is_empty(), "{} mismatches, first: {:?}", worst.len(), &worst[..worst.len().min(12)]);
+    check_posterize_and_threshold_boundaries(&reg);
 }
 
-#[test]
-fn posterize_and_threshold_boundaries_match_scalar() {
-    let mut reg = Registry::new();
-    register(&mut reg);
-
+fn check_posterize_and_threshold_boundaries(reg: &Registry) {
     let run_with = |op: &str, l: &Layer, params: Vec<(&str, Value)>, scalar: bool| -> Vec<f32> {
         simd::force_scalar(scalar);
         let mut out = l.clone();
@@ -169,27 +166,31 @@ fn posterize_and_threshold_boundaries_match_scalar() {
         out.data
     };
 
+    let bits = |v: &[f32]| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };
     let solid = |w: usize, v: f32| Layer::from_data(w, 1, 1.0, [v, v, v, 1.0].repeat(w));
 
     for w in [4usize, 8] {
-        // S1: largest f32 strictly below 0.5 must round down to 0.0 at levels=2.
-        let half_minus = solid(w, f32::from_bits(0x3eff_ffff));
-        let pv = run_with("posterize", &half_minus, vec![("levels", Value::Int(2))], false);
-        let ps = run_with("posterize", &half_minus, vec![("levels", Value::Int(2))], true);
-        assert_eq!(pv, ps, "posterize boundary mismatch at width {w}");
-        assert_eq!(pv[0], 0.0);
+        // S1: largest f32 strictly below 0.5 must round down to +0.0, and -0.0 must stay -0.0.
+        for &(val, expected_bits) in &[(f32::from_bits(0x3eff_ffff), 0.0f32.to_bits()), (-0.0f32, (-0.0f32).to_bits())]
+        {
+            let layer = solid(w, val);
+            let pv = run_with("posterize", &layer, vec![("levels", Value::Int(2))], false);
+            let ps = run_with("posterize", &layer, vec![("levels", Value::Int(2))], true);
+            assert_eq!(bits(&pv), bits(&ps), "posterize boundary mismatch at width {w}, input {val:#?}");
+            assert_eq!(pv[0].to_bits(), expected_bits);
+        }
 
         // S2: #353535 at level=53/255 must match scalar luma evaluation order.
         let gray53 = solid(w, 53.0 / 255.0);
         let tv = run_with("threshold", &gray53, vec![("level", f(53.0 / 255.0)), ("softness", f(0.0))], false);
         let ts = run_with("threshold", &gray53, vec![("level", f(53.0 / 255.0)), ("softness", f(0.0))], true);
-        assert_eq!(tv, ts, "hard threshold boundary mismatch at width {w}");
+        assert_eq!(bits(&tv), bits(&ts), "hard threshold boundary mismatch at width {w}");
 
         // S4: tiny softness where lv - s == lv + s in f32 must match scalar step rule.
         let mid = solid(w, 0.5);
         let sv = run_with("threshold", &mid, vec![("level", f(0.5)), ("softness", f(1e-9))], false);
         let ss = run_with("threshold", &mid, vec![("level", f(0.5)), ("softness", f(1e-9))], true);
-        assert_eq!(sv, ss, "degenerate soft threshold mismatch at width {w}");
-        assert_eq!(sv[0], 1.0);
+        assert_eq!(bits(&sv), bits(&ss), "degenerate soft threshold mismatch at width {w}");
+        assert_eq!(sv[0].to_bits(), 1.0f32.to_bits());
     }
 }

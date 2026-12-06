@@ -2175,9 +2175,12 @@ mod avx2_ops {
             // floor(x + 0x3effffff) matches f32::round() bit-for-bit without rounding
             // 0.5 - ulp/2 up to 1.0.
             let before_half = _mm256_set1_ps(f32::from_bits(0x3eff_ffff));
+            let neg_zero = _mm256_set1_epi32(i32::MIN);
             let post = |x: __m256| -> __m256 {
                 let c = _mm256_min_ps(one, _mm256_max_ps(zero, x));
-                _mm256_mul_ps(_mm256_floor_ps(_mm256_add_ps(_mm256_mul_ps(c, vn), before_half)), vin)
+                let r = _mm256_mul_ps(_mm256_floor_ps(_mm256_add_ps(_mm256_mul_ps(c, vn), before_half)), vin);
+                let is_nz = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_castps_si256(x), neg_zero));
+                _mm256_blendv_ps(r, x, is_nz)
             };
             map_rgb_slice_avx2(
                 chunk,
@@ -2809,10 +2812,13 @@ mod neon_ops {
         let one = vdupq_n_f32(1.0);
         let vn = vdupq_n_f32(n);
         let vin = vdupq_n_f32(inv_n);
+        let neg_zero = vdupq_n_u32(0x8000_0000);
         unsafe {
             let post = |x: float32x4_t| -> float32x4_t {
                 let c = vminnmq_f32(one, vmaxnmq_f32(zero, x));
-                vmulq_f32(vrndaq_f32(vmulq_f32(c, vn)), vin)
+                let r = vmulq_f32(vrndaq_f32(vmulq_f32(c, vn)), vin);
+                let is_nz = vceqq_u32(vreinterpretq_u32_f32(x), neg_zero);
+                vbslq_f32(is_nz, x, r)
             };
             map_rgb_slice_neon(
                 chunk,
