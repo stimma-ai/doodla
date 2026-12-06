@@ -60,7 +60,7 @@ pub struct Wide {
     neon: bool,
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn simd_env_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("DOODLA_SIMD").is_none_or(|v| v != "0"))
@@ -71,6 +71,9 @@ impl Wide {
     pub fn detect() -> Self {
         #[cfg(target_arch = "x86_64")]
         {
+            if !simd_env_enabled() {
+                return Self::off();
+            }
             let avx2 = std::arch::is_x86_feature_detected!("avx2");
             let fma = avx2 && std::arch::is_x86_feature_detected!("fma");
             let avx512f = fma && std::arch::is_x86_feature_detected!("avx512f");

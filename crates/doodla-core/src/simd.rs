@@ -54,23 +54,15 @@ impl MulAdd for f64 {
     }
 }
 
-/// `x.floor()` without a libm call. Uses hardware `frintm` on `aarch64` and an
-/// exact branchless fallback on the x86-64 SSE2 baseline (which lacks a floor
+/// `x.floor()` without a libm call on the SSE2 baseline (which has no floor
 /// instruction). Exact for every input, including huge values and NaN.
 #[inline(always)]
 pub(crate) fn fast_floor(x: f64) -> f64 {
-    #[cfg(target_arch = "aarch64")]
-    {
-        x.floor()
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        if x.abs() < 4.5e15 {
-            let t = x as i64 as f64;
-            if t > x { t - 1.0 } else { t }
-        } else {
-            x // already a whole number (or NaN / infinite)
-        }
+    if x.abs() < 4.5e15 {
+        let t = x as i64 as f64;
+        if t > x { t - 1.0 } else { t }
+    } else {
+        x // already a whole number (or NaN / infinite)
     }
 }
 

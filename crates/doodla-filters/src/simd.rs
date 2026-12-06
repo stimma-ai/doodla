@@ -135,10 +135,13 @@ pub mod avx2 {
     pub unsafe fn smoothstep8(a: __m256, b: __m256, x: __m256) -> __m256 {
         let zero = _mm256_setzero_ps();
         let one = _mm256_set1_ps(1.0);
-        let inv = _mm256_div_ps(one, _mm256_sub_ps(b, a));
-        let t = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_mul_ps(_mm256_sub_ps(x, a), inv)));
+        let deg = _mm256_cmp_ps(b, a, _CMP_LE_OQ);
+        let span = _mm256_blendv_ps(_mm256_sub_ps(b, a), one, deg);
+        let t = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_div_ps(_mm256_sub_ps(x, a), span)));
         let t2 = _mm256_mul_ps(t, t);
-        _mm256_mul_ps(t2, _mm256_fnmadd_ps(_mm256_set1_ps(2.0), t, _mm256_set1_ps(3.0)))
+        let s = _mm256_mul_ps(t2, _mm256_fnmadd_ps(_mm256_set1_ps(2.0), t, _mm256_set1_ps(3.0)));
+        let step = _mm256_and_ps(_mm256_cmp_ps(x, b, _CMP_GE_OQ), one);
+        _mm256_blendv_ps(s, step, deg)
     }
 
     /// Exact sRGB decode on `[0, 1]` via degree-8 minimax polynomial (max error 2.9e-6,
@@ -748,10 +751,13 @@ pub mod neon {
     pub unsafe fn smoothstep4(a: float32x4_t, b: float32x4_t, x: float32x4_t) -> float32x4_t {
         let zero = vdupq_n_f32(0.0);
         let one = vdupq_n_f32(1.0);
-        let inv = vdivq_f32(one, vsubq_f32(b, a));
-        let t = vminnmq_f32(one, vmaxnmq_f32(zero, vmulq_f32(vsubq_f32(x, a), inv)));
+        let deg = vcleq_f32(b, a);
+        let span = vbslq_f32(deg, one, vsubq_f32(b, a));
+        let t = vminnmq_f32(one, vmaxnmq_f32(zero, vdivq_f32(vsubq_f32(x, a), span)));
         let t2 = vmulq_f32(t, t);
-        vmulq_f32(t2, vfmsq_f32(vdupq_n_f32(3.0), vdupq_n_f32(2.0), t))
+        let s = vmulq_f32(t2, vfmsq_f32(vdupq_n_f32(3.0), vdupq_n_f32(2.0), t));
+        let step = mask_and(vcgeq_f32(x, b), one);
+        vbslq_f32(deg, step, s)
     }
 
     /// Exact sRGB decode on `[0, 1]` via degree-8 minimax polynomial (max error 2.9e-6,

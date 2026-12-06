@@ -2150,7 +2150,8 @@ mod avx2_ops {
             map_rgb_slice_avx2(
                 chunk,
                 |r, g, b| {
-                    let l = _mm256_fmadd_ps(lr, r, _mm256_fmadd_ps(lg, g, _mm256_mul_ps(lb, b)));
+                    let l =
+                        _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(lr, r), _mm256_mul_ps(lg, g)), _mm256_mul_ps(lb, b));
                     let v = if soft {
                         smoothstep8(vlo, vhi, l)
                     } else {
@@ -2170,11 +2171,13 @@ mod avx2_ops {
             let one = _mm256_set1_ps(1.0);
             let vn = _mm256_set1_ps(n);
             let vin = _mm256_set1_ps(inv_n);
-            let half = _mm256_set1_ps(0.5);
-            // Match f32::round() (half away from zero on non-negative values): floor(x + 0.5).
+            // Largest f32 strictly below 0.5: for any non-negative finite x < 2^23,
+            // floor(x + 0x3effffff) matches f32::round() bit-for-bit without rounding
+            // 0.5 - ulp/2 up to 1.0.
+            let before_half = _mm256_set1_ps(f32::from_bits(0x3eff_ffff));
             let post = |x: __m256| -> __m256 {
                 let c = _mm256_min_ps(one, _mm256_max_ps(zero, x));
-                _mm256_mul_ps(_mm256_floor_ps(_mm256_fmadd_ps(c, vn, half)), vin)
+                _mm256_mul_ps(_mm256_floor_ps(_mm256_add_ps(_mm256_mul_ps(c, vn), before_half)), vin)
             };
             map_rgb_slice_avx2(
                 chunk,
@@ -2791,7 +2794,7 @@ mod neon_ops {
             map_rgb_slice_neon(
                 chunk,
                 |r, g, b| {
-                    let l = vfmaq_f32(vfmaq_f32(vmulq_f32(lb, b), lg, g), lr, r);
+                    let l = vaddq_f32(vaddq_f32(vmulq_f32(lr, r), vmulq_f32(lg, g)), vmulq_f32(lb, b));
                     let v = if soft { smoothstep4(vlo, vhi, l) } else { mask_and(vcgeq_f32(l, vlv), one) };
                     (v, v, v)
                 },
@@ -2806,11 +2809,10 @@ mod neon_ops {
         let one = vdupq_n_f32(1.0);
         let vn = vdupq_n_f32(n);
         let vin = vdupq_n_f32(inv_n);
-        let half = vdupq_n_f32(0.5);
         unsafe {
             let post = |x: float32x4_t| -> float32x4_t {
                 let c = vminnmq_f32(one, vmaxnmq_f32(zero, x));
-                vmulq_f32(vrndmq_f32(vfmaq_f32(half, c, vn)), vin)
+                vmulq_f32(vrndaq_f32(vmulq_f32(c, vn)), vin)
             };
             map_rgb_slice_neon(
                 chunk,

@@ -153,3 +153,43 @@ fn vector_paths_match_scalar_paths() {
     eprintln!("{}", report.join("\n"));
     assert!(worst.is_empty(), "{} mismatches, first: {:?}", worst.len(), &worst[..worst.len().min(12)]);
 }
+
+#[test]
+fn posterize_and_threshold_boundaries_match_scalar() {
+    let mut reg = Registry::new();
+    register(&mut reg);
+
+    let run_with = |op: &str, l: &Layer, params: Vec<(&str, Value)>, scalar: bool| -> Vec<f32> {
+        simd::force_scalar(scalar);
+        let mut out = l.clone();
+        let a = params.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let r = reg.call(op, Target::Layer(&mut out), a, Env::default());
+        simd::force_scalar(false);
+        r.unwrap_or_else(|e| panic!("{op}: {}", e.message));
+        out.data
+    };
+
+    let solid = |w: usize, v: f32| Layer::from_data(w, 1, 1.0, [v, v, v, 1.0].repeat(w));
+
+    for w in [4usize, 8] {
+        // S1: largest f32 strictly below 0.5 must round down to 0.0 at levels=2.
+        let half_minus = solid(w, f32::from_bits(0x3eff_ffff));
+        let pv = run_with("posterize", &half_minus, vec![("levels", Value::Int(2))], false);
+        let ps = run_with("posterize", &half_minus, vec![("levels", Value::Int(2))], true);
+        assert_eq!(pv, ps, "posterize boundary mismatch at width {w}");
+        assert_eq!(pv[0], 0.0);
+
+        // S2: #353535 at level=53/255 must match scalar luma evaluation order.
+        let gray53 = solid(w, 53.0 / 255.0);
+        let tv = run_with("threshold", &gray53, vec![("level", f(53.0 / 255.0)), ("softness", f(0.0))], false);
+        let ts = run_with("threshold", &gray53, vec![("level", f(53.0 / 255.0)), ("softness", f(0.0))], true);
+        assert_eq!(tv, ts, "hard threshold boundary mismatch at width {w}");
+
+        // S4: tiny softness where lv - s == lv + s in f32 must match scalar step rule.
+        let mid = solid(w, 0.5);
+        let sv = run_with("threshold", &mid, vec![("level", f(0.5)), ("softness", f(1e-9))], false);
+        let ss = run_with("threshold", &mid, vec![("level", f(0.5)), ("softness", f(1e-9))], true);
+        assert_eq!(sv, ss, "degenerate soft threshold mismatch at width {w}");
+        assert_eq!(sv[0], 1.0);
+    }
+}
