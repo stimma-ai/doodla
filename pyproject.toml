@@ -8,8 +8,29 @@ version = "0.1.0"
 description = "A drawing library for agents: p5-style verbs, real materials, a full filter set."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "assets/fonts/README.md", "assets/fonts/*/OFL.txt"]
+authors = [{ name = "Stimma", email = "stimmant@stimma.ai" }]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26"]
+keywords = ["graphics", "drawing", "p5", "generative-art", "image-processing", "filters", "materials"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Multimedia :: Graphics",
+]
+
+[project.urls]
+Homepage = "https://github.com/stimma-ai/doodla"
+Repository = "https://github.com/stimma-ai/doodla"
+Issues = "https://github.com/stimma-ai/doodla/issues"
 
 [project.scripts]
 doodla = "doodla.cli:main"
@@ -21,6 +42,9 @@ dev = ["maturin>=1.16,<2", "pytest>=8", "pillow>=11"]
 manifest-path = "crates/doodla-py/Cargo.toml"
 python-source = "python"
 module-name = "doodla._native"
+include = [
+    { path = "assets/fonts/**/*", format = "sdist" },
+]
 
 [tool.uv]
 # The extension is built by `./dev build` (maturin, release); `uv sync` installs only

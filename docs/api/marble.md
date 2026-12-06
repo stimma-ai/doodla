@@ -2,7 +2,7 @@
 
 # marble
 
-[`bath.blow`](#bathblow) [`bath.bouquet_comb`](#bathbouquet_comb) [`bath.comb`](#bathcomb) [`bath.drop`](#bathdrop) [`bath.info`](#bathinfo) [`bath.pattern`](#bathpattern) [`bath.rings`](#bathrings) [`bath.rock`](#bathrock) [`bath.spiral`](#bathspiral) [`bath.sprinkle`](#bathsprinkle) [`bath.stir`](#bathstir) [`bath.stylus`](#bathstylus) [`bath.tine`](#bathtine) [`bath.vortex`](#bathvortex) [`marble`](#marble) [`marble_bath`](#marble_bath)
+[`bath.blow`](#bathblow) [`bath.bouquet_comb`](#bathbouquet_comb) [`bath.comb`](#bathcomb) [`bath.drop`](#bathdrop) [`bath.info`](#bathinfo) [`bath.pattern`](#bathpattern) [`bath.rings`](#bathrings) [`bath.rock`](#bathrock) [`bath.spiral`](#bathspiral) [`bath.sprinkle`](#bathsprinkle) [`bath.stir`](#bathstir) [`bath.stylus`](#bathstylus) [`bath.tine`](#bathtine) [`bath.vortex`](#bathvortex) [`marble`](#marble) [`marble_bath`](#marble_bath) [`marble_stone`](#marble_stone)
 
 ### `bath.blow`
 
@@ -234,7 +234,7 @@ bath.vortex(x, y, radius, turns=1.0)
 
 ### `marble`
 
-*material*. Lays marbled ink onto the layer, as when a sheet is lowered onto the bath and lifted. Renders `bath` (from marble_bath) or, without one, a traditional `pattern` in `colors`. Sharp at any size. Lay it on a paper layer and pass the paper's tooth and absorbency fields for the ink to sit in the paper.
+*material*. Lays traditional Ebru marbled paper ink onto the layer, as when a sheet is lowered onto a bath and lifted. Renders `bath` (from marble_bath) or, without one, a traditional bookbinding `pattern` in `colors`. Sharp at any size. Lay it on a paper layer and pass the paper's tooth and absorbency fields for the ink to sit in the paper. For realistic geological stone marble slabs and countertops, use `marble_stone()`.
 
 ```python
 layer.marble(bath=None, pattern='stone', colors=None, weights=None, ground=None, paper=None, transparent=False, scale=1.0, angle=0.0, veins=0.0, variation=0.25, opacity=0.93, tooth=1.0, absorbency=0.5, seed=None, *, mask=None, amount=1.0)
@@ -278,3 +278,32 @@ dd.marble_bath(colors=None, weights=None, ground=None, width=None, height=None, 
 | `seed` | seed | `None` |  | Seed for every random choice the bath makes. |
 
 Also available as `marbleBath`.
+
+### `marble_stone`
+
+*material*. Lays a geological stone marble slab onto the layer: metamorphic carbonate rock with sweeping mineral strata, smoky dolomite halos, branching tectonic fissures, crystalline grain, and a polished or honed finish (distinct from `marble()`, which models Ebru paper marbling). Varieties: carrara, calacatta, calacatta_gold, nero_marquina, verde_alpi, and emperador.
+
+```python
+layer.marble_stone(variety='calacatta_gold', finish='polished', base=None, vein=None, accent=None, scale=1.0, angle=None, vein_density=1.0, vein_contrast=1.0, grain=1.0, light=0.55, light_angle=3.9269908169872414, tile=False, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `variety` | `'carrara'` \| `'calacatta'` \| `'calacatta_gold'` \| `'nero_marquina'` \| `'verde_alpi'` \| `'emperador'` | `'calacatta_gold'` |  | Stone marble variety: carrara (cool milky-white, feathery blue-gray veins), calacatta (warm alabaster, dramatic slate-taupe strata), calacatta_gold (alabaster with slate-taupe and honey-gold veining), nero_marquina (jet-black with crisp white/silver lightning fissures), verde_alpi (deep serpentine green with white/pale-jade brecciated veins), or emperador (warm dark espresso with cream/amber web veining). |
+| `finish` | `'polished'` \| `'honed'` | `'polished'` |  | Surface finish: 'polished' for glassy countertop sheen modulated by fissure micro-relief, or 'honed' for matte architectural stone. |
+| `base` | color | `None` |  | Optional override for the stone matrix color; defaults to the variety's natural stone tone. |
+| `vein` | color | `None` |  | Optional override for the primary mineral vein color; defaults to the variety's natural veining. |
+| `accent` | color | `None` |  | Optional override for secondary mineral accent veining (such as honey-gold, pale jade or amber). |
+| `scale` | float | `1.0` | 0.1 to 20 | Geological feature scale relative to a natural slab; larger values widen veins and open areas. |
+| `angle` | angle | `None` | -10000 to 10000 | Strata direction; defaults to the variety's natural diagonal dip. |
+| `vein_density` | float | `1.0` | 0 to 3 | Amount and coverage of mineral veining; 0 gives pure cloudy stone, 1 is natural, higher is heavily veined. |
+| `vein_contrast` | float | `1.0` | 0 to 2.5 | Strength and boldness of veins and smoky halos relative to the stone matrix. |
+| `grain` | float | `1.0` | 0 to 3 | Strength of micro-crystalline calcite grain and subtle mineral mottling. |
+| `light` | float | `0.55` | 0 to 2 | Strength of polished surface sheen or honed micro-relief shading; 0 gives flat unlit stone. |
+| `light_angle` | angle | `3.9269908169872414` | -10000 to 10000 | Direction light arrives from; defaults to upper left. |
+| `tile` | bool | `False` |  | Make the stone slab repeat seamlessly across the document. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+Also available as `marbleStone`.

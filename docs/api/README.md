@@ -100,9 +100,9 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 | [fluid](fluid.md) | `draw_fluid`, `fluid`, `fluid.bloom`, `fluid.brush`, `fluid.cover`, `fluid.drip`, `fluid.drop`, `fluid.field`, `fluid.fill`, `fluid.pour`, `fluid.run`, `fluid.splatter` |
 | [glass](glass.md) | `glass`, `glass_panel`, `glass_shape`, `glass_surface`, `heat_haze`, `magnifier`, `water`, `wet_glass` |
 | [glow](glow.md) | `beam`, `flip_dot`, `laser_beams`, `led_matrix`, `light_trail`, `neon_tube`, `nixie`, `seven_segment`, `tube_face`, `vector_text` |
-| [growth](growth.md) | `aggregate`, `colonize`, `cracks`, `differential_growth`, `draw_branches`, `frost`, `garland`, `leaf_outline`, `lightning`, `lsystem`, `reaction_diffusion`, `rivers`, `roots`, `tree`, `veins`, `vine`, `wreath` |
+| [growth](growth.md) | `aggregate`, `apollonian`, `colonize`, `cracks`, `dendrite`, `differential_growth`, `draw_branches`, `fern`, `fractal_curve`, `fractal_field`, `frost`, `garland`, `leaf_outline`, `lightning`, `lsystem`, `reaction_diffusion`, `rivers`, `roots`, `tree`, `veins`, `vine`, `wreath` |
 | [imagekit](imagekit.md) | `collage`, `frame`, `palette`, `paper_clip`, `paste`, `photo_corners`, `place_photo`, `push_pin`, `shadow`, `sticker`, `tape`, `trim` |
-| [marble](marble.md) | `bath.blow`, `bath.bouquet_comb`, `bath.comb`, `bath.drop`, `bath.info`, `bath.pattern`, `bath.rings`, `bath.rock`, `bath.spiral`, `bath.sprinkle`, `bath.stir`, `bath.stylus`, `bath.tine`, `bath.vortex`, `marble`, `marble_bath` |
+| [marble](marble.md) | `bath.blow`, `bath.bouquet_comb`, `bath.comb`, `bath.drop`, `bath.info`, `bath.pattern`, `bath.rings`, `bath.rock`, `bath.spiral`, `bath.sprinkle`, `bath.stir`, `bath.stylus`, `bath.tine`, `bath.vortex`, `marble`, `marble_bath`, `marble_stone` |
 | [paper](paper.md) | `age`, `crumple`, `curl`, `fold`, `paper`, `paper_edge`, `perforate`, `punch`, `ruling`, `watermark`, `wrinkle` |
 | [print](print.md) | `halftone`, `letterpress`, `linocut`, `newsprint`, `offset_print`, `photocopy`, `riso`, `screenprint`, `separate`, `stamp`, `woodblock` |
 | [relief](relief.md) | `chrome`, `clay`, `deboss`, `emboss`, `enamel`, `foil`, `gel`, `holo_foil`, `inflate`, `plastic`, `relief`, `relief_height`, `spot_gloss`, `wax_seal` |

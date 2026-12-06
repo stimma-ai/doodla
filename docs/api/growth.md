@@ -2,7 +2,7 @@
 
 # growth
 
-[`aggregate`](#aggregate) [`colonize`](#colonize) [`cracks`](#cracks) [`differential_growth`](#differential_growth) [`draw_branches`](#draw_branches) [`frost`](#frost) [`garland`](#garland) [`leaf_outline`](#leaf_outline) [`lightning`](#lightning) [`lsystem`](#lsystem) [`reaction_diffusion`](#reaction_diffusion) [`rivers`](#rivers) [`roots`](#roots) [`tree`](#tree) [`veins`](#veins) [`vine`](#vine) [`wreath`](#wreath)
+[`aggregate`](#aggregate) [`apollonian`](#apollonian) [`colonize`](#colonize) [`cracks`](#cracks) [`dendrite`](#dendrite) [`differential_growth`](#differential_growth) [`draw_branches`](#draw_branches) [`fern`](#fern) [`fractal_curve`](#fractal_curve) [`fractal_field`](#fractal_field) [`frost`](#frost) [`garland`](#garland) [`leaf_outline`](#leaf_outline) [`lightning`](#lightning) [`lsystem`](#lsystem) [`reaction_diffusion`](#reaction_diffusion) [`rivers`](#rivers) [`roots`](#roots) [`tree`](#tree) [`veins`](#veins) [`vine`](#vine) [`wreath`](#wreath)
 
 ### `aggregate`
 
@@ -26,6 +26,32 @@ dd.aggregate(start=None, edge='none', particles=6000, radius=None, stickiness=1.
 | `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
+
+### `apollonian`
+
+*material*. Draws a recursive Apollonian fractal circle gasket directly onto the layer using exact Descartes circle tangency: classic (2-fold symmetric), triad (3-fold trefoil), asymmetric (golden-ratio crescent), or spiral (nested crescent-within-circle fractal). Styled as sculpted jewel enamel, flat filled discs, tapered concentric rings or double-line etched filigree.
+
+```python
+layer.apollonian(arrangement='classic', style='jewel', center=None, radius=None, min_radius=1.4, depth=7, rotation=0.0, color='#1d3557', accent='#e0a458', stroke_color='#f7f2e8', stroke_width=1.2, t=1.0, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `arrangement` | `'classic'` \| `'triad'` \| `'asymmetric'` \| `'spiral'` | `'classic'` |  | Initial circle arrangement: classic, triad, asymmetric or spiral. |
+| `style` | `'jewel'` \| `'filled'` \| `'rings'` \| `'etched'` | `'jewel'` |  | Visual style: jewel (shaded glossy discs), filled (crisp flat discs), rings (hollow tapered circles), or etched (fine double-ring filigree). |
+| `center` | any | `None` |  | (x, y) center of the outer circle. Default: canvas center. |
+| `radius` | length | `None` | 0 to 1e+06 | Radius of the outer enclosing circle in document units. Default: 45% of the canvas's shorter side. |
+| `min_radius` | length | `1.4` | 0.2 to 500 | Smallest circle radius to recurse down to, in document units. |
+| `depth` | int | `7` | 1 to 11 | Maximum recursion depth (1..11). |
+| `rotation` | angle | `0.0` |  | Rotation of the gasket in radians. |
+| `color` | color | `'#1d3557'` |  | Outer / largest circle color. |
+| `accent` | color | `'#e0a458'` |  | Inner / finest fractal circle color. |
+| `stroke_color` | color | `'#f7f2e8'` |  | Outline or etched ring color. |
+| `stroke_width` | length | `1.2` | 0 to 100 | Base outline width for the outer circle; inner circles taper smoothly. |
+| `t` | float | `1.0` | 0 to 1 | Growth progress from 0 (empty) to 1 (all fractal gaps filled, largest first). |
+| `seed` | seed | `None` |  |  |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 ### `colonize`
 
@@ -75,6 +101,34 @@ dd.cracks(style='mud', inside=None, cell=None, width=None, wander=0.5, angle=0.0
 | `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `seed` | seed | `None` |  |  |
 
+### `dendrite`
+
+*material*. Grows and renders a high-detail Diffusion-Limited Aggregation (DLA) dendritic fractal cluster directly onto the layer from a point, line, ring, inward-growing geode cavity, or 6-fold crystal star seed. Supports optional k-fold rotational crystal symmetry/anisotropy for mineral and frost crystals, and shades branches smoothly in OKLab from color (thick core/oldest veins) to tip_color (delicate outer crystal tips).
+
+```python
+layer.dendrite(seed_shape='point', particles=8000, radius=None, seed_radius=None, symmetry=0, anisotropy=0.72, stickiness=0.85, rotation=0.0, color='#2b4f73', tip_color='#d8f3ff', shading='hybrid', fade=0.25, width=None, t=1.0, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `seed_shape` | `'point'` \| `'line'` \| `'ring'` \| `'geode'` \| `'star'` | `'point'` |  | Initial seed geometry: point (radial starburst), line (horizon ridge), ring (outward halo), geode (inward crystal cavity), or star (6-fold crystal nucleus). |
+| `particles` | int | `8000` | 10 to 120000 | Number of wandering particles that accrete onto the dendrite. |
+| `radius` | length | `None` | 0 to 1e+06 | Particle radius (finest branch detail) in document units. Default: 1/400 of the canvas's shorter side. |
+| `seed_radius` | length | `None` | 0 to 1e+06 | Radius or half-length of ring, geode, star or line seeds. Default: by seed_shape. |
+| `symmetry` | int | `0` | 0 to 12 | Rotational crystal lattice symmetry (0 isotropic Brownian DLA, 4 cubic, 6 hexagonal snow/mineral crystal). |
+| `anisotropy` | float | `0.72` | 0 to 1 | Strength of crystal axis alignment when symmetry >= 3. |
+| `stickiness` | float | `0.85` | 0.05 to 1 | Sticking probability on contact: lower yields thicker mossier branches, higher yields delicate branching filigree. |
+| `rotation` | angle | `0.0` |  | Orientation of line/star seeds and crystal axes, in radians. |
+| `color` | color | `'#2b4f73'` |  | Core / thickest stem color. |
+| `tip_color` | color | `'#d8f3ff'` |  | Fine outer dendrite / young tip color. |
+| `shading` | `'hybrid'` \| `'thickness'` \| `'age'` | `'hybrid'` |  | How color transitions from color to tip_color: hybrid (age + thickness), thickness, or age. |
+| `fade` | float | `0.25` | 0 to 1 | How much the finest outer tips soften in opacity (0 crisp uniform ink, 1 luminous delicate fade). |
+| `width` | length | `None` | 0 to 1e+06 | Thickest trunk width in document units. Default: 6.5 x radius. |
+| `t` | float | `1.0` | 0 to 1 | Growth progress from 0 (empty) to 1 (full cluster). |
+| `seed` | seed | `None` |  |  |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
 ### `differential_growth`
 
 *constructor*. A line that grows longer while its parts push each other away, buckling and folding into coral or brain-like ruffles. Starts from a shape or path (default a small circle in the middle) and can be kept inside a region. Returns the grown lines, a list of (n, 3) arrays of x, y and width (closed shapes repeat their first point).
@@ -103,13 +157,14 @@ Also available as `differentialGrowth`.
 *material*. Draws grown lines (from tree, roots, vine, wreath, garland, veins, rivers, lightning, frost, cracks, aggregate, lsystem or colonize) as tapered strokes with round joins, optionally with shaded veined leaves and varied blossoms at the tips.
 
 ```python
-layer.draw_branches(lines, color='#2b2118', thickness=1.0, width=2.0, fade=0.0, leaves=0.0, leaf_size=None, leaf_color='#4f7a3a', leaf_shape='pointed', blossoms=0.0, blossom_size=None, blossom_color='#f2b8c6', blossom_center='#e9b949', blossom_shape='wild', variety=0.35, seed=None, tip_width=None, *, mask=None, amount=1.0)
+layer.draw_branches(lines, color='#2b2118', tip_color=None, thickness=1.0, width=2.0, fade=0.0, leaves=0.0, leaf_size=None, leaf_color='#4f7a3a', leaf_shape='pointed', blossoms=0.0, blossom_size=None, blossom_color='#f2b8c6', blossom_center='#e9b949', blossom_shape='wild', variety=0.35, seed=None, tip_width=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `lines` | any | required |  | A list of (n, 3) arrays of x, y and width, or (n, 2) arrays drawn at width. |
 | `color` | color | `'#2b2118'` |  | Branch color. |
+| `tip_color` | color | `None` |  | Optional color at the thinnest tips; when set, branches blend smoothly in OKLab from color (thickest) to tip_color (thinnest). |
 | `thickness` | float | `1.0` | 0 to 100 | Multiplies every width. |
 | `width` | length | `2.0` | 0 to 1e+06 | Width for lines without a width column. |
 | `fade` | float | `0.0` | 0 to 1 | How much thinner branches fade toward transparent (0 even opacity, 1 strong falloff for lightning and frost). |
@@ -129,6 +184,75 @@ layer.draw_branches(lines, color='#2b2118', thickness=1.0, width=2.0, fade=0.0, 
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 Also available as `drawBranches`.
+
+### `fern`
+
+*material*. Draws a self-similar botanical fractal directly onto the layer: spleenwort (Barnsley-style curving frond), maidenhair (delicate radiating fan fronds with scalloped leaflets), tree_fern (broad feathery tripinnate frond), or romanesco (recursive golden-angle Fibonacci spiral of sculpted fractal cones). Rendered with crisp anti-aliased vector geometry, two-tone studio shading and smooth OKLab color gradients from base to sunlit tips.
+
+```python
+layer.fern(kind='spleenwort', base=None, size=None, angle=None, curl=0.32, depth=3, color='#2d5e2e', tip_color='#9bc94d', stem_color='#1c3318', t=1.0, seed=None, *, mask=None, amount=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `kind` | `'spleenwort'` \| `'maidenhair'` \| `'tree_fern'` \| `'romanesco'` | `'spleenwort'` |  | Botanical fractal form: spleenwort, maidenhair, tree_fern or romanesco. |
+| `base` | any | `None` |  | (x, y) anchor: stem base for fronds (default bottom center), or center for romanesco. |
+| `size` | length | `None` | 0 to 1e+06 | Overall length (fronds) or diameter (romanesco) in document units. Default: 84% of the canvas's shorter side. |
+| `angle` | angle | `None` |  | Growth direction (default up for fronds, 0 rotation for romanesco). |
+| `curl` | float | `0.32` | -1 to 1 | Graceful arch of a frond or spiral twist of a romanesco head, -1..1. |
+| `depth` | int | `3` | 1 to 5 | Self-similar recursion depth (1..5). |
+| `color` | color | `'#2d5e2e'` |  | Deep mature foliage color near the base or recesses. |
+| `tip_color` | color | `'#9bc94d'` |  | Sunlit young foliage color toward frond tips and cone peaks. |
+| `stem_color` | color | `'#1c3318'` |  | Stem and rachis color. |
+| `t` | float | `1.0` | 0 to 1 | Growth progress from 0 (not started) to 1 (fully unfurled). |
+| `seed` | seed | `None` |  |  |
+| `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
+| `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
+
+### `fractal_curve`
+
+*constructor*. Generates a classic self-similar geometric fractal as tapered lines for draw_branches, pen or brush: koch (snowflake), dragon (Heighway dragon), hilbert (space-filling labyrinth), gosper (hexagonal flowsnake), sierpinski (arrowhead triangle), levy (C-curve lace), minkowski (quadratic Koch island medallion), or pythagoras (symmetric recursive fractal canopy). Returns a list of (n, 3) arrays of x, y and width.
+
+```python
+dd.fractal_curve(kind='koch', depth=None, center=None, span=None, rotation=0.0, width=None, taper=0.0, round=0.16, t=1.0)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `kind` | `'koch'` \| `'dragon'` \| `'hilbert'` \| `'gosper'` \| `'sierpinski'` \| `'levy'` \| `'minkowski'` \| `'pythagoras'` | `'koch'` |  | Fractal curve family: koch, dragon, hilbert, gosper, sierpinski, levy, minkowski or pythagoras. |
+| `depth` | int | `None` | 0 to 16 | Recursion order. Default: each curve's visual sweet spot. |
+| `center` | any | `None` |  | (x, y) center to place the fractal at. Default: canvas center. |
+| `span` | length | `None` | 0 to 1e+06 | Bounding size of the fractal in document units. Default: 84% of the canvas's shorter side. |
+| `rotation` | angle | `0.0` |  | Rotation in radians. |
+| `width` | length | `None` | 0 to 1e+06 | Base stroke width in document units. Default: scaled to span and curve density. |
+| `taper` | float | `0.0` | 0 to 1 | Width tapering along the curve (or branch depth for pythagoras), 0..1. |
+| `round` | float | `0.16` | 0 to 0.48 | Corner rounding fraction at vertices (0 sharp, 0.15-0.3 separates touching dragon/Hilbert folds). |
+| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+
+Also available as `fractalCurve`.
+
+### `fractal_field`
+
+*field*. Computes an anti-aliased escape-time fractal Field in 0..1 (Julia spirals, Baroque lace, Douady rabbit, frost dendrite, star lace, Mandelbrot, or Burning Ship). Supports three visual mappings: filigree (analytic distance-estimated luminous silk threads along the fractal boundary), smooth (continuous escape potential gradients), and orbit (geometric orbit-trap lace). Pair with colorize() or use directly as a mask or height map.
+
+```python
+dd.fractal_field(pattern='julia_spiral', mode='filigree', c_re=-0.74543, c_im=0.11301, center=None, zoom=1.0, rotation=0.0, iterations=160, detail=1.0, t=1.0, *, like=None, grid_size=None, grid_density=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `pattern` | `'julia_spiral'` \| `'julia_lace'` \| `'julia_rabbit'` \| `'julia_frost'` \| `'julia_star'` \| `'mandelbrot'` \| `'burning_ship'` \| `'custom'` | `'julia_spiral'` |  | Curated fractal preset, or custom to use c_re and c_im. |
+| `mode` | `'filigree'` \| `'smooth'` \| `'orbit'` | `'filigree'` |  | Output mapping: filigree (crisp distance-estimated boundary lace), smooth (continuous depth gradient), or orbit (geometric orbit-trap filigree). |
+| `c_re` | float | `-0.74543` | -2.5 to 2.5 | Real part of the Julia constant c (used when pattern='custom'). |
+| `c_im` | float | `0.11301` | -2.5 to 2.5 | Imaginary part of the Julia constant c (used when pattern='custom'). |
+| `center` | any | `None` |  | (re, im) center in the complex plane. Default: framed for the chosen pattern. |
+| `zoom` | float | `1.0` | 0.1 to 1e+06 | Magnification into the complex plane (higher zooms deeper). |
+| `rotation` | angle | `0.0` |  | Rotation of the fractal view in radians. |
+| `iterations` | int | `160` | 8 to 1000 | Maximum escape iterations. |
+| `detail` | float | `1.0` | 0.1 to 8 | Filigree stroke weight or gradient contrast. |
+| `t` | float | `1.0` | 0 to 1 | Progress from 0 to 1, gradually deepening fractal iteration detail. |
+
+Also available as `fractalField`.
 
 ### `frost`
 
