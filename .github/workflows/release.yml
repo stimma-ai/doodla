@@ -39,6 +39,7 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
+          enable-cache: false
       - run: |
           uv venv /tmp/smoke-venv
           uv pip install --python /tmp/smoke-venv/bin/python dist/*.whl
@@ -88,6 +89,7 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
+          enable-cache: false
 
       - name: Build macOS abi3 wheel
         uses: PyO3/maturin-action@v1
@@ -138,6 +140,7 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
+          enable-cache: false
 
       - name: Build Windows abi3 wheel
         uses: PyO3/maturin-action@v1
