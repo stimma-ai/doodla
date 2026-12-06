@@ -47,12 +47,23 @@ pub const BATCH_TEST: usize = 64;
 /// Points traced together by [`Bath::trace_lanes`].
 pub const LANES: usize = 8;
 
-/// Whether wide SIMD paths (AVX2 / FMA / AVX-512) can run on this CPU. Detect once per render.
+/// Whether wide SIMD paths (AVX2 / FMA / AVX-512 / NEON) can run on this CPU. Detect once per render.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Wide {
+    #[cfg(target_arch = "x86_64")]
     avx2: bool,
+    #[cfg(target_arch = "x86_64")]
     fma: bool,
+    #[cfg(target_arch = "x86_64")]
     avx512f: bool,
+    #[cfg(target_arch = "aarch64")]
+    neon: bool,
+}
+
+#[cfg(target_arch = "aarch64")]
+fn simd_env_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("DOODLA_SIMD").is_none_or(|v| v != "0"))
 }
 
 impl Wide {
@@ -65,15 +76,19 @@ impl Wide {
             let avx512f = fma && std::arch::is_x86_feature_detected!("avx512f");
             Wide { avx2, fma, avx512f }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
         {
-            Wide { avx2: false, fma: false, avx512f: false }
+            Wide { neon: simd_env_enabled() }
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            Wide {}
         }
     }
 
     /// The portable path only.
     pub fn off() -> Self {
-        Wide { avx2: false, fma: false, avx512f: false }
+        Self::default()
     }
 }
 
@@ -1844,6 +1859,149 @@ unsafe fn drop_block_avx512<const N: usize, const V: usize>(
     }
 }
 
+/// Register-resident NEON drop kernel. Uses separate multiplies and adds (never fused),
+/// so every lane rounds bit-identically to the portable path for `V` 128-bit vectors
+/// (`V * 4 == N` lanes, `V` in `{1, 2, 4}` -> 4, 8, or 16 lanes).
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn drop_block_neon<const N: usize, const V: usize>(
+    drops: &[Drop],
+    base_idx: usize,
+    px_arr: &mut [f32; N],
+    py_arr: &mut [f32; N],
+    step: &mut [u32; N],
+    qx: &mut [f32; N],
+    qy: &mut [f32; N],
+    n: usize,
+) {
+    use std::arch::aarch64::*;
+
+    debug_assert_eq!(V * 4, N);
+    let one = vdupq_n_f32(1.0);
+
+    let mut vx = [vdupq_n_f32(0.0); V];
+    let mut vy = [vdupq_n_f32(0.0); V];
+    let mut live_mask = [vdupq_n_u32(0); V];
+    for v in 0..V {
+        // SAFETY: `v * 4 + 4 <= N`.
+        vx[v] = unsafe { vld1q_f32(px_arr.as_ptr().add(v * 4)) };
+        vy[v] = unsafe { vld1q_f32(py_arr.as_ptr().add(v * 4)) };
+        let cnt = n.saturating_sub(v * 4).min(4);
+        let lanes = [
+            if cnt > 0 { u32::MAX } else { 0 },
+            if cnt > 1 { u32::MAX } else { 0 },
+            if cnt > 2 { u32::MAX } else { 0 },
+            if cnt > 3 { u32::MAX } else { 0 },
+        ];
+        live_mask[v] = unsafe { vld1q_u32(lanes.as_ptr()) };
+    }
+
+    for (i, d) in drops.iter().enumerate().rev() {
+        let cx = vdupq_n_f32(d.c[0]);
+        let cy = vdupq_n_f32(d.c[1]);
+        let r2 = vdupq_n_f32(d.r2);
+        let mut any_hit_v = vdupq_n_u32(0);
+        let mut hits = [vdupq_n_u32(0); V];
+        let mut dxs = [vdupq_n_f32(0.0); V];
+        let mut dys = [vdupq_n_f32(0.0); V];
+
+        for v in 0..V {
+            let dx = vsubq_f32(vx[v], cx);
+            let dy = vsubq_f32(vy[v], cy);
+            let q2 = vaddq_f32(vmulq_f32(dx, dx), vmulq_f32(dy, dy));
+            let hit = vandq_u32(vcltq_f32(q2, r2), live_mask[v]);
+            dxs[v] = dx;
+            dys[v] = dy;
+            hits[v] = hit;
+            any_hit_v = vorrq_u32(any_hit_v, hit);
+            let q2_cl = vmaxnmq_f32(q2, r2);
+            let f = vsqrtq_f32(vsubq_f32(one, vdivq_f32(r2, q2_cl)));
+            vx[v] = vaddq_f32(cx, vmulq_f32(dx, f));
+            vy[v] = vaddq_f32(cy, vmulq_f32(dy, f));
+        }
+
+        if vmaxvq_u32(any_hit_v) != 0 {
+            let step_idx = (base_idx + i) as u32;
+            let mut rem = vdupq_n_u32(0);
+            for v in 0..V {
+                if vmaxvq_u32(hits[v]) != 0 {
+                    live_mask[v] = vbicq_u32(live_mask[v], hits[v]);
+                    let mut shm = [0u32; 4];
+                    let mut sdx = [0.0f32; 4];
+                    let mut sdy = [0.0f32; 4];
+                    // SAFETY: 4-element stack arrays.
+                    unsafe {
+                        vst1q_u32(shm.as_mut_ptr(), hits[v]);
+                        vst1q_f32(sdx.as_mut_ptr(), dxs[v]);
+                        vst1q_f32(sdy.as_mut_ptr(), dys[v]);
+                    }
+                    for k in 0..4 {
+                        if shm[k] != 0 {
+                            let idx = v * 4 + k;
+                            step[idx] = step_idx;
+                            qx[idx] = sdx[k];
+                            qy[idx] = sdy[k];
+                        }
+                    }
+                }
+                rem = vorrq_u32(rem, live_mask[v]);
+            }
+            if vmaxvq_u32(rem) == 0 {
+                break;
+            }
+        }
+    }
+
+    for v in 0..V {
+        // SAFETY: `v * 4 + 4 <= N`.
+        unsafe {
+            vst1q_f32(px_arr.as_mut_ptr().add(v * 4), vx[v]);
+            vst1q_f32(py_arr.as_mut_ptr().add(v * 4), vy[v]);
+        }
+    }
+}
+
+/// Runs `slice` on `n <= N` lanes using NEON (`V * 4 == N`) and compacts survivors into
+/// `px[..w]`, writing landed hits into `out[off + slot[i]]`.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn run_and_compact_neon<const N: usize, const V: usize>(
+    slice: &[Drop],
+    b_start: usize,
+    px: &mut [f32],
+    py: &mut [f32],
+    slot: &mut [u16],
+    src: usize,
+    n: usize,
+    w: &mut usize,
+    off: usize,
+    out: &mut [Hit],
+) {
+    let mut lx = [0.0f32; N];
+    let mut ly = [0.0f32; N];
+    let mut lstep = [GROUND; N];
+    let mut lqx = [0.0f32; N];
+    let mut lqy = [0.0f32; N];
+    lx[..n].copy_from_slice(&px[src..src + n]);
+    ly[..n].copy_from_slice(&py[src..src + n]);
+    // SAFETY: NEON is mandatory on aarch64.
+    unsafe { drop_block_neon::<N, V>(slice, b_start, &mut lx, &mut ly, &mut lstep, &mut lqx, &mut lqy, n) };
+    let mut dst = *w;
+    for i in 0..n {
+        if lstep[i] != GROUND {
+            out[off + slot[src + i] as usize] = Hit { step: lstep[i], sub: 0, q: [lqx[i], lqy[i]] };
+        } else {
+            px[dst] = lx[i];
+            py[dst] = ly[i];
+            slot[dst] = slot[src + i];
+            dst += 1;
+        }
+    }
+    *w = dst;
+}
+
 /// Runs `slice` on `n <= N` lanes using AVX-512 (`V * 16 == N`) and compacts survivors into
 /// `px[..w]`, writing landed hits into `out[off + slot[i]]`.
 #[cfg(target_arch = "x86_64")]
@@ -1938,9 +2096,10 @@ fn run_and_compact<const N: usize, const V: usize>(
 }
 
 /// Traces `pts` backward through `drops` (all drops, oldest first) using
-/// register-resident AVX-512 (64/32/16-lane) or AVX2 (32/16/8-lane) blocks,
-/// compacting out already-captured lanes across 256-point chunks every 32 drops.
-/// Every lane gets exactly the result of [`Bath::trace`] on the same drops.
+/// register-resident AVX-512 (64/32/16-lane), AVX2 (32/16/8-lane), or NEON
+/// (16/8/4-lane) blocks, compacting out already-captured lanes across 256-point
+/// chunks every 32 drops. Every lane gets exactly the result of [`Bath::trace`]
+/// on the same drops.
 pub fn trace_drops_compact(drops: &[Drop], pts: &[[f32; 2]], out: &mut [Hit], wide: Wide) {
     debug_assert_eq!(pts.len(), out.len());
     const CHUNK: usize = 256;
@@ -1980,6 +2139,32 @@ pub fn trace_drops_compact(drops: &[Drop], pts: &[[f32; 2]], out: &mut [Hit], wi
                         src += rem;
                     } else {
                         run_and_compact_avx512::<16, 1>(
+                            slice, b_start, &mut px, &mut py, &mut slot, src, rem, &mut w, off, out,
+                        );
+                        src += rem;
+                    }
+                }
+                n = w;
+                b_end = b_start;
+                continue;
+            }
+            #[cfg(target_arch = "aarch64")]
+            if wide.neon {
+                while src < n {
+                    let rem = n - src;
+                    if rem > 8 {
+                        let take = rem.min(16);
+                        run_and_compact_neon::<16, 4>(
+                            slice, b_start, &mut px, &mut py, &mut slot, src, take, &mut w, off, out,
+                        );
+                        src += take;
+                    } else if rem > 4 {
+                        run_and_compact_neon::<8, 2>(
+                            slice, b_start, &mut px, &mut py, &mut slot, src, rem, &mut w, off, out,
+                        );
+                        src += rem;
+                    } else {
+                        run_and_compact_neon::<4, 1>(
                             slice, b_start, &mut px, &mut py, &mut slot, src, rem, &mut w, off, out,
                         );
                         src += rem;

@@ -500,6 +500,8 @@ fn shift_pass<const N: usize>(src: &[f32], dst: &mut [f32], w: usize, h: usize, 
     let x_hi = x_hi.clamp(x_lo as isize, wi) as usize;
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = simd::has_avx2_fma();
+    #[cfg(target_arch = "aarch64")]
+    let use_neon = simd::has_neon();
 
     par::bands_mut(dst, w * 4, 16, |y0, band| {
         let rows = band.len() / (w * 4);
@@ -572,7 +574,15 @@ fn shift_pass<const N: usize>(src: &[f32], dst: &mut [f32], w: usize, h: usize, 
             } else {
                 shift_interior_scalar::<N>(&mut row[x_lo * 4..x_hi * 4], count, &taps, &tap_ptrs, scale);
             }
-            #[cfg(not(target_arch = "x86_64"))]
+            #[cfg(target_arch = "aarch64")]
+            if use_neon {
+                unsafe {
+                    neon_blur::shift_interior::<N>(&mut row[x_lo * 4..x_hi * 4], count, &taps, &tap_ptrs, scale);
+                }
+            } else {
+                shift_interior_scalar::<N>(&mut row[x_lo * 4..x_hi * 4], count, &taps, &tap_ptrs, scale);
+            }
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
             shift_interior_scalar::<N>(&mut row[x_lo * 4..x_hi * 4], count, &taps, &tap_ptrs, scale);
 
             for x in x_hi..w {
@@ -1014,6 +1024,78 @@ mod avx2_blur {
                 }
                 x += 1;
             }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon_blur {
+    use super::ShiftTap;
+    use std::arch::aarch64::*;
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn shift_interior<const N: usize>(
+        out: &mut [f32],
+        count: usize,
+        taps: &[ShiftTap; N],
+        ptrs: &[(*const f32, *const f32); N],
+        scale: f32,
+    ) {
+        let vscale = vdupq_n_f32(scale);
+        let op = out.as_mut_ptr();
+        let mut x = 0usize;
+        while x + 2 <= count {
+            let o = x * 4;
+            let mut acc0 = vdupq_n_f32(0.0);
+            let mut acc1 = vdupq_n_f32(0.0);
+            for k in 0..N {
+                let t = taps[k];
+                let (p0, p1) = ptrs[k];
+                let w00 = vdupq_n_f32(t.w00);
+                let w01 = vdupq_n_f32(t.w01);
+                let w10 = vdupq_n_f32(t.w10);
+                let w11 = vdupq_n_f32(t.w11);
+                let (a0, a1, a2, b0, b1, b2) = unsafe {
+                    (
+                        vld1q_f32(p0.add(o)),
+                        vld1q_f32(p0.add(o + 4)),
+                        vld1q_f32(p0.add(o + 8)),
+                        vld1q_f32(p1.add(o)),
+                        vld1q_f32(p1.add(o + 4)),
+                        vld1q_f32(p1.add(o + 8)),
+                    )
+                };
+                acc0 = vfmaq_f32(acc0, w00, a0);
+                acc0 = vfmaq_f32(acc0, w01, a1);
+                acc0 = vfmaq_f32(acc0, w10, b0);
+                acc0 = vfmaq_f32(acc0, w11, b1);
+                acc1 = vfmaq_f32(acc1, w00, a1);
+                acc1 = vfmaq_f32(acc1, w01, a2);
+                acc1 = vfmaq_f32(acc1, w10, b1);
+                acc1 = vfmaq_f32(acc1, w11, b2);
+            }
+            unsafe {
+                vst1q_f32(op.add(o), vmulq_f32(acc0, vscale));
+                vst1q_f32(op.add(o + 4), vmulq_f32(acc1, vscale));
+            }
+            x += 2;
+        }
+        while x < count {
+            let o = x * 4;
+            let mut acc = vdupq_n_f32(0.0);
+            for k in 0..N {
+                let t = taps[k];
+                let (p0, p1) = ptrs[k];
+                let (a0, a1, b0, b1) = unsafe {
+                    (vld1q_f32(p0.add(o)), vld1q_f32(p0.add(o + 4)), vld1q_f32(p1.add(o)), vld1q_f32(p1.add(o + 4)))
+                };
+                acc = vfmaq_f32(acc, vdupq_n_f32(t.w00), a0);
+                acc = vfmaq_f32(acc, vdupq_n_f32(t.w01), a1);
+                acc = vfmaq_f32(acc, vdupq_n_f32(t.w10), b0);
+                acc = vfmaq_f32(acc, vdupq_n_f32(t.w11), b1);
+            }
+            unsafe { vst1q_f32(op.add(o), vmulq_f32(acc, vscale)) };
+            x += 1;
         }
     }
 }

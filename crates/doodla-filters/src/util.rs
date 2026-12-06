@@ -273,6 +273,13 @@ pub fn to_linear_premul(data: &mut [f32]) {
         });
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::has_neon() {
+        doodla_core::par::chunks_mut(data, 4 * 4096, |_, ch| unsafe {
+            to_linear_premul_neon(ch);
+        });
+        return;
+    }
     doodla_core::color::to_linear_premul(data);
 }
 
@@ -282,6 +289,13 @@ pub fn to_srgb_premul(data: &mut [f32]) {
     if crate::simd::has_avx2_fma() {
         doodla_core::par::chunks_mut(data, 4 * 4096, |_, ch| unsafe {
             to_srgb_premul_avx2(ch);
+        });
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::has_neon() {
+        doodla_core::par::chunks_mut(data, 4 * 4096, |_, ch| unsafe {
+            to_srgb_premul_neon(ch);
         });
         return;
     }
@@ -353,6 +367,70 @@ unsafe fn to_srgb_premul_avx2(chunk: &mut [f32]) {
         if i < n {
             doodla_core::color::to_srgb_premul(&mut chunk[i * 4..]);
         }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn to_linear_premul_neon(chunk: &mut [f32]) {
+    use crate::simd::neon::{load_rgba4, srgb_to_linear4, store_rgba4};
+    use std::arch::aarch64::*;
+
+    let zero = vdupq_n_f32(0.0);
+    let one = vdupq_n_f32(1.0);
+    let n = chunk.len() / 4;
+    let ptr = chunk.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 4 <= n {
+        let p = unsafe { ptr.add(i * 4) };
+        let (r, g, b, a) = unsafe { load_rgba4(p) };
+        let unpre = vandq_u32(vcgtq_f32(a, zero), vmvnq_u32(vceqq_f32(a, one)));
+        if vmaxvq_u32(unpre) == 0 {
+            unsafe { store_rgba4(p, srgb_to_linear4(r), srgb_to_linear4(g), srgb_to_linear4(b), a) };
+        } else {
+            let scale = vbslq_f32(unpre, vdivq_f32(one, vbslq_f32(unpre, a, one)), one);
+            let mul = vbslq_f32(unpre, a, one);
+            let or = vmulq_f32(unsafe { srgb_to_linear4(vmulq_f32(r, scale)) }, mul);
+            let og = vmulq_f32(unsafe { srgb_to_linear4(vmulq_f32(g, scale)) }, mul);
+            let ob = vmulq_f32(unsafe { srgb_to_linear4(vmulq_f32(b, scale)) }, mul);
+            unsafe { store_rgba4(p, or, og, ob, a) };
+        }
+        i += 4;
+    }
+    if i < n {
+        doodla_core::color::to_linear_premul(&mut chunk[i * 4..]);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn to_srgb_premul_neon(chunk: &mut [f32]) {
+    use crate::simd::neon::{linear_to_srgb4, load_rgba4, store_rgba4};
+    use std::arch::aarch64::*;
+
+    let zero = vdupq_n_f32(0.0);
+    let one = vdupq_n_f32(1.0);
+    let n = chunk.len() / 4;
+    let ptr = chunk.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 4 <= n {
+        let p = unsafe { ptr.add(i * 4) };
+        let (r, g, b, a) = unsafe { load_rgba4(p) };
+        let unpre = vandq_u32(vcgtq_f32(a, zero), vmvnq_u32(vceqq_f32(a, one)));
+        if vmaxvq_u32(unpre) == 0 {
+            unsafe { store_rgba4(p, linear_to_srgb4(r), linear_to_srgb4(g), linear_to_srgb4(b), a) };
+        } else {
+            let scale = vbslq_f32(unpre, vdivq_f32(one, vbslq_f32(unpre, a, one)), one);
+            let mul = vbslq_f32(unpre, a, one);
+            let or = vmulq_f32(unsafe { linear_to_srgb4(vmulq_f32(r, scale)) }, mul);
+            let og = vmulq_f32(unsafe { linear_to_srgb4(vmulq_f32(g, scale)) }, mul);
+            let ob = vmulq_f32(unsafe { linear_to_srgb4(vmulq_f32(b, scale)) }, mul);
+            unsafe { store_rgba4(p, or, og, ob, a) };
+        }
+        i += 4;
+    }
+    if i < n {
+        doodla_core::color::to_srgb_premul(&mut chunk[i * 4..]);
     }
 }
 

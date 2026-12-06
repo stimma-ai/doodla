@@ -26,12 +26,19 @@ fn luma_plane(l: &Layer) -> Vec<f32> {
     let mut out = vec![0.0f32; n];
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = simd::has_avx2_fma();
+    #[cfg(target_arch = "aarch64")]
+    let use_neon = simd::has_neon();
     par::chunks_mut(&mut out, CHUNK_PX, |ci, ch| {
         let base = ci * CHUNK_PX;
         let src = &l.data[base * 4..(base + ch.len()) * 4];
         #[cfg(target_arch = "x86_64")]
         if use_avx2 {
             unsafe { avx2_sharpen::luma_plane_chunk(src, ch) };
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if use_neon {
+            unsafe { neon_sharpen::luma_plane_chunk(src, ch) };
             return;
         }
         for (k, v) in ch.iter_mut().enumerate() {
@@ -339,6 +346,8 @@ fn smart_sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let npix = w * h;
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = simd::has_avx2_fma();
+    #[cfg(target_arch = "aarch64")]
+    let use_neon = simd::has_neon();
 
     // Richardson-Lucy on linear luminance.
     let mut y = vec![0.0f32; npix];
@@ -348,6 +357,11 @@ fn smart_sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         #[cfg(target_arch = "x86_64")]
         if use_avx2 {
             unsafe { avx2_sharpen::linear_luma_chunk(src, ch) };
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if use_neon {
+            unsafe { neon_sharpen::linear_luma_chunk(src, ch) };
             return;
         }
         for (k, v) in ch.iter_mut().enumerate() {
@@ -389,6 +403,11 @@ fn smart_sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                 unsafe { avx2_sharpen::rl_ratio_chunk(ys, ch) };
                 return;
             }
+            #[cfg(target_arch = "aarch64")]
+            if use_neon {
+                unsafe { neon_sharpen::rl_ratio_chunk(ys, ch) };
+                return;
+            }
             for k in 0..ch.len() {
                 ch[k] = (ys[k] / ch[k].max(1e-5)).clamp(0.2, 5.0);
             }
@@ -413,6 +432,11 @@ fn smart_sharpen(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         #[cfg(target_arch = "x86_64")]
         if use_avx2 {
             unsafe { avx2_sharpen::apply_linear_delta_chunk(ch, &u[base..base + cnt], &y[base..base + cnt], s) };
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if use_neon {
+            unsafe { neon_sharpen::apply_linear_delta_chunk(ch, &u[base..base + cnt], &y[base..base + cnt], s) };
             return;
         }
         for k in 0..cnt {
@@ -595,6 +619,167 @@ mod avx2_sharpen {
                 }
                 i += 1;
             }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon_sharpen {
+    use crate::simd::neon::{linear_to_srgb4, load_rgba4, srgb_to_linear4, store_rgba4};
+    use crate::util::{LUMA, luma, unpremul};
+    use doodla_core::color::{linear_to_srgb_fast as linear_to_srgb, srgb_to_linear_fast};
+    use std::arch::aarch64::*;
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn luma_plane_chunk(src: &[f32], dst: &mut [f32]) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let lr = vdupq_n_f32(LUMA[0]);
+        let lg = vdupq_n_f32(LUMA[1]);
+        let lb = vdupq_n_f32(LUMA[2]);
+        let sp = src.as_ptr();
+        let dp = dst.as_mut_ptr();
+        let n = dst.len();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let (pr, pg, pb, a) = unsafe { load_rgba4(sp.add(i * 4)) };
+            let unpre = vandq_u32(vcgtq_f32(a, zero), vmvnq_u32(vceqq_f32(a, one)));
+            let (r, g, b) = if vmaxvq_u32(unpre) == 0 {
+                (pr, pg, pb)
+            } else {
+                let safe_a = vbslq_f32(unpre, a, one);
+                let scale = vbslq_f32(unpre, vdivq_f32(one, safe_a), one);
+                (vmulq_f32(pr, scale), vmulq_f32(pg, scale), vmulq_f32(pb, scale))
+            };
+            let l = vfmaq_f32(vfmaq_f32(vmulq_f32(lb, b), lg, g), lr, r);
+            unsafe { vst1q_f32(dp.add(i), l) };
+            i += 4;
+        }
+        while i < n {
+            let (c, _) = unpremul(&src[i * 4..i * 4 + 4]);
+            dst[i] = luma(c);
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn linear_luma_chunk(src: &[f32], dst: &mut [f32]) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let eps = vdupq_n_f32(1e-4);
+        let lr = vdupq_n_f32(LUMA[0]);
+        let lg = vdupq_n_f32(LUMA[1]);
+        let lb = vdupq_n_f32(LUMA[2]);
+        let sp = src.as_ptr();
+        let dp = dst.as_mut_ptr();
+        let n = dst.len();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let (pr, pg, pb, a) = unsafe { load_rgba4(sp.add(i * 4)) };
+            let unpre = vandq_u32(vcgtq_f32(a, zero), vmvnq_u32(vceqq_f32(a, one)));
+            let (r, g, b) = if vmaxvq_u32(unpre) == 0 {
+                (pr, pg, pb)
+            } else {
+                let safe_a = vbslq_f32(unpre, a, one);
+                let scale = vbslq_f32(unpre, vdivq_f32(one, safe_a), one);
+                (vmulq_f32(pr, scale), vmulq_f32(pg, scale), vmulq_f32(pb, scale))
+            };
+            let (rl, gl, bl) = unsafe { (srgb_to_linear4(r), srgb_to_linear4(g), srgb_to_linear4(b)) };
+            let l = vfmaq_f32(vfmaq_f32(vmulq_f32(lb, bl), lg, gl), lr, rl);
+            unsafe { vst1q_f32(dp.add(i), vaddq_f32(vmaxnmq_f32(zero, l), eps)) };
+            i += 4;
+        }
+        while i < n {
+            let (c, _) = unpremul(&src[i * 4..i * 4 + 4]);
+            dst[i] = (LUMA[0] * srgb_to_linear_fast(c[0])
+                + LUMA[1] * srgb_to_linear_fast(c[1])
+                + LUMA[2] * srgb_to_linear_fast(c[2]))
+            .max(0.0)
+                + 1e-4;
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn rl_ratio_chunk(y: &[f32], est: &mut [f32]) {
+        let eps = vdupq_n_f32(1e-5);
+        let lo = vdupq_n_f32(0.2);
+        let hi = vdupq_n_f32(5.0);
+        let yp = y.as_ptr();
+        let ep = est.as_mut_ptr();
+        let n = est.len();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let (yv, ev_raw) = unsafe { (vld1q_f32(yp.add(i)), vld1q_f32(ep.add(i))) };
+            let ev = vmaxnmq_f32(eps, ev_raw);
+            let r = vminnmq_f32(hi, vmaxnmq_f32(lo, vdivq_f32(yv, ev)));
+            unsafe { vst1q_f32(ep.add(i), r) };
+            i += 4;
+        }
+        while i < n {
+            est[i] = (y[i] / est[i].max(1e-5)).clamp(0.2, 5.0);
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn apply_linear_delta_chunk(data: &mut [f32], u: &[f32], y: &[f32], s: f32) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let vs = vdupq_n_f32(s);
+        let dp = data.as_mut_ptr();
+        let up = u.as_ptr();
+        let yp = y.as_ptr();
+        let n = u.len();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let p = unsafe { dp.add(i * 4) };
+            let (pr, pg, pb, a) = unsafe { load_rgba4(p) };
+            let (uv, yv) = unsafe { (vld1q_f32(up.add(i)), vld1q_f32(yp.add(i))) };
+            let d = vmulq_f32(vs, vsubq_f32(uv, yv));
+            let opaque = vminvq_u32(vceqq_f32(a, one)) != 0;
+            if opaque {
+                let (or, og, ob) = unsafe {
+                    (
+                        linear_to_srgb4(vaddq_f32(srgb_to_linear4(pr), d)),
+                        linear_to_srgb4(vaddq_f32(srgb_to_linear4(pg), d)),
+                        linear_to_srgb4(vaddq_f32(srgb_to_linear4(pb), d)),
+                    )
+                };
+                unsafe { store_rgba4(p, or, og, ob, a) };
+            } else {
+                let pos = vcgtq_f32(a, zero);
+                let safe_a = vbslq_f32(pos, a, one);
+                let inv_a = vbslq_f32(pos, vdivq_f32(one, safe_a), zero);
+                let r = vmulq_f32(pr, inv_a);
+                let g = vmulq_f32(pg, inv_a);
+                let b = vmulq_f32(pb, inv_a);
+                let (sr, sg, sb) = unsafe {
+                    (
+                        linear_to_srgb4(vaddq_f32(srgb_to_linear4(r), d)),
+                        linear_to_srgb4(vaddq_f32(srgb_to_linear4(g), d)),
+                        linear_to_srgb4(vaddq_f32(srgb_to_linear4(b), d)),
+                    )
+                };
+                let or = vbslq_f32(pos, vmulq_f32(sr, a), pr);
+                let og = vbslq_f32(pos, vmulq_f32(sg, a), pg);
+                let ob = vbslq_f32(pos, vmulq_f32(sb, a), pb);
+                unsafe { store_rgba4(p, or, og, ob, a) };
+            }
+            i += 4;
+        }
+        while i < n {
+            let d = s * (u[i] - y[i]);
+            let px = &mut data[i * 4..i * 4 + 4];
+            let (c, a) = unpremul(px);
+            if a > 0.0 {
+                let lin = c.map(|v| srgb_to_linear_fast(v) + d);
+                let out = lin.map(linear_to_srgb);
+                px[0] = out[0] * a;
+                px[1] = out[1] * a;
+                px[2] = out[2] * a;
+            }
+            i += 1;
         }
     }
 }

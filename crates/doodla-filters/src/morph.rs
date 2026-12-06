@@ -126,6 +126,8 @@ fn convolve(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         .collect();
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = crate::simd::has_avx2_fma();
+    #[cfg(target_arch = "aarch64")]
+    let use_neon = crate::simd::has_neon();
     let stride = w * 4;
     let left_end = rx.min(w);
     let right_start = w.saturating_sub(rx).max(left_end);
@@ -162,7 +164,24 @@ fn convolve(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
                 } else {
                     convolve_interior_scalar(&src, &row_taps, y * stride, left_end, right_start, bias, with_alpha, row);
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(target_arch = "aarch64")]
+                if use_neon {
+                    unsafe {
+                        neon_morph::convolve_interior(
+                            &src,
+                            &row_taps,
+                            y * stride,
+                            left_end,
+                            right_start,
+                            bias,
+                            with_alpha,
+                            row,
+                        );
+                    }
+                } else {
+                    convolve_interior_scalar(&src, &row_taps, y * stride, left_end, right_start, bias, with_alpha, row);
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 convolve_interior_scalar(&src, &row_taps, y * stride, left_end, right_start, bias, with_alpha, row);
             }
             // Right border
@@ -294,6 +313,11 @@ fn window_minmax<const C: usize, const MIN: bool>(
         unsafe { avx2_morph::window_minmax_small::<C, MIN>(src, half, out) };
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    if half <= 4 && crate::simd::has_neon() {
+        unsafe { neon_morph::window_minmax_small::<C, MIN>(src, half, out) };
+        return;
+    }
     g.resize(n * C, 0.0);
     hbuf.resize(n * C, 0.0);
     for b in (0..n).step_by(k) {
@@ -335,6 +359,11 @@ fn combine_minmax<const MIN: bool>(dst: &mut [f32], src: &[f32]) {
     #[cfg(target_arch = "x86_64")]
     if crate::simd::has_avx2_fma() {
         unsafe { avx2_morph::combine_minmax::<MIN>(dst, src) };
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::has_neon() {
+        unsafe { neon_morph::combine_minmax::<MIN>(dst, src) };
         return;
     }
     for (o, &v) in dst.iter_mut().zip(src.iter()) {
@@ -665,6 +694,169 @@ mod avx2_morph {
                 *dp.add(j) = if MIN { a.min(b) } else { a.max(b) };
                 j += 1;
             }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon_morph {
+    use std::arch::aarch64::*;
+
+    #[allow(clippy::too_many_arguments)]
+    #[target_feature(enable = "neon")]
+    pub unsafe fn convolve_interior(
+        src: &[f32],
+        row_taps: &[(usize, isize, f32)],
+        row_off: usize,
+        x0: usize,
+        x1: usize,
+        bias: f32,
+        with_alpha: bool,
+        row: &mut [f32],
+    ) {
+        let sptr = src.as_ptr();
+        let dptr = row.as_mut_ptr();
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let vbias = vdupq_n_f32(bias);
+        let alpha_mask_arr = [0u32, 0, 0, u32::MAX];
+        let alpha_mask = unsafe { vld1q_u32(alpha_mask_arr.as_ptr()) };
+        let mut x = x0;
+        while x + 2 <= x1 {
+            let mut acc0 = zero;
+            let mut acc1 = zero;
+            for &(sy_off, dx, wgt) in row_taps {
+                let vw = vdupq_n_f32(wgt);
+                let idx = sy_off + (x as isize + dx) as usize * 4;
+                let (s0, s1) = unsafe { (vld1q_f32(sptr.add(idx)), vld1q_f32(sptr.add(idx + 4))) };
+                acc0 = vfmaq_f32(acc0, vw, s0);
+                acc1 = vfmaq_f32(acc1, vw, s1);
+            }
+            if with_alpha {
+                let a0 = vminnmq_f32(one, vmaxnmq_f32(zero, vdupq_laneq_f32::<3>(acc0)));
+                let a1 = vminnmq_f32(one, vmaxnmq_f32(zero, vdupq_laneq_f32::<3>(acc1)));
+                let rgb0 = vfmaq_f32(acc0, vbias, a0);
+                let rgb1 = vfmaq_f32(acc1, vbias, a1);
+                let res0 = vbslq_f32(vcgtq_f32(a0, zero), vbslq_f32(alpha_mask, a0, rgb0), zero);
+                let res1 = vbslq_f32(vcgtq_f32(a1, zero), vbslq_f32(alpha_mask, a1, rgb1), zero);
+                unsafe {
+                    vst1q_f32(dptr.add(x * 4), res0);
+                    vst1q_f32(dptr.add(x * 4 + 4), res1);
+                }
+            } else {
+                let (orig0, orig1) =
+                    unsafe { (vld1q_f32(sptr.add(row_off + x * 4)), vld1q_f32(sptr.add(row_off + x * 4 + 4))) };
+                let a0 = vdupq_laneq_f32::<3>(orig0);
+                let a1 = vdupq_laneq_f32::<3>(orig1);
+                let rgb0 = vmulq_f32(vaddq_f32(acc0, vbias), a0);
+                let rgb1 = vmulq_f32(vaddq_f32(acc1, vbias), a1);
+                let res0 = vbslq_f32(alpha_mask, a0, rgb0);
+                let res1 = vbslq_f32(alpha_mask, a1, rgb1);
+                unsafe {
+                    vst1q_f32(dptr.add(x * 4), res0);
+                    vst1q_f32(dptr.add(x * 4 + 4), res1);
+                }
+            }
+            x += 2;
+        }
+        if x < x1 {
+            super::convolve_interior_scalar(src, row_taps, row_off, x, x1, bias, with_alpha, row);
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn window_minmax_small<const C: usize, const MIN: bool>(padded: &[f32], half: usize, out: &mut [f32]) {
+        let n = out.len();
+        let p = padded.as_ptr();
+        let dp = out.as_mut_ptr();
+        let k = 2 * half + 1;
+        let mut j = 0usize;
+        while j + 8 <= n {
+            let (mut a0, mut a1) = unsafe { (vld1q_f32(p.add(j)), vld1q_f32(p.add(j + 4))) };
+            for d in 1..k {
+                let off = d * C;
+                let (b0, b1) = unsafe { (vld1q_f32(p.add(j + off)), vld1q_f32(p.add(j + 4 + off))) };
+                if MIN {
+                    a0 = vminnmq_f32(a0, b0);
+                    a1 = vminnmq_f32(a1, b1);
+                } else {
+                    a0 = vmaxnmq_f32(a0, b0);
+                    a1 = vmaxnmq_f32(a1, b1);
+                }
+            }
+            unsafe {
+                vst1q_f32(dp.add(j), a0);
+                vst1q_f32(dp.add(j + 4), a1);
+            }
+            j += 8;
+        }
+        while j + 4 <= n {
+            let mut a0 = unsafe { vld1q_f32(p.add(j)) };
+            for d in 1..k {
+                let b0 = unsafe { vld1q_f32(p.add(j + d * C)) };
+                a0 = if MIN { vminnmq_f32(a0, b0) } else { vmaxnmq_f32(a0, b0) };
+            }
+            unsafe { vst1q_f32(dp.add(j), a0) };
+            j += 4;
+        }
+        while j < n {
+            unsafe {
+                let mut a = *p.add(j);
+                for d in 1..k {
+                    let b = *p.add(j + d * C);
+                    a = if MIN { a.min(b) } else { a.max(b) };
+                }
+                *dp.add(j) = a;
+            }
+            j += 1;
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn combine_minmax<const MIN: bool>(dst: &mut [f32], src: &[f32]) {
+        let n = dst.len();
+        let dp = dst.as_mut_ptr();
+        let sp = src.as_ptr();
+        let mut j = 0usize;
+        while j + 16 <= n {
+            let (a0, a1, a2, a3, b0, b1, b2, b3) = unsafe {
+                (
+                    vld1q_f32(dp.add(j)),
+                    vld1q_f32(dp.add(j + 4)),
+                    vld1q_f32(dp.add(j + 8)),
+                    vld1q_f32(dp.add(j + 12)),
+                    vld1q_f32(sp.add(j)),
+                    vld1q_f32(sp.add(j + 4)),
+                    vld1q_f32(sp.add(j + 8)),
+                    vld1q_f32(sp.add(j + 12)),
+                )
+            };
+            let (r0, r1, r2, r3) = if MIN {
+                (vminnmq_f32(a0, b0), vminnmq_f32(a1, b1), vminnmq_f32(a2, b2), vminnmq_f32(a3, b3))
+            } else {
+                (vmaxnmq_f32(a0, b0), vmaxnmq_f32(a1, b1), vmaxnmq_f32(a2, b2), vmaxnmq_f32(a3, b3))
+            };
+            unsafe {
+                vst1q_f32(dp.add(j), r0);
+                vst1q_f32(dp.add(j + 4), r1);
+                vst1q_f32(dp.add(j + 8), r2);
+                vst1q_f32(dp.add(j + 12), r3);
+            }
+            j += 16;
+        }
+        while j + 4 <= n {
+            let (a0, b0) = unsafe { (vld1q_f32(dp.add(j)), vld1q_f32(sp.add(j))) };
+            let r0 = if MIN { vminnmq_f32(a0, b0) } else { vmaxnmq_f32(a0, b0) };
+            unsafe { vst1q_f32(dp.add(j), r0) };
+            j += 4;
+        }
+        while j < n {
+            unsafe {
+                let a = *dp.add(j);
+                let b = *sp.add(j);
+                *dp.add(j) = if MIN { a.min(b) } else { a.max(b) };
+            }
+            j += 1;
         }
     }
 }

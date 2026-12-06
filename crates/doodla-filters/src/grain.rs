@@ -49,6 +49,8 @@ fn grain_plane(w: usize, h: usize, seed: u64, stream: i64, size_px: f32) -> Vec<
     let mut d = vec![0.0f32; n];
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = crate::simd::has_avx2_fma();
+    #[cfg(target_arch = "aarch64")]
+    let use_neon = crate::simd::has_neon();
     par::bands_mut(&mut d, w, 16, |y0, band| {
         for (dy, row) in band.chunks_exact_mut(w).enumerate() {
             let yi = (y0 + dy) as i64;
@@ -65,6 +67,21 @@ fn grain_plane(w: usize, h: usize, seed: u64, stream: i64, size_px: f32) -> Vec<
                         let v = crate::simd::avx2::normal8(hs);
                         _mm256_storeu_ps(row.as_mut_ptr().add(x), v);
                         x += 8;
+                    }
+                }
+            }
+            #[cfg(target_arch = "aarch64")]
+            if use_neon {
+                unsafe {
+                    use std::arch::aarch64::vst1q_f32;
+                    while x + 4 <= w {
+                        let mut hs = [0u64; 4];
+                        for k in 0..4 {
+                            hs[k] = hash3(seed, (x + k) as i64, yi, stream);
+                        }
+                        let v = crate::simd::neon::normal4(hs);
+                        vst1q_f32(row.as_mut_ptr().add(x), v);
+                        x += 4;
                     }
                 }
             }
@@ -273,6 +290,16 @@ fn add_noise(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::has_neon() {
+        let w = layer.width;
+        par::bands_mut(&mut layer.data, w * 4, 16, |y0, band| {
+            for (dy, row) in band.chunks_exact_mut(w * 4).enumerate() {
+                unsafe { add_noise_row_neon(row, w, y0 + dy, (ox, oy), seed, s, uniform, mono) };
+            }
+        });
+        return Ok(Value::None);
+    }
     let draw = move |hsh: u64| if uniform { (unit_f32(hsh) * 2.0 - 1.0) * 3f32.sqrt() } else { normal(hsh) };
     util::map_rgb_xy(layer, |x, y, c| {
         let base = hash2(seed, x as i64 + ox, y as i64 + oy);
@@ -388,6 +415,110 @@ unsafe fn add_noise_row_avx2(
             }
             x += 1;
         }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn add_noise_row_neon(
+    row: &mut [f32],
+    w: usize,
+    y: usize,
+    origin: (i64, i64),
+    seed: u64,
+    s: f32,
+    uniform: bool,
+    mono: bool,
+) {
+    use crate::simd::neon::{load_rgba4, normal4, store_rgba4};
+    use std::arch::aarch64::*;
+
+    let zero = vdupq_n_f32(0.0);
+    let one = vdupq_n_f32(1.0);
+    let vs = vdupq_n_f32(s);
+    let sqrt3 = 3f32.sqrt();
+    let yi = y as i64 + origin.1;
+    let xo = origin.0;
+    let ptr = row.as_mut_ptr();
+    let mut x = 0usize;
+    while x + 4 <= w {
+        let p = unsafe { ptr.add(x * 4) };
+        let (pr, pg, pb, a) = unsafe { load_rgba4(p) };
+        let opaque = vminvq_u32(vceqq_f32(a, one)) != 0;
+        let (r, g, b) = if opaque {
+            (pr, pg, pb)
+        } else {
+            let pos = vcgtq_f32(a, zero);
+            let inv_a =
+                vreinterpretq_f32_u32(vandq_u32(pos, vreinterpretq_u32_f32(vdivq_f32(one, vbslq_f32(pos, a, one)))));
+            (vmulq_f32(pr, inv_a), vmulq_f32(pg, inv_a), vmulq_f32(pb, inv_a))
+        };
+        let (nr, ng, nb) = if mono {
+            let mut h = [0u64; 4];
+            for i in 0..4 {
+                h[i] = rng::mix64(hash2(seed, (x + i) as i64 + xo, yi) ^ 0x9e37_79b9);
+            }
+            let n = if uniform {
+                let mut u = [0.0f32; 4];
+                for i in 0..4 {
+                    u[i] = (unit_f32(h[i]) * 2.0 - 1.0) * sqrt3;
+                }
+                unsafe { vld1q_f32(u.as_ptr()) }
+            } else {
+                unsafe { normal4(h) }
+            };
+            (n, n, n)
+        } else {
+            let mut hr = [0u64; 4];
+            let mut hg = [0u64; 4];
+            let mut hb = [0u64; 4];
+            for i in 0..4 {
+                let base = hash2(seed, (x + i) as i64 + xo, yi);
+                hr[i] = rng::mix64(base ^ 0x9e37_79b9);
+                hg[i] = rng::mix64(base ^ (2 * 0x9e37_79b9));
+                hb[i] = rng::mix64(base ^ (3 * 0x9e37_79b9));
+            }
+            if uniform {
+                let mut ur = [0.0f32; 4];
+                let mut ug = [0.0f32; 4];
+                let mut ub = [0.0f32; 4];
+                for i in 0..4 {
+                    ur[i] = (unit_f32(hr[i]) * 2.0 - 1.0) * sqrt3;
+                    ug[i] = (unit_f32(hg[i]) * 2.0 - 1.0) * sqrt3;
+                    ub[i] = (unit_f32(hb[i]) * 2.0 - 1.0) * sqrt3;
+                }
+                unsafe { (vld1q_f32(ur.as_ptr()), vld1q_f32(ug.as_ptr()), vld1q_f32(ub.as_ptr())) }
+            } else {
+                unsafe { (normal4(hr), normal4(hg), normal4(hb)) }
+            }
+        };
+        let or = vminnmq_f32(vmaxnmq_f32(vfmaq_f32(r, vs, nr), vminnmq_f32(r, zero)), vmaxnmq_f32(r, one));
+        let og = vminnmq_f32(vmaxnmq_f32(vfmaq_f32(g, vs, ng), vminnmq_f32(g, zero)), vmaxnmq_f32(g, one));
+        let ob = vminnmq_f32(vmaxnmq_f32(vfmaq_f32(b, vs, nb), vminnmq_f32(b, zero)), vmaxnmq_f32(b, one));
+        if opaque {
+            unsafe { store_rgba4(p, or, og, ob, a) };
+        } else {
+            unsafe { store_rgba4(p, vmulq_f32(or, a), vmulq_f32(og, a), vmulq_f32(ob, a), a) };
+        }
+        x += 4;
+    }
+    let draw = |hsh: u64| if uniform { (unit_f32(hsh) * 2.0 - 1.0) * sqrt3 } else { normal(hsh) };
+    while x < w {
+        let px = &mut row[x * 4..x * 4 + 4];
+        let a = px[3];
+        if a > 0.0 {
+            let inv = 1.0 / a;
+            let c = [px[0] * inv, px[1] * inv, px[2] * inv];
+            let base = hash2(seed, x as i64 + xo, yi);
+            let n: [f32; 3] =
+                std::array::from_fn(|k| draw(rng::mix64(base ^ ((if mono { 0 } else { k } as u64 + 1) * 0x9e37_79b9))));
+            let o = in_range(c, [c[0] + s * n[0], c[1] + s * n[1], c[2] + s * n[2]]);
+            px[0] = o[0] * a;
+            px[1] = o[1] * a;
+            px[2] = o[2] * a;
+        }
+        x += 1;
     }
 }
 

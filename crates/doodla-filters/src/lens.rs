@@ -413,6 +413,83 @@ unsafe fn accum_span_f64_avx2(
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn accum_span_f64_neon(
+    acc: &mut [f64],
+    rsum: &[f64],
+    off_l: usize,
+    fl: f64,
+    off_r: usize,
+    fr: f64,
+    weight: f64,
+) {
+    use std::arch::aarch64::*;
+    let w = acc.len();
+    let vfl = vdupq_n_f64(fl);
+    let vfr = vdupq_n_f64(fr);
+    let vw = vdupq_n_f64(weight);
+    let a_ptr = acc.as_mut_ptr();
+    let l_ptr = unsafe { rsum.as_ptr().add(off_l) };
+    let r_ptr = unsafe { rsum.as_ptr().add(off_r) };
+    let mut x = 0usize;
+    while x + 4 <= w {
+        let (r0, r1, r2, r3, l0, l1, l2, l3, cur0, cur1) = unsafe {
+            (
+                vld1q_f64(r_ptr.add(x)),
+                vld1q_f64(r_ptr.add(x + 1)),
+                vld1q_f64(r_ptr.add(x + 2)),
+                vld1q_f64(r_ptr.add(x + 3)),
+                vld1q_f64(l_ptr.add(x)),
+                vld1q_f64(l_ptr.add(x + 1)),
+                vld1q_f64(l_ptr.add(x + 2)),
+                vld1q_f64(l_ptr.add(x + 3)),
+                vld1q_f64(a_ptr.add(x)),
+                vld1q_f64(a_ptr.add(x + 2)),
+            )
+        };
+        let vr0 = vfmaq_f64(r0, vsubq_f64(r1, r0), vfr);
+        let vr1 = vfmaq_f64(r2, vsubq_f64(r3, r2), vfr);
+        let vl0 = vfmaq_f64(l0, vsubq_f64(l1, l0), vfl);
+        let vl1 = vfmaq_f64(l2, vsubq_f64(l3, l2), vfl);
+        let next0 = vfmaq_f64(cur0, vsubq_f64(vr0, vl0), vw);
+        let next1 = vfmaq_f64(cur1, vsubq_f64(vr1, vl1), vw);
+        unsafe {
+            vst1q_f64(a_ptr.add(x), next0);
+            vst1q_f64(a_ptr.add(x + 2), next1);
+        }
+        x += 4;
+    }
+    while x + 2 <= w {
+        let (r0, r1, l0, l1, cur) = unsafe {
+            (
+                vld1q_f64(r_ptr.add(x)),
+                vld1q_f64(r_ptr.add(x + 1)),
+                vld1q_f64(l_ptr.add(x)),
+                vld1q_f64(l_ptr.add(x + 1)),
+                vld1q_f64(a_ptr.add(x)),
+            )
+        };
+        let vr = vfmaq_f64(r0, vsubq_f64(r1, r0), vfr);
+        let vl = vfmaq_f64(l0, vsubq_f64(l1, l0), vfl);
+        let next = vfmaq_f64(cur, vsubq_f64(vr, vl), vw);
+        unsafe { vst1q_f64(a_ptr.add(x), next) };
+        x += 2;
+    }
+    while x < w {
+        unsafe {
+            let r0 = *r_ptr.add(x);
+            let r1 = *r_ptr.add(x + 1);
+            let vr = r0 + (r1 - r0) * fr;
+            let l0 = *l_ptr.add(x);
+            let l1 = *l_ptr.add(x + 1);
+            let vl = l0 + (l1 - l0) * fl;
+            *a_ptr.add(x) += (vr - vl) * weight;
+        }
+        x += 1;
+    }
+}
+
 #[inline]
 fn accum_span_f64_scalar(acc: &mut [f64], rsum: &[f64], op: SpanOp) {
     let w = acc.len();
@@ -427,7 +504,7 @@ fn accum_span_f64_scalar(acc: &mut [f64], rsum: &[f64], op: SpanOp) {
 
 /// Uniform-radius aperture gather without cat's-eye. Computes each padded input row's
 /// 4-plane `f64` prefix sum once in L1 cache and scatters it across all output rows in
-/// the current band using AVX2.
+/// the current band using AVX2/NEON.
 fn gather_uniform(data: &[f32], w: usize, h: usize, rad: f32, shape: &Shape, rim: f32, edge: Edge) -> Vec<f32> {
     let rr = rad.max(0.5);
     let pad = (rr * shape.reach()).ceil() as usize + 2;
@@ -474,6 +551,8 @@ fn gather_uniform(data: &[f32], w: usize, h: usize, rad: f32, shape: &Shape, rim
 
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = crate::simd::has_avx2_fma();
+    #[cfg(target_arch = "aarch64")]
+    let use_neon = crate::simd::has_neon();
 
     const BAND_H: usize = 16;
     par::bands_mut(&mut out, w * 4, BAND_H, |y0, band| {
@@ -558,6 +637,13 @@ fn gather_uniform(data: &[f32], w: usize, h: usize, rad: f32, shape: &Shape, rim
                         if use_avx2 {
                             unsafe {
                                 accum_span_f64_avx2(dst, rs, op.off_l, op.fl, op.off_r, op.fr, op.weight);
+                            }
+                            continue;
+                        }
+                        #[cfg(target_arch = "aarch64")]
+                        if use_neon {
+                            unsafe {
+                                accum_span_f64_neon(dst, rs, op.off_l, op.fl, op.off_r, op.fr, op.weight);
                             }
                             continue;
                         }
@@ -666,6 +752,48 @@ unsafe fn add_integral4_avx2(row: &[f64], n_pad: usize, pad_f: f64, xa: f64, xb:
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn add_integral4_neon(row: &[f64], n_pad: usize, pad_f: f64, xa: f64, xb: f64, w_mul: f64, acc: &mut [f64; 4]) {
+    use std::arch::aarch64::*;
+    let max_u = n_pad as f64;
+    let max_i = n_pad - 1;
+    let ua = (xa + pad_f).clamp(0.0, max_u);
+    let ia = (ua as usize).min(max_i);
+    let fa = vdupq_n_f64(ua - ia as f64);
+    let ub = (xb + pad_f).clamp(0.0, max_u);
+    let ib = (ub as usize).min(max_i);
+    let fb = vdupq_n_f64(ub - ib as f64);
+    let vw = vdupq_n_f64(w_mul);
+
+    let ptr = row.as_ptr();
+    let (a0_lo, a0_hi, a1_lo, a1_hi, b0_lo, b0_hi, b1_lo, b1_hi, cur_lo, cur_hi) = unsafe {
+        (
+            vld1q_f64(ptr.add(ia * 4)),
+            vld1q_f64(ptr.add(ia * 4 + 2)),
+            vld1q_f64(ptr.add((ia + 1) * 4)),
+            vld1q_f64(ptr.add((ia + 1) * 4 + 2)),
+            vld1q_f64(ptr.add(ib * 4)),
+            vld1q_f64(ptr.add(ib * 4 + 2)),
+            vld1q_f64(ptr.add((ib + 1) * 4)),
+            vld1q_f64(ptr.add((ib + 1) * 4 + 2)),
+            vld1q_f64(acc.as_ptr()),
+            vld1q_f64(acc.as_ptr().add(2)),
+        )
+    };
+    let va_lo = vfmaq_f64(a0_lo, vsubq_f64(a1_lo, a0_lo), fa);
+    let va_hi = vfmaq_f64(a0_hi, vsubq_f64(a1_hi, a0_hi), fa);
+    let vb_lo = vfmaq_f64(b0_lo, vsubq_f64(b1_lo, b0_lo), fb);
+    let vb_hi = vfmaq_f64(b0_hi, vsubq_f64(b1_hi, b0_hi), fb);
+    let next_lo = vfmaq_f64(cur_lo, vsubq_f64(vb_lo, va_lo), vw);
+    let next_hi = vfmaq_f64(cur_hi, vsubq_f64(vb_hi, va_hi), vw);
+    unsafe {
+        vst1q_f64(acc.as_mut_ptr(), next_lo);
+        vst1q_f64(acc.as_mut_ptr().add(2), next_hi);
+    }
+}
+
 #[inline]
 fn add_integral4_scalar(row: &[f64], n_pad: usize, pad_f: f64, xa: f64, xb: f64, w_mul: f64, acc: &mut [f64; 4]) {
     let max_u = n_pad as f64;
@@ -700,6 +828,8 @@ fn gather_varying(
     let mut out = vec![0.0f32; data.len()];
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = crate::simd::has_avx2_fma();
+    #[cfg(target_arch = "aarch64")]
+    let use_neon = crate::simd::has_neon();
 
     let use_cat = cats_eye > 1e-4;
     let inv_w = 2.0 / w.max(1) as f32;
@@ -828,7 +958,15 @@ fn gather_varying(
                             } else {
                                 add_integral4_scalar(srow, n_pad, pad_f, xa, xb, weight, &mut acc);
                             }
-                            #[cfg(not(target_arch = "x86_64"))]
+                            #[cfg(target_arch = "aarch64")]
+                            if use_neon {
+                                unsafe {
+                                    add_integral4_neon(srow, n_pad, pad_f, xa, xb, weight, &mut acc);
+                                }
+                            } else {
+                                add_integral4_scalar(srow, n_pad, pad_f, xa, xb, weight, &mut acc);
+                            }
+                            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                             add_integral4_scalar(srow, n_pad, pad_f, xa, xb, weight, &mut acc);
                         }
                         wsum += width * weight;
