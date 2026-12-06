@@ -456,6 +456,162 @@ mod avx2_alpha {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+mod neon_alpha {
+    use crate::simd::neon::{load_rgba4, smoothstep4, store_rgba4};
+    use crate::util::{LUMA, luma, smoothstep, unpremul};
+    use doodla_core::Color;
+    use std::arch::aarch64::*;
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn mask_and(mask: uint32x4_t, val: float32x4_t) -> float32x4_t {
+        vreinterpretq_f32_u32(vandq_u32(mask, vreinterpretq_u32_f32(val)))
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn alpha_from_luminance_chunk(chunk: &mut [f32], inv: bool, fill: Option<Color>) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let lr = vdupq_n_f32(LUMA[0]);
+        let lg = vdupq_n_f32(LUMA[1]);
+        let lb = vdupq_n_f32(LUMA[2]);
+        let eps = vdupq_n_f32(1e-4);
+        let vbg = vdupq_n_f32(if inv { 1.0 } else { 0.0 });
+        let n = chunk.len() / 4;
+        let mut i = 0;
+        let ptr = chunk.as_mut_ptr();
+        while i + 4 <= n {
+            let p = unsafe { ptr.add(i * 4) };
+            let (pr, pg, pb, a) = unsafe { load_rgba4(p) };
+            let pos = vcgtq_f32(a, zero);
+            let inv_a = mask_and(pos, vdivq_f32(one, vbslq_f32(pos, a, one)));
+            let r = vmulq_f32(pr, inv_a);
+            let g = vmulq_f32(pg, inv_a);
+            let b = vmulq_f32(pb, inv_a);
+            let l = vminnmq_f32(one, vmaxnmq_f32(zero, vfmaq_f32(vfmaq_f32(vmulq_f32(lb, b), lg, g), lr, r)));
+            let k = if inv { vsubq_f32(one, l) } else { l };
+            let na0 = vminnmq_f32(one, vmaxnmq_f32(zero, vmulq_f32(k, a)));
+            if let Some(f) = fill {
+                let na = vmulq_f32(na0, vdupq_n_f32(f.a));
+                unsafe {
+                    store_rgba4(
+                        p,
+                        vmulq_f32(vdupq_n_f32(f.r), na),
+                        vmulq_f32(vdupq_n_f32(f.g), na),
+                        vmulq_f32(vdupq_n_f32(f.b), na),
+                        na,
+                    );
+                }
+            } else {
+                let unmix = vcgtq_f32(na0, eps);
+                let inv_k = vdivq_f32(one, vmaxnmq_f32(k, eps));
+                let ur = vminnmq_f32(one, vmaxnmq_f32(zero, vfmaq_f32(vbg, vsubq_f32(r, vbg), inv_k)));
+                let ug = vminnmq_f32(one, vmaxnmq_f32(zero, vfmaq_f32(vbg, vsubq_f32(g, vbg), inv_k)));
+                let ub = vminnmq_f32(one, vmaxnmq_f32(zero, vfmaq_f32(vbg, vsubq_f32(b, vbg), inv_k)));
+                let cr = vbslq_f32(unmix, ur, r);
+                let cg = vbslq_f32(unmix, ug, g);
+                let cb = vbslq_f32(unmix, ub, b);
+                unsafe { store_rgba4(p, vmulq_f32(cr, na0), vmulq_f32(cg, na0), vmulq_f32(cb, na0), na0) };
+            }
+            i += 4;
+        }
+        for px in chunk[i * 4..].chunks_exact_mut(4) {
+            let (c, a) = unpremul(px);
+            let l = luma(c).clamp(0.0, 1.0);
+            let k = if inv { 1.0 - l } else { l };
+            let na = (k * a).clamp(0.0, 1.0);
+            let col = match fill {
+                Some(f) => [f.r, f.g, f.b],
+                None if na > 1e-4 => {
+                    let bg = if inv { 1.0 } else { 0.0 };
+                    std::array::from_fn(|j| (bg + (c[j] - bg) / k.max(1e-4)).clamp(0.0, 1.0))
+                }
+                None => c,
+            };
+            let na = na * fill.map_or(1.0, |f| f.a);
+            px[0] = col[0] * na;
+            px[1] = col[1] * na;
+            px[2] = col[2] * na;
+            px[3] = na;
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn threshold_alpha_chunk(chunk: &mut [f32], lv: f32, s: f32) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let vlv = vdupq_n_f32(lv);
+        let vlo = vdupq_n_f32(lv - s);
+        let vhi = vdupq_n_f32(lv + s);
+        let soft = s > 0.0;
+        let n = chunk.len() / 4;
+        let mut i = 0;
+        let ptr = chunk.as_mut_ptr();
+        while i + 4 <= n {
+            let p = unsafe { ptr.add(i * 4) };
+            let (pr, pg, pb, a) = unsafe { load_rgba4(p) };
+            let pos = vcgtq_f32(a, zero);
+            let na = if soft {
+                unsafe { smoothstep4(vlo, vhi, a) }
+            } else {
+                let hit = vandq_u32(vcgeq_f32(a, vlv), pos);
+                mask_and(hit, one)
+            };
+            let scale = mask_and(pos, vdivq_f32(na, vbslq_f32(pos, a, one)));
+            unsafe { store_rgba4(p, vmulq_f32(pr, scale), vmulq_f32(pg, scale), vmulq_f32(pb, scale), na) };
+            i += 4;
+        }
+        for px in chunk[i * 4..].chunks_exact_mut(4) {
+            let (c, a) = unpremul(px);
+            let na = if soft {
+                smoothstep(lv - s, lv + s, a)
+            } else if a >= lv && a > 0.0 {
+                1.0
+            } else {
+                0.0
+            };
+            px[0] = c[0] * na;
+            px[1] = c[1] * na;
+            px[2] = c[2] * na;
+            px[3] = na;
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn invert_alpha_chunk(chunk: &mut [f32], fill: Color) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let fr = vdupq_n_f32(fill.r);
+        let fg = vdupq_n_f32(fill.g);
+        let fb = vdupq_n_f32(fill.b);
+        let n = chunk.len() / 4;
+        let mut i = 0;
+        let ptr = chunk.as_mut_ptr();
+        while i + 4 <= n {
+            let p = unsafe { ptr.add(i * 4) };
+            let (pr, pg, pb, a) = unsafe { load_rgba4(p) };
+            let na = vminnmq_f32(one, vmaxnmq_f32(zero, vsubq_f32(one, a)));
+            let pos = vcgtq_f32(a, zero);
+            let scale = vdivq_f32(na, vbslq_f32(pos, a, one));
+            let or = vbslq_f32(pos, vmulq_f32(pr, scale), vmulq_f32(fr, na));
+            let og = vbslq_f32(pos, vmulq_f32(pg, scale), vmulq_f32(fg, na));
+            let ob = vbslq_f32(pos, vmulq_f32(pb, scale), vmulq_f32(fb, na));
+            unsafe { store_rgba4(p, or, og, ob, na) };
+            i += 4;
+        }
+        for px in chunk[i * 4..].chunks_exact_mut(4) {
+            let (c, a) = unpremul(px);
+            let col = if a > 0.0 { c } else { [fill.r, fill.g, fill.b] };
+            let na = (1.0 - a).clamp(0.0, 1.0);
+            px[0] = col[0] * na;
+            px[1] = col[1] * na;
+            px[2] = col[2] * na;
+            px[3] = na;
+        }
+    }
+}
+
 fn alpha_from_luminance(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let inv = p.b("invert");
     let fill = if p.is_set("color") { Some(p.color("color")) } else { None };
@@ -464,6 +620,13 @@ fn alpha_from_luminance(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Valu
     if simd::has_avx2_fma() {
         par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
             avx2_alpha::alpha_from_luminance_chunk(ch, inv, fill);
+        });
+        return Ok(Value::None);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_alpha::alpha_from_luminance_chunk(ch, inv, fill);
         });
         return Ok(Value::None);
     }
@@ -515,6 +678,13 @@ fn threshold_alpha(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_alpha::threshold_alpha_chunk(ch, lv, s);
+        });
+        return Ok(Value::None);
+    }
     crate::util::map_px(layer, |_, _, px| {
         let (c, a) = unpremul(px);
         let na = if s > 0.0 {
@@ -549,6 +719,13 @@ fn invert_alpha(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     if simd::has_avx2_fma() {
         par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
             avx2_alpha::invert_alpha_chunk(ch, fill);
+        });
+        return Ok(Value::None);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_alpha::invert_alpha_chunk(ch, fill);
         });
         return Ok(Value::None);
     }

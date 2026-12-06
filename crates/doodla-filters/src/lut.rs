@@ -361,6 +361,75 @@ unsafe fn lut3d_chunk_fma(chunk: &mut [f32], data4: &[[f32; 4]], n: usize, min: 
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn lut3d_chunk_neon(chunk: &mut [f32], data4: &[[f32; 4]], n: usize, min: [f32; 3], scale: [f32; 3]) {
+    use std::arch::aarch64::*;
+    let n2 = n * n;
+    let max_i = n - 2;
+    let m = (n - 1) as f32;
+    let dptr = data4.as_ptr();
+    let (min0, min1, min2) = (min[0], min[1], min[2]);
+    let (sc0, sc1, sc2) = (scale[0], scale[1], scale[2]);
+
+    for px in chunk.chunks_exact_mut(4) {
+        let a = px[3];
+        if a <= 0.0 {
+            continue;
+        }
+        let (cr, cg, cb) = if a == 1.0 {
+            (px[0], px[1], px[2])
+        } else {
+            let inv = 1.0 / a;
+            (px[0] * inv, px[1] * inv, px[2] * inv)
+        };
+        let fr = ((cr - min0) * sc0).clamp(0.0, m);
+        let fg = ((cg - min1) * sc1).clamp(0.0, m);
+        let fb = ((cb - min2) * sc2).clamp(0.0, m);
+        let ir = (fr as usize).min(max_i);
+        let ig = (fg as usize).min(max_i);
+        let ib = (fb as usize).min(max_i);
+        let r = fr - ir as f32;
+        let g = fg - ig as f32;
+        let b = fb - ib as f32;
+        let base = ib * n2 + ig * n + ir;
+        let (w0, i1, w1, i2, w2, w3) = if r > g {
+            if g > b {
+                (1.0 - r, base + 1, r - g, base + n + 1, g - b, b)
+            } else if r > b {
+                (1.0 - r, base + 1, r - b, base + n2 + 1, b - g, g)
+            } else {
+                (1.0 - b, base + n2, b - r, base + n2 + 1, r - g, g)
+            }
+        } else if b > g {
+            (1.0 - b, base + n2, b - g, base + n2 + n, g - r, r)
+        } else if b > r {
+            (1.0 - g, base + n, g - b, base + n2 + n, b - r, r)
+        } else {
+            (1.0 - g, base + n, g - r, base + n + 1, r - b, b)
+        };
+        let (v0, v1, v2, v3) = unsafe {
+            (
+                vld1q_f32((*dptr.add(base)).as_ptr()),
+                vld1q_f32((*dptr.add(i1)).as_ptr()),
+                vld1q_f32((*dptr.add(i2)).as_ptr()),
+                vld1q_f32((*dptr.add(base + n2 + n + 1)).as_ptr()),
+            )
+        };
+        let acc = vfmaq_f32(
+            vfmaq_f32(vfmaq_f32(vmulq_f32(v0, vdupq_n_f32(w0)), v1, vdupq_n_f32(w1)), v2, vdupq_n_f32(w2)),
+            v3,
+            vdupq_n_f32(w3),
+        );
+        let out = if a == 1.0 { acc } else { vmulq_f32(acc, vdupq_n_f32(a)) };
+        let mut tmp = [0.0f32; 4];
+        unsafe { vst1q_f32(tmp.as_mut_ptr(), out) };
+        px[0] = tmp[0];
+        px[1] = tmp[1];
+        px[2] = tmp[2];
+    }
+}
+
 /// Apply a `.cube` lookup table.
 pub const LUT: OpSpec = OpSpec {
     name: "lut",
@@ -553,6 +622,15 @@ fn apply_compiled(layer: &mut doodla_core::Layer, compiled: &CompiledCube) {
             });
             return;
         }
+        #[cfg(target_arch = "aarch64")]
+        if cube.shaper.is_none() && crate::simd::has_neon() {
+            let m = (cube.size3 - 1) as f32;
+            let scale = [inv[0] * m, inv[1] * m, inv[2] * m];
+            doodla_core::par::chunks_mut(&mut layer.data, 4 * 4096, |_, ch| unsafe {
+                lut3d_chunk_neon(ch, &compiled.data4, cube.size3, min, scale);
+            });
+            return;
+        }
         map_rgb(layer, |c| {
             let c = cube.shape(c);
             let u = [
@@ -686,6 +764,13 @@ mod tests {
             if crate::simd::has_avx2_fma() {
                 let m = (c.size3 - 1) as f32;
                 unsafe { lut3d_chunk_fma(&mut px, &compiled.data4, c.size3, c.min, [m, m, m]) };
+                let err = px.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                assert!(err < 1e-5, "w={w} err={err}");
+            }
+            #[cfg(target_arch = "aarch64")]
+            if crate::simd::has_neon() {
+                let m = (c.size3 - 1) as f32;
+                unsafe { lut3d_chunk_neon(&mut px, &compiled.data4, c.size3, c.min, [m, m, m]) };
                 let err = px.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
                 assert!(err < 1e-5, "w={w} err={err}");
             }

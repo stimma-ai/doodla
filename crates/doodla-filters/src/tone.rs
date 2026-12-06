@@ -115,6 +115,13 @@ fn levels(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::levels_chunk(ch, b, inv_span, inv_g, ob, out_span, chans);
+        });
+        return Ok(Value::None);
+    }
     let lut = Lut1::new(LUT_N, |x| ob + out_span * ((x - b) * inv_span).clamp(0.0, 1.0).powf(inv_g));
     apply_lut(ctx, lut, chans)
 }
@@ -282,6 +289,13 @@ fn exposure(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::exposure_chunk(ch, k, off, g);
+        });
+        return Ok(Value::None);
+    }
     let lut = Lut1::new(LUT_N, |x| {
         let v = srgb_to_linear(x) * k + off;
         let e = linear_to_srgb(v);
@@ -329,6 +343,13 @@ fn brightness_contrast(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if simd::has_avx2_fma() {
         par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
             avx2_ops::brightness_contrast_chunk(ch, g, v, pv, k);
+        });
+        return Ok(Value::None);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::brightness_contrast_chunk(ch, g, v, pv, k);
         });
         return Ok(Value::None);
     }
@@ -494,6 +515,13 @@ fn hue_saturation(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, chunk| unsafe {
+            neon_ops::hue_saturation_chunk(chunk, hue, ch, sh, sat, light, range);
+        });
+        return Ok(Value::None);
+    }
     map_rgb(layer, |c| hue_sat_pixel(c, hue, ch, sh, sat, light, range));
     Ok(Value::None)
 }
@@ -558,6 +586,13 @@ fn vibrance(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::vibrance_chunk(ch, s);
+        });
+        return Ok(Value::None);
+    }
     map_rgb(layer, |c| vibrance_pixel(c, s));
     Ok(Value::None)
 }
@@ -618,6 +653,13 @@ fn color_balance(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if simd::has_avx2_fma() {
         par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
             avx2_ops::color_balance_chunk(ch, s, m, h, keep);
+        });
+        return Ok(Value::None);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::color_balance_chunk(ch, s, m, h, keep);
         });
         return Ok(Value::None);
     }
@@ -698,6 +740,13 @@ fn temperature(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::temperature_chunk(ch, g);
+        });
+        return Ok(Value::None);
+    }
     map_rgb(layer, |c| temperature_pixel(c, g));
     Ok(Value::None)
 }
@@ -767,6 +816,13 @@ fn channel_mixer(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::channel_mixer_chunk(ch, r, g, b, lin);
+        });
+        return Ok(Value::None);
+    }
     map_rgb(layer, |c| channel_mixer_pixel(c, r, g, b, lin));
     Ok(Value::None)
 }
@@ -814,6 +870,13 @@ fn black_and_white(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::bw_chunk(ch, k);
+        });
+        return Ok(Value::None);
+    }
     map_rgb(layer, |c| bw_pixel(c, k));
     Ok(Value::None)
 }
@@ -838,6 +901,13 @@ fn invert(ctx: &mut OpCtx, _p: &Params) -> Result<Value> {
     if simd::has_avx2_fma() {
         par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
             avx2_ops::invert_chunk(ch);
+        });
+        return Ok(Value::None);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::invert_chunk(ch);
         });
         return Ok(Value::None);
     }
@@ -890,6 +960,13 @@ fn threshold(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::threshold_chunk(ch, lv, s);
+        });
+        return Ok(Value::None);
+    }
     map_rgb(layer, |c| threshold_pixel(c, lv, s));
     Ok(Value::None)
 }
@@ -912,6 +989,13 @@ fn posterize(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if simd::has_avx2_fma() {
         par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
             avx2_ops::posterize_chunk(ch, n, inv_n);
+        });
+        return Ok(Value::None);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::posterize_chunk(ch, n, inv_n);
         });
         return Ok(Value::None);
     }
@@ -1176,6 +1260,13 @@ fn selective_color(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if simd::has_avx2_fma() {
         par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
             avx2_ops::selective_color_chunk(ch, fam, adj, k, rel);
+        });
+        return Ok(Value::None);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::selective_color_chunk(ch, fam, adj, k, rel);
         });
         return Ok(Value::None);
     }
@@ -1446,6 +1537,13 @@ fn match_color(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         return Ok(Value::None);
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::match_color_chunk(ch, t32, ms, md, keep_l);
+        });
+        return Ok(Value::None);
+    }
     map_rgb(layer, |c| match_color_pixel(c, t32, ms, md, keep_l));
     Ok(Value::None)
 }
@@ -1559,6 +1657,13 @@ fn tone_map(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if simd::has_avx2_fma() {
         par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
             avx2_ops::tone_map_chunk(ch, k, method);
+        });
+        return Ok(Value::None);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if simd::has_neon() {
+        par::chunks_mut(&mut layer.data, CHUNK_FLOATS, |_, ch| unsafe {
+            neon_ops::tone_map_chunk(ch, k, method);
         });
         return Ok(Value::None);
     }
@@ -2045,7 +2150,8 @@ mod avx2_ops {
             map_rgb_slice_avx2(
                 chunk,
                 |r, g, b| {
-                    let l = _mm256_fmadd_ps(lr, r, _mm256_fmadd_ps(lg, g, _mm256_mul_ps(lb, b)));
+                    let l =
+                        _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(lr, r), _mm256_mul_ps(lg, g)), _mm256_mul_ps(lb, b));
                     let v = if soft {
                         smoothstep8(vlo, vhi, l)
                     } else {
@@ -2065,11 +2171,16 @@ mod avx2_ops {
             let one = _mm256_set1_ps(1.0);
             let vn = _mm256_set1_ps(n);
             let vin = _mm256_set1_ps(inv_n);
-            let half = _mm256_set1_ps(0.5);
-            // Match f32::round() (half away from zero on non-negative values): floor(x + 0.5).
+            // Largest f32 strictly below 0.5: for any non-negative finite x < 2^23,
+            // floor(x + 0x3effffff) matches f32::round() bit-for-bit without rounding
+            // 0.5 - ulp/2 up to 1.0.
+            let before_half = _mm256_set1_ps(f32::from_bits(0x3eff_ffff));
+            let neg_zero = _mm256_set1_epi32(i32::MIN);
             let post = |x: __m256| -> __m256 {
                 let c = _mm256_min_ps(one, _mm256_max_ps(zero, x));
-                _mm256_mul_ps(_mm256_floor_ps(_mm256_fmadd_ps(c, vn, half)), vin)
+                let r = _mm256_mul_ps(_mm256_floor_ps(_mm256_add_ps(_mm256_mul_ps(c, vn), before_half)), vin);
+                let is_nz = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_castps_si256(x), neg_zero));
+                _mm256_blendv_ps(r, x, is_nz)
             };
             map_rgb_slice_avx2(
                 chunk,
@@ -2225,6 +2336,636 @@ mod avx2_ops {
     }
 }
 
+// ---------------------------------------------------------------------------
+// NEON + FMA 4-wide exact kernels
+
+#[cfg(target_arch = "aarch64")]
+mod neon_ops {
+    use super::*;
+    use crate::simd::neon::*;
+    use std::arch::aarch64::*;
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn mask_and(mask: uint32x4_t, val: float32x4_t) -> float32x4_t {
+        vreinterpretq_f32_u32(vandq_u32(mask, vreinterpretq_u32_f32(val)))
+    }
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    unsafe fn pow_pos4(x: float32x4_t, exp: float32x4_t) -> float32x4_t {
+        let zero = vdupq_n_f32(0.0);
+        let pos = vcgtq_f32(x, zero);
+        let safe = vbslq_f32(pos, x, vdupq_n_f32(1.0));
+        let res = unsafe { exp2_4(vmulq_f32(exp, log2_4(safe))) };
+        mask_and(pos, res)
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn levels_chunk(
+        chunk: &mut [f32],
+        b: f32,
+        inv_span: f32,
+        inv_g: f32,
+        ob: f32,
+        out_span: f32,
+        chans: [bool; 3],
+    ) {
+        let vb = vdupq_n_f32(b);
+        let vis = vdupq_n_f32(inv_span);
+        let vig = vdupq_n_f32(inv_g);
+        let vob = vdupq_n_f32(ob);
+        let vos = vdupq_n_f32(out_span);
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let linear_g = inv_g == 1.0;
+        unsafe {
+            let map1 = |x: float32x4_t| -> float32x4_t {
+                let u = vminnmq_f32(one, vmaxnmq_f32(zero, vmulq_f32(vsubq_f32(x, vb), vis)));
+                let g = if linear_g { u } else { pow_pos4(u, vig) };
+                vfmaq_f32(vob, vos, g)
+            };
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b_| {
+                    (
+                        if chans[0] { map1(r) } else { r },
+                        if chans[1] { map1(g) } else { g },
+                        if chans[2] { map1(b_) } else { b_ },
+                    )
+                },
+                |c| {
+                    let f = |x: f32| ob + out_span * ((x - b) * inv_span).clamp(0.0, 1.0).powf(inv_g);
+                    [
+                        if chans[0] { f(c[0]) } else { c[0] },
+                        if chans[1] { f(c[1]) } else { c[1] },
+                        if chans[2] { f(c[2]) } else { c[2] },
+                    ]
+                },
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn exposure_chunk(chunk: &mut [f32], k: f32, off: f32, g: f32) {
+        let vk = vdupq_n_f32(k);
+        let voff = vdupq_n_f32(off);
+        let vg = vdupq_n_f32(g);
+        let unit_g = g == 1.0;
+        unsafe {
+            let map1 = |x: float32x4_t| -> float32x4_t {
+                let lin = vfmaq_f32(voff, srgb_to_linear4(x), vk);
+                let e = linear_to_srgb4(lin);
+                if unit_g { e } else { pow_pos4(e, vg) }
+            };
+            map_rgb_slice_neon(
+                chunk,
+                |r, g_, b| (map1(r), map1(g_), map1(b)),
+                |c| {
+                    let f = |x: f32| {
+                        let e = linear_to_srgb(srgb_to_linear(x) * k + off);
+                        if g == 1.0 { e } else { e.max(0.0).powf(g) }
+                    };
+                    [f(c[0]), f(c[1]), f(c[2])]
+                },
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn brightness_contrast_chunk(chunk: &mut [f32], g: f32, v: f32, pv: f32, k: f32) {
+        let vg = vdupq_n_f32(g);
+        let vpv = vdupq_n_f32(pv);
+        let vinv_pv = vdupq_n_f32(1.0 / pv);
+        let v1mpv = vdupq_n_f32(1.0 - pv);
+        let vinv_1mpv = vdupq_n_f32(1.0 / (1.0 - pv));
+        let vk = vdupq_n_f32(k);
+        let vnv = vdupq_n_f32(-v);
+        let one = vdupq_n_f32(1.0);
+        let has_g = g != 1.0;
+        unsafe {
+            let map1 = |x: float32x4_t| -> float32x4_t {
+                let x = if has_g { pow_pos4(x, vg) } else { x };
+                if v < 0.0 {
+                    vfmaq_f32(x, vsubq_f32(vpv, x), vnv)
+                } else if v == 0.0 {
+                    x
+                } else {
+                    let lo = vmulq_f32(vpv, pow_pos4(vmulq_f32(x, vinv_pv), vk));
+                    let hi = vfmsq_f32(one, v1mpv, pow_pos4(vmulq_f32(vsubq_f32(one, x), vinv_1mpv), vk));
+                    vbslq_f32(vcltq_f32(x, vpv), lo, hi)
+                }
+            };
+            map_rgb_slice_neon(
+                chunk,
+                |r, g_, b| (map1(r), map1(g_), map1(b)),
+                |c| {
+                    let f = |x: f32| {
+                        let x = if g != 1.0 { x.max(0.0).powf(g) } else { x };
+                        if v < 0.0 {
+                            x + (pv - x) * -v
+                        } else if v == 0.0 {
+                            x
+                        } else if x < pv {
+                            pv * (x / pv).max(0.0).powf(k)
+                        } else {
+                            1.0 - (1.0 - pv) * ((1.0 - x) / (1.0 - pv)).max(0.0).powf(k)
+                        }
+                    };
+                    [f(c[0]), f(c[1]), f(c[2])]
+                },
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn hue_saturation_chunk(
+        chunk: &mut [f32],
+        hue: f32,
+        ch: f32,
+        sh: f32,
+        sat: f32,
+        light: f32,
+        range: HueRange,
+    ) {
+        let vch = vdupq_n_f32(ch);
+        let vsh = vdupq_n_f32(sh);
+        let vsat = vdupq_n_f32(sat);
+        let vlight = vdupq_n_f32(light);
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| {
+                    let w = match range {
+                        HueRange::All => one,
+                        HueRange::Band { center, inner, outer } => {
+                            let (h, s) = hue_sat4(r, g, b);
+                            let sw = smoothstep4(zero, vdupq_n_f32(0.12), s);
+                            vmulq_f32(sw, hue_band4(h, center, inner, outer))
+                        }
+                    };
+                    if matches!(range, HueRange::Band { .. }) && vmaxvq_u32(vcgtq_f32(w, zero)) == 0 {
+                        return (r, g, b);
+                    }
+                    let (ol, oa, ob) = to_oklab4(r, g, b);
+                    let (cw, sw) = match range {
+                        HueRange::All => (vch, vsh),
+                        HueRange::Band { .. } if hue == 0.0 => (one, zero),
+                        HueRange::Band { .. } => {
+                            let partial = vandq_u32(vcgtq_f32(w, zero), vcltq_f32(w, one));
+                            if vmaxvq_u32(partial) == 0 {
+                                let is1 = vcgeq_f32(w, one);
+                                (vbslq_f32(is1, vch, one), vbslq_f32(is1, vsh, zero))
+                            } else {
+                                let mut wv = [0.0f32; 4];
+                                let mut cv = [1.0f32; 4];
+                                let mut sv = [0.0f32; 4];
+                                vst1q_f32(wv.as_mut_ptr(), w);
+                                for i in 0..4 {
+                                    if wv[i] >= 1.0 {
+                                        cv[i] = ch;
+                                        sv[i] = sh;
+                                    } else if wv[i] > 0.0 {
+                                        let (si, co) = (hue * wv[i]).sin_cos();
+                                        cv[i] = co;
+                                        sv[i] = si;
+                                    }
+                                }
+                                (vld1q_f32(cv.as_ptr()), vld1q_f32(sv.as_ptr()))
+                            }
+                        }
+                    };
+                    let k = vmaxnmq_f32(zero, vfmaq_f32(one, vsat, w));
+                    let na = vmulq_f32(vfmsq_f32(vmulq_f32(oa, cw), ob, sw), k);
+                    let nb = vmulq_f32(vfmaq_f32(vmulq_f32(ob, cw), oa, sw), k);
+                    let lw = vmulq_f32(vlight, w);
+                    let l_pos = vfmaq_f32(ol, vsubq_f32(one, ol), lw);
+                    let l_neg = vmulq_f32(ol, vaddq_f32(one, lw));
+                    let nl = vbslq_f32(vcgeq_f32(lw, zero), l_pos, l_neg);
+                    let fade = vsubq_f32(one, vabsq_f32(lw));
+                    let (or, og, ob_) = from_oklab_gamut4(nl, vmulq_f32(na, fade), vmulq_f32(nb, fade));
+                    if matches!(range, HueRange::All) {
+                        (or, og, ob_)
+                    } else {
+                        let active = vcgtq_f32(w, zero);
+                        (vbslq_f32(active, or, r), vbslq_f32(active, og, g), vbslq_f32(active, ob_, b))
+                    }
+                },
+                |c| hue_sat_pixel(c, hue, ch, sh, sat, light, range),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn vibrance_chunk(chunk: &mut [f32], s: f32) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let vs = vdupq_n_f32(s);
+        let vsc = vdupq_n_f32(57f32.to_radians().cos());
+        let vss = vdupq_n_f32(57f32.to_radians().sin());
+        let c35 = vdupq_n_f32(35f32.to_radians().cos());
+        let c12 = vdupq_n_f32(12f32.to_radians().cos());
+        let pos_s = s >= 0.0;
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| {
+                    let (ol, oa, ob) = to_oklab4(r, g, b);
+                    let chroma = vsqrtq_f32(vfmaq_f32(vmulq_f32(ob, ob), oa, oa));
+                    let n = vminnmq_f32(one, vmaxnmq_f32(zero, vmulq_f32(chroma, vdupq_n_f32(4.0))));
+                    let k = if pos_s {
+                        let valid = vcgtq_f32(chroma, vdupq_n_f32(1e-6));
+                        let safe_c = vbslq_f32(valid, chroma, one);
+                        let cosang = mask_and(valid, vdivq_f32(vfmaq_f32(vmulq_f32(ob, vss), oa, vsc), safe_c));
+                        let skin = vmulq_f32(
+                            smoothstep4(c35, c12, cosang),
+                            vsubq_f32(one, smoothstep4(vdupq_n_f32(0.08), vdupq_n_f32(0.16), chroma)),
+                        );
+                        let omt = vsubq_f32(one, n);
+                        let boost = vmulq_f32(
+                            vmulq_f32(vs, vmulq_f32(omt, omt)),
+                            vmulq_f32(vdupq_n_f32(1.6), vfmsq_f32(one, vdupq_n_f32(0.6), skin)),
+                        );
+                        vaddq_f32(one, boost)
+                    } else {
+                        let f = vfmaq_f32(one, vs, vfmaq_f32(vdupq_n_f32(0.3), vdupq_n_f32(0.7), n));
+                        vmaxnmq_f32(zero, f)
+                    };
+                    from_oklab_gamut4(ol, vmulq_f32(oa, k), vmulq_f32(ob, k))
+                },
+                |c| vibrance_pixel(c, s),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn color_balance_chunk(chunk: &mut [f32], s: [f32; 3], m: [f32; 3], h: [f32; 3], keep: bool) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let lr = vdupq_n_f32(LUMA[0]);
+        let lg = vdupq_n_f32(LUMA[1]);
+        let lb = vdupq_n_f32(LUMA[2]);
+        let vs = [vdupq_n_f32(s[0]), vdupq_n_f32(s[1]), vdupq_n_f32(s[2])];
+        let vm = [vdupq_n_f32(m[0]), vdupq_n_f32(m[1]), vdupq_n_f32(m[2])];
+        let vh = [vdupq_n_f32(h[0]), vdupq_n_f32(h[1]), vdupq_n_f32(h[2])];
+        let c06 = vdupq_n_f32(0.6);
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| {
+                    let l = vminnmq_f32(one, vmaxnmq_f32(zero, vfmaq_f32(vfmaq_f32(vmulq_f32(lb, b), lg, g), lr, r)));
+                    let ws = vsubq_f32(one, smoothstep4(zero, vdupq_n_f32(0.55), l));
+                    let wh = smoothstep4(vdupq_n_f32(0.45), one, l);
+                    let wm = vmaxnmq_f32(zero, vsubq_f32(vsubq_f32(one, ws), wh));
+                    let shift = |x: float32x4_t, k: usize| -> float32x4_t {
+                        let d = vfmaq_f32(vfmaq_f32(vmulq_f32(wh, vh[k]), wm, vm[k]), ws, vs[k]);
+                        let d6 = vmulq_f32(d, c06);
+                        let pos = vfmaq_f32(x, vmaxnmq_f32(zero, vsubq_f32(one, x)), d6);
+                        let neg = vmulq_f32(x, vaddq_f32(one, d6));
+                        vbslq_f32(vcgeq_f32(d, zero), pos, neg)
+                    };
+                    let mut or = shift(r, 0);
+                    let mut og = shift(g, 1);
+                    let mut ob = shift(b, 2);
+                    if keep {
+                        let ol = vfmaq_f32(vfmaq_f32(vmulq_f32(lb, ob), lg, og), lr, or);
+                        let dl = vsubq_f32(l, ol);
+                        or = vaddq_f32(or, dl);
+                        og = vaddq_f32(og, dl);
+                        ob = vaddq_f32(ob, dl);
+                    }
+                    (or, og, ob)
+                },
+                |c| color_balance_pixel(c, s, m, h, keep),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn temperature_chunk(chunk: &mut [f32], g: [f32; 3]) {
+        let gr = vdupq_n_f32(g[0]);
+        let gg = vdupq_n_f32(g[1]);
+        let gb = vdupq_n_f32(g[2]);
+        let (kr, kg, kb) = (vdupq_n_f32(0.2126), vdupq_n_f32(0.7152), vdupq_n_f32(0.0722));
+        let tiny = vdupq_n_f32(1e-12);
+        let one = vdupq_n_f32(1.0);
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g_, b| {
+                    let (lr, lg, lb) = (srgb_to_linear4(r), srgb_to_linear4(g_), srgb_to_linear4(b));
+                    let (or, og, ob) = (vmulq_f32(lr, gr), vmulq_f32(lg, gg), vmulq_f32(lb, gb));
+                    let yi = vfmaq_f32(vfmaq_f32(vmulq_f32(kr, lr), kg, lg), kb, lb);
+                    let yo = vfmaq_f32(vfmaq_f32(vmulq_f32(kr, or), kg, og), kb, ob);
+                    let ok = vcgtq_f32(yo, tiny);
+                    let k = vbslq_f32(ok, vdivq_f32(yi, vmaxnmq_f32(yo, tiny)), one);
+                    (
+                        linear_to_srgb4(vmulq_f32(or, k)),
+                        linear_to_srgb4(vmulq_f32(og, k)),
+                        linear_to_srgb4(vmulq_f32(ob, k)),
+                    )
+                },
+                |c| super::temperature_pixel(c, g),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn channel_mixer_chunk(chunk: &mut [f32], rw: [f32; 4], gw: [f32; 4], bw: [f32; 4], lin: bool) {
+        let r0 = vdupq_n_f32(rw[0]);
+        let r1 = vdupq_n_f32(rw[1]);
+        let r2 = vdupq_n_f32(rw[2]);
+        let r3 = vdupq_n_f32(rw[3]);
+        let g0 = vdupq_n_f32(gw[0]);
+        let g1 = vdupq_n_f32(gw[1]);
+        let g2 = vdupq_n_f32(gw[2]);
+        let g3 = vdupq_n_f32(gw[3]);
+        let b0 = vdupq_n_f32(bw[0]);
+        let b1 = vdupq_n_f32(bw[1]);
+        let b2 = vdupq_n_f32(bw[2]);
+        let b3 = vdupq_n_f32(bw[3]);
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| {
+                    let (ir, ig, ib) =
+                        if lin { (srgb_to_linear4(r), srgb_to_linear4(g), srgb_to_linear4(b)) } else { (r, g, b) };
+                    let or = vfmaq_f32(vfmaq_f32(vfmaq_f32(r3, r2, ib), r1, ig), r0, ir);
+                    let og = vfmaq_f32(vfmaq_f32(vfmaq_f32(g3, g2, ib), g1, ig), g0, ir);
+                    let ob = vfmaq_f32(vfmaq_f32(vfmaq_f32(b3, b2, ib), b1, ig), b0, ir);
+                    if lin { (linear_to_srgb4(or), linear_to_srgb4(og), linear_to_srgb4(ob)) } else { (or, og, ob) }
+                },
+                |c| channel_mixer_pixel(c, rw, gw, bw, lin),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn bw_chunk(chunk: &mut [f32], k: [f32; 6]) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let lr = vdupq_n_f32(LUMA[0]);
+        let lg = vdupq_n_f32(LUMA[1]);
+        let lb = vdupq_n_f32(LUMA[2]);
+        let has_k = k.iter().any(|&v| v != 0.0);
+        let kv = [
+            vdupq_n_f32(1.5 * k[0]),
+            vdupq_n_f32(1.5 * k[1]),
+            vdupq_n_f32(1.5 * k[2]),
+            vdupq_n_f32(1.5 * k[3]),
+            vdupq_n_f32(1.5 * k[4]),
+            vdupq_n_f32(1.5 * k[5]),
+        ];
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| {
+                    let y = vfmaq_f32(
+                        vfmaq_f32(vmulq_f32(lb, srgb_to_linear4(b)), lg, srgb_to_linear4(g)),
+                        lr,
+                        srgb_to_linear4(r),
+                    );
+                    let yf = if !has_k {
+                        vmaxnmq_f32(zero, y)
+                    } else {
+                        let (h, s) = hue_sat4(r, g, b);
+                        let hf = vmulq_f32(h, vdupq_n_f32(1.0 / 60.0));
+                        let fl = vrndmq_f32(hf);
+                        let t = vsubq_f32(hf, fl);
+                        let st = vmulq_f32(vmulq_f32(t, t), vfmsq_f32(vdupq_n_f32(3.0), vdupq_n_f32(2.0), t));
+                        let idx = vcvtq_s32_f32(fl);
+                        let mut k0 = kv[0];
+                        let mut k1 = kv[1];
+                        for j in 1..6 {
+                            let eq = vceqq_s32(idx, vdupq_n_s32(j));
+                            k0 = vbslq_f32(eq, kv[j as usize], k0);
+                            k1 = vbslq_f32(eq, kv[((j + 1) % 6) as usize], k1);
+                        }
+                        let kblend = vfmaq_f32(k0, vsubq_f32(k1, k0), st);
+                        let f = vmaxnmq_f32(zero, vfmaq_f32(one, kblend, s));
+                        vmaxnmq_f32(zero, vmulq_f32(y, f))
+                    };
+                    let out = linear_to_srgb4(yf);
+                    (out, out, out)
+                },
+                |c| bw_pixel(c, k),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn invert_chunk(chunk: &mut [f32]) {
+        let zero = vdupq_n_f32(0.0);
+        let n_px = chunk.len() / 4;
+        let vec_px = n_px & !3;
+        let ptr = chunk.as_mut_ptr();
+        let mut i = 0usize;
+        while i < vec_px {
+            let p = unsafe { ptr.add(i * 4) };
+            let (r, g, b, a) = unsafe { load_rgba4(p) };
+            let pos = vcgtq_f32(a, zero);
+            let nr = vbslq_f32(pos, vsubq_f32(a, r), r);
+            let ng = vbslq_f32(pos, vsubq_f32(a, g), g);
+            let nb = vbslq_f32(pos, vsubq_f32(a, b), b);
+            unsafe { store_rgba4(p, nr, ng, nb, a) };
+            i += 4;
+        }
+        while i < n_px {
+            let p = &mut chunk[i * 4..i * 4 + 4];
+            if p[3] > 0.0 {
+                p[0] = p[3] - p[0];
+                p[1] = p[3] - p[1];
+                p[2] = p[3] - p[2];
+            }
+            i += 1;
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn threshold_chunk(chunk: &mut [f32], lv: f32, s: f32) {
+        let lr = vdupq_n_f32(LUMA[0]);
+        let lg = vdupq_n_f32(LUMA[1]);
+        let lb = vdupq_n_f32(LUMA[2]);
+        let vlv = vdupq_n_f32(lv);
+        let vlo = vdupq_n_f32(lv - s);
+        let vhi = vdupq_n_f32(lv + s);
+        let one = vdupq_n_f32(1.0);
+        let soft = s > 0.0;
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| {
+                    let l = vaddq_f32(vaddq_f32(vmulq_f32(lr, r), vmulq_f32(lg, g)), vmulq_f32(lb, b));
+                    let v = if soft { smoothstep4(vlo, vhi, l) } else { mask_and(vcgeq_f32(l, vlv), one) };
+                    (v, v, v)
+                },
+                |c| threshold_pixel(c, lv, s),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn posterize_chunk(chunk: &mut [f32], n: f32, inv_n: f32) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let vn = vdupq_n_f32(n);
+        let vin = vdupq_n_f32(inv_n);
+        let neg_zero = vdupq_n_u32(0x8000_0000);
+        unsafe {
+            let post = |x: float32x4_t| -> float32x4_t {
+                let c = vminnmq_f32(one, vmaxnmq_f32(zero, x));
+                let r = vmulq_f32(vrndaq_f32(vmulq_f32(c, vn)), vin);
+                let is_nz = vceqq_u32(vreinterpretq_u32_f32(x), neg_zero);
+                vbslq_f32(is_nz, x, r)
+            };
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| (post(r), post(g), post(b)),
+                |c| c.map(|v| (v.clamp(0.0, 1.0) * n).round() * inv_n),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn selective_color_chunk(chunk: &mut [f32], fam: usize, adj: [f32; 3], k: f32, rel: bool) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let d0 = vdupq_n_f32(adj[0] + k);
+        let d1 = vdupq_n_f32(adj[1] + k);
+        let d2 = vdupq_n_f32(adj[2] + k);
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| {
+                    let max = vmaxnmq_f32(r, vmaxnmq_f32(g, b));
+                    let min = vminnmq_f32(r, vminnmq_f32(g, b));
+                    let w = match fam {
+                        0..=5 => {
+                            let (h, s) = hue_sat4(r, g, b);
+                            vmulq_f32(s, hue_band4(h, util::HUES[fam].1, 10.0, 50.0))
+                        }
+                        6 => smoothstep4(vdupq_n_f32(0.5), one, min),
+                        7 => {
+                            let sat = vsubq_f32(one, vsubq_f32(max, min));
+                            let not_w = vsubq_f32(one, smoothstep4(vdupq_n_f32(0.75), one, min));
+                            let not_b = smoothstep4(zero, vdupq_n_f32(0.25), max);
+                            vmulq_f32(vmulq_f32(sat, not_w), not_b)
+                        }
+                        _ => vsubq_f32(one, smoothstep4(zero, vdupq_n_f32(0.5), max)),
+                    };
+                    let active = vcgtq_f32(w, zero);
+                    if vmaxvq_u32(active) == 0 {
+                        return (r, g, b);
+                    }
+                    let apply1 = |c: float32x4_t, dk: float32x4_t| -> float32x4_t {
+                        let ink = vsubq_f32(one, c);
+                        let scale = if rel { vmaxnmq_f32(zero, ink) } else { one };
+                        let ni = vminnmq_f32(one, vmaxnmq_f32(zero, vfmaq_f32(ink, vmulq_f32(dk, w), scale)));
+                        vbslq_f32(active, vsubq_f32(one, ni), c)
+                    };
+                    (apply1(r, d0), apply1(g, d1), apply1(b, d2))
+                },
+                |c| selective_color_pixel(c, fam, adj, k, rel),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn match_color_chunk(chunk: &mut [f32], t32: [[f32; 3]; 3], ms: [f32; 3], md: [f32; 3], keep_l: bool) {
+        let ms0 = vdupq_n_f32(ms[0]);
+        let ms1 = vdupq_n_f32(ms[1]);
+        let ms2 = vdupq_n_f32(ms[2]);
+        let md0 = vdupq_n_f32(md[0]);
+        let md1 = vdupq_n_f32(md[1]);
+        let md2 = vdupq_n_f32(md[2]);
+        let t00 = vdupq_n_f32(t32[0][0]);
+        let t01 = vdupq_n_f32(t32[0][1]);
+        let t02 = vdupq_n_f32(t32[0][2]);
+        let t10 = vdupq_n_f32(t32[1][0]);
+        let t11 = vdupq_n_f32(t32[1][1]);
+        let t12 = vdupq_n_f32(t32[1][2]);
+        let t20 = vdupq_n_f32(t32[2][0]);
+        let t21 = vdupq_n_f32(t32[2][1]);
+        let t22 = vdupq_n_f32(t32[2][2]);
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| {
+                    let (ol, oa, ob) = to_oklab4(r, g, b);
+                    let dl = vsubq_f32(ol, ms0);
+                    let da = vsubq_f32(oa, ms1);
+                    let db = vsubq_f32(ob, ms2);
+                    let nl = if keep_l { ol } else { vfmaq_f32(vfmaq_f32(vfmaq_f32(md0, t02, db), t01, da), t00, dl) };
+                    let na = vfmaq_f32(vfmaq_f32(vfmaq_f32(md1, t12, db), t11, da), t10, dl);
+                    let nb = vfmaq_f32(vfmaq_f32(vfmaq_f32(md2, t22, db), t21, da), t20, dl);
+                    from_oklab_gamut4(nl, na, nb)
+                },
+                |c| match_color_pixel(c, t32, ms, md, keep_l),
+            );
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub unsafe fn tone_map_chunk(chunk: &mut [f32], k: f32, method: ToneMethod) {
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let vk = vdupq_n_f32(k);
+        let lr = vdupq_n_f32(LUMA[0]);
+        let lg = vdupq_n_f32(LUMA[1]);
+        let lb = vdupq_n_f32(LUMA[2]);
+        let v135 = vdupq_n_f32(1.35);
+        unsafe {
+            map_rgb_slice_neon(
+                chunk,
+                |r, g, b| {
+                    let rl = vmulq_f32(vmaxnmq_f32(zero, srgb_to_linear4(r)), vk);
+                    let gl = vmulq_f32(vmaxnmq_f32(zero, srgb_to_linear4(g)), vk);
+                    let bl = vmulq_f32(vmaxnmq_f32(zero, srgb_to_linear4(b)), vk);
+                    let y = vfmaq_f32(vfmaq_f32(vmulq_f32(lb, bl), lg, gl), lr, rl);
+                    let pos = vcgtq_f32(y, zero);
+                    let safe_y = vbslq_f32(pos, y, one);
+                    let ty = match method {
+                        ToneMethod::Clip => vminnmq_f32(safe_y, one),
+                        ToneMethod::Soft { inv_w2 } => {
+                            let num = vmulq_f32(safe_y, vfmaq_f32(one, safe_y, vdupq_n_f32(inv_w2)));
+                            vdivq_f32(num, vaddq_f32(one, safe_y))
+                        }
+                        ToneMethod::Filmic { kn, norm } => {
+                            let xn = exp2_4(vmulq_f32(v135, log2_4(safe_y)));
+                            vminnmq_f32(
+                                one,
+                                vmulq_f32(vdivq_f32(xn, vaddq_f32(xn, vdupq_n_f32(kn))), vdupq_n_f32(norm)),
+                            )
+                        }
+                    };
+                    let ratio = mask_and(pos, vdivq_f32(ty, safe_y));
+                    let mut or = vmulq_f32(rl, ratio);
+                    let mut og = vmulq_f32(gl, ratio);
+                    let mut ob = vmulq_f32(bl, ratio);
+                    let mx = vmaxnmq_f32(or, vmaxnmq_f32(og, ob));
+                    let over = vcgtq_f32(mx, one);
+                    if vmaxvq_u32(over) != 0 {
+                        let denom = vbslq_f32(over, vsubq_f32(mx, ty), one);
+                        let t = vminnmq_f32(one, vmaxnmq_f32(zero, vdivq_f32(vsubq_f32(one, ty), denom)));
+                        let t = vbslq_f32(over, t, one);
+                        or = vfmaq_f32(ty, vsubq_f32(or, ty), t);
+                        og = vfmaq_f32(ty, vsubq_f32(og, ty), t);
+                        ob = vfmaq_f32(ty, vsubq_f32(ob, ty), t);
+                    }
+                    (
+                        linear_to_srgb4(vminnmq_f32(one, vmaxnmq_f32(zero, or))),
+                        linear_to_srgb4(vminnmq_f32(one, vmaxnmq_f32(zero, og))),
+                        linear_to_srgb4(vminnmq_f32(one, vmaxnmq_f32(zero, ob))),
+                    )
+                },
+                |c| tone_map_pixel(c, k, method),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2306,6 +3047,10 @@ mod tests {
         if simd::has_avx2_fma() {
             unsafe { avx2_ops::hue_saturation_chunk(&mut simd_l.data, hue, ch, sh, sat, light, range) };
         }
+        #[cfg(target_arch = "aarch64")]
+        if simd::has_neon() {
+            unsafe { neon_ops::hue_saturation_chunk(&mut simd_l.data, hue, ch, sh, sat, light, range) };
+        }
         map_rgb(&mut ref_l, |c| hue_sat_pixel(c, hue, ch, sh, sat, light, range));
         let err = max_err(&simd_l.data, &ref_l.data);
         assert!(err < 0.5 / 255.0, "hue_saturation err={err}");
@@ -2317,6 +3062,10 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         if simd::has_avx2_fma() {
             unsafe { avx2_ops::channel_mixer_chunk(&mut simd_l.data, rw, gw, bw, true) };
+        }
+        #[cfg(target_arch = "aarch64")]
+        if simd::has_neon() {
+            unsafe { neon_ops::channel_mixer_chunk(&mut simd_l.data, rw, gw, bw, true) };
         }
         map_rgb(&mut ref_l, |c| channel_mixer_pixel(c, rw, gw, bw, true));
         let err = max_err(&simd_l.data, &ref_l.data);
@@ -2330,6 +3079,10 @@ mod tests {
         if simd::has_avx2_fma() {
             unsafe { avx2_ops::bw_chunk(&mut simd_l.data, k) };
         }
+        #[cfg(target_arch = "aarch64")]
+        if simd::has_neon() {
+            unsafe { neon_ops::bw_chunk(&mut simd_l.data, k) };
+        }
         map_rgb(&mut ref_l, |c| bw_pixel(c, k));
         let err = max_err(&simd_l.data, &ref_l.data);
         assert!(err < 0.5 / 255.0, "black_and_white err={err}");
@@ -2341,6 +3094,10 @@ mod tests {
         if simd::has_avx2_fma() {
             unsafe { avx2_ops::selective_color_chunk(&mut simd_l.data, 1, [0.6, -0.2, -0.4], 0.1, false) };
         }
+        #[cfg(target_arch = "aarch64")]
+        if simd::has_neon() {
+            unsafe { neon_ops::selective_color_chunk(&mut simd_l.data, 1, [0.6, -0.2, -0.4], 0.1, false) };
+        }
         map_rgb(&mut ref_l, |c| selective_color_pixel(c, 1, [0.6, -0.2, -0.4], 0.1, false));
         let err = max_err(&simd_l.data, &ref_l.data);
         assert!(err < 0.5 / 255.0, "selective_color err={err}");
@@ -2351,6 +3108,10 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         if simd::has_avx2_fma() {
             unsafe { avx2_ops::vibrance_chunk(&mut simd_l.data, 0.8) };
+        }
+        #[cfg(target_arch = "aarch64")]
+        if simd::has_neon() {
+            unsafe { neon_ops::vibrance_chunk(&mut simd_l.data, 0.8) };
         }
         map_rgb(&mut ref_l, |c| vibrance_pixel(c, 0.8));
         let err = max_err(&simd_l.data, &ref_l.data);
@@ -2364,6 +3125,10 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         if simd::has_avx2_fma() {
             unsafe { avx2_ops::tone_map_chunk(&mut simd_l.data, 2.0, method) };
+        }
+        #[cfg(target_arch = "aarch64")]
+        if simd::has_neon() {
+            unsafe { neon_ops::tone_map_chunk(&mut simd_l.data, 2.0, method) };
         }
         map_rgb(&mut ref_l, |c| tone_map_pixel(c, 2.0, method));
         let err = max_err(&simd_l.data, &ref_l.data);
