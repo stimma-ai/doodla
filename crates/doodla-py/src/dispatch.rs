@@ -13,7 +13,7 @@ use pyo3::types::{PyDict, PyList, PyString};
 /// methods, None otherwise) with keyword arguments.
 ///
 /// Reserved keywords set the surroundings: `_like` (a Layer whose grid and density a
-/// field or constructor uses), `_size` (`(width, height)` in document units),
+/// field or constructor uses), `_size` (`(width, height)` or `(x, y, width, height)` in document units),
 /// `_canvas` (full document rectangle `(x, y, w, h)` or `(w, h)` in document units),
 /// `_density`, `_inch`, `_seed`, and `_track` (a list the call appends its reach to, in
 /// document units; see `doodla_core::op::Reach`). Validation, unit conversion, `mask=` and `amount=`
@@ -29,7 +29,7 @@ pub fn call_op(
     let reg = registry();
     let spec = reg.get(name).map_err(to_pyerr)?;
     let mut env = Env::default();
-    let mut size: Option<(f64, f64)> = None;
+    let mut size: Option<Rect> = None;
     let mut track: Option<Bound<'_, PyList>> = None;
     let mut args = match kwargs {
         Some(kw) => Vec::with_capacity(kw.len()),
@@ -50,14 +50,22 @@ pub fn call_op(
                 }
                 "_size" => {
                     if !v.is_none() {
-                        let (w, h): (f64, f64) = v.extract()?;
-                        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+                        let (x, y, w, h): (f64, f64, f64, f64) = match v.extract::<(f64, f64)>() {
+                            Ok((w, h)) => (0.0, 0.0, w, h),
+                            Err(_) => v.extract().map_err(|_| {
+                                PyTypeError::new_err(format!(
+                                    "{}: extent expects (width, height) or (x, y, width, height)",
+                                    spec.name
+                                ))
+                            })?,
+                        };
+                        if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
                             return Err(PyValueError::new_err(format!(
-                                "{}: size must be positive finite numbers (width, height), got ({w}, {h})",
+                                "{}: extent must be finite with a positive width and height, got ({x}, {y}, {w}, {h})",
                                 spec.name
                             )));
                         }
-                        size = Some((w, h));
+                        size = Some(Rect::new(x, y, w, h));
                     }
                 }
                 "_canvas" => {
@@ -96,13 +104,13 @@ pub fn call_op(
             }
         }
     }
-    if let Some((w, h)) = size {
-        env.extent = Rect::new(0.0, 0.0, w, h);
+    if let Some(r) = size {
+        env.extent = r;
     }
     let needs_grid = matches!(spec.kind, OpKind::Field);
     if needs_grid && (env.extent.w <= 0.0 || env.extent.h <= 0.0) {
         return Err(PyTypeError::new_err(format!(
-            "{}() makes a field and needs a canvas: pass like=<layer> or size=(width, height)",
+            "{}() makes a field and needs a canvas: pass like=<layer> or extent=(width, height)",
             spec.name
         )));
     }
@@ -163,6 +171,13 @@ fn default_py(py: Python<'_>, d: DefaultValue) -> PyResult<Py<PyAny>> {
     })
 }
 
+/// Keywords renamed in doodla 0.2: a list of `(ops, old, new)`, where `new` is the
+/// keyword to use now or a short sentence when there is no one-to-one replacement.
+#[pyfunction]
+pub fn renamed() -> Vec<(Vec<&'static str>, &'static str, &'static str)> {
+    doodla_core::renamed::RENAMED.iter().map(|e| (e.ops.to_vec(), e.old, e.new)).collect()
+}
+
 /// Every registered op as plain data: a list of dicts with `name`, `family`, `kind`,
 /// `doc` and `params` (each with `name`, `kind`, `default`, `required`, `range`,
 /// `sweep`, `choices`, `varying`, `doc`).
@@ -202,6 +217,8 @@ pub fn ops(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
                 Geo::Points => Some("points"),
                 Geo::X => Some("x"),
                 Geo::Y => Some("y"),
+                Geo::Point => Some("point"),
+                Geo::Rect => Some("rect"),
                 Geo::Angle => Some("angle"),
                 Geo::Fixed => Some("fixed"),
             };

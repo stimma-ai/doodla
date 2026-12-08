@@ -4,7 +4,7 @@
 everything drawn through a canvas, as in p5: shapes, text, and every op called on
 the canvas whose schema marks placement parameters (see ``Geo`` in the op
 registry). For such an op, points, paths and shapes are mapped through the matrix,
-``x``/``y`` positions move, orientation angles turn, and its lengths are multiplied
+``x``/``y`` and ``center`` positions and ``rect`` corners move, orientation angles turn, and its lengths are multiplied
 by the transform's scale. Ops with no placement parameters (blur, paper, tone
 filters and other whole-layer filters) are not affected by the transform.
 
@@ -30,11 +30,13 @@ _COORD_KEYS = ("glyphs", "contours", "points", "lines", "paths")
 class Roles:
     """Which parameters of one op are placement, position, angle and length."""
 
-    __slots__ = ("points", "x", "y", "angles", "lengths", "defaults")
+    __slots__ = ("points", "x", "y", "positions", "rects", "angles", "lengths", "defaults")
 
     def __init__(self, spec: dict) -> None:
         self.points: list[str] = []
         self.x = self.y = None
+        self.positions: list[str] = []
+        self.rects: list[str] = []
         self.angles: list[str] = []
         self.lengths: list[str] = []
         self.defaults: dict[str, Any] = {}
@@ -47,6 +49,10 @@ class Roles:
                 self.x = name
             elif geo == "y":
                 self.y = name
+            elif geo == "point":
+                self.positions.append(name)
+            elif geo == "rect":
+                self.rects.append(name)
             elif geo == "angle":
                 self.angles.append(name)
             elif kind == "length" and geo != "fixed":
@@ -54,7 +60,8 @@ class Roles:
 
     @property
     def placed(self) -> bool:
-        return bool(self.points) or (self.x is not None and self.y is not None)
+        return (bool(self.points) or bool(self.positions) or bool(self.rects)
+                or (self.x is not None and self.y is not None))
 
 
 def roles(spec: dict) -> Roles | None:
@@ -193,11 +200,21 @@ def apply(r: Roles, kwargs: dict, m: tuple, inch: float, density: float, target:
         if x is not None and y is not None:
             kwargs[r.x], kwargs[r.y] = point(m, _native.parse_length(x, inch, density),
                                              _native.parse_length(y, inch, density))
+    for name in r.positions:
+        v = kwargs.get(name)
+        if v is not None and len(v) == 2:
+            kwargs[name] = point(m, _native.parse_length(v[0], inch, density), _native.parse_length(v[1], inch, density))
+    k = scale_of(m)
+    for name in r.rects:
+        v = kwargs.get(name)
+        if v is not None and len(v) == 4:
+            x, y = point(m, _native.parse_length(v[0], inch, density), _native.parse_length(v[1], inch, density))
+            kwargs[name] = (x, y, _native.parse_length(v[2], inch, density) * k,
+                            _native.parse_length(v[3], inch, density) * k)
     for name in r.angles:
         v = kwargs.get(name, r.defaults.get(name))
         if v is not None:
             kwargs[name] = _angle(v, m)
-    k = scale_of(m)
     if abs(k - 1.0) > 1e-12:
         for name in r.lengths:
             v = kwargs.get(name, r.defaults.get(name))

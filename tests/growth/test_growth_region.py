@@ -80,7 +80,7 @@ def rd_prog(p):
 @dd.program(size=(320, 320))
 def rd_inside_prog(p):
     mask = dd.text_field("go", x=160, y=230, size=220, align="center", weight=900)
-    f = dd.reaction_diffusion(pattern="coral", scale=10, grow_from=mask, inside=mask, t=0.6, seed=3)
+    f = dd.reaction_diffusion(pattern="coral", scale=10, grow_from=mask, inside=mask, progress=0.6, seed=3)
     p.image(dd.colorize(f, ["black", "white"]), *p.extent[:2])
 
 
@@ -118,9 +118,9 @@ def test_explicit_size_is_kept_inside_a_program():
 
     @dd.program(size=(320, 320))
     def prog(p):
-        seen["lines"] = dd.tree(size=(100, 100), seed=1)
+        seen["lines"] = dd.tree(extent=(100, 100), seed=1)
 
     dd.render(prog, density=1, region=(200, 200, 40, 40), facts=False)
     pts = np.concatenate([np.asarray(l)[:, :2] for l in seen["lines"]])
     assert pts.max() < 110
-    np.testing.assert_array_equal(np.concatenate(seen["lines"]), np.concatenate(dd.tree(size=(100, 100), seed=1)))
+    np.testing.assert_array_equal(np.concatenate(seen["lines"]), np.concatenate(dd.tree(extent=(100, 100), seed=1)))

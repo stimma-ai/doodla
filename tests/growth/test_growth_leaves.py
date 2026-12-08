@@ -27,7 +27,7 @@ def _probe_leaf(lines):
 
 @pytest.mark.parametrize("name", list(GENERATORS))
 def test_leaf_size_is_the_same_at_every_t(name):
-    frames = [getattr(dd, name)(size=(300, 300), t=t, **GENERATORS[name]) for t in TS]
+    frames = [getattr(dd, name)(extent=(300, 300), progress=t, **GENERATORS[name]) for t in TS]
     assert all(f.tip_width == frames[-1].tip_width for f in frames)
     inks = [_probe_leaf(f) for f in frames]
     assert inks[-1].sum() > 50
@@ -36,7 +36,7 @@ def test_leaf_size_is_the_same_at_every_t(name):
 
 
 def test_explicit_tip_width_wins():
-    lines = dd.tree(size=(300, 300), seed=2, t=0.3)
+    lines = dd.tree(extent=(300, 300), seed=2, progress=0.3)
     a = dd.Layer(300.0, 300.0, density=1.0).draw_branches(lines, leaves=1, tip_width=0.5).numpy()
     b = dd.Layer(300.0, 300.0, density=1.0).draw_branches(lines, leaves=1, tip_width=2.0).numpy()
     assert b[..., 3].sum() > a[..., 3].sum() * 1.5

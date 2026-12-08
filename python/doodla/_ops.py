@@ -28,6 +28,10 @@ ENV: contextvars.ContextVar[dict] = contextvars.ContextVar("doodla_env", default
 #: the named layer it draws into. None outside a render.
 TIMER: contextvars.ContextVar = contextvars.ContextVar("doodla_timer", default=None)
 
+#: Inside a program render, the program's time ``t`` in seconds. Ops with a ``t``
+#: parameter take it when the call does not pass ``t=``. None outside a render.
+TIME: contextvars.ContextVar = contextvars.ContextVar("doodla_time", default=None)
+
 #: Inside a program render, the list its warnings are collected in. None outside a render.
 WARNINGS: contextvars.ContextVar = contextvars.ContextVar("doodla_warnings", default=None)
 
@@ -83,16 +87,25 @@ _MIX_PARAMS = [
 ]
 
 #: Keywords field ops accept to say which canvas grid to fill, and the reserved
-#: argument each sets. ``grid_size`` and ``grid_density`` always work; the short
-#: spellings ``size`` and ``density`` work for ops without a parameter of that name.
+#: argument each sets. The same three words (``like=``, ``extent=``, ``density=``) set
+#: the grid or area of every op that builds something without a layer to draw on.
 _GRID_PARAMS = [
-    ("like", "_like", "A Layer (or canvas) whose size and density the field takes. Inside a program the "
+    ("like", "_like", "A Layer (or canvas) whose extent and density the field takes. Inside a program the "
                       "canvas is used by default."),
-    ("grid_size", "_size", "(width, height) of the grid in document units, when there is no layer to copy."),
-    ("grid_density", "_density", "Pixels per document unit of the grid, with grid_size=."),
-    ("size", "_size", "Same as grid_size=."),
-    ("density", "_density", "Same as grid_density=."),
+    ("extent", "_size", "(width, height) or (x, y, width, height) of the grid in document units, when there "
+                        "is no layer to copy."),
+    ("density", "_density", "Pixels per document unit of the grid, with extent=."),
 ]
+
+#: Grid keywords of 0.1 and what replaced them.
+_OLD_GRID = {"grid_size": "extent", "grid_density": "density", "size": "extent"}
+
+
+def renamed_error(fn: str, old: str, new: str) -> TypeError:
+    """The error for a keyword that doodla 0.2 renamed: it names the new spelling."""
+    if all(c.islower() or c.isdigit() or c in "_=" for c in new):
+        return TypeError(f"{fn}() has no argument '{old}': it is called '{new}' now.")
+    return TypeError(f"{fn}() has no argument '{old}': {new}")
 
 
 def camel(name: str) -> str:
@@ -120,6 +133,8 @@ def _describe(p: dict) -> str:
     bits = [kind]
     if p["required"]:
         bits.append("required")
+    elif p["name"] == "t" and p["default"] is None and p["kind"] == "float":
+        bits.append("default: the program's time")
     elif p["default"] is not None:
         bits.append(f"default {p['default']!r}")
     if p["range"]:
@@ -184,9 +199,15 @@ def _layer_method(spec: dict):
     env_get = ENV.get
     roles = _transform.roles(spec)
     matrix_of = _transform.matrix_of
+    timed = "t" in names
+    time_get = TIME.get
 
     def method(self, *args, **kwargs):
         _bind_into(name, names, args, kwargs)
+        if timed and kwargs.get("t") is None:
+            t = time_get()
+            if t is not None:
+                kwargs["t"] = t
         e = env_get()
         if roles is not None:
             # Drawn through the canvas transform, as every p5 verb is.
@@ -219,12 +240,19 @@ def _function(spec: dict):
     own = set(names)
     grid_params = [g for g in _GRID_PARAMS if g[0] not in own] if grid else []
     grid_keys = tuple((g, ug) for g, ug, _ in grid_params)
+    old_grid = {k: v for k, v in _OLD_GRID.items() if k not in own} if grid else {}
     call_op = _native.call_op
     env_get = ENV.get
     timer_get = TIMER.get
+    timed = "t" in own
+    time_get = TIME.get
 
     def function(*args, **kwargs):
         explicit_size = False
+        if old_grid:
+            for k in kwargs:
+                if k in old_grid:
+                    raise renamed_error(name, k, old_grid[k])
         if grid_keys:
             for g, ug in grid_keys:
                 if g in kwargs:
@@ -234,6 +262,10 @@ def _function(spec: dict):
                         if ug == "_size":
                             explicit_size = True
         _bind_into(name, names, args, kwargs)
+        if timed and kwargs.get("t") is None:
+            t = time_get()
+            if t is not None:
+                kwargs["t"] = t
         e = env_get()
         if e:
             if "_track" in e:
@@ -280,9 +312,15 @@ def _object_method(spec: dict):
     call_op = _native.call_op
     env_get = ENV.get
     timer_get = TIMER.get
+    timed = "t" in names
+    time_get = TIME.get
 
     def method(self, *args, **kwargs):
         _bind_into(name, names, args, kwargs)
+        if timed and kwargs.get("t") is None:
+            t = time_get()
+            if t is not None:
+                kwargs["t"] = t
         e = env_get()
         if e:
             for k, v in e.items():

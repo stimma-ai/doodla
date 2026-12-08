@@ -9,7 +9,7 @@
 *constructor*. Diffusion-limited aggregation: particles drift at random and stick where they touch, growing dendrites like mineral moss, frost ferns or coral from seed points or an edge. Returns tapered lines, a list of (n, 3) arrays of x, y and width.
 
 ```python
-dd.aggregate(start=None, edge='none', particles=6000, radius=None, stickiness=1.0, drift_angle=1.5707963267948966, drift=0.0, inside=None, width=None, t=1.0, smooth=2, seed=None)
+dd.aggregate(start=None, edge='none', particles=6000, radius=None, stickiness=1.0, drift_angle=1.5707963267948966, drift=0.0, inside=None, width=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -23,7 +23,7 @@ dd.aggregate(start=None, edge='none', particles=6000, radius=None, stickiness=1.
 | `drift` | float | `0.0` | 0 to 1 | Strength of the drift: growth leans into it like coral toward the current. |
 | `inside` | any | `None` |  | Keeps particles inside a region (a Layer, a Field or a polygon). Default: the canvas. |
 | `width` | length | `None` | 0 to 1e+06 | Width at the thickest. Default: 6 x radius. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
@@ -32,7 +32,7 @@ dd.aggregate(start=None, edge='none', particles=6000, radius=None, stickiness=1.
 *material*. Draws a recursive Apollonian fractal circle gasket directly onto the layer using exact Descartes circle tangency: classic (2-fold symmetric), triad (3-fold trefoil), asymmetric (golden-ratio crescent), or spiral (nested crescent-within-circle fractal). Styled as sculpted jewel enamel, flat filled discs, tapered concentric rings or double-line etched filigree.
 
 ```python
-layer.apollonian(arrangement='classic', style='jewel', center=None, radius=None, min_radius=1.4, depth=7, rotation=0.0, color='#1d3557', accent='#e0a458', stroke_color='#f7f2e8', stroke_width=1.2, t=1.0, seed=None, *, mask=None, amount=1.0)
+layer.apollonian(arrangement='classic', style='jewel', center=None, radius=None, min_radius=1.4, depth=7, rotation=0.0, color='#1d3557', accent='#e0a458', stroke_color='#f7f2e8', stroke_width=1.2, progress=1.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -48,7 +48,7 @@ layer.apollonian(arrangement='classic', style='jewel', center=None, radius=None,
 | `accent` | color | `'#e0a458'` |  | Inner / finest fractal circle color. |
 | `stroke_color` | color | `'#f7f2e8'` |  | Outline or etched ring color. |
 | `stroke_width` | length | `1.2` | 0 to 100 | Base outline width for the outer circle; inner circles taper smoothly. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress from 0 (empty) to 1 (all fractal gaps filled, largest first). |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress from 0 (empty) to 1 (all fractal gaps filled, largest first). |
 | `seed` | seed | `None` |  |  |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -58,7 +58,7 @@ layer.apollonian(arrangement='classic', style='jewel', center=None, radius=None,
 *constructor*. Branches grown by space colonization from start points toward attraction points: given points, or points scattered inside a shape or along a path. The general form of tree(), roots(), veins() and rivers(). Returns tapered lines, a list of (n, 3) arrays of x, y and width.
 
 ```python
-dd.colonize(start, toward=None, inside=None, along=None, band=30.0, spacing=20.0, direction=-1.5707963267948966, reach=5.0, pull_angle=-1.5707963267948966, pull=0.0, wander=0.2, width=6.0, tip_width=0.6, avoid=None, t=1.0, smooth=2, seed=None)
+dd.colonize(start, toward=None, inside=None, along=None, band=30.0, spacing=20.0, direction=-1.5707963267948966, reach=5.0, pull_angle=-1.5707963267948966, pull=0.0, wander=0.2, width=6.0, tip_width=0.6, avoid=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -77,7 +77,7 @@ dd.colonize(start, toward=None, inside=None, along=None, band=30.0, spacing=20.0
 | `width` | length | `6.0` | 0 to 1e+06 | Width at the start. |
 | `tip_width` | length | `0.6` | 0 to 1e+06 | Width at the tips. |
 | `avoid` | any | `None` |  | Where branches may not grow: a Layer (its alpha), a Field (above 0.5) or a polygon. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
@@ -86,7 +86,7 @@ dd.colonize(start, toward=None, inside=None, along=None, band=30.0, spacing=20.0
 *constructor*. A fracture network: cracks run until they meet another crack, splitting the surface into cells. mud: wide, curving cracks around big plates; paint: craquelure of old paintings, small cells squared to the canvas weave; glaze: fine crackle on pottery; shatter: cracks radiating from an impact with rings between. Returns lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.cracks(style='glaze', inside=photo), color='#3b2a1a')` crackles over a photo.
 
 ```python
-dd.cracks(style='mud', inside=None, cell=None, width=None, wander=0.5, angle=0.0, impact=None, t=1.0, seed=None)
+dd.cracks(style='mud', inside=None, cell=None, width=None, wander=0.5, angle=0.0, impact=None, progress=1.0, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -98,7 +98,7 @@ dd.cracks(style='mud', inside=None, cell=None, width=None, wander=0.5, angle=0.0
 | `wander` | float | `0.5` | 0 to 2 | How much the cracks curve and kink. |
 | `angle` | angle | `0.0` |  | paint: direction of the weave the cracks follow. |
 | `impact` | any | `None` |  | shatter: (x, y) of the impact. Default: off center. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `seed` | seed | `None` |  |  |
 
 ### `dendrite`
@@ -106,7 +106,7 @@ dd.cracks(style='mud', inside=None, cell=None, width=None, wander=0.5, angle=0.0
 *material*. Grows and renders a high-detail Diffusion-Limited Aggregation (DLA) dendritic fractal cluster directly onto the layer from a point, line, ring, inward-growing geode cavity, or 6-fold crystal star seed. Supports optional k-fold rotational crystal symmetry/anisotropy for mineral and frost crystals, and shades branches smoothly in OKLab from color (thick core/oldest veins) to tip_color (delicate outer crystal tips).
 
 ```python
-layer.dendrite(seed_shape='point', particles=8000, radius=None, seed_radius=None, symmetry=0, anisotropy=0.72, stickiness=0.85, rotation=0.0, color='#2b4f73', tip_color='#d8f3ff', shading='hybrid', fade=0.25, width=None, t=1.0, seed=None, *, mask=None, amount=1.0)
+layer.dendrite(seed_shape='point', particles=8000, radius=None, seed_radius=None, symmetry=0, anisotropy=0.72, stickiness=0.85, rotation=0.0, color='#2b4f73', tip_color='#d8f3ff', shading='hybrid', fade=0.25, width=None, progress=1.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -124,7 +124,7 @@ layer.dendrite(seed_shape='point', particles=8000, radius=None, seed_radius=None
 | `shading` | `'hybrid'` \| `'thickness'` \| `'age'` | `'hybrid'` |  | How color transitions from color to tip_color: hybrid (age + thickness), thickness, or age. |
 | `fade` | float | `0.25` | 0 to 1 | How much the finest outer tips soften in opacity (0 crisp uniform ink, 1 luminous delicate fade). |
 | `width` | length | `None` | 0 to 1e+06 | Thickest trunk width in document units. Default: 6.5 x radius. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress from 0 (empty) to 1 (full cluster). |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress from 0 (empty) to 1 (full cluster). |
 | `seed` | seed | `None` |  |  |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -134,7 +134,7 @@ layer.dendrite(seed_shape='point', particles=8000, radius=None, seed_radius=None
 *constructor*. A line that grows longer while its parts push each other away, buckling and folding into coral or brain-like ruffles. Starts from a shape or path (default a small circle in the middle) and can be kept inside a region. Returns the grown lines, a list of (n, 3) arrays of x, y and width (closed shapes repeat their first point).
 
 ```python
-dd.differential_growth(shape=None, closed=True, inside=None, spacing=None, steps=600, irregular=0.5, width=None, t=1.0, max_points=20000, seed=None)
+dd.differential_growth(shape=None, closed=True, inside=None, spacing=None, steps=600, irregular=0.5, width=None, progress=1.0, max_points=20000, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -143,10 +143,10 @@ dd.differential_growth(shape=None, closed=True, inside=None, spacing=None, steps
 | `closed` | bool | `True` |  | Whether the starting line is a closed loop. |
 | `inside` | any | `None` |  | Keeps the growth inside a region (a Layer, a Field or a polygon). Default: the canvas. |
 | `spacing` | length | `None` | 0 to 1e+06 | Distance between folds. Default: 1/120 of the canvas's shorter side. |
-| `steps` | int | `600` | 1 to 20000 | Growth steps at t = 1; more fills more space. |
+| `steps` | int | `600` | 1 to 20000 | Growth steps at progress = 1; more fills more space. |
 | `irregular` | float | `0.5` | 0 to 1 | How unevenly different parts grow: 0 an even ruffle, 1 lobes and fingers. |
 | `width` | length | `None` | 0 to 1e+06 | Line width. Default: spacing / 3. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 the starting line, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 the starting line, 1 fully grown. |
 | `max_points` | int | `20000` | 100 to 500000 | Stops adding points beyond this many. |
 | `seed` | seed | `None` |  |  |
 
@@ -190,7 +190,7 @@ Also available as `drawBranches`.
 *material*. Draws a self-similar botanical fractal directly onto the layer: spleenwort (Barnsley-style curving frond), maidenhair (delicate radiating fan fronds with scalloped leaflets), tree_fern (broad feathery tripinnate frond), or romanesco (recursive golden-angle Fibonacci spiral of sculpted fractal cones). Rendered with crisp anti-aliased vector geometry, two-tone studio shading and smooth OKLab color gradients from base to sunlit tips.
 
 ```python
-layer.fern(kind='spleenwort', base=None, size=None, angle=None, curl=0.32, depth=3, color='#2d5e2e', tip_color='#9bc94d', stem_color='#1c3318', t=1.0, seed=None, *, mask=None, amount=1.0)
+layer.fern(kind='spleenwort', base=None, size=None, angle=None, curl=0.32, depth=3, color='#2d5e2e', tip_color='#9bc94d', stem_color='#1c3318', progress=1.0, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -204,7 +204,7 @@ layer.fern(kind='spleenwort', base=None, size=None, angle=None, curl=0.32, depth
 | `color` | color | `'#2d5e2e'` |  | Deep mature foliage color near the base or recesses. |
 | `tip_color` | color | `'#9bc94d'` |  | Sunlit young foliage color toward frond tips and cone peaks. |
 | `stem_color` | color | `'#1c3318'` |  | Stem and rachis color. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress from 0 (not started) to 1 (fully unfurled). |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress from 0 (not started) to 1 (fully unfurled). |
 | `seed` | seed | `None` |  |  |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -214,7 +214,7 @@ layer.fern(kind='spleenwort', base=None, size=None, angle=None, curl=0.32, depth
 *constructor*. Generates a classic self-similar geometric fractal as tapered lines for draw_branches, pen or brush: koch (snowflake), dragon (Heighway dragon), hilbert (space-filling labyrinth), gosper (hexagonal flowsnake), sierpinski (arrowhead triangle), levy (C-curve lace), minkowski (quadratic Koch island medallion), or pythagoras (symmetric recursive fractal canopy). Returns a list of (n, 3) arrays of x, y and width.
 
 ```python
-dd.fractal_curve(kind='koch', depth=None, center=None, span=None, rotation=0.0, width=None, taper=0.0, round=0.16, t=1.0)
+dd.fractal_curve(kind='koch', depth=None, center=None, span=None, rotation=0.0, width=None, taper=0.0, round=0.16, progress=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -227,7 +227,7 @@ dd.fractal_curve(kind='koch', depth=None, center=None, span=None, rotation=0.0, 
 | `width` | length | `None` | 0 to 1e+06 | Base stroke width in document units. Default: scaled to span and curve density. |
 | `taper` | float | `0.0` | 0 to 1 | Width tapering along the curve (or branch depth for pythagoras), 0..1. |
 | `round` | float | `0.16` | 0 to 0.48 | Corner rounding fraction at vertices (0 sharp, 0.15-0.3 separates touching dragon/Hilbert folds). |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 
 Also available as `fractalCurve`.
 
@@ -236,7 +236,7 @@ Also available as `fractalCurve`.
 *field*. Computes an anti-aliased escape-time fractal Field in 0..1 (Julia spirals, Baroque lace, Douady rabbit, frost dendrite, star lace, Mandelbrot, or Burning Ship). Supports three visual mappings: filigree (analytic distance-estimated luminous silk threads along the fractal boundary), smooth (continuous escape potential gradients), and orbit (geometric orbit-trap lace). Pair with colorize() or use directly as a mask or height map.
 
 ```python
-dd.fractal_field(pattern='julia_spiral', mode='filigree', c_re=-0.74543, c_im=0.11301, center=None, zoom=1.0, rotation=0.0, iterations=160, detail=1.0, t=1.0, *, like=None, grid_size=None, grid_density=None)
+dd.fractal_field(pattern='julia_spiral', mode='filigree', c_re=-0.74543, c_im=0.11301, center=None, zoom=1.0, rotation=0.0, iterations=160, detail=1.0, progress=1.0, *, like=None, extent=None)
 ```
 
 | parameter | type | default | range | |
@@ -250,7 +250,7 @@ dd.fractal_field(pattern='julia_spiral', mode='filigree', c_re=-0.74543, c_im=0.
 | `rotation` | angle | `0.0` |  | Rotation of the fractal view in radians. |
 | `iterations` | int | `160` | 8 to 1000 | Maximum escape iterations. |
 | `detail` | float | `1.0` | 0.1 to 8 | Filigree stroke weight or gradient contrast. |
-| `t` | float | `1.0` | 0 to 1 | Progress from 0 to 1, gradually deepening fractal iteration detail. |
+| `progress` | float | `1.0` | 0 to 1 | Progress from 0 to 1, gradually deepening fractal iteration detail. |
 
 Also available as `fractalField`.
 
@@ -259,7 +259,7 @@ Also available as `fractalField`.
 *constructor*. Frost on glass: feathery ice crystals growing in from the edges and from scattered specks, branching at sixty degrees until they meet. Draw white on a dark or blue ground. Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.frost(corners=True), color='white', fade=0.5)` is frost creeping in from the corners.
 
 ```python
-dd.frost(inside=None, scale=None, from_edges=0.7, corners=False, specks=None, feathery=0.6, branch_angle=1.0471975511965976, width=None, t=1.0, seed=None)
+dd.frost(inside=None, scale=None, from_edges=0.7, corners=False, specks=None, feathery=0.6, branch_angle=1.0471975511965976, width=None, progress=1.0, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -272,7 +272,7 @@ dd.frost(inside=None, scale=None, from_edges=0.7, corners=False, specks=None, fe
 | `feathery` | float | `0.6` | 0 to 1 | How densely the crystals branch: 0 bare needles, 1 dense feathers. |
 | `branch_angle` | angle | `1.0471975511965976` |  | Angle of side branches (ice branches at sixty degrees). |
 | `width` | length | `None` | 0 to 1e+06 | Width at the crystal roots. Default: scale / 60. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `seed` | seed | `None` |  |  |
 
 ### `garland`
@@ -280,7 +280,7 @@ dd.frost(inside=None, scale=None, from_edges=0.7, corners=False, specks=None, fe
 *constructor*. A draped botanical garland of interwoven vines hung in one or more catenary swags with graceful trailing ends, built on the same vine growth. Draw with draw_branches(leaves=..., blossoms=...). Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.garland(swags=2), leaves=0.9, leaf_shape='ivy', blossoms=0.2)` hangs across the top.
 
 ```python
-dd.garland(start=None, end=None, sag=None, swags=1, strands=2, tails=0.35, spacing=None, wave=None, tendrils=0.25, shoots=0.25, width=None, t=1.0, smooth=2, seed=None)
+dd.garland(start=None, end=None, sag=None, swags=1, strands=2, tails=0.35, spacing=None, wave=None, tendrils=0.25, shoots=0.25, width=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -296,7 +296,7 @@ dd.garland(start=None, end=None, sag=None, swags=1, strands=2, tails=0.35, spaci
 | `tendrils` | float | `0.25` | 0 to 1 | Share of side shoots that are curling tendrils. |
 | `shoots` | float | `0.25` | 0 to 1 | Share of side shoots that are leafy hanging branches. |
 | `width` | length | `None` | 0 to 1e+06 | Stem width. Default: spacing / 5.5. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
@@ -322,7 +322,7 @@ Also available as `leafOutline`.
 *constructor*. A forked lightning bolt from start to end: a bright, thick jagged main channel with forks that grow progressively thinner and dimmer with each branch generation. Draw bright on dark with draw_branches(fade=0.8) and add glow() or bloom(). Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.lightning(start=(120, 0), end=(300, 480)), color='white', fade=0.8)` strikes from one point to another.
 
 ```python
-dd.lightning(start=None, end=None, branches=0.5, jagged=0.5, width=None, t=1.0, seed=None)
+dd.lightning(start=None, end=None, branches=0.5, jagged=0.5, width=None, progress=1.0, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -332,7 +332,7 @@ dd.lightning(start=None, end=None, branches=0.5, jagged=0.5, width=None, t=1.0, 
 | `branches` | float | `0.5` | 0 to 2 | How much it forks. |
 | `jagged` | float | `0.5` | 0 to 1 | How sharply the channel zigzags. |
 | `width` | length | `None` | 0 to 1e+06 | Main channel width. Default: length / 150. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `seed` | seed | `None` |  |  |
 
 ### `lsystem`
@@ -340,7 +340,7 @@ dd.lightning(start=None, end=None, branches=0.5, jagged=0.5, width=None, t=1.0, 
 *constructor*. Branches drawn by rewriting rules (an L-system): F draws forward, f moves, + and - turn, ( and ) bend gently, > and < shorten or lengthen steps, ! thins branches, [ and ] start and end a branch, | turns around; other letters only rewrite. Pick a built-in plant or write your own axiom and rules. The result is scaled to height and stands on base. Returns tapered lines, a list of (n, 3) arrays of x, y and width.
 
 ```python
-dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base=None, height=None, heading=-1.5707963267948966, jitter=0.25, droop=0.0, width=None, t=1.0, smooth=2, seed=None)
+dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base=None, height=None, heading=-1.5707963267948966, jitter=0.25, droop=0.0, width=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -356,7 +356,7 @@ dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base
 | `jitter` | float | `0.25` | 0 to 1 | Randomness in the angles and step lengths, 0..1. |
 | `droop` | float | `0.0` | -1 to 1 | Bend toward the ground as the plant grows outward (negative bends up). |
 | `width` | length | `None` | 0 to 1e+06 | Stem width at the base. Default: height / 40. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
@@ -365,7 +365,7 @@ dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base
 *field*. A pattern grown by two reacting, diffusing chemicals: spots, stripes, maze, coral, cells (spots that divide), fingerprint, worms or holes. Returns a Field, 1 on the pattern and 0 between, with a crisp antialiased edge at any resolution. The pattern can change across the canvas (mix toward pattern2 by a Field, or vary scale, feed and kill by Fields), follow a flow, grow out from a shape or text, stay inside a mask, and be shown part-grown with t. Example: `letters = p.text_field('RD', 500, 650, size=500, align='center'); p.image(dd.colorize(dd.reaction_diffusion(pattern='coral', inside=letters), ['#0d3540', '#ff8a6e']), 0, 0)` grows coral inside the letters.
 
 ```python
-dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=None, kill=None, flow=None, angle=None, anisotropy=0.9, grow_from=None, inside=None, t=1.0, threshold=0.5, output='mask', tile=False, steps=0, seed=None, *, like=None, grid_size=None, grid_density=None)
+dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=None, kill=None, flow=None, angle=None, anisotropy=0.9, grow_from=None, inside=None, progress=1.0, threshold=0.5, output='mask', tile=False, steps=0, seed=None, *, like=None, extent=None)
 ```
 
 | parameter | type | default | range | |
@@ -381,7 +381,7 @@ dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=
 | `anisotropy` | float | `0.9` | 0 to 1 | How strongly stripes line up with the flow or angle. |
 | `grow_from` | any | `None` |  | Where growth starts: a Layer (its alpha), a Field (above 0.5), or (n, 2) points. Default: scattered everywhere. Text from text_field() grows into coral letters. |
 | `inside` | any | `None` |  | Keeps the pattern inside a shape: a Layer (its alpha) or a Field (0..1). |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 is the seeds, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 is the seeds, 1 fully grown. |
 | `threshold` | float | `0.5` | 0 to 1 | Where the edge falls between empty and full; higher thins the pattern. |
 | `output` | `'mask'` \| `'smooth'` | `'mask'` |  | mask: crisp 0/1 with an antialiased edge. smooth: the chemical itself, 0..1. |
 | `tile` | bool | `False` |  | Wrap around the edges so the field tiles seamlessly. |
@@ -395,7 +395,7 @@ Also available as `reactionDiffusion`.
 *constructor*. A river network draining a region to its mouths: tributaries join into ever wider rivers. Returns tapered lines (width grows with the area drained), a list of (n, 3) arrays of x, y and width.
 
 ```python
-dd.rivers(mouths=None, inside=None, density=1.0, meander=0.5, width=None, tip_width=None, avoid=None, t=1.0, smooth=2, seed=None)
+dd.rivers(mouths=None, inside=None, density=1.0, meander=0.5, width=None, tip_width=None, avoid=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -407,7 +407,7 @@ dd.rivers(mouths=None, inside=None, density=1.0, meander=0.5, width=None, tip_wi
 | `width` | length | `None` | 0 to 1e+06 | Width at the mouth. Default: size / 60. |
 | `tip_width` | length | `None` | 0 to 1e+06 | Width of the smallest streams. |
 | `avoid` | any | `None` |  | Where branches may not grow: a Layer (its alpha), a Field (above 0.5) or a polygon. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
@@ -416,7 +416,7 @@ dd.rivers(mouths=None, inside=None, density=1.0, meander=0.5, width=None, tip_wi
 *constructor*. Roots spreading down and out from a point into the ground (or any shape), by space colonization. Returns tapered lines, a list of (n, 3) arrays of x, y and width.
 
 ```python
-dd.roots(base=None, depth=None, spread=None, inside=None, branches=1.0, downward=0.2, wander=0.2, width=None, tip_width=None, avoid=None, t=1.0, smooth=2, seed=None)
+dd.roots(base=None, depth=None, spread=None, inside=None, branches=1.0, downward=0.2, wander=0.2, width=None, tip_width=None, avoid=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -431,7 +431,7 @@ dd.roots(base=None, depth=None, spread=None, inside=None, branches=1.0, downward
 | `width` | length | `None` | 0 to 1e+06 | Width at the base. Default: depth / 18. |
 | `tip_width` | length | `None` | 0 to 1e+06 | Width of the finest roots. |
 | `avoid` | any | `None` |  | Where branches may not grow: a Layer (its alpha), a Field (above 0.5) or a polygon. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
@@ -440,7 +440,7 @@ dd.roots(base=None, depth=None, spread=None, inside=None, branches=1.0, downward
 *constructor*. A tree grown by space colonization: a trunk rises from base and branches out to fill a crown. Returns tapered branch lines, a list of (n, 3) arrays of x, y and width, for draw_branches() (leaves and blossoms at the tips) or the pen and brush strokes (use the width as pressure). Example: `p.draw_branches(dd.tree(base=(250, 480), height=300), leaves=0.8)` plants a leafy tree there.
 
 ```python
-dd.tree(base=None, height=None, spread=None, crown=None, branches=1.0, twigs=0.6, trunk=0.35, upward=0.25, wander=0.2, width=None, tip_width=None, avoid=None, t=1.0, smooth=2, seed=None)
+dd.tree(base=None, height=None, spread=None, crown=None, branches=1.0, twigs=0.6, trunk=0.35, upward=0.25, wander=0.2, width=None, tip_width=None, avoid=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -457,7 +457,7 @@ dd.tree(base=None, height=None, spread=None, crown=None, branches=1.0, twigs=0.6
 | `width` | length | `None` | 0 to 1e+06 | Trunk width. Default: height / 22. |
 | `tip_width` | length | `None` | 0 to 1e+06 | Twig width. Default: 4% of width. |
 | `avoid` | any | `None` |  | Where branches may not grow: a Layer (its alpha), a Field (above 0.5) or a polygon. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
@@ -466,7 +466,7 @@ dd.tree(base=None, height=None, spread=None, crown=None, branches=1.0, twigs=0.6
 *constructor*. Leaf venation: a midrib from the stem with veins branching out to fill the blade, by space colonization. Give a leaf by base and tip (and width), or any shape. Returns tapered lines, a list of (n, 3) arrays of x, y and width; leaf_outline() gives the matching blade.
 
 ```python
-dd.veins(base=None, tip=None, width=None, shape=None, density=1.0, wander=0.2, vein_width=None, t=1.0, smooth=2, seed=None)
+dd.veins(base=None, tip=None, width=None, shape=None, density=1.0, wander=0.2, vein_width=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -478,7 +478,7 @@ dd.veins(base=None, tip=None, width=None, shape=None, density=1.0, wander=0.2, v
 | `density` | float | `1.0` | 0.1 to 8 | How many veins: higher is finer. |
 | `wander` | float | `0.2` | 0 to 3 | Random turn at each step, radians: 0 grows straight toward the points, higher wiggles. |
 | `vein_width` | length | `None` | 0 to 1e+06 | Midrib width. Default: length / 60. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
@@ -487,7 +487,7 @@ dd.veins(base=None, tip=None, width=None, shape=None, density=1.0, wander=0.2, v
 *constructor*. A climbing vine along a path: a wavy, organically tapering stem with alternating leaf stalks, side shoots and curling tendrils, for botanical borders and frames. Draw with draw_branches(leaves=...): tendrils end in a point and carry no leaves. Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `p.draw_branches(dd.vine(), leaves=0.9, blossoms=0.15)` is a vine border around the page.
 
 ```python
-dd.vine(path=None, closed=False, spacing=None, wave=None, tendrils=0.25, shoots=0.15, width=None, t=1.0, smooth=2, seed=None)
+dd.vine(path=None, closed=False, spacing=None, wave=None, tendrils=0.25, shoots=0.15, width=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -499,7 +499,7 @@ dd.vine(path=None, closed=False, spacing=None, wave=None, tendrils=0.25, shoots=
 | `tendrils` | float | `0.25` | 0 to 1 | Share of side shoots that are curling tendrils. |
 | `shoots` | float | `0.15` | 0 to 1 | Share of side shoots that are leafy branches. |
 | `width` | length | `None` | 0 to 1e+06 | Stem width. Default: spacing / 6. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |
 
@@ -508,7 +508,7 @@ dd.vine(path=None, closed=False, spacing=None, wave=None, tendrils=0.25, shoots=
 *constructor*. A botanical wreath of interwoven climbing vines around a circle or oval, built on the same vine growth with alternating leaf stalks, shoots and tendrils. Draw with draw_branches(leaves=..., leaf_shape='olive'|'eucalyptus'|'ivy'|'fern', blossoms=..., blossom_shape='rose'|'daisy'|'berry'). Returns tapered lines, a list of (n, 3) arrays of x, y and width. Example: `title = p.text_field('Ada & Lin', 500, 520, size=90, align='center'); p.draw_branches(dd.wreath(around=title), leaves=0.9, leaf_shape='olive')` frames the title.
 
 ```python
-dd.wreath(center=None, around=None, radius=None, aspect=None, strands=2, spacing=None, wave=None, tendrils=0.22, shoots=0.25, width=None, t=1.0, smooth=2, seed=None)
+dd.wreath(center=None, around=None, radius=None, aspect=None, strands=2, spacing=None, wave=None, tendrils=0.22, shoots=0.25, width=None, progress=1.0, smooth=2, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -523,6 +523,6 @@ dd.wreath(center=None, around=None, radius=None, aspect=None, strands=2, spacing
 | `tendrils` | float | `0.22` | 0 to 1 | Share of side shoots that are curling tendrils. |
 | `shoots` | float | `0.25` | 0 to 1 | Share of side shoots that are leafy branches. |
 | `width` | length | `None` | 0 to 1e+06 | Stem width. Default: spacing / 5.5. |
-| `t` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
+| `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |
 | `seed` | seed | `None` |  |  |

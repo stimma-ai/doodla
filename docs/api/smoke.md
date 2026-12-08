@@ -14,13 +14,13 @@ p.clouds(kind="cirrus", coverage=0.6)  # thin high streaks
 p.clouds(sun=-0.15, light_color="#ffb070", shade="#5a4a78", coverage=0.5)  # sunset
 
 ```python
-layer.clouds(kind='cumulus', t=0.0, coverage=0.5, scale=None, top=None, bottom=None, wind=None, sun=-0.8, color='#ffffff', shade='#8794aa', light_color='#fff3e2', softness=0.5, opacity=1.0, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.clouds(kind='cumulus', t=None, coverage=0.5, scale=None, top=None, bottom=None, wind=None, sun=-0.8, color='#ffffff', shade='#8794aa', light_color='#fff3e2', softness=0.5, opacity=1.0, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `kind` | `'cumulus'` \| `'stratus'` \| `'cirrus'` | `'cumulus'` |  | cumulus (puffy heaps), stratus (flat gray layers), or cirrus (high thin streaks). |
-| `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds; clouds drift with the wind. |
+| `t` | float | `None` | -1e+06 to 1e+06 | Time in seconds; clouds drift with the wind. |
 | `coverage` | float | `0.5` | 0 to 1 | How much of the band is cloud: 0 clear, 1 overcast. |
 | `scale` | length | `None` | 0.001 to 1e+07 | Size of a typical cloud. Default a third of the canvas width. |
 | `top` | length | `None` |  | Top of the cloud band (y). Default the top of the canvas. |
@@ -47,13 +47,13 @@ p.fog(kind="haze", light_x=900, light_y=-100, dust=0.5, t=t)  # shafts through t
 p.fog(kind="mist", patchiness=0.8, density=0.6, t=t)  # patchy mist everywhere
 
 ```python
-layer.fog(kind='ground', t=0.0, density=1.0, top=None, height=None, scale=None, patchiness=0.6, wind=None, color='#dde1e6', light_x=None, light_y=None, shafts=1.0, light_color='#fff0d2', occluder=None, dust=0.0, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.fog(kind='ground', t=None, density=1.0, top=None, height=None, scale=None, patchiness=0.6, wind=None, color='#dde1e6', light_x=None, light_y=None, shafts=1.0, light_color='#fff0d2', occluder=None, dust=0.0, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `kind` | `'ground'` \| `'mist'` \| `'haze'` | `'ground'` |  | ground (pools low with a wavy top), mist (patchy, everywhere), or haze (even and soft). |
-| `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds; the fog drifts with the wind. |
+| `t` | float | `None` | -1e+06 to 1e+06 | Time in seconds; the fog drifts with the wind. |
 | `density` | float | `1.0` | 0 to 50 | How thick the fog is. |
 | `top` | length | `None` |  | For ground fog: the height (y) of its top, document units. Default 55% down the canvas. |
 | `height` | length | `None` | 0 to 1e+07 | How gradually ground fog fades out above its top. Default 15% of the canvas height. |
@@ -85,14 +85,14 @@ p.smoke(sources=[(430, 760)], kind="billows", t=t, backlight=2)  # chimney smoke
 To animate a sequence, render the program in a loop with advancing t= (e.g. t=i / 24 for 24 fps).
 
 ```python
-layer.smoke(sources, kind='wisps', t=0.0, rise=None, wind=0.0, turbulence=None, scale=None, detail=None, laminar=None, spread=None, life=None, size=None, puff=None, texture=None, color=None, opacity=None, light=-2.3, light_color='#fff4e4', ambient='#7a828f', shadow=None, backlight=0.0, backlight_x=None, backlight_y=None, backlight_color='#ffd59a', obstacle=None, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.smoke(sources, kind='wisps', t=None, rise=None, wind=0.0, turbulence=None, scale=None, detail=None, laminar=None, spread=None, life=None, size=None, puff=None, texture=None, color=None, opacity=None, light=-2.3, light_color='#fff4e4', ambient='#7a828f', shadow=None, backlight=0.0, backlight_x=None, backlight_y=None, backlight_color='#ffd59a', obstacle=None, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `sources` | any | required |  | Where smoke comes from: an (x, y) point, a Field or Layer (emits where it is filled), a source made with smoke_point, smoke_line, smoke_ring, smoke_path or smoke_area, or a list of these. |
 | `kind` | `'wisps'` \| `'billows'` \| `'steam'` | `'wisps'` |  | Character: wisps (thin laminar threads that break into curls, like incense), billows (thick rolling smoke with body and shadow), or steam (white, fast rising, gone quickly). Sets every default below. |
-| `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds. Sources without a start have always been on, so any t shows a developed plume; changing t moves the smoke smoothly. |
+| `t` | float | `None` | -1e+06 to 1e+06 | Time in seconds. Sources without a start have always been on, so any t shows a developed plume; changing t moves the smoke smoothly. |
 | `rise` | length | `None` | -1e+06 to 1e+06 | Buoyant rise speed in document units per second (negative sinks). Default: a fifth of the canvas height per second, faster for steam. |
 | `wind` | length | `0.0` | -1e+06 to 1e+06 | Sideways wind in document units per second; positive blows to the right. |
 | `turbulence` | float | `None` | 0 to 4 | Strength of the eddies relative to the rise speed: 0 a straight laminar column, 1 vigorous curls. |

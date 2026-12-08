@@ -59,7 +59,7 @@ pub const FRACTAL_FIELD: OpSpec = OpSpec {
             .range(0.1, 8.0)
             .sweep(0.4, 2.5)
             .doc("Filigree stroke weight or gradient contrast."),
-        ParamSpec::float("t", 1.0)
+        ParamSpec::float("progress", 1.0)
             .range(0.0, 1.0)
             .sweep(0.15, 1.0)
             .doc("Progress from 0 to 1, gradually deepening fractal iteration detail."),
@@ -214,7 +214,7 @@ fn fractal_field_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         if p.is_set("center") { crate::region::point(p.get("center"), "fractal_field: center")? } else { def_center };
     let zoom = p.f("zoom").max(0.1);
     let rot = p.angle("rotation");
-    let t = p.f("t").clamp(0.0, 1.0);
+    let t = p.f("progress").clamp(0.0, 1.0);
     let max_iter = ((p.i("iterations") as f64) * (0.08 + 0.92 * t)).round().clamp(4.0, 1000.0) as u32;
     let detail = p.f("detail").clamp(0.1, 8.0);
 

@@ -15,7 +15,7 @@ def pts(lines):
 
 
 def test_vine_border_around_the_page():
-    p = pts(dd.vine(size=(W, H), seed=1))
+    p = pts(dd.vine(extent=(W, H), seed=1))
     edge = np.minimum.reduce([p[:, 0], W - p[:, 0], p[:, 1], H - p[:, 1]])
     assert np.median(edge) < 0.15 * H
     assert (edge > 0.3 * H).mean() < 0.02
@@ -26,7 +26,7 @@ def test_wreath_around_text():
     a = title.numpy()
     ys, xs = np.nonzero(a > 0.5)
     x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
-    lines = dd.wreath(around=title, size=(W, H), seed=2)
+    lines = dd.wreath(around=title, extent=(W, H), seed=2)
     p = pts(lines)
     # Centered on the text, and the stems stay clear of the letters.
     assert abs(np.median(p[:, 0]) - (x0 + x1) / 2) < 15
@@ -36,18 +36,18 @@ def test_wreath_around_text():
     # A wide title gets a wide wreath.
     assert np.ptp(p[:, 0]) > np.ptp(p[:, 1]) * 1.3
     # A rectangle works the same way.
-    q = pts(dd.wreath(around=(100, 120, 200, 60), size=(W, H), seed=2))
+    q = pts(dd.wreath(around=(100, 120, 200, 60), extent=(W, H), seed=2))
     assert abs(np.median(q[:, 0]) - 200) < 15 and abs(np.median(q[:, 1]) - 150) < 15
 
 
 def test_garland_across_the_top():
-    p = pts(dd.garland(size=(W, H), seed=1))
+    p = pts(dd.garland(extent=(W, H), seed=1))
     assert p[:, 1].max() < H * 0.75
     assert p[:, 0].min() < W * 0.15 and p[:, 0].max() > W * 0.85
 
 
 def test_tree_here():
-    lines = dd.tree(base=(120, 280), height=150, size=(W, H), seed=1)
+    lines = dd.tree(base=(120, 280), height=150, extent=(W, H), seed=1)
     trunk = np.asarray(lines[0])
     np.testing.assert_allclose(trunk[0, :2], (120, 280), atol=1e-3)
     p = pts(lines)
@@ -70,7 +70,7 @@ def test_lightning_from_here_to_there():
 
 
 def test_frost_from_the_corners():
-    p = pts(dd.frost(corners=True, size=(W, H), seed=1))
+    p = pts(dd.frost(corners=True, extent=(W, H), seed=1))
     cx, cy = np.abs(p[:, 0] - W / 2), np.abs(p[:, 1] - H / 2)
     # Ice near every corner, the middle clear.
     for sx in (0, W):
@@ -84,7 +84,7 @@ def test_crackle_over_an_image():
     photo.no_stroke()
     photo.fill(200, 150, 90)
     photo.rect(100, 60, 200, 180)
-    p = pts(dd.cracks(style="glaze", inside=photo, size=(W, H), seed=1))
+    p = pts(dd.cracks(style="glaze", inside=photo, extent=(W, H), seed=1))
     assert p[:, 0].min() > 95 and p[:, 0].max() < 305
     assert p[:, 1].min() > 55 and p[:, 1].max() < 245
     assert len(p) > 200

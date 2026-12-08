@@ -5,9 +5,9 @@ import doodla as dd
 
 
 def test_noise_is_seeded_and_in_range():
-    a = dd.noise(scale=16, size=(64, 48), seed=3).numpy()
-    b = dd.noise(scale=16, size=(64, 48), seed=3).numpy()
-    c = dd.noise(scale=16, size=(64, 48), seed=4).numpy()
+    a = dd.noise(scale=16, extent=(64, 48), seed=3).numpy()
+    b = dd.noise(scale=16, extent=(64, 48), seed=3).numpy()
+    c = dd.noise(scale=16, extent=(64, 48), seed=4).numpy()
     assert a.shape == (48, 64)
     assert np.array_equal(a, b) and not np.array_equal(a, c)
     assert a.min() > -0.1 and a.max() < 1.1 and a.max() - a.min() > 0.3
@@ -30,8 +30,8 @@ def test_noise_drives_a_blur():
 
 
 def test_tiled_3d_simplex_is_seamless_and_varies_with_z():
-    a = dd.noise(scale=32, kind="simplex", z=0.4, tile=True, size=(128, 128), seed=5)
-    b = dd.noise(scale=32, kind="simplex", z=1.1, tile=True, size=(128, 128), seed=5)
+    a = dd.noise(scale=32, kind="simplex", z=0.4, tile=True, extent=(128, 128), seed=5)
+    b = dd.noise(scale=32, kind="simplex", z=1.1, tile=True, extent=(128, 128), seed=5)
     assert a.seam_error() < 1.5
     assert b.seam_error() < 1.5
     assert np.abs(a.numpy() - b.numpy()).mean() > 0.05

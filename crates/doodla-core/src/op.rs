@@ -103,6 +103,11 @@ pub enum ParamKind {
     Layer,
     /// A list of `(x, y)` points in document units.
     Points,
+    /// One `(x, y)` position; each coordinate is a length (number or string with units).
+    /// Read in pixels with [`Params::point`].
+    Point,
+    /// A rectangle `(x, y, width, height)` of lengths. Read in pixels with [`Params::rect`].
+    Rect,
     /// A float array (numpy in Python).
     Array,
     /// Free text.
@@ -129,6 +134,8 @@ impl ParamKind {
             ParamKind::Field => "field",
             ParamKind::Layer => "layer",
             ParamKind::Points => "points",
+            ParamKind::Point => "point",
+            ParamKind::Rect => "rect",
             ParamKind::Array => "array",
             ParamKind::Str => "str",
             ParamKind::Object => "object",
@@ -174,6 +181,11 @@ pub enum Geo {
     X,
     /// The y of a position; paired with the parameter marked [`Geo::X`].
     Y,
+    /// A whole `(x, y)` position ([`ParamKind::Point`]).
+    Point,
+    /// A rectangle `(x, y, width, height)` ([`ParamKind::Rect`]): its corner moves with
+    /// the transform and its size scales.
+    Rect,
     /// An orientation angle on the page, turned by the transform's rotation.
     Angle,
     /// A length that keeps its size under the transform's scale.
@@ -251,6 +263,14 @@ impl ParamSpec {
     /// An optional layer.
     pub const fn layer(name: &'static str) -> Self {
         Self::new(name, ParamKind::Layer, DefaultValue::None)
+    }
+    /// An optional `(x, y)` position that follows the canvas transform.
+    pub const fn point(name: &'static str) -> Self {
+        Self::new(name, ParamKind::Point, DefaultValue::None).geo(Geo::Point)
+    }
+    /// An optional `(x, y, width, height)` rectangle that follows the canvas transform.
+    pub const fn rect(name: &'static str) -> Self {
+        Self::new(name, ParamKind::Rect, DefaultValue::None).geo(Geo::Rect)
     }
     /// Free text.
     pub const fn str(name: &'static str, default: &'static str) -> Self {
@@ -621,6 +641,41 @@ impl Params {
         match self.get(name) {
             Value::Int(v) => *v as u64,
             _ => self.seed,
+        }
+    }
+
+    /// A number, or `default` when the parameter is unset (`None`).
+    pub fn f_or(&self, name: &str, default: f64) -> f64 {
+        match self.get(name) {
+            Value::None => default,
+            v => v.as_f64().unwrap_or(default),
+        }
+    }
+
+    /// A [`ParamKind::Point`] in **pixels** (document units times density), or `None`
+    /// when it was not given.
+    pub fn point(&self, name: &str) -> Option<[f64; 2]> {
+        self.point_doc(name).map(|[x, y]| [x * self.density, y * self.density])
+    }
+
+    /// A [`ParamKind::Point`] in document units, or `None` when it was not given.
+    pub fn point_doc(&self, name: &str) -> Option<[f64; 2]> {
+        match self.get(name) {
+            Value::List(v) if v.len() == 2 => Some([v[0].as_f64()?, v[1].as_f64()?]),
+            _ => None,
+        }
+    }
+
+    /// A [`ParamKind::Rect`] `[x, y, width, height]` in **pixels**, or `None`.
+    pub fn rect(&self, name: &str) -> Option<[f64; 4]> {
+        self.rect_doc(name).map(|r| r.map(|v| v * self.density))
+    }
+
+    /// A [`ParamKind::Rect`] `[x, y, width, height]` in document units, or `None`.
+    pub fn rect_doc(&self, name: &str) -> Option<[f64; 4]> {
+        match self.get(name) {
+            Value::List(v) if v.len() == 4 => Some([v[0].as_f64()?, v[1].as_f64()?, v[2].as_f64()?, v[3].as_f64()?]),
+            _ => None,
         }
     }
 
@@ -1243,6 +1298,9 @@ pub fn bind(spec: &OpSpec, args: Vec<(String, Value)>, env: &Env) -> Result<Para
     for (raw, v) in args {
         let key = snake_case_cow(&raw);
         let Some(i) = spec.params.iter().position(|p| p.name == key.as_ref()) else {
+            if let Some(msg) = crate::renamed::message(spec.name, &key) {
+                return Err(Error::type_(msg));
+            }
             let mut names: Vec<&str> = spec.params.iter().map(|p| p.name).collect();
             if spec.kind.edits_layer() {
                 names.extend(["mask", "amount"]);
@@ -1486,6 +1544,43 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
             ),
             v => return Err(wrong("a list of (x, y) points", &v)),
         },
+        ParamKind::Point | ParamKind::Rect => {
+            let n = if p.kind == ParamKind::Point { 2 } else { 4 };
+            let want = if n == 2 { "an (x, y) pair" } else { "an (x, y, width, height) rectangle" };
+            let items: Vec<Value> = match &v {
+                Value::List(items) if items.len() == n => items.clone(),
+                Value::Array(a) if a.data.len() == n => a.data.iter().map(|&x| Value::Float(x as f64)).collect(),
+                Value::Points(pts) if n == 2 && pts.len() == 1 => {
+                    vec![Value::Float(pts[0][0]), Value::Float(pts[0][1])]
+                }
+                Value::Points(pts) if n == 4 && pts.len() == 2 => {
+                    pts.iter().flat_map(|q| [Value::Float(q[0]), Value::Float(q[1])]).collect()
+                }
+                v => return Err(wrong(want, v)),
+            };
+            let mut out = Vec::with_capacity(n);
+            for it in &items {
+                let x = match it {
+                    Value::Str(s) => parse_length(s, env).map_err(|m| Error::value(format!("{}: {m}", who())))?,
+                    it => it.as_f64().ok_or_else(|| wrong(want, &v))?,
+                };
+                if !x.is_finite() || !(x * env.density).is_finite() {
+                    return Err(Error::value(format!("{} must contain only finite numbers, got {x}", who())));
+                }
+                out.push(Value::Float(x));
+            }
+            if n == 4 {
+                if let (Some(w), Some(h)) = (out[2].as_f64(), out[3].as_f64()) {
+                    if w < 0.0 || h < 0.0 {
+                        return Err(Error::value(format!(
+                            "{} needs a width and height of 0 or more, got ({w}, {h})",
+                            who()
+                        )));
+                    }
+                }
+            }
+            Value::List(out)
+        }
         ParamKind::Array => match v {
             Value::Array(a) => {
                 if let Some(&bad) = a.data.iter().find(|v| !v.is_finite()) {

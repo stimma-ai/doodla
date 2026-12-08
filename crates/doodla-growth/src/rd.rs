@@ -124,7 +124,7 @@ pub const REACTION_DIFFUSION: OpSpec = OpSpec {
         ),
         ParamSpec::new("inside", ParamKind::Any, DefaultValue::None)
             .doc("Keeps the pattern inside a shape: a Layer (its alpha) or a Field (0..1)."),
-        ParamSpec::float("t", 1.0)
+        ParamSpec::float("progress", 1.0)
             .range(0.0, 1.0)
             .sweep(0.05, 1.0)
             .doc("Growth progress: 0 is the seeds, 1 fully grown."),
@@ -1143,7 +1143,7 @@ fn rd_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         flow,
         angle: p.is_set("angle").then(|| p.angle("angle")),
         anisotropy: p.f("anisotropy"),
-        t: p.f("t"),
+        t: p.f("progress"),
         steps: p.i("steps").max(0) as u32,
         tile: p.b("tile"),
         seed: p.seed("seed"),

@@ -5,7 +5,7 @@ import doodla as dd
 
 
 def rd(**kw):
-    kw.setdefault("size", (160, 160))
+    kw.setdefault("extent", (160, 160))
     kw.setdefault("density", 1.0)
     return dd.reaction_diffusion(**kw).numpy()
 
@@ -37,7 +37,7 @@ def test_edges_are_one_pixel_wide():
 
 
 def test_inside_keeps_the_pattern_in_a_shape():
-    mask = dd.field_from_function(lambda x, y: (x < 80).astype(np.float32), size=(160, 160))
+    mask = dd.field_from_function(lambda x, y: (x < 80).astype(np.float32), extent=(160, 160))
     a = rd(pattern="maze", scale=12, inside=mask)
     assert a[:, :70].mean() > 0.2
     assert a[:, 90:].max() < 0.05
@@ -45,20 +45,20 @@ def test_inside_keeps_the_pattern_in_a_shape():
 
 def test_grow_from_and_progress():
     seed = [(80, 80)]
-    early = rd(pattern="coral", scale=10, grow_from=seed, t=0.15)
-    late = rd(pattern="coral", scale=10, grow_from=seed, t=1.0)
+    early = rd(pattern="coral", scale=10, grow_from=seed, progress=0.15)
+    late = rd(pattern="coral", scale=10, grow_from=seed, progress=1.0)
     assert 0 < early.mean() < late.mean()
     assert early[:20, :20].max() < 0.05
 
 
 def test_mix_changes_the_pattern_across_the_canvas():
-    ramp = dd.field_from_function(lambda x, y: (x > 80).astype(np.float32), size=(160, 160))
+    ramp = dd.field_from_function(lambda x, y: (x > 80).astype(np.float32), extent=(160, 160))
     a = rd(pattern="spots", pattern2="holes", mix=ramp, scale=12)
     assert a[:, :60].mean() < 0.45 < a[:, 100:].mean()
 
 
 def test_flow_and_angle_line_up_stripes():
-    a = rd(pattern="stripes", scale=12, angle=0.0, anisotropy=1.0, size=(200, 200))
+    a = rd(pattern="stripes", scale=12, angle=0.0, anisotropy=1.0, extent=(200, 200))
     gx = np.abs(np.diff(a, axis=1)).mean()
     gy = np.abs(np.diff(a, axis=0)).mean()
     assert gy > 2 * gx
@@ -66,14 +66,14 @@ def test_flow_and_angle_line_up_stripes():
 
 @pytest.mark.parametrize("angle", [np.pi / 6, np.pi / 4, np.pi / 3])
 def test_off_axis_stripes_align_and_keep_width(angle):
-    a = rd(pattern="stripes", scale=14, angle=angle, anisotropy=0.95, size=(192, 192), seed=3)
+    a = rd(pattern="stripes", scale=14, angle=angle, anisotropy=0.95, extent=(192, 192), seed=3)
     gy, gx = np.gradient(a)
     # Gradient along the stripe direction should be much smaller than perpendicular to it.
     along = np.abs(gx * np.cos(angle) + gy * np.sin(angle)).mean()
     across = np.abs(-gx * np.sin(angle) + gy * np.cos(angle)).mean()
     assert across > 2.2 * along
     # Strong alignment should not narrow stripes relative to weak alignment.
-    weak = rd(pattern="stripes", scale=14, angle=angle, anisotropy=0.25, size=(192, 192), seed=3)
+    weak = rd(pattern="stripes", scale=14, angle=angle, anisotropy=0.25, extent=(192, 192), seed=3)
     edge_strong = np.hypot(gx, gy).mean()
     gyw, gxw = np.gradient(weak)
     edge_weak = np.hypot(gxw, gyw).mean()
@@ -81,7 +81,7 @@ def test_off_axis_stripes_align_and_keep_width(angle):
 
 
 def test_cells_pattern_shows_dividing_cells():
-    a = rd(pattern="cells", scale=16, t=0.55, size=(192, 192), seed=4)
+    a = rd(pattern="cells", scale=16, progress=0.55, extent=(192, 192), seed=4)
     assert 0.14 < a.mean() < 0.75
     assert a.std() > 0.25
 
@@ -108,7 +108,7 @@ def test_deterministic_across_threads(deterministic):
     deterministic(
         """
         import numpy as np, doodla as dd
-        f = dd.reaction_diffusion(pattern="fingerprint", size=(120, 120), density=1.0, scale=10)
+        f = dd.reaction_diffusion(pattern="fingerprint", extent=(120, 120), density=1.0, scale=10)
         a = f.numpy()
         img = dd.Layer.from_numpy(np.dstack([a, a, a, np.ones_like(a)]).astype(np.float32))
         """

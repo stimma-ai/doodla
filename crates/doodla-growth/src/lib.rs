@@ -14,7 +14,7 @@
 //! - [`draw`]: tapered strokes with leaves and blossoms for any grown lines.
 //!
 //! Branching generators return lines as a list of `(n, 3)` arrays of `x, y, width`
-//! (see [`tree::Tree`]). Every op takes `t`, growth progress from 0 to 1, so anything
+//! (see [`tree::Tree`]). Every op takes `progress`, from 0 to 1, so anything
 //! can be shown part-grown.
 
 use doodla_core::op::{Params, Reach, Registry, Value};

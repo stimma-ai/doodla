@@ -10,7 +10,7 @@ import doodla as dd
 @pytest.mark.parametrize("branches", [0.5, 1.1, 2.0])
 def test_first_line_runs_from_start_to_strike_point(seed, branches):
     start, end = (120.0, 0.0), (300.0, 480.0)
-    lines = dd.lightning(start=start, end=end, size=(400, 500), seed=seed, branches=branches)
+    lines = dd.lightning(start=start, end=end, extent=(400, 500), seed=seed, branches=branches)
     main = np.asarray(lines[0])
     np.testing.assert_allclose(main[0, :2], start, atol=1e-3)
     np.testing.assert_allclose(main[-1, :2], end, atol=1e-3)

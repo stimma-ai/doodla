@@ -63,6 +63,7 @@ pub const LASER_BEAMS: OpSpec = OpSpec {
             .doc("Brightness of the spots where aimed beams land."),
         ParamSpec::float("flicker", 0.0).range(0.0, 1.0).sweep(0.0, 1.0).doc("Beams blinking as the projector scans."),
         ParamSpec::float("t", 0.0)
+            .optional()
             .range(-1e9, 1e9)
             .sweep(0.0, 1.0)
             .doc("Time in seconds; the haze drifts and the beams flicker with it."),
@@ -81,7 +82,7 @@ const MAX_BEAMS: usize = 200_000;
 fn laser_beams(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let fin = finish_args(ctx, p, p.f("haze") as f32 * 0.25)?;
     let seed = p.seed("seed");
-    let t = p.f("t");
+    let t = p.f_or("t", 0.0);
     // Defaults belong to the document, so a region of it shows the same beams.
     let canvas = ctx.canvas;
     let d = ctx.density;

@@ -12,7 +12,7 @@ def F(a, extent=(0, 0, 32, 32)):
 
 
 def rd(**kw):
-    kw.setdefault("size", (32, 32))
+    kw.setdefault("extent", (32, 32))
     return dd.reaction_diffusion(**kw).numpy()
 
 
@@ -44,13 +44,13 @@ def test_non_finite_fields_are_refused():
 @pytest.mark.parametrize("kill", [0.0, 0.04, 0.08])
 @pytest.mark.parametrize("pattern", ["spots", "stripes", "fingerprint"])
 def test_solver_is_stable_across_the_parameter_ranges(feed, kill, pattern):
-    a = rd(size=(48, 48), pattern=pattern, feed=feed, kill=kill, scale=8, steps=1500, output="smooth")
+    a = rd(extent=(48, 48), pattern=pattern, feed=feed, kill=kill, scale=8, steps=1500, output="smooth")
     assert np.isfinite(a).all()
 
 
 def test_nothing_grows_outside_an_empty_mask():
     zero = F(np.zeros((4, 4)))
-    a = rd(scale=10, grow_from=[(16, 16)], inside=zero, t=0)
+    a = rd(scale=10, grow_from=[(16, 16)], inside=zero, progress=0)
     assert a.max() == 0
     a = rd(scale=10, grow_from=[(16, 16)], inside=zero, steps=200)
     assert a.max() == 0
@@ -66,7 +66,7 @@ def test_a_small_mask_does_not_extend_past_its_extent():
 
 
 def test_tiles_without_a_seam():
-    a = rd(size=(23, 19), scale=8, tile=True, seed=2, steps=1200, output="smooth", density=8)
+    a = rd(extent=(23, 19), scale=8, tile=True, seed=2, steps=1200, output="smooth", density=8)
     # Neighbors across the wrap differ about as much as neighbors anywhere else.
     across = np.abs(a[:, 0] - a[:, -1]).mean()
     inside = np.abs(a[:, 1:] - a[:, :-1]).mean()
@@ -90,9 +90,9 @@ def test_fine_patterns_do_not_alias():
 
 @pytest.mark.parametrize("pattern", ["maze", "spots", "stripes"])
 def test_same_pattern_at_every_density(pattern):
-    lo = rd(size=(96, 96), pattern=pattern, scale=14, seed=4, density=1)
+    lo = rd(extent=(96, 96), pattern=pattern, scale=14, seed=4, density=1)
     for d in (2, 3):
-        hi = rd(size=(96, 96), pattern=pattern, scale=14, seed=4, density=d)
+        hi = rd(extent=(96, 96), pattern=pattern, scale=14, seed=4, density=d)
         down = hi.reshape(96, d, 96, d).mean(axis=(1, 3))
         assert np.abs(lo - down).mean() < 0.06, (pattern, d)
 

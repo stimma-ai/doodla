@@ -5,13 +5,13 @@
   ``lsystem``, ``colonize``, ``differential_growth``) size themselves from the
   canvas. Inside a program that is the whole document, also while rendering just a
   region of it, so a region shows the same branches; elsewhere pass
-  ``like=<layer>`` or ``size=(w, h)``.
+  ``like=<layer>`` or ``extent=(w, h)``.
 - Path arguments (``along=``, ``path=``, ``shape=``...) also accept ``Path`` objects.
 - ``as_pressure(lines)`` turns grown lines (x, y, width) into pen and brush input:
   ``p.pen(points=pts, size=size)``.
 - The branching generators return :class:`GrownLines`, a list that also knows the
   fully grown structure's typical tip width; ``draw_branches`` sizes leaves from it,
-  so they keep one size at every growth progress ``t``.
+  so they keep one size at every growth ``progress``.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import inspect
 import numpy as np
 
 from .. import _native
-from .._ops import ENV, camel
+from .._ops import ENV, camel, renamed_error
 
 #: Generators that take their extent from the canvas.
 _CANVAS_OPS = ("tree", "roots", "veins", "rivers", "colonize", "vine", "wreath", "garland",
@@ -30,7 +30,7 @@ _CANVAS_OPS = ("tree", "roots", "veins", "rivers", "colonize", "vine", "wreath",
 
 _GRID = [
     ("like", "A Layer whose extent the growth fills (default: the program's canvas)."),
-    ("size", "(width, height) in document units, when there is no layer or program."),
+    ("extent", "(width, height) or (x, y, width, height) in document units, when there is no layer or program."),
 ]
 
 
@@ -49,7 +49,7 @@ _PREFIX_OPS = tuple(n for n in _CANVAS_OPS if n != "differential_growth")
 class GrownLines(list):
     """Grown lines (``(n, 3)`` arrays of x, y and width) that also carry
     ``tip_width``, the median tip width of the fully grown structure.
-    ``draw_branches`` sizes leaves from it, so a part-grown frame (``t`` below 1)
+    ``draw_branches`` sizes leaves from it, so a part-grown frame (``progress`` below 1)
     has the same leaves as the finished one."""
 
     tip_width: float | None = None
@@ -84,7 +84,7 @@ def _with_tip_width(name, fn):
     def wrapper(*args, **kwargs):
         lines = GrownLines(fn(*args, **kwargs))
         bound = sig.bind_partial(*args, **kwargs)
-        t = bound.arguments.get("t", 1.0)
+        t = bound.arguments.get("progress", 1.0)
         if not isinstance(t, (int, float)) or t >= 1.0:
             lines.tip_width = _median_tip(lines)
             return lines
@@ -96,7 +96,7 @@ def _with_tip_width(name, fn):
         if key is not None and key in _FULL_TIPS:
             lines.tip_width = _FULL_TIPS[key]
             return lines
-        bound.arguments["t"] = 1.0
+        bound.arguments["progress"] = 1.0
         full = fn(*bound.args, **bound.kwargs)
         lines.tip_width = _median_tip(full)
         if key is not None:
@@ -127,9 +127,11 @@ def _wrap_draw_branches() -> None:
 
 def _with_canvas(fn):
     @functools.wraps(fn)
-    def wrapper(*args, like=None, size=None, **kwargs):
+    def wrapper(*args, like=None, extent=None, **kwargs):
+        if "size" in kwargs:
+            raise renamed_error(fn.__name__, "size", "extent")
         kwargs = {k: _path_points(v) for k, v in kwargs.items()}
-        if like is None and size is None:
+        if like is None and extent is None:
             return fn(*args, **kwargs)
         env = dict(ENV.get())
         if like is not None:
@@ -140,7 +142,7 @@ def _with_canvas(fn):
         else:
             env.pop("_like", None)
             env.pop("_canvas", None)
-            env["_size"] = tuple(size)
+            env["_size"] = tuple(extent)
         token = ENV.set(env)
         try:
             return fn(*args, **kwargs)

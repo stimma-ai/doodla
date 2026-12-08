@@ -108,7 +108,11 @@ pub const NEON_TUBE: OpSpec = OpSpec {
             .sweep(0.0, 2.0)
             .doc("How fast the hot core runs to white while the glow keeps its color."),
         FLICKER,
-        ParamSpec::float("t", 0.0).range(-1e9, 1e9).sweep(0.0, 1.0).doc("Time in seconds; drives the flicker."),
+        ParamSpec::float("t", 0.0)
+            .optional()
+            .range(-1e9, 1e9)
+            .sweep(0.0, 1.0)
+            .doc("Time in seconds; drives the flicker."),
         SEED,
         LINEAR,
     ],
@@ -191,7 +195,7 @@ fn neon_tube(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let text_mode = !p.s("text").is_empty();
     let linear = p.b("linear");
     let seed = p.seed("seed");
-    let t = p.f("t");
+    let t = p.f_or("t", 0.0);
     let flick = p.f("flicker") as f32;
     let width = tube_width(p, &lines, ctx.density);
     let layer = ctx.layer()?;

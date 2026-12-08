@@ -62,7 +62,8 @@ doodla ops filters                       # every op in a family
 canvas `p`. Its other keyword parameters, with type annotations and defaults, are
 **props** (`str`, `int`, `float`, `bool`, `dd.Color`, `dd.Image`, and lists of
 those; `dd.prop(default, min=, max=, choices=, doc=)` adds limits). `seed` and `t`
-are always available. Sizes are numbers in document units or physical strings
+are always available. `t` is the time in seconds; every animated op (smoke, clouds,
+glow, water) reads it unless the call passes its own `t=`. Sizes are numbers in document units or physical strings
 (`"5in"`, `"210mm"`, `"a5"`), which set the unit to points.
 
 `dd.render(program, props, long_edge=|width=|height=|dpi=|density=, seed=, t=,

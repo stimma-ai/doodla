@@ -32,8 +32,8 @@ ARGS = {
     "delaunay": {"points": [(100 + 97 * (k % 9) + (k * 37) % 23, 100 + 89 * (k // 9)) for k in range(81)]},
     "colorize": {"colors": ["#10243e", "#3d6e8f", "#f2c14e", "#fff6e0"]},
     "field_curve": {"points": [(0, 0), (0.4, 0.15), (0.6, 0.85), (1, 1)]},
-    "field_warp": {"flow": dd.curl_flow(scale=250, size=(1000, 1000), density=0.25)._handle, "distance": 40},
-    "flow.add": {"other": dd.direction_flow(angle=0.5, size=(1000, 1000), density=0.25)._handle},
+    "field_warp": {"flow": dd.curl_flow(scale=250, extent=(1000, 1000), density=0.25)._handle, "distance": 40},
+    "flow.add": {"other": dd.direction_flow(angle=0.5, extent=(1000, 1000), density=0.25)._handle},
     "flow.trace": {"points": [(50 + 90 * k, 120 + 70 * k) for k in range(11)], "length": 600},
     "flow.streamlines": {"spacing": 14},
 }
@@ -183,7 +183,7 @@ def math_section():
          dd.noise(scale=150, octaves=3, like=g, seed=8).slope().normalize()),
         ("ramp x noise", dd.ramp(like=g) * n, "screen with rings",
          (dd.ramp(like=g) * n).combine(dd.pattern("rings", spacing=40, softness=10, like=g), mode="screen")),
-        ("radial", dd.ramp("radial", like=g), "mix(noise, t=radial)", n.mix(dd.cells(scale=50, like=g), t=dd.ramp("radial", like=g))),
+        ("radial", dd.ramp("radial", like=g), "mix(noise, mix=radial)", n.mix(dd.cells(scale=50, like=g), mix=dd.ramp("radial", like=g))),
         ("warped ridged noise", dd.noise(scale=180, style="ridged", warp=70, like=g, seed=11),
          "colorize (OKLab ramp)", dd.noise(scale=180, style="ridged", warp=70, like=g, seed=11).colorize(pal)),
         ("cells id", dd.cells(scale=45, measure="id", like=g), "colorize, mixed with edges",
@@ -882,7 +882,7 @@ def scatter_section():
     cells.append(polygons(g, [(circle(x, y, r), pal[i % 5]) for i, (x, y, r) in enumerate(c)]))
     labels.append(f"pack_circles ({len(c)})")
     size = dd.ramp("radial", like=g).invert()
-    c = dd.pack_circles(min_radius=2, max_radius=26, size=size, padding=1, like=g, seed=3)
+    c = dd.pack_circles(min_radius=2, max_radius=26, extent=size, padding=1, like=g, seed=3)
     cells.append(polygons(g, [(circle(x, y, r), pal[int(r) % 5]) for x, y, r in c], outline="#1d2433", width=0.6))
     labels.append("pack_circles, size from a radial field")
     shape = dd.distance(_star(200, 200, 185, 85), signed=True, closed=True, like=g).threshold(0, softness=0.01).invert()

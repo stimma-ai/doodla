@@ -66,11 +66,11 @@ def test_fern_kinds_render_cleanly(kind):
 
 
 def test_fern_growth_progress_and_determinism():
-    empty = _render_layer(lambda p: p.fern(kind="spleenwort", t=0.0, seed=1))
+    empty = _render_layer(lambda p: p.fern(kind="spleenwort", progress=0.0, seed=1))
     assert empty[..., 3].max() == 0.0
-    part = _render_layer(lambda p: p.fern(kind="spleenwort", t=0.35, seed=1))
-    full = _render_layer(lambda p: p.fern(kind="spleenwort", t=1.0, seed=1))
-    full_again = _render_layer(lambda p: p.fern(kind="spleenwort", t=1.0, seed=1))
+    part = _render_layer(lambda p: p.fern(kind="spleenwort", progress=0.35, seed=1))
+    full = _render_layer(lambda p: p.fern(kind="spleenwort", progress=1.0, seed=1))
+    full_again = _render_layer(lambda p: p.fern(kind="spleenwort", progress=1.0, seed=1))
     assert 0.0 < part[..., 3].sum() < full[..., 3].sum()
     np.testing.assert_array_equal(full, full_again)
 
@@ -104,10 +104,10 @@ def test_apollonian_styles_are_distinct(style):
 
 
 def test_apollonian_progress_is_monotonic_and_deterministic():
-    empty = _render_layer(lambda p: p.apollonian(t=0.0, depth=6, seed=1))
+    empty = _render_layer(lambda p: p.apollonian(progress=0.0, depth=6, seed=1))
     assert empty[..., 3].max() == 0.0
     frames = [
-        _render_layer(lambda p, t=t: p.apollonian(style="rings", t=t, depth=6, seed=1))[..., 3].sum()
+        _render_layer(lambda p, t=t: p.apollonian(style="rings", progress=t, depth=6, seed=1))[..., 3].sum()
         for t in (0.1, 0.35, 0.7, 1.0)
     ]
     assert 0.0 < frames[0] < frames[1] < frames[2] < frames[3]
@@ -123,7 +123,7 @@ def test_apollonian_progress_is_monotonic_and_deterministic():
 
 @pytest.mark.parametrize("kind", ["koch", "dragon", "hilbert", "gosper", "sierpinski", "levy", "minkowski", "pythagoras"])
 def test_fractal_curve_kinds_return_valid_lines_inside_canvas(kind):
-    lines = dd.fractal_curve(kind=kind, size=SIZE)
+    lines = dd.fractal_curve(kind=kind, extent=SIZE)
     assert isinstance(lines, list) and len(lines) > 0
     for l in lines:
         a = np.asarray(l)
@@ -136,9 +136,9 @@ def test_fractal_curve_kinds_return_valid_lines_inside_canvas(kind):
 
 @pytest.mark.parametrize("kind", ["koch", "dragon", "hilbert", "gosper", "sierpinski", "pythagoras"])
 def test_fractal_curve_progress_is_strict_prefix(kind):
-    assert dd.fractal_curve(kind=kind, size=SIZE, t=0.0) == []
+    assert dd.fractal_curve(kind=kind, extent=SIZE, progress=0.0) == []
     ts = [round(0.2 * k, 1) for k in range(1, 6)]
-    frames = [dd.fractal_curve(kind=kind, size=SIZE, t=t) for t in ts]
+    frames = [dd.fractal_curve(kind=kind, extent=SIZE, progress=t) for t in ts]
     assert sum(len(l) for l in frames[0]) < sum(len(l) for l in frames[-1])
     for before, after in zip(frames, frames[1:]):
         _assert_prefix(before, after)
@@ -147,8 +147,8 @@ def test_fractal_curve_progress_is_strict_prefix(kind):
 
 
 def test_fractal_curve_round_and_taper():
-    sharp = dd.fractal_curve(kind="dragon", depth=7, round=0.0, taper=0.0, size=SIZE)
-    rounded = dd.fractal_curve(kind="dragon", depth=7, round=0.4, taper=0.8, size=SIZE)
+    sharp = dd.fractal_curve(kind="dragon", depth=7, round=0.0, taper=0.0, extent=SIZE)
+    rounded = dd.fractal_curve(kind="dragon", depth=7, round=0.4, taper=0.8, extent=SIZE)
     assert len(rounded[0]) > len(sharp[0])
     w = np.asarray(rounded[0])[:, 2]
     assert w[0] > w[-1] * 1.5
@@ -176,10 +176,10 @@ def test_dendrite_shading_and_symmetry(shading):
 
 
 def test_dendrite_progress():
-    empty = _render_layer(lambda p: p.dendrite(particles=800, t=0.0, seed=1))
+    empty = _render_layer(lambda p: p.dendrite(particles=800, progress=0.0, seed=1))
     assert empty[..., 3].max() == 0.0
-    part = _render_layer(lambda p: p.dendrite(particles=800, t=0.3, seed=1))
-    full = _render_layer(lambda p: p.dendrite(particles=800, t=1.0, seed=1))
+    part = _render_layer(lambda p: p.dendrite(particles=800, progress=0.3, seed=1))
+    full = _render_layer(lambda p: p.dendrite(particles=800, progress=1.0, seed=1))
     assert 0.0 < part[..., 3].sum() < full[..., 3].sum()
 
 
@@ -193,7 +193,7 @@ def test_dendrite_progress():
     ["julia_spiral", "julia_lace", "julia_rabbit", "julia_frost", "julia_star", "mandelbrot", "burning_ship", "custom"],
 )
 def test_fractal_field_patterns_produce_structured_fields(pattern):
-    f = dd.fractal_field(pattern=pattern, size=(128, 128), iterations=90).numpy()
+    f = dd.fractal_field(pattern=pattern, extent=(128, 128), iterations=90).numpy()
     assert f.shape == (128, 128)
     assert np.isfinite(f).all()
     assert f.min() >= 0.0 and f.max() <= 1.0
@@ -202,9 +202,9 @@ def test_fractal_field_patterns_produce_structured_fields(pattern):
 
 @pytest.mark.parametrize("mode", ["filigree", "smooth", "orbit"])
 def test_fractal_field_modes_and_custom_c_override(mode):
-    a = dd.fractal_field(pattern="julia_spiral", mode=mode, size=(128, 128), iterations=90).numpy()
+    a = dd.fractal_field(pattern="julia_spiral", mode=mode, extent=(128, 128), iterations=90).numpy()
     b = dd.fractal_field(
-        pattern="julia_spiral", mode=mode, c_re=-0.4, c_im=0.6, size=(128, 128), iterations=90
+        pattern="julia_spiral", mode=mode, c_re=-0.4, c_im=0.6, extent=(128, 128), iterations=90
     ).numpy()
     assert np.isfinite(a).all() and np.isfinite(b).all()
     assert a.std() > 0.05 and b.std() > 0.05
@@ -218,7 +218,7 @@ def test_fractal_field_modes_and_custom_c_override(mode):
 
 
 def test_draw_branches_tip_color_gradient_and_backwards_compat():
-    lines = dd.fractal_curve(kind="pythagoras", depth=6, taper=0.85, size=SIZE)
+    lines = dd.fractal_curve(kind="pythagoras", depth=6, taper=0.85, extent=SIZE)
     plain = _render_layer(lambda p: p.draw_branches(lines, color="#1a3b5c"))
     plain_none = _render_layer(lambda p: p.draw_branches(lines, color="#1a3b5c", tip_color=None))
     grad = _render_layer(lambda p: p.draw_branches(lines, color="#1a3b5c", tip_color="#f5c242"))
@@ -285,8 +285,8 @@ def test_fractal_ops_region_matches_full_in_one_pass(prog):
         lambda: _render_layer(lambda p: p.fern(size=-10)),
         lambda: _render_layer(lambda p: p.apollonian(radius=0)),
         lambda: _render_layer(lambda p: p.apollonian(radius=-5)),
-        lambda: dd.fractal_curve(span=0, size=SIZE),
-        lambda: dd.fractal_curve(span=-20, size=SIZE),
+        lambda: dd.fractal_curve(span=0, extent=SIZE),
+        lambda: dd.fractal_curve(span=-20, extent=SIZE),
         lambda: _render_layer(lambda p: p.dendrite(radius=0)),
         lambda: _render_layer(lambda p: p.dendrite(radius=-1)),
     ],

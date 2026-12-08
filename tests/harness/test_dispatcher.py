@@ -23,11 +23,11 @@ def test_dispatcher_rejects_non_finite_numeric_args(bad):
     with pytest.raises(ValueError, match="blur.*amount"):
         layer.blur(1.0, amount=bad)
     with pytest.raises(ValueError, match="noise.*scale"):
-        dd.noise(scale=bad, size=(32, 32))
-    with pytest.raises(ValueError, match="noise.*size"):
-        dd.noise(scale=10, size=(bad, 32))
+        dd.noise(scale=bad, extent=(32, 32))
+    with pytest.raises(ValueError, match="noise.*extent"):
+        dd.noise(scale=10, extent=(bad, 32))
     with pytest.raises(ValueError, match="noise.*_density"):
-        dd.noise(scale=10, size=(32, 32), density=bad)
+        dd.noise(scale=10, extent=(32, 32), density=bad)
     with pytest.raises(ValueError, match="blur.*_canvas"):
         _native.call_op("blur", layer, radius=1.0, _canvas=(0.0, 0.0, bad, 32.0))
 

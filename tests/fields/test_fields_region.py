@@ -78,9 +78,9 @@ def test_curl_flow_region_matches_whole_to_its_edges(tile):
 
 
 def test_tiled_flows_and_simplex_noise_are_seamless():
-    flow = dd.curl_flow(size=(100, 80), density=2, scale=20, seed=3, tile=True)
+    flow = dd.curl_flow(extent=(100, 80), density=2, scale=20, seed=3, tile=True)
     assert all(c.seam_error() < 1.5 for c in flow.fields())
     for z in (None, 0.0, 0.37):
         kw = {} if z is None else {"z": z}
-        f = dd.noise(kind="simplex", tile=True, scale=20, seed=3, size=(100, 80), density=2, **kw)
+        f = dd.noise(kind="simplex", tile=True, scale=20, seed=3, extent=(100, 80), density=2, **kw)
         assert f.seam_error() < 1.5

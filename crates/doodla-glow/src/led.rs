@@ -214,7 +214,11 @@ pub const LED_MATRIX: OpSpec = OpSpec {
             .range(-1e6, 1e6)
             .sweep(0.0, 30.0)
             .doc("With text=: LEDs per second the text moves left, entering from the right; 0 holds it centered."),
-        ParamSpec::float("t", 0.0).range(-1e9, 1e9).sweep(0.0, 10.0).doc("Time in seconds; moves scrolling text."),
+        ParamSpec::float("t", 0.0)
+            .optional()
+            .range(-1e9, 1e9)
+            .sweep(0.0, 10.0)
+            .doc("Time in seconds; moves scrolling text."),
         ParamSpec::length("pitch", 10.0)
             .optional()
             .range(1e-3, 1e6)
@@ -282,7 +286,7 @@ fn led_matrix(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let scroll = p.f("scroll");
             let x0 = if scroll != 0.0 {
                 let period = (tw + n).max(1);
-                let k = ((p.f("t") * scroll).floor() as i64).rem_euclid(period);
+                let k = ((p.f_or("t", 0.0) * scroll).floor() as i64).rem_euclid(period);
                 n - k
             } else if tw <= n {
                 (n - tw) / 2

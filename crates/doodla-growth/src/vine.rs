@@ -317,7 +317,7 @@ fn vine_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
     let root = if p.is_set("width") { p.f("width") } else { spacing / 6.0 };
     let w = Widths { root, tip: root * 0.35, exponent: 6.0 };
-    lines_value(&t.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "vine")
+    lines_value(&t.lines(p.f("progress"), w, p.i("smooth") as u32, 0)?, "vine")
 }
 
 // ---------------------------------------------------------------------------
@@ -472,7 +472,7 @@ fn wreath_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
     let root = if p.is_set("width") { p.f("width") } else { spacing / 5.5 };
     let w = Widths { root, tip: root * 0.36, exponent: 5.5 };
-    lines_value(&t.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "wreath")
+    lines_value(&t.lines(p.f("progress"), w, p.i("smooth") as u32, 0)?, "wreath")
 }
 
 // ---------------------------------------------------------------------------
@@ -643,7 +643,7 @@ fn garland_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
     let root = if p.is_set("width") { p.f("width") } else { spacing / 5.5 };
     let w = Widths { root, tip: root * 0.34, exponent: 5.5 };
-    lines_value(&t.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "garland")
+    lines_value(&t.lines(p.f("progress"), w, p.i("smooth") as u32, 0)?, "garland")
 }
 
 // ---------------------------------------------------------------------------
@@ -772,5 +772,5 @@ fn lightning_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let width = if p.is_set("width") { p.f("width") } else { len / 140.0 };
     // Widths come from the weights alone so generation falloff controls both thickness and fade.
     let w = Widths { root: width, tip: width, exponent: 1e9 };
-    lines_value(&t.lines(p.f("t"), w, 0, 0)?, "lightning")
+    lines_value(&t.lines(p.f("progress"), w, 0, 0)?, "lightning")
 }

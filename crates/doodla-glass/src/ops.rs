@@ -260,8 +260,11 @@ const P_LELEV: ParamSpec = ParamSpec::angle("light_elevation", 55.0 * PI / 180.0
     .sweep(0.3, 1.5)
     .doc("Height of the light above the page; lower stretches caustics and shadows.");
 const P_SEED: ParamSpec = ParamSpec::seed("seed").doc("Seed for the random parts.");
-const P_T: ParamSpec =
-    ParamSpec::float("t", 0.0).range(-1.0e6, 1.0e6).sweep(0.0, 2.0).doc("Time in seconds: moves the animated parts.");
+const P_T: ParamSpec = ParamSpec::float("t", 0.0)
+    .optional()
+    .range(-1.0e6, 1.0e6)
+    .sweep(0.0, 2.0)
+    .doc("Time in seconds: moves the animated parts.");
 const P_LINEAR: ParamSpec = ParamSpec::bool("linear", true).doc("Work in linear light, as real light does.");
 const P_SHADOW: ParamSpec = ParamSpec::float("shadow", 0.3)
     .range(0.0, 1.0)
@@ -1401,7 +1404,7 @@ fn wet_glass(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         fog: p.f("fog") as f32,
         trails: p.f("trails") as f32,
         seed: p.seed("seed"),
-        t: p.f("t") as f32,
+        t: p.f_or("t", 0.0) as f32,
     };
     let wet = wet_window_in(&spec, w, h, fr)?;
     let hpx = wet.height;
@@ -1520,7 +1523,7 @@ fn water_spec(p: &Params, points: Vec<[f32; 2]>, frame: Frame) -> Result<WaterSp
         points,
         ripple: len_px_or(p, "ripple", 6.0 * mm).max(1.0) as f32,
         ripple_height: p.f("ripple_height") as f32,
-        t: p.f("t") as f32,
+        t: p.f_or("t", 0.0) as f32,
         seed: p.seed("seed"),
         origin: [frame.ox as f32, frame.oy as f32],
     })
@@ -1627,7 +1630,7 @@ fn heat_haze(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         scale: (len_or(p, "scale", 10.0 * mm) * d).max(1.0) as f32,
         rise: ang(p, "rise"),
         falloff: p.f("falloff") as f32,
-        t: p.f("t") as f32,
+        t: p.f_or("t", 0.0) as f32,
         seed: p.seed("seed"),
         origin: [fr.ox as f32, fr.oy as f32],
         canvas: [cw as f32, ch as f32],

@@ -342,7 +342,7 @@ fn fractal_curve_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let rot = p.angle("rotation");
     let taper = p.f("taper").clamp(0.0, 1.0);
     let round = p.f("round").clamp(0.0, 0.48);
-    let t = p.f("t").clamp(0.0, 1.0);
+    let t = p.f("progress").clamp(0.0, 1.0);
 
     if kind == "pythagoras" {
         let width = if p.is_set("width") { p.f("width") } else { span * 0.032 };

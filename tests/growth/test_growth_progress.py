@@ -49,7 +49,7 @@ def assert_prefix(part, whole):
 
 @pytest.mark.parametrize("name", list(GENERATORS))
 def test_part_grown_is_a_prefix_of_fully_grown(name):
-    frames = [getattr(dd, name)(size=SIZE, t=t, **GENERATORS[name]) for t in TS]
+    frames = [getattr(dd, name)(extent=SIZE, progress=t, **GENERATORS[name]) for t in TS]
     assert frames[-1] and sum(len(l) for l in frames[0]) < sum(len(l) for l in frames[-1])
     for before, after in zip(frames, frames[1:]):
         assert_prefix(before, after)
@@ -59,7 +59,7 @@ def test_part_grown_is_a_prefix_of_fully_grown(name):
 
 @pytest.mark.parametrize("name", list(GENERATORS))
 def test_nothing_at_t_zero(name):
-    assert getattr(dd, name)(size=SIZE, t=0, **GENERATORS[name]) == []
+    assert getattr(dd, name)(extent=SIZE, progress=0, **GENERATORS[name]) == []
 
 
 def _ink(lines):
@@ -72,7 +72,7 @@ def _ink(lines):
 def test_drawn_frames_only_add_ink(name):
     prev = None
     for t in TS:
-        ink = _ink(getattr(dd, name)(size=SIZE, t=t, **GENERATORS[name]))
+        ink = _ink(getattr(dd, name)(extent=SIZE, progress=t, **GENERATORS[name]))
         if prev is not None:
             # Whatever was drawn stays drawn (allowing for the antialiased growing tips).
             lost = (prev > 0.6) & (ink < 0.4)
@@ -82,7 +82,7 @@ def test_drawn_frames_only_add_ink(name):
 
 
 def test_reaction_diffusion_grows_outward_keeping_its_structure():
-    frames = [dd.reaction_diffusion(size=(160, 160), pattern="coral", scale=10, grow_from=[(80, 80)], t=t, seed=3)
+    frames = [dd.reaction_diffusion(extent=(160, 160), pattern="coral", scale=10, grow_from=[(80, 80)], progress=t, seed=3)
               .numpy() for t in TS]
     for before, after in zip(frames, frames[1:]):
         on = before > 0.5
@@ -93,7 +93,7 @@ def test_reaction_diffusion_grows_outward_keeping_its_structure():
 
 def test_lightning_forks_never_float_free():
     for t in (0.05, 0.2, 0.5):
-        lines = dd.lightning(size=(400, 400), seed=0, jagged=1, branches=2, t=t)
+        lines = dd.lightning(extent=(400, 400), seed=0, jagged=1, branches=2, progress=t)
         # Every fork starts on a point of a line listed (and shown) before it.
         seen = {tuple(p) for p in np.asarray(lines[0])[:, :2]}
         for l in lines[1:]:

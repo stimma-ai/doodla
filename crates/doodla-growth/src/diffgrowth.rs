@@ -123,13 +123,13 @@ pub const DIFFERENTIAL_GROWTH: OpSpec = OpSpec {
         ParamSpec::int("steps", 600)
             .range(1.0, 20000.0)
             .sweep(50.0, 800.0)
-            .doc("Growth steps at t = 1; more fills more space."),
+            .doc("Growth steps at progress = 1; more fills more space."),
         ParamSpec::float("irregular", 0.5)
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
             .doc("How unevenly different parts grow: 0 an even ruffle, 1 lobes and fingers."),
         ParamSpec::length("width", 0.0).optional().range(0.0, 1e6).doc("Line width. Default: spacing / 3."),
-        ParamSpec::float("t", 1.0)
+        ParamSpec::float("progress", 1.0)
             .range(0.0, 1.0)
             .sweep(0.1, 1.0)
             .doc("Growth progress: 0 the starting line, 1 fully grown."),
@@ -177,7 +177,7 @@ fn dg_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
              max_points ({max_points}); use a larger spacing or raise max_points"
         )));
     }
-    let steps = ((p.i("steps") as f64) * p.f("t").clamp(0.0, 1.0)).round() as usize;
+    let steps = ((p.i("steps") as f64) * p.f("progress").clamp(0.0, 1.0)).round() as usize;
     let seed = p.seed("seed");
     let irregular = p.f("irregular");
     let repel = spacing * 2.2;

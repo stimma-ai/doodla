@@ -25,9 +25,9 @@ def test_noise_styles_and_options_stay_in_range():
 
 @pytest.mark.parametrize("kind", ["gradient", "value", "simplex", "cellular"])
 def test_tiled_noise_is_seamless(kind):
-    f = dd.noise(scale=20, kind=kind, tile=True, size=(100, 80), density=2)
+    f = dd.noise(scale=20, kind=kind, tile=True, extent=(100, 80), density=2)
     assert dd.seam_error(f) < 1.6
-    assert dd.seam_error(dd.noise(scale=20, kind=kind, size=(100, 80), density=2)) > 2
+    assert dd.seam_error(dd.noise(scale=20, kind=kind, extent=(100, 80), density=2)) > 2
 
 
 def test_cells_measures():
@@ -82,8 +82,8 @@ def test_field_math_and_operators():
 
 
 def test_fields_of_different_grids_combine():
-    a = dd.ramp(size=(100, 100), density=1)
-    b = dd.ramp(size=(100, 100), density=3)
+    a = dd.ramp(extent=(100, 100), density=1)
+    b = dd.ramp(extent=(100, 100), density=3)
     assert (a + b).size == (100, 100)
     assert (b + a).size == (300, 300)
 
@@ -100,10 +100,10 @@ def test_colorize_and_layer_channel():
 
 
 def test_field_from_function():
-    f = dd.field_from_function(lambda x, y: x / 100, size=(100, 50), density=2)
+    f = dd.field_from_function(lambda x, y: x / 100, extent=(100, 50), density=2)
     assert f.size == (200, 100)
     assert f.numpy()[0, 0] == pytest.approx(0.0025)
-    g = dd.field_from_function(lambda x, y: 0.5, size=(10, 10), resolution=(4, 4))
+    g = dd.field_from_function(lambda x, y: 0.5, extent=(10, 10), resolution=(4, 4))
     assert g.size == (4, 4)
 
 
@@ -116,10 +116,10 @@ def test_distance_from_layer_shape_and_polyline():
     s = dd.distance(layer, signed=True).numpy()
     assert s[50, 50] == pytest.approx(-9.5, abs=0.5)
     sq = np.array([(40, 40), (60, 40), (60, 60), (40, 60)], np.float32)
-    p = dd.distance(sq, signed=True, closed=True, size=(100, 100)).numpy()
+    p = dd.distance(sq, signed=True, closed=True, extent=(100, 100)).numpy()
     assert p[50, 50] == pytest.approx(-9.5, abs=1e-3)
     assert p[50, 70] == pytest.approx(10.5, abs=1e-3)
-    line = dd.distance([(0, 10), (100, 10)], size=(100, 100)).numpy()
+    line = dd.distance([(0, 10), (100, 10)], extent=(100, 100)).numpy()
     assert line[60, 30] == pytest.approx(50.5, abs=1e-3)
 
 
@@ -190,7 +190,7 @@ def test_scatter_packing_and_cells():
 
 
 def test_field_seamless():
-    f = dd.noise(scale=15, size=(100, 100))
+    f = dd.noise(scale=15, extent=(100, 100))
     assert dd.seam_error(f) > 2
     assert dd.seam_error(f.seamless()) < 1.6
 
@@ -319,7 +319,7 @@ def test_power_of_negative_and_zero_values():
 
 
 def test_colorize_keeps_the_extent_of_an_anisotropic_field():
-    f = dd.field_from_function(lambda x, y: y / 20, size=(10, 20), resolution=(5, 5))
+    f = dd.field_from_function(lambda x, y: y / 20, extent=(10, 20), resolution=(5, 5))
     layer = f.colorize(["black", "white"], space="srgb")
     assert tuple(layer.extent) == (0, 0, 10, 20)
     px = layer.numpy()
@@ -329,10 +329,10 @@ def test_colorize_keeps_the_extent_of_an_anisotropic_field():
 
 def test_patterns_finer_than_a_pixel_average_out():
     for y in (0, 0.25, 0.4):
-        f = dd.pattern("stripes", spacing=0.5, x=0, y=y, size=(4, 4))
+        f = dd.pattern("stripes", spacing=0.5, x=0, y=y, extent=(4, 4))
         assert np.allclose(f.numpy(), 0.5, atol=1e-6)
     # Coarse patterns are untouched: crisp 0 and 1 between the edges.
-    f = dd.pattern("stripes", spacing=8, x=0, y=0, size=(16, 16)).numpy()
+    f = dd.pattern("stripes", spacing=8, x=0, y=0, extent=(16, 16)).numpy()
     assert f.min() == 0 and f.max() == 1
 
 
@@ -344,6 +344,6 @@ def test_field_sources_lend_their_grid_wherever_they_are():
     src = dd.field_from_function(lambda x, y: (x - 7) / 4, like=layer)
     d = dd.distance(src)
     assert tuple(d.extent) == (7, 8, 4, 4)
-    tall = dd.field_from_function(lambda x, y: y / 20, size=(10, 20), resolution=(5, 20))
+    tall = dd.field_from_function(lambda x, y: y / 20, extent=(10, 20), resolution=(5, 20))
     d = dd.distance(tall)
     assert tuple(d.extent) == (0, 0, 10, 20) and d.height == 20

@@ -145,18 +145,18 @@ pub const MIX: OpSpec = OpSpec {
     name: "field_mix",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "Blends from field (t=0) to other (t=1). t may be a Field, which makes one field show through another.",
+    doc: "Blends from field (mix=0) to other (mix=1). mix may be a Field, which makes one field show through another.",
     params: &[
         FIELD,
         ParamSpec::scalar("other", 0.0).doc("A number or a Field."),
-        ParamSpec::scalar("t", 0.5).sweep(0.0, 1.0).doc("Blend amount, 0..1, a number or a Field."),
+        ParamSpec::scalar("mix", 0.5).sweep(0.0, 1.0).doc("Blend amount, 0..1, a number or a Field."),
     ],
     run: mix_op,
 };
 
 fn mix_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let a = field_in(p)?;
-    let (so, st) = (p.scalar("other"), p.scalar("t"));
+    let (so, st) = (p.scalar("other"), p.scalar("mix"));
     let (b, t) = (operand(&so, &a), operand(&st, &a));
     let mut out = Field::new(a.width, a.height, a.extent);
     let w = a.width;

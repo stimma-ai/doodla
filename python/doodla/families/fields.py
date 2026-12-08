@@ -40,7 +40,7 @@ def _grid_from(values) -> dict:
             # Square pixels at the finer of the field's two sample densities.
             d = max(v.width / w, v.height / h)
             if x == 0 and y == 0 and abs(v.width / w - v.height / h) <= 1e-9 * d:
-                return {"size": (w, h), "density": d}
+                return {"extent": (w, h), "density": d}
             # Only a Layer carries an origin: lend one with the field's grid.
             like = Layer(w, h, density=d)
             _native.set_origin(like, x, y)
@@ -51,7 +51,7 @@ def _grid_from(values) -> dict:
 def _with_grid(fn: Callable) -> Callable:
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        if kwargs.get("like") is None and kwargs.get("size") is None:
+        if kwargs.get("like") is None and kwargs.get("extent") is None:
             for k, v in _grid_from(list(args) + list(kwargs.values())).items():
                 kwargs.setdefault(k, v)
         return fn(*args, **kwargs)
@@ -59,11 +59,11 @@ def _with_grid(fn: Callable) -> Callable:
     return wrapper
 
 
-def field_from_function(fn: Callable, like: Layer | None = None, size: tuple | None = None,
+def field_from_function(fn: Callable, like: Layer | None = None, extent: tuple | None = None,
                         density: float | None = None, resolution: tuple | None = None) -> Field:
     """A field from a numpy-vectorized function ``fn(x, y)`` of document coordinates.
 
-    The grid is ``like``'s (a Layer), or ``size=(w, h)`` in document units at
+    The grid is ``like``'s (a Layer), or ``extent=(w, h)`` (or ``(x, y, w, h)``) in document units at
     ``density`` pixels per unit (default 1), or ``resolution=(columns, rows)`` samples
     over that size. ``fn`` receives two 2D arrays of sample centers and returns an
     array (or a number) of the same shape.
@@ -73,12 +73,12 @@ def field_from_function(fn: Callable, like: Layer | None = None, size: tuple | N
     if like is not None:
         x0, y0, w, h = like.extent
         cols, rows = like.width, like.height
-    elif size is not None:
-        x0, y0, (w, h) = 0.0, 0.0, size
+    elif extent is not None:
+        x0, y0, w, h = (0.0, 0.0, *extent) if len(extent) == 2 else extent
         d = 1.0 if density is None else density
         cols, rows = max(1, round(w * d)), max(1, round(h * d))
     else:
-        raise TypeError("field_from_function() needs a canvas: pass like=<layer> or size=(width, height)")
+        raise TypeError("field_from_function() needs a canvas: pass like=<layer> or extent=(width, height)")
     if resolution is not None:
         cols, rows = int(resolution[0]), int(resolution[1])
     xs = x0 + (np.arange(cols, dtype=np.float64) + 0.5) * (w / cols)

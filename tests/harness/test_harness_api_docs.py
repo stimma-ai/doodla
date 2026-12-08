@@ -48,16 +48,21 @@ def test_field_signature_has_one_size():
 
     params = list(inspect.signature(dd.text_field).parameters)
     assert params.count("size") == 1
-    assert "grid_size" in params and "like" in params
+    assert "extent" in params and "like" in params and "density" in params
     md = docs.op_markdown(next(s for s in _ops.ops() if s["name"] == "text_field"))
-    assert md.count("size=") == 2  # the font size, and grid_size
+    assert md.count("extent=") == 1
 
 
-def test_grid_keywords_work_and_old_spelling_still_does():
-    f = dd.text_field("A", 10, 40, size=30, grid_size=(64, 48), grid_density=2)
+def test_grid_keywords_work_and_old_spellings_name_the_new_one():
+    f = dd.text_field("A", 10, 40, size=30, extent=(64, 48), density=2)
     assert (f.width, f.height) == (128, 96)
-    n = dd.noise(size=(32, 16))  # a field with no size of its own keeps the short spelling
+    n = dd.noise(extent=(32, 16))
     assert (n.width, n.height) == (32, 16)
+    n = dd.noise(extent=(8, 4, 32, 16))
+    assert tuple(n.extent) == (8, 4, 32, 16)
+    for old, new in (("size", "extent"), ("grid_size", "extent"), ("grid_density", "density")):
+        with pytest.raises(TypeError, match=f"'{old}': it is called '{new}' now"):
+            dd.noise(**{old: (32, 16) if new == "extent" else 2})
 
 
 def test_text_paths_returns_what_its_doc_says():

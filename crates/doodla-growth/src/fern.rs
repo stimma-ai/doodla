@@ -52,7 +52,7 @@ pub const FERN: OpSpec = OpSpec {
         ParamSpec::color("color", "#2d5e2e").doc("Deep mature foliage color near the base or recesses."),
         ParamSpec::color("tip_color", "#9bc94d").doc("Sunlit young foliage color toward frond tips and cone peaks."),
         ParamSpec::color("stem_color", "#1c3318").doc("Stem and rachis color."),
-        ParamSpec::float("t", 1.0)
+        ParamSpec::float("progress", 1.0)
             .range(0.0, 1.0)
             .sweep(0.15, 1.0)
             .doc("Growth progress from 0 (not started) to 1 (fully unfurled)."),
@@ -764,7 +764,7 @@ fn fern_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if size <= 0.0 {
         return Err(Error::value("fern: size must be positive"));
     }
-    let t = p.f("t").clamp(0.0, 1.0);
+    let t = p.f("progress").clamp(0.0, 1.0);
     if t <= 0.0 {
         return Ok(Value::None);
     }

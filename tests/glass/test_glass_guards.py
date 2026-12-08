@@ -114,7 +114,7 @@ def test_untouched_white_stays_white():
 
 
 def test_zero_depth_reeds_are_flat():
-    lo, hi = dd.glass_surface(surface="reeded", depth=0, scale=40, irregularity=0, size=(80, 80), density=1).min_max()
+    lo, hi = dd.glass_surface(surface="reeded", depth=0, scale=40, irregularity=0, extent=(80, 80), density=1).min_max()
     assert lo == hi == 0
 
 

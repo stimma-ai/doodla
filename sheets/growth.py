@@ -26,7 +26,7 @@ _TREE_LINES = None
 def _tree_lines():
     global _TREE_LINES
     if _TREE_LINES is None:
-        _TREE_LINES = dd.tree(size=(1000, 1000), seed=3)
+        _TREE_LINES = dd.tree(extent=(1000, 1000), seed=3)
     return _TREE_LINES
 
 
@@ -108,7 +108,7 @@ RD_SWATCHES = [
     ("stripes", ["#1d2a3a", "#e8d9b5"], {"angle": 0.25}),
     ("maze", ["#f1efe8", "#22313f"], {}),
     ("coral", ["#0f3b47", "#ef8a6b"], {}),
-    ("cells", ["#fbf4e6", "#3d7a5a"], {"t": 0.55}),
+    ("cells", ["#fbf4e6", "#3d7a5a"], {"progress": 0.55}),
     ("fingerprint", ["#f6f1e9", "#2a2a2e"], {}),
     ("worms", ["#2b1c33", "#f2c14e"], {}),
     ("holes", ["#e9e2d0", "#6b4226"], {}),
@@ -156,7 +156,7 @@ def coral_text(t=1.0):
     dist = dd.text_field("grow", kind="distance", **style)
     core = (dist * -1 - 5).clamp(0, 1)
     shape = (dist * -1 + 5).clamp(0, 1)
-    f = dd.reaction_diffusion(pattern="coral", scale=8, grow_from=core, inside=shape, t=t, seed=3, like=b)
+    f = dd.reaction_diffusion(pattern="coral", scale=8, grow_from=core, inside=shape, progress=t, seed=3, like=b)
     return swatch(f, ["#0d3540", "#ff8a6e"])
 
 
@@ -360,19 +360,19 @@ def sequence(fn, ts):
 def tree_at(t):
     layer = page("#f1ead8")
     # Leaves keep their fully grown size at every t.
-    layer.draw_branches(dd.tree(like=layer, seed=3, t=t), color="#2f2218", leaves=0.85, leaf_color="#5b8a3c", seed=3)
+    layer.draw_branches(dd.tree(like=layer, seed=3, progress=t), color="#2f2218", leaves=0.85, leaf_color="#5b8a3c", seed=3)
     return layer
 
 
 def dg_at(t):
     layer = page("#f6ece6")
-    layer.draw_branches(dd.differential_growth(like=layer, steps=700, seed=3, t=t), color="#b33a3a")
+    layer.draw_branches(dd.differential_growth(like=layer, steps=700, seed=3, progress=t), color="#b33a3a")
     return layer
 
 
 def vine_at(t):
     layer = page("#f6f0e2")
-    layer.draw_branches(dd.vine(like=layer, seed=7, spacing=20, t=t), color="#4a3b23", leaves=0.9,
+    layer.draw_branches(dd.vine(like=layer, seed=7, spacing=20, progress=t), color="#4a3b23", leaves=0.9,
                         leaf_color="#5f8f43", seed=7)
     return layer
 
@@ -481,14 +481,14 @@ def fractal_cells():
 @dd.program(size=(1000, 700))
 def botanical_border(p, seed: int = 7, t: float = 1.0):
     p.background("#f6f0e2")
-    lines = dd.vine(seed=seed, t=t)
+    lines = dd.vine(seed=seed, progress=t)
     p.draw_branches(lines, color="#4a3b23", leaves=0.9, leaf_color="#5f8f43", blossoms=0.15, seed=seed)
 
 
 @dd.program(size=(1000, 1000))
 def coral_letters(p, seed: int = 3, t: float = 1.0):
     letters = dd.text_field("grow", x=500, y=600, size=380, align="center", weight=900)
-    f = dd.reaction_diffusion(pattern="coral", scale=16, grow_from=letters, t=0.3 + 0.7 * t, seed=seed)
+    f = dd.reaction_diffusion(pattern="coral", scale=16, grow_from=letters, progress=0.3 + 0.7 * t, seed=seed)
     p.image(dd.colorize(f, ["#0d3540", "#ff8a6e"]), 0, 0)
 
 
@@ -496,7 +496,7 @@ def coral_letters(p, seed: int = 3, t: float = 1.0):
 def fractal_medallion(p, seed: int = 3, t: float = 1.0):
     p.background("#f5f0e4")
     p.apollonian(arrangement="spiral", style="jewel", color="#1b3a5c", accent="#e3a84f",
-                 stroke_color="#f8f3e8", depth=7, t=t, seed=seed)
+                 stroke_color="#f8f3e8", depth=7, progress=t, seed=seed)
 
 
 PROGRAMS = {
@@ -541,11 +541,11 @@ def sheet():
     cells.append(("L-system: weed and seaweed", plants_cell()))
     cells.append(("differential growth", dg_cell()))
     for t, c in zip((0.15, 0.35, 0.6, 1.0), sequence(tree_at, (0.15, 0.35, 0.6, 1.0))):
-        cells.append((f"tree, t = {t}", c))
+        cells.append((f"tree, progress = {t}", c))
     for t, c in zip((0.15, 0.45, 1.0), sequence(dg_at, (0.15, 0.45, 1.0))):
-        cells.append((f"differential growth, t = {t}", c))
+        cells.append((f"differential growth, progress = {t}", c))
     for t in (0.15, 0.4, 1.0):
-        cells.append((f"coral text, t = {t}", coral_text(t)))
+        cells.append((f"coral text, progress = {t}", coral_text(t)))
     for t in (0.3, 0.65):
         cells.append((f"vine, t = {t}", vine_at(t)))
     cells += fractal_cells()

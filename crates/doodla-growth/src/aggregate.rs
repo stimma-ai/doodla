@@ -186,7 +186,7 @@ fn aggregate_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     tree.normalize_births();
     let width = if p.is_set("width") { p.f("width") } else { r * 6.0 };
     let w = Widths { root: width, tip: r * 0.9, exponent: 3.0 };
-    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "aggregate")
+    lines_value(&tree.lines(p.f("progress"), w, p.i("smooth") as u32, 0)?, "aggregate")
 }
 
 /// Most cells in the distance grid.
@@ -650,5 +650,5 @@ fn lsystem_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     tree.normalize_births();
     let width = if p.is_set("width") { p.f("width") } else { height / 40.0 };
     let w = Widths { root: width, tip: width * 0.08, exponent: 2.3 };
-    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 0)?, "lsystem")
+    lines_value(&tree.lines(p.f("progress"), w, p.i("smooth") as u32, 0)?, "lsystem")
 }

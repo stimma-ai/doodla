@@ -116,7 +116,7 @@ Also available as `glassShape`.
 *field*. Heights (document units) of a patterned glass surface, for glass(height=...), relief() or field math.
 
 ```python
-dd.glass_surface(surface='reeded', scale=None, angle=0.0, depth=None, irregularity=0.15, seed=None, *, like=None, grid_size=None, grid_density=None)
+dd.glass_surface(surface='reeded', scale=None, angle=0.0, depth=None, irregularity=0.15, seed=None, *, like=None, extent=None)
 ```
 
 | parameter | type | default | range | |
@@ -135,7 +135,7 @@ Also available as `glassSurface`.
 *filter*. Makes the layer shimmer as if seen through rising hot air (over a road, a fire, an engine): wavering distortion that is strongest near the heat and climbs with t. Example: `layer.heat_haze(strength="3mm", t=frame / 30)`.
 
 ```python
-layer.heat_haze(strength=None, scale=None, rise=-1.5707963267948966, falloff=0.6, dispersion=0.0, blur=0.0, linear=True, t=0.0, seed=None, *, mask=None, amount=1.0)
+layer.heat_haze(strength=None, scale=None, rise=-1.5707963267948966, falloff=0.6, dispersion=0.0, blur=0.0, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -147,7 +147,7 @@ layer.heat_haze(strength=None, scale=None, rise=-1.5707963267948966, falloff=0.6
 | `dispersion` | float | `0.0` | 0 to 2 | Color fringes. |
 | `blur` | float | `0.0` | 0 to 1 | Softening from the turbulent air, 0..1. |
 | `linear` | bool | `True` |  | Work in linear light, as real light does. |
-| `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |
+| `t` | float | `None` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |
 | `seed` | seed | `None` |  | Seed for the random parts. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -191,7 +191,7 @@ layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a
 *filter*. Puts the layer under a sheet of moving water seen from above: wind waves and rings spreading from points bend the view, focus sunlight into bright caustic networks on the bottom, tint it with depth, and glint. t moves the water. Examples: `layer.water()` is a sunlit pool over the picture; `layer.water(waves=0.1, points=[(500, 500)], t=0.6)` a ring spreading from a drop.
 
 ```python
-layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=None, ripple_height=1.0, caustics=0.85, tint='#cbe9e4', murk=0.08, ior=1.33, dispersion=0.1, reflection=1.0, environment='sky', glints=0.5, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=0.0, seed=None, *, mask=None, amount=1.0)
+layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=None, ripple_height=1.0, caustics=0.85, tint='#cbe9e4', murk=0.08, ior=1.33, dispersion=0.1, reflection=1.0, environment='sky', glints=0.5, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -214,7 +214,7 @@ layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=N
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
 | `linear` | bool | `True` |  | Work in linear light, as real light does. |
-| `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |
+| `t` | float | `None` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |
 | `seed` | seed | `None` |  | Seed for the random parts. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -224,7 +224,7 @@ layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=N
 *filter*. Shows the layer through a wet window: drops of many sizes, each a tiny upside-down view of the scene, misted condensation between them, and drops that have run down leaving clear trails. The scene beyond is softly out of focus. t makes the running drops move. Examples: `photo.wet_glass()` is rain on a window over the photo; `photo.wet_glass(fog=1, drops=0.3, trails=0.8)` a misted pane with drips; render frames with `t=frame / 30` to animate.
 
 ```python
-layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=None, ior=1.33, dispersion=0.2, tint='white', reflection=1.4, environment='window', edges=0.25, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=0.0, seed=None, *, mask=None, amount=1.0)
+layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=None, ior=1.33, dispersion=0.2, tint='white', reflection=1.4, environment='window', edges=0.25, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -244,7 +244,7 @@ layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
 | `linear` | bool | `True` |  | Work in linear light, as real light does. |
-| `t` | float | `0.0` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |
+| `t` | float | `None` | -1e+06 to 1e+06 | Time in seconds: moves the animated parts. |
 | `seed` | seed | `None` |  | Seed for the random parts. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |

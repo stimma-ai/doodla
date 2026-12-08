@@ -77,7 +77,7 @@ pub const DENDRITE: OpSpec = OpSpec {
             .range(0.0, 1e6)
             .sweep(3.0, 18.0)
             .doc("Thickest trunk width in document units. Default: 6.5 x radius."),
-        ParamSpec::float("t", 1.0)
+        ParamSpec::float("progress", 1.0)
             .range(0.0, 1.0)
             .sweep(0.15, 1.0)
             .doc("Growth progress from 0 (empty) to 1 (full cluster)."),
@@ -402,7 +402,7 @@ fn dendrite_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     if r <= 0.0 {
         return Err(Error::value("dendrite: radius must be positive"));
     }
-    let t = p.f("t").clamp(0.0, 1.0);
+    let t = p.f("progress").clamp(0.0, 1.0);
     if t <= 0.0 {
         return Ok(Value::None);
     }

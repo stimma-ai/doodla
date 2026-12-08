@@ -409,7 +409,7 @@ fn frost_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     t.normalize_births();
     let width = if p.is_set("width") { p.f("width") } else { scale / 52.0 };
     let w = Widths { root: width, tip: width * 0.34, exponent: 2.5 };
-    lines_value(&t.lines(p.f("t"), w, 1, 0)?, "frost")
+    lines_value(&t.lines(p.f("progress"), w, 1, 0)?, "frost")
 }
 
 // ---------------------------------------------------------------------------
@@ -695,7 +695,7 @@ fn cracks_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
     // Lines with widths: thinner for later generations, tapering at free ends,
     // and a little irregular along their length.
-    let t = p.f("t").clamp(0.0, 1.0) as f32 * net.order.max(1.0);
+    let t = p.f("progress").clamp(0.0, 1.0) as f32 * net.order.max(1.0);
     let noise = doodla_core::noise::Noise::new(seed ^ 0xc4ac);
     let mut out: Vec<Line> = Vec::new();
     for c in &net.cracks {

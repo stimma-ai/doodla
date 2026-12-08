@@ -642,6 +642,7 @@ def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] |
         env["_track"] = state["reach"]
     token = _ops.ENV.set(env)
     timer = _ops.TIMER.set(time_into)
+    time_token = _ops.TIME.set(float(values["t"]))
     warn_token = _ops.WARNINGS.set(state["warnings"])
     t0 = time.perf_counter()
     try:
@@ -655,6 +656,7 @@ def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] |
         raise err from e
     finally:
         _ops.WARNINGS.reset(warn_token)
+        _ops.TIME.reset(time_token)
         _ops.TIMER.reset(timer)
         _ops.ENV.reset(token)
     return canvas, state, time.perf_counter() - t0

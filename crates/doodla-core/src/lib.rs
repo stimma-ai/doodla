@@ -16,6 +16,7 @@ pub mod noise;
 pub mod normals;
 pub mod op;
 pub mod par;
+pub mod renamed;
 pub mod resample;
 pub mod rng;
 

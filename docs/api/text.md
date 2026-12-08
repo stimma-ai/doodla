@@ -101,7 +101,7 @@ layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='ba
 *field*. Text as a Field on the canvas grid, to emboss, foil, print, ink or mask with: 'coverage' (0..1 ink), 'distance' (signed distance in document units, negative inside the letters), 'bevel' (0 at the edge rising to 1 at spread inside) or 'halo' (1 at the edge falling to 0 at spread outside).
 
 ```python
-dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, grid_size=None, grid_density=None)
+dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, extent=None)
 ```
 
 | parameter | type | default | range | |

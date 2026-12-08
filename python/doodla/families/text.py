@@ -335,10 +335,10 @@ def _install(ns: dict) -> None:
         def wrapped(*args, **kwargs):
             from .._ops import ENV
 
-            if kwargs.get("like") is None and kwargs.get("grid_size") is None and "_like" not in ENV.get():
+            if kwargs.get("like") is None and kwargs.get("extent") is None and "_like" not in ENV.get():
                 raise TypeError(
-                    "text_field() needs a canvas grid: pass like=<layer> or grid_size=(width, height) (size= is "
-                    "the font size here), or call it on a canvas as p.text_field(...)")
+                    "text_field() needs a canvas grid: pass like=<layer> or extent=(width, height), or call it on a "
+                    "canvas as p.text_field(...)")
             return orig(*args, **kwargs)
 
         return wrapped

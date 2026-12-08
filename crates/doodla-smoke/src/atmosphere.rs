@@ -41,6 +41,7 @@ pub const FOG: OpSpec = OpSpec {
         ParamSpec::choice("kind", &["ground", "mist", "haze"], "ground")
             .doc("ground (pools low with a wavy top), mist (patchy, everywhere), or haze (even and soft)."),
         ParamSpec::float("t", 0.0)
+            .optional()
             .range(-1e6, 1e6)
             .sweep(0.0, 20.0)
             .doc("Time in seconds; the fog drifts with the wind."),
@@ -138,7 +139,7 @@ fn occluder_from(layer: &Layer) -> Field {
 fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let c = crate::canvas_of(ctx)?;
     let long = c.w.max(c.h);
-    let t = p.f("t");
+    let t = p.f_or("t", 0.0);
     let scale = or(p, "scale", long / 3.0).max(1e-6);
     let wind = or(p, "wind", long * 0.012);
     let seed = p.seed("seed");
@@ -381,6 +382,7 @@ pub const CLOUDS: OpSpec = OpSpec {
         ParamSpec::choice("kind", &["cumulus", "stratus", "cirrus"], "cumulus")
             .doc("cumulus (puffy heaps), stratus (flat gray layers), or cirrus (high thin streaks)."),
         ParamSpec::float("t", 0.0)
+            .optional()
             .range(-1e6, 1e6)
             .sweep(0.0, 60.0)
             .doc("Time in seconds; clouds drift with the wind."),
@@ -626,7 +628,7 @@ fn cirrus_density(
 fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let c = crate::canvas_of(ctx)?;
     let long = c.w.max(c.h);
-    let t = p.f("t");
+    let t = p.f_or("t", 0.0);
     let kind = p.s("kind").to_string();
     let scale = or(p, "scale", c.w / 3.0).max(1e-6);
     let top = or(p, "top", c.y) as f32;

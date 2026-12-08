@@ -197,7 +197,7 @@ pub const SMOKE: OpSpec = OpSpec {
             "Character: wisps (thin laminar threads that break into curls, like incense), billows (thick rolling \
              smoke with body and shadow), or steam (white, fast rising, gone quickly). Sets every default below.",
         ),
-        ParamSpec::float("t", 0.0).range(-1e6, 1e6).sweep(0.0, 8.0).doc(
+        ParamSpec::float("t", 0.0).optional().range(-1e6, 1e6).sweep(0.0, 8.0).doc(
             "Time in seconds. Sources without a start have always been on, so any t shows a developed plume; \
              changing t moves the smoke smoothly.",
         ),
@@ -339,7 +339,7 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }),
         linear: lin,
     };
-    let t = p.f("t");
+    let t = p.f_or("t", 0.0);
     let layer = ctx.layer()?;
     let scene = plume::Scene { sources: &sources, motion: &motion, obstacle, t, canvas };
     let dens = plume::density(&scene, layer.width, layer.height, layer.origin, layer.density)?;

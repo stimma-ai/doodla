@@ -16,7 +16,7 @@ def test_standard_inputs():
 
 
 def test_grid_composes_labeled_cells():
-    cells = [inputs.scene(64), inputs.shapes(64), dd.noise(scale=20, size=(64, 64)), None]
+    cells = [inputs.scene(64), inputs.shapes(64), dd.noise(scale=20, extent=(64, 64)), None]
     pic = sheets.grid(cells, ["a", "b", "c", ""], cols=2, cell=64, title="t")
     assert pic.width > 128 and pic.height > 128
 

@@ -184,8 +184,10 @@ pub fn grow(c: &Colonize) -> Tree {
 // ---------------------------------------------------------------------------
 // Shared parameters
 
-pub(crate) const T: ParamSpec =
-    ParamSpec::float("t", 1.0).range(0.0, 1.0).sweep(0.1, 1.0).doc("Growth progress: 0 nothing yet, 1 fully grown.");
+pub(crate) const T: ParamSpec = ParamSpec::float("progress", 1.0)
+    .range(0.0, 1.0)
+    .sweep(0.1, 1.0)
+    .doc("Growth progress: 0 nothing yet, 1 fully grown.");
 pub(crate) const SMOOTH: ParamSpec =
     ParamSpec::int("smooth", 2).range(0.0, 5.0).doc("Corner-rounding passes on each branch line.");
 pub(crate) const WANDER: ParamSpec = ParamSpec::float("wander", 0.2)
@@ -316,7 +318,7 @@ fn tree_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         tree.add_twigs(spacing * 1.6 / twigs, spacing * 2.2, 0.75, 6.0, 2, [0.0, -up], seed ^ 0x7419);
     }
     let w = widths(p, height / 22.0, 2.3);
-    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "tree")
+    lines_value(&tree.lines(p.f("progress"), w, p.i("smooth") as u32, 3)?, "tree")
 }
 
 // ---------------------------------------------------------------------------
@@ -395,7 +397,7 @@ fn roots_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let tree = grow(&c);
     let w = widths(p, depth / 18.0, 2.2);
-    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "roots")
+    lines_value(&tree.lines(p.f("progress"), w, p.i("smooth") as u32, 3)?, "roots")
 }
 
 // ---------------------------------------------------------------------------
@@ -477,7 +479,7 @@ fn veins_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let tree = grow(&c);
     let root = if p.is_set("vein_width") { p.f("vein_width") } else { len / 60.0 };
     let w = Widths { root, tip: root * 0.12, exponent: 1.6 };
-    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "veins")
+    lines_value(&tree.lines(p.f("progress"), w, p.i("smooth") as u32, 3)?, "veins")
 }
 
 // ---------------------------------------------------------------------------
@@ -537,7 +539,7 @@ fn rivers_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let tree = grow(&c);
     let w = widths(p, size / 60.0, 2.0);
     let w = Widths { tip: if p.is_set("tip_width") { w.tip } else { w.root * 0.06 }, ..w };
-    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "rivers")
+    lines_value(&tree.lines(p.f("progress"), w, p.i("smooth") as u32, 3)?, "rivers")
 }
 
 // ---------------------------------------------------------------------------
@@ -619,7 +621,7 @@ fn colonize_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let tree = grow(&c);
     let w = Widths { root: p.f("width"), tip: p.f("tip_width"), exponent: 2.2 };
-    lines_value(&tree.lines(p.f("t"), w, p.i("smooth") as u32, 3)?, "colonize")
+    lines_value(&tree.lines(p.f("progress"), w, p.i("smooth") as u32, 3)?, "colonize")
 }
 
 /// Points scattered in a band `band` wide around a path.

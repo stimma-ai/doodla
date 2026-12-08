@@ -14,7 +14,7 @@ p.beam(dd.vector_text("HI", 100, 300, size=120), color="#ffb000")  # amber, plac
 p.beam([[(300, 300), (700, 300), (700, 700), (300, 700), (300, 300)], [(300, 300), (700, 700)]], color="white", width=2)  # a wireframe: a list of (N, 2) point lists
 
 ```python
-layer.beam(points=None, text='', color='#46ff7e', afterglow=None, width=2.5, intensity=1.0, focus=1.0, dwell=1.0, pacing='even', jitter=0.0, flicker=0.0, period=0.0, persistence=0.3, repeat=True, t=0.0, glow=1.0, glow_radius=40.0, haze=0.2, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.beam(points=None, text='', color='#46ff7e', afterglow=None, width=2.5, intensity=1.0, focus=1.0, dwell=1.0, pacing='even', jitter=0.0, flicker=0.0, period=0.0, persistence=0.3, repeat=True, t=None, glow=1.0, glow_radius=40.0, haze=0.2, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -33,7 +33,7 @@ layer.beam(points=None, text='', color='#46ff7e', afterglow=None, width=2.5, int
 | `period` | float | `0.0` | 0 to 1e+06 | Seconds to trace every path once. 0 is a steady, fully refreshed picture. |
 | `persistence` | float | `0.3` | 0 to 1e+06 | Seconds for the phosphor to fade (to about a third). |
 | `repeat` | bool | `True` |  | Retrace forever (true), or draw once and fade (false). |
-| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; drives persistence, flicker and jitter. |
+| `t` | float | `None` | -1e+09 to 1e+09 | Time in seconds; drives persistence, flicker and jitter. |
 | `glow` | float | `1.0` | 0 to 20 | Strength of the halo around bright light. |
 | `glow_radius` | length | `40.0` | 0 to 1e+06 | Reach of the halo. |
 | `haze` | float | `0.2` | 0 to 10 | Faint wide glow of light scattered in the glass. |
@@ -78,7 +78,7 @@ Also available as `flipDot`.
 *material*. Laser beams fanning from a projector through haze: each beam shows only where haze scatters it, so it is uneven and drifts with t. sheet= sweeps the fan into planes of light; targets= aims beams at points, where they leave bright spots.
 
 ```python
-layer.laser_beams(x=None, y=None, targets=None, count=9, angle=-1.5707963267948966, spread=1.0, length=None, color='#28ff4a', width=1.5, divergence=0.004, intensity=1.0, haze=0.6, haze_scale=150.0, sheet=0.0, hit=1.0, flicker=0.0, t=0.0, glow=1.0, glow_radius=25.0, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.laser_beams(x=None, y=None, targets=None, count=9, angle=-1.5707963267948966, spread=1.0, length=None, color='#28ff4a', width=1.5, divergence=0.004, intensity=1.0, haze=0.6, haze_scale=150.0, sheet=0.0, hit=1.0, flicker=0.0, t=None, glow=1.0, glow_radius=25.0, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -99,7 +99,7 @@ layer.laser_beams(x=None, y=None, targets=None, count=9, angle=-1.57079632679489
 | `sheet` | float | `0.0` | 0 to 10 | Planes of light swept between neighboring beams. |
 | `hit` | float | `1.0` | 0 to 50 | Brightness of the spots where aimed beams land. |
 | `flicker` | float | `0.0` | 0 to 1 | Beams blinking as the projector scans. |
-| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; the haze drifts and the beams flicker with it. |
+| `t` | float | `None` | -1e+09 to 1e+09 | Time in seconds; the haze drifts and the beams flicker with it. |
 | `glow` | float | `1.0` | 0 to 20 | Strength of the halo around bright light. |
 | `glow_radius` | length | `25.0` | 0 to 1e+06 | Reach of the halo. |
 | `whiten` | float | `0.6` | 0 to 8 | How fast very bright cores run to white while their halo keeps its color. |
@@ -120,7 +120,7 @@ p.led_matrix(text="NEXT TRAIN 4 MIN", region=(0, 400, 1000, 120), scroll=12, t=t
 p.led_matrix(dd.text_field("LED", 500, 600, size=400, align="center"), pitch=12)
 
 ```python
-layer.led_matrix(source=None, text='', scroll=0.0, t=0.0, pitch=None, color='#ff3a1c', size=0.7, shape='round', levels=0, brightness=1.0, unlit=0.05, board='#0b0b0c', region=None, glow=1.0, glow_radius=25.0, whiten=0.6, linear=True, *, mask=None, amount=1.0)
+layer.led_matrix(source=None, text='', scroll=0.0, t=None, pitch=None, color='#ff3a1c', size=0.7, shape='round', levels=0, brightness=1.0, unlit=0.05, board='#0b0b0c', region=None, glow=1.0, glow_radius=25.0, whiten=0.6, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -128,7 +128,7 @@ layer.led_matrix(source=None, text='', scroll=0.0, t=0.0, pitch=None, color='#ff
 | `source` | any | `None` |  | What to show: a Field of brightness 0..1, or a Layer of colors (or text= instead). |
 | `text` | str | `''` |  | Text to show in the dot font instead of a source. |
 | `scroll` | float | `0.0` | -1e+06 to 1e+06 | With text=: LEDs per second the text moves left, entering from the right; 0 holds it centered. |
-| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; moves scrolling text. |
+| `t` | float | `None` | -1e+09 to 1e+09 | Time in seconds; moves scrolling text. |
 | `pitch` | length | `None` | 0.001 to 1e+06 | Distance between LED centers; default 10, or with text= the height of the display over 9. |
 | `color` | color | `'#ff3a1c'` |  | LED color for a Field source or text. |
 | `size` | float | `0.7` | 0.05 to 1 | LED diameter as a fraction of the pitch. |
@@ -152,7 +152,7 @@ Also available as `ledMatrix`.
 *material*. A streak of light from a lamp moved through a long-exposure photograph. Points are where the light was at equal moments, so where they bunch up the light lingered and the streak is brighter. Colors can cycle along it, a blinking light leaves dashes, a wavering hand wobbles it, and burning steel wool throws sparks. With period= the streak is drawn over time: at t the lamp has reached t / period of the way along.
 
 ```python
-layer.light_trail(points, colors='#ffb347', cycle=300.0, width=6.0, intensity=1.0, strobe=0.0, duty=0.5, wobble=0.0, sparks=0, spark_color='#ffa040', period=0.0, t=0.0, glow=1.0, glow_radius=40.0, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.light_trail(points, colors='#ffb347', cycle=300.0, width=6.0, intensity=1.0, strobe=0.0, duty=0.5, wobble=0.0, sparks=0, spark_color='#ffa040', period=0.0, t=None, glow=1.0, glow_radius=40.0, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -168,7 +168,7 @@ layer.light_trail(points, colors='#ffb347', cycle=300.0, width=6.0, intensity=1.
 | `sparks` | int | `0` | 0 to 100000 | Sparks thrown off along the path (burning steel wool). |
 | `spark_color` | color | `'#ffa040'` |  | Color of the sparks. |
 | `period` | float | `0.0` | 0 to 1e+06 | Seconds the lamp takes along the whole path; 0 shows the finished exposure. |
-| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds since the exposure began (with period=). |
+| `t` | float | `None` | -1e+09 to 1e+09 | Time in seconds since the exposure began (with period=). |
 | `glow` | float | `1.0` | 0 to 20 | Strength of the halo around bright light. |
 | `glow_radius` | length | `40.0` | 0 to 1e+06 | Reach of the halo. |
 | `whiten` | float | `0.6` | 0 to 8 | How fast very bright cores run to white while their halo keeps its color. |
@@ -189,7 +189,7 @@ p.neon_tube(text="BAR", font="block", color="#3ab4ff", supports=200)
 p.neon_tube(dd.vector_text("Neon", 500, 620, size=240, align="center", style="script"), connect=True)
 
 ```python
-layer.neon_tube(points=None, text='', font='script', color='#ff3b22', width=None, brightness=1.0, bend=None, connect=None, electrodes=True, supports=0.0, glass=1.0, spill=1.0, shadow=0.5, glow=1.0, glow_radius=50.0, whiten=0.3, flicker=0.0, t=0.0, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.neon_tube(points=None, text='', font='script', color='#ff3b22', width=None, brightness=1.0, bend=None, connect=None, electrodes=True, supports=0.0, glass=1.0, spill=1.0, shadow=0.5, glow=1.0, glow_radius=50.0, whiten=0.3, flicker=0.0, t=None, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -211,7 +211,7 @@ layer.neon_tube(points=None, text='', font='script', color='#ff3b22', width=None
 | `glow_radius` | length | `50.0` | 0 to 1e+06 | Reach of the halo. |
 | `whiten` | float | `0.3` | 0 to 8 | How fast the hot core runs to white while the glow keeps its color. |
 | `flicker` | float | `0.0` | 0 to 1 | Unsteadiness of the light from frame to frame. |
-| `t` | float | `0.0` | -1e+09 to 1e+09 | Time in seconds; drives the flicker. |
+| `t` | float | `None` | -1e+09 to 1e+09 | Time in seconds; drives the flicker. |
 | `seed` | seed | `None` |  | Seed for jitter and flicker. |
 | `linear` | bool | `True` |  | Add the light in linear light, as light adds (true); false adds it to the stored colors directly. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |

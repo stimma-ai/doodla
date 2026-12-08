@@ -54,7 +54,7 @@ pub const APOLLONIAN: OpSpec = OpSpec {
             .range(0.0, 100.0)
             .sweep(0.0, 3.5)
             .doc("Base outline width for the outer circle; inner circles taper smoothly."),
-        ParamSpec::float("t", 1.0)
+        ParamSpec::float("progress", 1.0)
             .range(0.0, 1.0)
             .sweep(0.1, 1.0)
             .doc("Growth progress from 0 (empty) to 1 (all fractal gaps filled, largest first)."),
@@ -237,7 +237,7 @@ fn apollonian_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let accent = p.color("accent");
     let stroke_col = p.color("stroke_color");
     let stroke_w = p.f("stroke_width");
-    let t = p.f("t").clamp(0.0, 1.0);
+    let t = p.f("progress").clamp(0.0, 1.0);
     let seed = p.seed("seed");
 
     if t <= 0.0 {

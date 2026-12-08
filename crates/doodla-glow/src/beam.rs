@@ -21,6 +21,7 @@ pub(crate) const POINTS: ParamSpec =
          or letter outlines from text_paths() or vector_text(). A third column sets brightness per point.",
     );
 pub(crate) const T: ParamSpec = ParamSpec::float("t", 0.0)
+    .optional()
     .range(-1e9, 1e9)
     .sweep(0.0, 1.0)
     .doc("Time in seconds; drives persistence, flicker and jitter.");
@@ -569,7 +570,7 @@ fn beam(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let lines = paths_or_text(ctx, p, "beam: points", "block", 0.35)?;
     let fin = finish_args(ctx, p, p.f("haze") as f32)?;
     let seed = p.seed("seed");
-    let t = p.f("t");
+    let t = p.f_or("t", 0.0);
     let layer = ctx.layer()?;
     let color = color3(p.color("color"), fin.linear);
     let after = if p.is_set("afterglow") { color3(p.color("afterglow"), fin.linear) } else { color };
@@ -652,6 +653,7 @@ pub const LIGHT_TRAIL: OpSpec = OpSpec {
             .sweep(0.0, 4.0)
             .doc("Seconds the lamp takes along the whole path; 0 shows the finished exposure."),
         ParamSpec::float("t", 0.0)
+            .optional()
             .range(-1e9, 1e9)
             .sweep(0.0, 1.0)
             .doc("Time in seconds since the exposure began (with period=)."),
@@ -746,7 +748,7 @@ fn light_trail(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         per_segment: true,
     };
     let period = p.f("period");
-    let now = (period > 0.0).then(|| p.f("t") / period);
+    let now = (period > 0.0).then(|| p.f_or("t", 0.0) / period);
     let clock = now.map(|now| Clock { now, total: 1.0, tau: 0.0, repeat: false });
     let reach = 40.0 * width.max(0.5) + 4.0 * sigma;
     let mut prims = trace("light_trail", &strokes, &look, clock, &[], &color_at, &marks, gaps, view(layer, 0.0))?;
