@@ -85,6 +85,23 @@ Not goals: an interactive paint program, a GPU renderer, 3D, a UI.
   or `density=2`). Ops read lengths through `Params::len()`, which returns
   pixels, so no op handles the conversion itself.
 
+## Trim, bleed and safe area
+
+- The document rectangle is the **trim**: where a printed piece is cut.
+  `p.trim_box` is `(0, 0, p.width, p.height)`.
+- `dd.render(..., bleed=True)` (0.125 in, or a length such as `"3mm"`) renders
+  for a print shop: the canvas grows past the trim by the bleed on every side,
+  while `p.width`, `p.height` and every position stay the same, so the trim of
+  a bleed render matches an ordinary render. `p.background()`, named layers and
+  anything drawn past the edges fill the bleed; `p.bleed_box` is the rectangle
+  to fill (it equals the trim when there is no bleed). Where the art stops at
+  the trim instead, the bleed repeats the trim's edge pixels and the facts say
+  so (`facts["print"]["stops_at_trim"]`). `image.trim` is the trim in pixels.
+- The **safe area** is the trim shrunk by the safe margin
+  (`dd.program(..., safe="0.125in")` by default): `p.safe_box`. For physical
+  documents and bleed renders, `facts["print"]` lists text and named layers
+  closer to the trim than that, with a warning for each.
+
 ## Determinism and randomness
 
 - All randomness comes from seeds. `doodla_core::rng` provides a counter-based

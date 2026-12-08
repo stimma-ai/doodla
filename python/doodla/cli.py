@@ -1,6 +1,6 @@
 """The ``doodla`` command line.
 
-    doodla render program.py -p key=value ... [--long-edge N | --dpi N] [-o out.png] [--facts f.json]
+    doodla render program.py -p key=value ... [--long-edge N | --dpi N] [--bleed [LEN]] [-o out.png] [--facts f.json]
     doodla props program.py
     doodla help [op]
     doodla ops [family]
@@ -42,7 +42,8 @@ def _cmd_render(a) -> int:
     from .render import render
 
     img = render(a.program, _parse_props(a.prop), width=a.width, height=a.height, dpi=a.dpi, density=a.density,
-                 long_edge=a.long_edge, seed=a.seed, t=a.t, region=_floats(a.region, 4, "--region"), only=a.only)
+                 long_edge=a.long_edge, seed=a.seed, t=a.t, region=_floats(a.region, 4, "--region"), only=a.only,
+                 bleed=a.bleed)
     out = a.output or str(Path(a.program.split(":")[0]).with_suffix(".png").name)
     img.save(out, bits=a.bits, quality=a.quality)
     res = f"  {img.dpi:g} dpi" if img.dpi else ""
@@ -163,6 +164,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--t", type=float, help="time in seconds (default: the program's t prop)")
     s.add_argument("--region", metavar="X,Y,W,H", help="render only this rectangle (document units)")
     s.add_argument("--only", metavar="LAYER", help="render one named layer on transparency")
+    s.add_argument("--bleed", nargs="?", const=True, metavar="LENGTH",
+                   help="render for a print shop, past the trim by this bleed (default 0.125in; e.g. 3mm)")
     s.add_argument("--bits", type=int, default=8, choices=(8, 16), help="PNG bits per channel")
     s.add_argument("--quality", type=int, default=92, help="JPEG quality")
     s.add_argument("--facts", metavar="FILE", help="write facts as JSON")

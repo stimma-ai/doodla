@@ -49,6 +49,7 @@ From the command line:
 ```bash
 doodla render invite.py -p names="Ada & Lin" --long-edge 1024 -o invite.png --facts facts.json
 doodla render invite.py --dpi 300 -o print.png   # print resolution, recorded in the file
+doodla render invite.py --dpi 300 --bleed -o shop.png   # plus 0.125in bleed for a print shop
 doodla props invite.py                   # the props schema as JSON
 doodla look invite.png --region 0,0,200,200
 doodla help blur                         # any op's documentation
@@ -68,6 +69,13 @@ are always available. Sizes are numbers in document units or physical strings
 region=, only=)` returns an `Image` with `.save()`, `.numpy()`, `.facts`, `.layers`,
 `.timings` and `.dpi`. Named layers (`p.layer("name", blend=, opacity=)`) composite in
 creation order. Errors inside a program point at the program's own line.
+
+For a print shop, `dd.render(program, dpi=300, bleed=True)` renders past the trim by
+0.125 in (or `bleed="3mm"`) on every side. Positions do not move: draw backgrounds
+and edge-to-edge art over `p.bleed_box` (`p.background()` already covers it) and
+keep text inside `p.safe_box`, 0.125 in inside the trim (`dd.program(..., safe=)`).
+`img.facts["print"]` reports text too close to the trim and art that stops at the
+trim instead of running into the bleed; `img.trim` is the finished piece in pixels.
 
 `img.facts` measures what was drawn so a layout can be checked without looking:
 for every named layer its ink box, margins to each edge, coverage, mean and

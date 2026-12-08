@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from . import _facts_text, _measure as _facts, _native, _ops
+from . import _facts_text, _measure as _facts, _native, _ops, _print_facts
 from ._native import Layer
 from .canvas import Canvas
 from .program import Program, load_program
@@ -45,8 +45,11 @@ class Image:
     def __init__(self, layer: Layer, layers: dict[str, Layer] | None = None, facts: dict | None = None,
                  timings: dict | None = None, warnings: list[str] | None = None, program: Program | None = None,
                  props: dict | None = None, doc_size: tuple[float, float] | None = None,
-                 dpi: float | None = None):
+                 dpi: float | None = None, bleed: float = 0.0):
         self.layer = layer
+        #: How far (document units) the picture reaches past the trim on every side:
+        #: the bleed of a print-shop render (``render(..., bleed=...)``), else 0.
+        self.bleed = bleed
         #: Print resolution in pixels per inch when the render has a physical size (a
         #: ``dpi=`` or a document sized in inches, millimeters or points), else None.
         #: ``save()`` writes it into the file.
@@ -84,6 +87,16 @@ class Image:
         """Document position of the top-left pixel: ``(0, 0)`` for a full render,
         the region's corner for ``region=``, and possibly negative with ``expand=True``."""
         return tuple(self.layer.extent[:2])
+
+    @property
+    def trim(self) -> tuple[int, int, int, int]:
+        """The finished piece inside the picture, ``(x, y, w, h)`` in pixels: the whole
+        picture unless it was rendered with a bleed."""
+        d = self.layer.density
+        x, y = round(-self.origin[0] * d), round(-self.origin[1] * d)
+        if not self.bleed:
+            return (0, 0, self.width, self.height)
+        return (x, y, self.width - 2 * x, self.height - 2 * y)
 
     def numpy(self, premultiplied: bool = False) -> np.ndarray:
         """Float32 RGBA pixels, shape ``(h, w, 4)``, sRGB, straight alpha unless
@@ -198,6 +211,34 @@ class _Surface(Canvas):
     def inch(self) -> float:
         """Document units per inch."""
         return self._state["inch"]
+
+    @property
+    def trim_box(self) -> tuple[float, float, float, float]:
+        """The finished piece, ``(x, y, w, h)`` in document units: ``(0, 0, width,
+        height)``. A printer cuts along its edges."""
+        return (0.0, 0.0, float(self._doc[0]), float(self._doc[1]))
+
+    @property
+    def bleed(self) -> float:
+        """How far (document units) this render reaches past the trim on every side:
+        0 for an ordinary render, the bleed for a print-shop render."""
+        return self._state["bleed"]
+
+    @property
+    def bleed_box(self) -> tuple[float, float, float, float]:
+        """The trim grown by the bleed, ``(x, y, w, h)``: fill this (not the trim) with
+        anything meant to run off the edge of a printed piece, so no paper shows if the
+        cut wanders. Equals ``trim_box`` when the render has no bleed;
+        ``p.background()`` covers it either way."""
+        b = self._state["bleed"]
+        return (-b, -b, float(self._doc[0]) + 2 * b, float(self._doc[1]) + 2 * b)
+
+    @property
+    def safe_box(self) -> tuple[float, float, float, float]:
+        """The trim shrunk by the safe margin (default 0.125 in), ``(x, y, w, h)``: keep
+        text and key art inside it so the cut never clips them."""
+        s = self._state["safe"]
+        return (s, s, float(self._doc[0]) - 2 * s, float(self._doc[1]) - 2 * s)
 
     def __getattribute__(self, name: str):
         if name[:1] == "_" and name != "_get_pixel":
@@ -384,7 +425,7 @@ inspect_VARKW = 0x08
 def render(program: Program | str | os.PathLike, props: dict | None = None, *, width: int | None = None,
            height: int | None = None, dpi: float | None = None, density: float | None = None,
            long_edge: int | None = None, seed: int | None = None, t: float | None = None, region: tuple | None = None, only: str | None = None,
-           expand: bool = False, facts: bool = True) -> Image:
+           expand: bool = False, facts: bool = True, bleed: Any = None) -> Image:
     """Renders a program (or a path ``"card.py"`` / ``"card.py:name"``) and returns
     an ``Image``.
 
@@ -405,6 +446,15 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     clipped. ``expand=True`` returns everything that was drawn, overflow included;
     then ``image.origin`` is the document position of its top-left corner (negative
     when it reaches above or left of the document).
+
+    ``bleed=`` renders for a print shop: the picture grows past the trim by the bleed
+    on every side (``True`` for 0.125 in, or a length such as ``"3mm"``; a number is
+    in document units), so the printer can cut without leaving a paper edge. The
+    program draws exactly as before (``p.width`` and ``p.height`` are still the
+    trim); ``p.background()`` and anything else drawn past the edges fills the
+    bleed, and ``p.bleed_box`` is the rectangle to fill. Where the art stops at the
+    trim, the bleed repeats the trim's edge pixels and the facts say so.
+    ``image.trim`` is the finished piece in pixels.
     """
     t_start = time.perf_counter()
     prog = load_program(program)
@@ -413,12 +463,19 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
         raise ValueError(f"density must be a positive finite number, got {d}")
     values = prog.resolve(props, seed=seed, t=t)
     full_w, full_h = _px(prog.width * d), _px(prog.height * d)
+    bleed_px = _bleed_px(prog, bleed, d)
 
     if expand and region is not None:
         raise ValueError("expand=True returns the whole drawing; it cannot be combined with region=")
+    if bleed_px and (region is not None or expand):
+        raise ValueError("bleed= renders the whole piece plus its bleed; it cannot be combined with "
+                         f"{'region=' if region is not None else 'expand=True'}")
     crop_px = None
     passes = 0
-    if region is None:
+    if bleed_px:
+        canvas, state, t_program = _run(prog, values, d, (-bleed_px, -bleed_px, full_w + bleed_px,
+                                                          full_h + bleed_px), facts, bleed=bleed_px / d)
+    elif region is None:
         canvas, state, t_program = _run(prog, values, d, None, facts)
     else:
         x, y, w, h = (float(v) for v in region)
@@ -451,6 +508,8 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
     # The output grid in document pixels: the region, the document, or (expand) all ink.
     if crop_px is not None:
         gx0, gy0, gx1, gy1 = crop_px
+    elif bleed_px:
+        gx0, gy0, gx1, gy1 = -bleed_px, -bleed_px, full_w + bleed_px, full_h + bleed_px
     elif expand:
         gx0, gy0, gx1, gy1 = _bounds_px([canvas, *named.values()], d)
         gx0, gy0 = min(gx0, 0), min(gy0, 0)
@@ -473,10 +532,17 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
 
     t0 = time.perf_counter()
     facts_out: dict[str, Any] = {}
+    # Facts describe the finished piece: a bleed render is measured on its trim, so
+    # its facts match an ordinary render's, and the bleed gets its own checks.
+    trim_grid = (0.0, 0.0, full_w, full_h, d) if bleed_px else grid
+    seen = _on_grid(out, *trim_grid)
+    stopped = _print_facts.stops_at_trim(out, bleed_px) if bleed_px and only is None else None
     if facts:
         measured = {only: layers_out[only]} if only else layers_out
-        base = None if only else _on_grid(canvas, *grid)
-        facts_out = _facts.collect(out, measured, prog.size, base=base, region=crop_px is not None)
+        if bleed_px:
+            measured = {k: _on_grid(v, *trim_grid) for k, v in measured.items()}
+        base = None if only else _on_grid(canvas, *trim_grid)
+        facts_out = _facts.collect(seen, measured, prog.size, base=base, region=crop_px is not None)
         for name, f in facts_out["layers"].items():
             if f.get("empty"):
                 warnings.append(f"layer '{name}' drew nothing (or everything it drew is off the canvas)")
@@ -486,13 +552,16 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
                                 f" of the canvas, so some of it may be cut off")
         if facts_out["canvas"].get("empty") and not named:
             warnings.append("the program drew nothing")
-        facts_out["text"] = _facts_text.measure(state["text_runs"] or [], out, prog.size, warnings,
+        facts_out["text"] = _facts_text.measure(state["text_runs"] or [], seen, prog.size, warnings,
                                                 with_contrast=only is None)
         contrasts = [r["contrast"] for r in facts_out["text"] if "contrast" in r]
         if contrasts:
             facts_out["canvas"]["text_contrast_min"] = min(contrasts)
         if expand:
             facts_out["canvas"]["origin"] = [round(v, 4) for v in out.extent[:2]]
+        if crop_px is None and (prog.physical or bleed_px):
+            facts_out["print"] = _print_facts.collect(prog, facts_out, d, bleed_px, stopped, warnings)
+    out = _print_facts.fill_bleed(out, bleed_px, stopped or [])
     t_facts = time.perf_counter() - t0
 
     timings = {
@@ -508,7 +577,21 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
         facts_out["timings"] = timings
         facts_out["warnings"] = warnings
     print_dpi = d * prog.inch if (dpi is not None or prog.physical) else None
-    return Image(out, layers_out, facts_out, timings, warnings, prog, values, prog.size, dpi=print_dpi)
+    return Image(out, layers_out, facts_out, timings, warnings, prog, values, prog.size, dpi=print_dpi,
+                 bleed=bleed_px / d if bleed_px else 0.0)
+
+
+def _bleed_px(prog: Program, bleed: Any, d: float) -> int:
+    """Whole pixels of bleed on each side for ``render(bleed=...)``: enough to cover
+    the requested bleed (rounded up), 0 when there is none."""
+    if bleed is None or bleed is False:
+        return 0
+    from .program import DEFAULT_BLEED, to_units
+
+    b = to_units(DEFAULT_BLEED if bleed is True else bleed, prog.inch, "bleed")
+    if b > max(prog.width, prog.height):
+        raise ValueError(f"bleed {bleed!r} is larger than the {prog.width:g} x {prog.height:g} document")
+    return int(math.ceil(b * d - 1e-6)) if b > 0 else 0
 
 
 def _fresh_props(values: dict) -> dict:
@@ -530,14 +613,17 @@ def _fresh(v: Any) -> Any:
     return v  # numbers, strings, colors and tuples cannot be changed in place
 
 
-def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] | None, facts: bool = True):
+def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] | None, facts: bool = True,
+         bleed: float = 0.0):
     """Runs the program once on a fresh canvas: the whole document, or the pixel
-    rectangle ``pad``. Returns the canvas, the render state and the program time."""
+    rectangle ``pad`` (a region, or with ``bleed`` the document grown by its bleed).
+    Returns the canvas, the render state and the program time."""
     from . import _ops
 
+    region = pad is not None and not bleed
     state: dict[str, Any] = {"layers": {}, "time": {}, "depth": 0, "seed": values["seed"], "t": values["t"],
                              "inch": prog.inch, "blend_modes": list(_native.blend_modes()), "reach": [],
-                             "region": pad is not None, "warnings": [],
+                             "region": region, "warnings": [], "bleed": float(bleed), "safe": prog.safe,
                              "text_runs": [] if facts else None}
     if pad is None:
         canvas = _new_surface(prog.width, prog.height, d, state, "canvas")
@@ -552,7 +638,7 @@ def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] |
     call_args = {k: v for k, v in _fresh_props(values).items() if accepts_any or k in sig.parameters}
     env = {"_seed": int(values["seed"]), "_inch": float(prog.inch), "_like": canvas,
            "_canvas": (0.0, 0.0, float(prog.width), float(prog.height))}
-    if pad is not None:
+    if region:
         env["_track"] = state["reach"]
     token = _ops.ENV.set(env)
     timer = _ops.TIMER.set(time_into)

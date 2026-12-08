@@ -6,12 +6,14 @@ Programs, rendering and inspection are below. Ops are listed per family; [p5.md]
 
 ## Programs and rendering
 
-### `dd.program(size=(1000, 1000), inch=None)`
+### `dd.program(size=(1000, 1000), inch=None, safe=None)`
 
 Marks a drawing program. ``size`` is in document units (``(1000, 1400)``) or
 physical (``("5in", "7in")``, ``"210mm"``, ``"a5"``), which sets the unit to
 points. ``inch`` is document units per inch (default: 72 for physical sizes,
-otherwise a tenth of the long edge).
+otherwise a tenth of the long edge). ``safe`` is the margin inside the trim that
+text and key art stay within for printing (default ``"0.125in"``; a number is in
+document units); the program reads it as ``p.safe_box``.
 
 ### `dd.prop(default, *, min=None, max=None, choices=None, doc='')`
 
@@ -23,7 +25,7 @@ doc="Space at the edges.")``. ``choices`` restricts the value to a list.
 A program's props as plain data: name, type, default, required, min, max,
 choices and doc for each, including ``seed`` and ``t``.
 
-### `dd.render(program, props=None, *, width=None, height=None, dpi=None, density=None, long_edge=None, seed=None, t=None, region=None, only=None, expand=False, facts=True)`
+### `dd.render(program, props=None, *, width=None, height=None, dpi=None, density=None, long_edge=None, seed=None, t=None, region=None, only=None, expand=False, facts=True, bleed=None)`
 
 Renders a program (or a path ``"card.py"`` / ``"card.py:name"``) and returns
 an ``Image``.
@@ -45,6 +47,15 @@ draws beyond it (a frame, a shadow, a sticker border that grows the canvas) is
 clipped. ``expand=True`` returns everything that was drawn, overflow included;
 then ``image.origin`` is the document position of its top-left corner (negative
 when it reaches above or left of the document).
+
+``bleed=`` renders for a print shop: the picture grows past the trim by the bleed
+on every side (``True`` for 0.125 in, or a length such as ``"3mm"``; a number is
+in document units), so the printer can cut without leaving a paper edge. The
+program draws exactly as before (``p.width`` and ``p.height`` are still the
+trim); ``p.background()`` and anything else drawn past the edges fills the
+bleed, and ``p.bleed_box`` is the rectangle to fill. Where the art stops at the
+trim, the bleed repeats the trim's edge pixels and the facts say so.
+``image.trim`` is the finished piece in pixels.
 
 ### `dd.look(img, grid=True, region=None, only=None, density=None, step=None, backdrop='checker', facts=False, path=None)`
 

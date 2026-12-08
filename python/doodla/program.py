@@ -113,6 +113,25 @@ def parse_size(size: Any) -> tuple[float, float, bool]:
     return w, h, pw or ph
 
 
+#: Default bleed (art past the trim, cut away by the printer) and safe margin (kept
+#: clear inside the trim): an eighth of an inch, about 3 mm.
+DEFAULT_BLEED = "0.125in"
+DEFAULT_SAFE = "0.125in"
+
+
+def to_units(v: Any, inch: float, what: str = "length") -> float:
+    """A length in document units: a number is already in document units; a string
+    such as ``"0.125in"`` or ``"3mm"`` is converted through ``inch`` (document units per
+    inch). Must not be negative."""
+    if isinstance(v, bool):
+        raise ValueError(f"{what} must be a length such as 0.125in or 3mm, not {v!r}")
+    num, physical = parse_length(v)
+    out = num / POINTS_PER_INCH * inch if physical else num
+    if not (out >= 0 and out == out and out != float("inf")):
+        raise ValueError(f"{what} must be a finite length of zero or more, got {v!r}")
+    return float(out)
+
+
 _SCALARS = {str: "str", int: "int", float: "float", bool: "bool"}
 
 
@@ -163,7 +182,7 @@ class Program:
     """A drawing program: a function of a canvas and props, with a document size.
     Call ``dd.render(program, ...)`` to get pixels."""
 
-    def __init__(self, fn, size, inch: float | None = None):
+    def __init__(self, fn, size, inch: float | None = None, safe: Any = None):
         self.fn = fn
         self.name = fn.__name__
         self.size_spec = size
@@ -176,6 +195,15 @@ class Program:
             self.inch = float(parse_length(inch)[0]) if isinstance(inch, str) else float(inch)
         else:
             self.inch = POINTS_PER_INCH if physical else max(w, h) / 10.0
+        #: Margin inside the trim that text and key art should stay within when the
+        #: piece is printed and cut, in document units (default 0.125 in).
+        if safe is None:
+            # The default never takes more than a quarter of a narrow document.
+            self.safe = min(to_units(DEFAULT_SAFE, self.inch), min(w, h) / 4)
+        else:
+            self.safe = to_units(safe, self.inch, "safe")
+        if not self.safe < min(w, h) / 2:
+            raise ValueError(f"safe margin {safe!r} leaves no room inside a {w:g} x {h:g} document")
         self.file = inspect.getsourcefile(fn) or "<program>"
         self.schema = _schema(fn)
         functools.update_wrapper(self, fn)
@@ -342,16 +370,18 @@ def coerce(entry: dict, v: Any) -> Any:
     return out
 
 
-def program(size: Any = (1000, 1000), inch: float | str | None = None):
+def program(size: Any = (1000, 1000), inch: float | str | None = None, safe: Any = None):
     """Marks a drawing program. ``size`` is in document units (``(1000, 1400)``) or
     physical (``("5in", "7in")``, ``"210mm"``, ``"a5"``), which sets the unit to
     points. ``inch`` is document units per inch (default: 72 for physical sizes,
-    otherwise a tenth of the long edge)."""
+    otherwise a tenth of the long edge). ``safe`` is the margin inside the trim that
+    text and key art stay within for printing (default ``"0.125in"``; a number is in
+    document units); the program reads it as ``p.safe_box``."""
     if callable(size) and not isinstance(size, (str, tuple, list)):
-        return Program(size, (1000, 1000), inch)
+        return Program(size, (1000, 1000), inch, safe)
 
     def wrap(fn) -> Program:
-        return Program(fn, size, inch)
+        return Program(fn, size, inch, safe)
 
     return wrap
 
