@@ -208,6 +208,7 @@ workspace list, the `register` call list) are wired for every crate up front.
 | `doodla-print` | Letterpress, riso, halftone, screenprint |
 | `doodla-imagekit` | Sticker outline, torn edge, shadows, palette from image, duotone |
 | `doodla-smoke`, `doodla-fluid`, `doodla-glow`, `doodla-marble`, `doodla-growth`, `doodla-engrave`, `doodla-glass` | Later engines, stubbed now |
+| `bubbles` (Python only, `python/doodla/families/bubbles.py`) | Speech and thought bubbles: bodies, tails and text fitting, built on `Path` geometry |
 | `doodla-py` | The Python extension: bindings for the canvas and the generic op dispatcher |
 
 ```

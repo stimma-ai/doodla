@@ -249,27 +249,42 @@ pub fn layout_in(shaped: &Shaped, opts: &LayoutOpts, inside: Option<&[[f64; 2]]>
         let (raw, overflow) = break_lines(shaped, opts, None);
         return position(shaped, opts, raw, overflow, ascent, descent, leading);
     };
-    // Slots from the top of the shape; with valign center, move them down by half of
-    // the room the text leaves at the bottom and lay out again.
+    // Slots from the top of the shape; with valign center (or bottom), move them so
+    // the lines actually used sit centered in the shape (or end at its bottom) and lay
+    // out again. The first lines used can start well below the top when the shape is
+    // too narrow there, so both ends of the block count, not only the room below it.
     let top = poly.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
     let bottom = poly.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
     let min_w = 1.5 * s;
     let mut shift = 0.0;
     let mut best: Option<(Vec<RawLine>, bool)> = None;
-    for _ in 0..3 {
+    let mut step = 0.0;
+    for _ in 0..6 {
         let slots = shape_slots(poly, top + shift, bottom, ascent, descent, leading, min_w);
         let (raw, overflow) = break_lines(shaped, opts, Some(&slots));
+        let first = raw.first().and_then(|r| r.slot).map(|sl| sl.baseline - ascent);
         let last = raw.last().and_then(|r| r.slot).map(|sl| sl.baseline + descent);
-        let room = last.map(|l| bottom - l).unwrap_or(0.0);
-        let centered = opts.valign == VAlign::Center || opts.valign == VAlign::Bottom;
         if overflow && best.is_some() {
-            break;
+            // The move made the text no longer fit: try half of it.
+            step /= 2.0;
+            shift -= step;
+            if step.abs() < 0.05 * leading {
+                break;
+            }
+            continue;
         }
         best = Some((raw, overflow));
-        if !centered || overflow || room < 0.25 * leading {
+        let (Some(first), Some(last)) = (first, last) else { break };
+        let delta = match opts.valign {
+            VAlign::Center => ((top + bottom) - (first + last)) / 2.0,
+            VAlign::Bottom => bottom - last,
+            _ => break,
+        };
+        if overflow || delta.abs() < 0.05 * leading {
             break;
         }
-        shift += if opts.valign == VAlign::Bottom { room } else { room / 2.0 };
+        step = delta;
+        shift += delta;
     }
     let (raw, overflow) = best.unwrap_or_default();
     position(shaped, opts, raw, overflow, ascent, descent, leading)
