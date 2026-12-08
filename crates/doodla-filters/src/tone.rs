@@ -243,7 +243,7 @@ pub const EXPOSURE: OpSpec = OpSpec {
     name: "exposure",
     family: F,
     kind: OpKind::Filter,
-    doc: "Photographic exposure: multiplies light by 2^stops in linear light, then adds offset and applies gamma. Values above 1 are kept (see tone_map).",
+    doc: "Photographic exposure: multiplies light by 2^stops in linear light, then adds offset and applies gamma. With no arguments it changes nothing (a neutral start for animation); exposure(stops=0.5) brightens by half a stop. Values above 1 are kept (see tone_map).",
     params: &[
         ParamSpec::float("stops", 0.0).varying().range(-20.0, 20.0).sweep(-2.0, 2.0).doc(
             "Exposure change in stops; +1 doubles the light. A Field exposes each place differently (dodge and burn).",
@@ -321,7 +321,7 @@ pub const BRIGHTNESS_CONTRAST: OpSpec = OpSpec {
     name: "brightness_contrast",
     family: F,
     kind: OpKind::Filter,
-    doc: "Brightness lifts or lowers the midtones while black stays black and white stays white; contrast steepens tones around the pivot with a smooth S-curve (positive) or flattens them toward it (negative, -1 is flat gray).",
+    doc: "Brightness lifts or lowers the midtones while black stays black and white stays white; contrast steepens tones around the pivot with a smooth S-curve (positive) or flattens them toward it (negative, -1 is flat gray). With no arguments it changes nothing; brightness_contrast(contrast=0.15) adds gentle punch.",
     params: &[
         ParamSpec::float("brightness", 0.0).range(-1.0, 1.0).sweep(-0.8, 0.8).doc("-1 to 1; 0 changes nothing."),
         ParamSpec::float("contrast", 0.0).range(-1.0, 1.0).sweep(-0.8, 0.8).doc("-1 to 1; 0 changes nothing."),
@@ -707,7 +707,7 @@ pub const TEMPERATURE: OpSpec = OpSpec {
     doc: "White balance in linear light: warmth tints toward candlelight (positive) or blue sky (negative) along the blackbody colors; tint moves between green (negative) and magenta (positive). Every color keeps its own brightness.",
     params: &[
         ParamSpec::float("warmth", 0.3).range(-1.0, 1.0).sweep(-1.0, 1.0).doc("-1 (cool) to 1 (warm)."),
-        ParamSpec::float("tint", 0.0).range(-1.0, 1.0).sweep(-1.0, 1.0).doc("-1 (green) to 1 (magenta)."),
+        ParamSpec::float("tint_shift", 0.0).range(-1.0, 1.0).sweep(-1.0, 1.0).doc("-1 (green) to 1 (magenta)."),
     ],
     run: temperature,
 };
@@ -727,7 +727,7 @@ pub(crate) fn temperature_gains(warmth: f64, tint: f64) -> [f32; 3] {
 }
 
 fn temperature(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let (warmth, tint) = (p.f("warmth"), p.f("tint"));
+    let (warmth, tint) = (p.f("warmth"), p.f("tint_shift"));
     let layer = ctx.layer()?;
     if warmth == 0.0 && tint == 0.0 {
         return Ok(Value::None);
@@ -1455,7 +1455,7 @@ pub const MATCH_COLOR: OpSpec = OpSpec {
     name: "match_color",
     family: F,
     kind: OpKind::Filter,
-    doc: "Moves this layer's colors toward a reference image's or a palette's: the mean, spread and correlation of color in OKLab are carried over with the smallest overall change.",
+    doc: "Moves this layer's colors toward a reference image's or a palette's: call it as match_color(reference=photo) or match_color(palette=['#1d3557', '#e9c46a']). The mean, spread and correlation of color in OKLab are carried over with the smallest overall change.",
     params: &[
         ParamSpec::layer("reference").doc("An image whose color to take."),
         ParamSpec::new("palette", ParamKind::Any, ANY_NONE).doc(

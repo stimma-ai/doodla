@@ -435,10 +435,12 @@ pub const LUT: OpSpec = OpSpec {
     name: "lut",
     family: "filters",
     kind: OpKind::Filter,
-    doc: "Applies a color grade: a lookup table in the .cube format (a path or the file's text; 3D tables use tetrahedral interpolation), or a built-in look by name: warm_film, cool, faded, bleach_bypass, cross_process or teal_orange. With both, the table runs first. amount= dials the grade back.",
+    doc: "Applies a color grade: call it as lut(cube=...) with a lookup table in the .cube format (a path or the file's text; 3D tables use tetrahedral interpolation), or as lut(look=...) with a built-in look: warm_film, cool, faded, bleach_bypass, cross_process or teal_orange. With both, the table runs first; look='none' passes the image through unchanged. amount= dials the grade back. A path is read when the op runs, so the file is one of the program's inputs.",
     params: &[
         ParamSpec::str("cube", "").optional().doc("Path to a .cube file, or the text of one."),
-        ParamSpec::choice("look", &LOOK_NAMES, "none").doc("A built-in grade to apply (after the table, if any)."),
+        ParamSpec::choice("look", &LOOK_NAMES, "none")
+            .optional()
+            .doc("A built-in grade to apply (after the table, if any)."),
     ],
     run: lut,
 };
@@ -593,12 +595,18 @@ fn look_cube(name: &str) -> Option<std::sync::Arc<CompiledCube>> {
 }
 
 fn lut(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
+    if !p.is_set("cube") && !p.is_set("look") {
+        return Err(doodla_core::Error::type_(
+            "lut() needs cube= (a .cube file or its text) or look= (warm_film, cool, faded, bleach_bypass, \
+             cross_process, teal_orange); look='none' passes the image through",
+        ));
+    }
     let text = if p.is_set("cube") { p.s("cube") } else { "" };
     if !text.is_empty() {
         let compiled = parse_cached(text)?;
         apply_compiled(ctx.layer()?, &compiled);
     }
-    if let Some(c) = look_cube(p.s("look")) {
+    if let Some(c) = look_cube(if p.is_set("look") { p.s("look") } else { "none" }) {
         apply_compiled(ctx.layer()?, &c);
     }
     Ok(Value::None)

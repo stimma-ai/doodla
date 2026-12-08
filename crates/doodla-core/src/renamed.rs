@@ -61,6 +61,10 @@ pub static RENAMED: &[Renamed] = &[
     r(&["cartoon"], "ink", "ink_color"),
     r(&["dither"], "mono", "monochrome"),
     r(&["gray_emboss"], "keep_color", "monochrome (keep_color=True is monochrome=False)"),
+    // filters
+    r(&["zoom_blur", "spin_blur"], "x", "center"),
+    r(&["zoom_blur", "spin_blur"], "y", "center"),
+    r(&["temperature"], "tint", "tint_shift"),
 ];
 
 /// Effects that take one `center=(x, y)` in place of `x=` and `y=`.

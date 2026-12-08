@@ -49,7 +49,7 @@ def test_every_filter_runs_and_is_deterministic(op):
         ("hue_saturation", {}),
         ("vibrance", {"strength": 0}),
         ("color_balance", {}),
-        ("temperature", {"warmth": 0, "tint": 0}),
+        ("temperature", {"warmth": 0, "tint_shift": 0}),
         ("channel_mixer", {"linear": False}),
         ("blur", {"radius": 0}),
         ("sharpen", {"strength": 0}),

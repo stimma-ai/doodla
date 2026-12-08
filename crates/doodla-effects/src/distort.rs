@@ -1269,7 +1269,7 @@ pub const LIQUIFY: OpSpec = OpSpec {
     name: "liquify",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "Pushes pixels along a flow, like dragging a finger through wet paint. The flow comes from a Field of directions (0..1 is a full turn; a noise field gives marbled swirls) or from a path the paint is dragged along.",
+    doc: "Pushes pixels along a flow, like dragging a finger through wet paint: call it as liquify(flow=field), with a Field of directions (0..1 is a full turn; a noise field gives marbled swirls), or as liquify(path=points), a path the paint is dragged along.",
     params: &[
         ParamSpec::field("flow")
             .doc("Directions as a Field: 0 points right, 0.25 down, 0.5 left, 0.75 up, 1 right again."),

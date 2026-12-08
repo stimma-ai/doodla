@@ -78,10 +78,12 @@ def test_named_looks_change_the_picture(look):
     assert 0.01 < d.mean() < 0.25
 
 
-def test_lut_with_nothing_changes_nothing():
+def test_lut_needs_a_table_or_a_look_and_none_passes_through():
     a = gray(0.3)
     x = layer(a)
-    x.lut()
+    with pytest.raises(TypeError, match="needs cube= .* or look="):
+        x.lut()
+    x.lut(look="none")
     assert np.allclose(x.numpy(premultiplied=True), a)
 
 

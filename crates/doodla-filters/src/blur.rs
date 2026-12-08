@@ -756,11 +756,12 @@ fn motion_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
 }
 
 /// Document point to pixel coordinates, defaulting to the layer center.
-pub(crate) fn center_px(layer: &Layer, p: &Params, xn: &str, yn: &str) -> (f32, f32) {
+pub(crate) fn center_px(layer: &Layer, p: &Params, name: &str) -> (f32, f32) {
     let d = layer.density;
-    let cx = if p.is_set(xn) { ((p.f(xn) - layer.origin.0) * d) as f32 } else { layer.width as f32 * 0.5 };
-    let cy = if p.is_set(yn) { ((p.f(yn) - layer.origin.1) * d) as f32 } else { layer.height as f32 * 0.5 };
-    (cx, cy)
+    match p.point_doc(name) {
+        Some([x, y]) => (((x - layer.origin.0) * d) as f32, ((y - layer.origin.1) * d) as f32),
+        None => (layer.width as f32 * 0.5, layer.height as f32 * 0.5),
+    }
 }
 
 fn farthest_corner(layer: &Layer, cx: f32, cy: f32) -> f32 {
@@ -779,14 +780,9 @@ pub const SPIN_BLUR: OpSpec = OpSpec {
             .range(0.0, 6.3)
             .sweep(0.0, 0.8)
             .doc("Total arc each point sweeps, in radians (or '10deg')."),
-        ParamSpec::length("x", 0.0)
-            .optional()
-            .sweep(0.0, 1000.0)
-            .doc("Center x in document units (default: layer center)."),
-        ParamSpec::length("y", 0.0)
-            .optional()
-            .sweep(0.0, 1000.0)
-            .doc("Center y in document units (default: layer center)."),
+        ParamSpec::point("center")
+            .geo(doodla_core::op::Geo::None)
+            .doc("Center (x, y) in document units (default: layer center)."),
         ParamSpec::bool("linear", true).doc("Blur in linear light."),
         ParamSpec::choice("edges", &EDGES, "auto").doc(EDGES_DOC),
     ],
@@ -844,7 +840,7 @@ fn spin_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let linear = p.b("linear");
     let layer = ctx.layer()?;
     let edge = edge_for(layer, p.s("edges"));
-    let (cx, cy) = center_px(layer, p, "x", "y");
+    let (cx, cy) = center_px(layer, p, "center");
     let k = passes_for(a * farthest_corner(layer, cx, cy), 0.6);
     if k == 0 || layer.width == 0 || layer.height == 0 {
         return Ok(Value::None);
@@ -884,14 +880,9 @@ pub const ZOOM_BLUR: OpSpec = OpSpec {
             .range(0.0, 4.0)
             .sweep(0.0, 0.5)
             .doc("Length of the streaks as a fraction of the distance from the center."),
-        ParamSpec::length("x", 0.0)
-            .optional()
-            .sweep(0.0, 1000.0)
-            .doc("Center x in document units (default: layer center)."),
-        ParamSpec::length("y", 0.0)
-            .optional()
-            .sweep(0.0, 1000.0)
-            .doc("Center y in document units (default: layer center)."),
+        ParamSpec::point("center")
+            .geo(doodla_core::op::Geo::None)
+            .doc("Center (x, y) in document units (default: layer center)."),
         ParamSpec::bool("linear", true).doc("Blur in linear light."),
         ParamSpec::choice("edges", &EDGES, "auto").doc(EDGES_DOC),
     ],
@@ -946,7 +937,7 @@ fn zoom_blur(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let linear = p.b("linear");
     let layer = ctx.layer()?;
     let edge = edge_for(layer, p.s("edges"));
-    let (cx, cy) = center_px(layer, p, "x", "y");
+    let (cx, cy) = center_px(layer, p, "center");
     let k = passes_for(lam * farthest_corner(layer, cx, cy), 0.6);
     if k == 0 || layer.width == 0 || layer.height == 0 {
         return Ok(Value::None);

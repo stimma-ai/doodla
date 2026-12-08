@@ -9,14 +9,14 @@
 *filter*. Adds digital noise, independent at every pixel. For sized, photographic noise use grain.
 
 ```python
-layer.add_noise(strength=0.08, distribution='gaussian', monochrome=False, seed=None, *, mask=None, amount=1.0)
+layer.add_noise(strength=0.02, distribution='gaussian', monochrome=True, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `strength` | float or Field | `0.08` | 0 to 2 | Standard deviation of the noise (0..1 of full range), or a Field of them. |
+| `strength` | float or Field | `0.02` | 0 to 2 | Standard deviation of the noise (0..1 of full range), or a Field of them. 0.02 is a fine texture; 0.08 is heavy. |
 | `distribution` | `'gaussian'` \| `'uniform'` | `'gaussian'` |  | gaussian or uniform. |
-| `monochrome` | bool | `False` |  | The same noise in every channel (gray noise) instead of colored. |
+| `monochrome` | bool | `True` |  | The same noise in every channel (gray noise); False gives colored noise. |
 | `seed` | seed | `None` |  | Noise pattern; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -98,7 +98,7 @@ Also available as `boxBlur`.
 
 ### `brightness_contrast`
 
-*filter*. Brightness lifts or lowers the midtones while black stays black and white stays white; contrast steepens tones around the pivot with a smooth S-curve (positive) or flattens them toward it (negative, -1 is flat gray).
+*filter*. Brightness lifts or lowers the midtones while black stays black and white stays white; contrast steepens tones around the pivot with a smooth S-curve (positive) or flattens them toward it (negative, -1 is flat gray). With no arguments it changes nothing; brightness_contrast(contrast=0.15) adds gentle punch.
 
 ```python
 layer.brightness_contrast(brightness=0.0, contrast=0.0, pivot=0.5, *, mask=None, amount=1.0)
@@ -315,7 +315,7 @@ layer.erode(radius=2.0, shape='disc', *, mask=None, amount=1.0)
 
 ### `exposure`
 
-*filter*. Photographic exposure: multiplies light by 2^stops in linear light, then adds offset and applies gamma. Values above 1 are kept (see tone_map).
+*filter*. Photographic exposure: multiplies light by 2^stops in linear light, then adds offset and applies gamma. With no arguments it changes nothing (a neutral start for animation); exposure(stops=0.5) brightens by half a stop. Values above 1 are kept (see tone_map).
 
 ```python
 layer.exposure(stops=0.0, offset=0.0, gamma=1.0, *, mask=None, amount=1.0)
@@ -522,22 +522,22 @@ layer.levels(black=0.0, white=1.0, gamma=1.0, out_black=0.0, out_white=1.0, chan
 
 ### `lut`
 
-*filter*. Applies a color grade: a lookup table in the .cube format (a path or the file's text; 3D tables use tetrahedral interpolation), or a built-in look by name: warm_film, cool, faded, bleach_bypass, cross_process or teal_orange. With both, the table runs first. amount= dials the grade back.
+*filter*. Applies a color grade: call it as lut(cube=...) with a lookup table in the .cube format (a path or the file's text; 3D tables use tetrahedral interpolation), or as lut(look=...) with a built-in look: warm_film, cool, faded, bleach_bypass, cross_process or teal_orange. With both, the table runs first; look='none' passes the image through unchanged. amount= dials the grade back. A path is read when the op runs, so the file is one of the program's inputs.
 
 ```python
-layer.lut(cube=None, look='none', *, mask=None, amount=1.0)
+layer.lut(cube=None, look=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `cube` | str | `None` |  | Path to a .cube file, or the text of one. |
-| `look` | `'none'` \| `'warm_film'` \| `'cool'` \| `'faded'` \| `'bleach_bypass'` \| `'cross_process'` \| `'teal_orange'` | `'none'` |  | A built-in grade to apply (after the table, if any). |
+| `look` | `'none'` \| `'warm_film'` \| `'cool'` \| `'faded'` \| `'bleach_bypass'` \| `'cross_process'` \| `'teal_orange'` | `None` |  | A built-in grade to apply (after the table, if any). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 ### `match_color`
 
-*filter*. Moves this layer's colors toward a reference image's or a palette's: the mean, spread and correlation of color in OKLab are carried over with the smallest overall change.
+*filter*. Moves this layer's colors toward a reference image's or a palette's: call it as match_color(reference=photo) or match_color(palette=['#1d3557', '#e9c46a']). The mean, spread and correlation of color in OKLab are carried over with the smallest overall change.
 
 ```python
 layer.match_color(reference=None, palette=None, lightness=True, *, mask=None, amount=1.0)
@@ -739,14 +739,13 @@ Also available as `smartSharpen`.
 *filter*. Spin blur: smears every point along a circle around a center, like a spinning wheel or a twisted camera.
 
 ```python
-layer.spin_blur(angle=0.2, x=None, y=None, linear=True, edges='auto', *, mask=None, amount=1.0)
+layer.spin_blur(angle=0.2, center=None, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `angle` | angle | `0.2` | 0 to 6.3 | Total arc each point sweeps, in radians (or '10deg'). |
-| `x` | length | `None` |  | Center x in document units (default: layer center). |
-| `y` | length | `None` |  | Center y in document units (default: layer center). |
+| `center` | point | `None` |  | Center (x, y) in document units (default: layer center). |
 | `linear` | bool | `True` |  | Blur in linear light. |
 | `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -776,13 +775,13 @@ Also available as `surfaceBlur`.
 *filter*. White balance in linear light: warmth tints toward candlelight (positive) or blue sky (negative) along the blackbody colors; tint moves between green (negative) and magenta (positive). Every color keeps its own brightness.
 
 ```python
-layer.temperature(warmth=0.3, tint=0.0, *, mask=None, amount=1.0)
+layer.temperature(warmth=0.3, tint_shift=0.0, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `warmth` | float | `0.3` | -1 to 1 | -1 (cool) to 1 (warm). |
-| `tint` | float | `0.0` | -1 to 1 | -1 (green) to 1 (magenta). |
+| `tint_shift` | float | `0.0` | -1 to 1 | -1 (green) to 1 (magenta). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -871,14 +870,13 @@ layer.vibrance(strength=0.5, *, mask=None, amount=1.0)
 *filter*. Zoom blur: streaks every point along the line toward a center, like zooming the lens during the exposure. Streaks grow with distance from the center.
 
 ```python
-layer.zoom_blur(strength=0.15, x=None, y=None, linear=True, edges='auto', *, mask=None, amount=1.0)
+layer.zoom_blur(strength=0.15, center=None, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `0.15` | 0 to 4 | Length of the streaks as a fraction of the distance from the center. |
-| `x` | length | `None` |  | Center x in document units (default: layer center). |
-| `y` | length | `None` |  | Center y in document units (default: layer center). |
+| `center` | point | `None` |  | Center (x, y) in document units (default: layer center). |
 | `linear` | bool | `True` |  | Blur in linear light. |
 | `edges` | `'auto'` \| `'transparent'` \| `'extend'` \| `'wrap'` | `'auto'` |  | Beyond the layer edge: auto (the edge pixels repeat; artwork cut by the edge stays solid), transparent (fades at the edge), extend or wrap (for tiles). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |

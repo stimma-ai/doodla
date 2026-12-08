@@ -78,10 +78,10 @@ def test_path_blurs_keep_coverage_that_leaves_the_layer():
     # A uniform streak of length 8 through the pixel center covers it for 1/8 of the time.
     assert abs(x.numpy(premultiplied=True)[0, 0, 3] - 0.125) < 0.01
     y = layer(one)
-    y.spin_blur(angle=3.14, x=-2, y=0.5, edges="transparent")
+    y.spin_blur(angle=3.14, center=(-2, 0.5), edges="transparent")
     assert y.numpy(premultiplied=True)[0, 0, 3] > 0.05
     z = layer(one)
-    z.zoom_blur(strength=4, x=-5, y=0.5, edges="transparent")
+    z.zoom_blur(strength=4, center=(-5, 0.5), edges="transparent")
     assert z.numpy(premultiplied=True)[0, 0, 3] > 0.05
 
 

@@ -528,7 +528,7 @@ Also available as `lightRays`.
 
 ### `liquify`
 
-*filter*. Pushes pixels along a flow, like dragging a finger through wet paint. The flow comes from a Field of directions (0..1 is a full turn; a noise field gives marbled swirls) or from a path the paint is dragged along.
+*filter*. Pushes pixels along a flow, like dragging a finger through wet paint: call it as liquify(flow=field), with a Field of directions (0..1 is a full turn; a noise field gives marbled swirls), or as liquify(path=points), a path the paint is dragged along.
 
 ```python
 layer.liquify(flow=None, path=None, distance=30.0, radius=40.0, edges='extend', linear=True, *, mask=None, amount=1.0)

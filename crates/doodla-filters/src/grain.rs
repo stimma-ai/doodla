@@ -242,13 +242,13 @@ pub const ADD_NOISE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Adds digital noise, independent at every pixel. For sized, photographic noise use grain.",
     params: &[
-        ParamSpec::float("strength", 0.08)
+        ParamSpec::float("strength", 0.02)
             .varying()
             .range(0.0, 2.0)
             .sweep(0.0, 0.3)
-            .doc("Standard deviation of the noise (0..1 of full range), or a Field of them."),
+            .doc("Standard deviation of the noise (0..1 of full range), or a Field of them. 0.02 is a fine texture; 0.08 is heavy."),
         ParamSpec::choice("distribution", &DISTRIBUTIONS, "gaussian").doc("gaussian or uniform."),
-        ParamSpec::bool("monochrome", false).doc("The same noise in every channel (gray noise) instead of colored."),
+        ParamSpec::bool("monochrome", true).doc("The same noise in every channel (gray noise); False gives colored noise."),
         ParamSpec::seed("seed").doc("Noise pattern; defaults to the program seed."),
     ],
     run: add_noise,
