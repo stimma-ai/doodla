@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "doodla-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jpeg-encoder",
  "png",
@@ -108,14 +108,14 @@ dependencies = [
 
 [[package]]
 name = "doodla-effects"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
 ]
 
 [[package]]
 name = "doodla-engrave"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "doodla-fields",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "doodla-fields"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "delaunator",
  "doodla-core",
@@ -131,14 +131,14 @@ dependencies = [
 
 [[package]]
 name = "doodla-filters"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
 ]
 
 [[package]]
 name = "doodla-fluid"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "doodla-relief",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "doodla-glass"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "doodla-relief",
@@ -156,14 +156,14 @@ dependencies = [
 
 [[package]]
 name = "doodla-glow"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
 ]
 
 [[package]]
 name = "doodla-growth"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "doodla-fields",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "doodla-imagekit"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "doodla-effects",
@@ -182,14 +182,14 @@ dependencies = [
 
 [[package]]
 name = "doodla-marble"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
 ]
 
 [[package]]
 name = "doodla-paper"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "doodla-relief",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "doodla-print"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "doodla-relief",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "doodla-py"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "doodla-effects",
@@ -231,21 +231,21 @@ dependencies = [
 
 [[package]]
 name = "doodla-relief"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
 ]
 
 [[package]]
 name = "doodla-smoke"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
 ]
 
 [[package]]
 name = "doodla-strokes"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "kurbo",
@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "doodla-text"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "doodla-vector",
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "doodla-vector"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "doodla-core",
  "i_overlay",

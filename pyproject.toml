@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "doodla"
-version = "0.1.1"
+version = "0.1.2"
 description = "A drawing library for agents: p5-style verbs, real materials, a full filter set."
 readme = "README.md"
 license = "MIT"
