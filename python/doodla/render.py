@@ -561,7 +561,7 @@ def render(program: Program | str | os.PathLike, props: dict | None = None, *, w
             facts_out["canvas"]["origin"] = [round(v, 4) for v in out.extent[:2]]
         if crop_px is None and (prog.physical or bleed_px):
             facts_out["print"] = _print_facts.collect(prog, facts_out, d, bleed_px, stopped, warnings)
-    out = _print_facts.fill_bleed(out, bleed_px, stopped or [])
+    out = _print_facts.fill_bleed(out, bleed_px, stopped or {})
     t_facts = time.perf_counter() - t0
 
     timings = {

@@ -150,3 +150,38 @@ def test_named_layers_cover_the_bleed():
     img = dd.render(layered, dpi=72, bleed=True)
     assert img.facts["print"]["stops_at_trim"] == []
     assert _u8(img)[0, 0, 0] == 200
+
+
+def test_a_gradient_into_the_bleed_is_not_a_stop():
+    @dd.program(size=("4in", "1in"))
+    def ramp(p):
+        x, y, w, h = p.bleed_box
+        for i in range(int(w)):
+            p.stroke(int(255 * i / w))
+            p.line(x + i, y, x + i, y + h)
+
+    img = dd.render(ramp, dpi=150, bleed=True)
+    assert img.facts["print"]["stops_at_trim"] == []
+    assert not [w for w in img.warnings if "stops at the trim" in w]
+
+
+def test_only_the_stretch_that_stops_is_filled():
+    @dd.program(size=("4in", "2in"))
+    def band(p):
+        p.background(255)
+        x, y, w, h = p.bleed_box
+        p.no_stroke()
+        p.fill(200, 0, 0)
+        p.rect(x, 20, 80, h - 20)  # red runs off the top-left corner into the bleed
+        p.fill(0, 0, 200)
+        p.rect(150, 0, 60, 40)  # blue stops at the top trim
+
+    img = dd.render(band, dpi=150, bleed=True)
+    assert img.facts["print"]["stops_at_trim"] == ["top"]
+    px = _u8(img)
+    b = img.trim[0]
+    d = img.density
+    top = px[1]
+    assert (top[int(b + 180 * d), :3] == (0, 0, 200)).all()  # filled above the blue box
+    assert (top[int(b + 250 * d), :3] == (255, 255, 255)).all()  # white page carries on
+    assert (px[int(b + 100 * d), 1, :3] == (200, 0, 0)).all()  # the red's own bleed is kept

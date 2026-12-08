@@ -21,13 +21,9 @@ from ._native import Layer
 
 #: Ink this far (document units) past the safe line still counts as inside.
 SAFE_SLACK = 0.5
-#: Segments each edge is split into when comparing the trim's edge with the bleed's.
-SEGMENTS = 24
-#: A segment whose mean color (premultiplied RGBA, 0..1) changes more than this
-#: between the trim edge and the bleed edge does not continue into the bleed.
+#: A stretch of edge whose bleed (mean premultiplied RGBA, 0..1) differs more than this
+#: from the art just inside the trim does not continue into the bleed.
 SEGMENT_CHANGE = 0.1
-#: Share of an edge's segments that must stop for the art to count as stopping there.
-STOPS_SHARE = 0.25
 
 
 def _length(v: float, prog: Any) -> str:
@@ -63,40 +59,47 @@ def _edges(edges: list[str]) -> str:
     return f"{names} edge{'s' if len(edges) > 1 else ''}"
 
 
-def stops_at_trim(out: Layer, bleed_px: int) -> list[str]:
-    """Edges where the art stops at the trim: the strip at the outer edge of the bleed
-    differs from the strip just inside the trim (paper showing, a box drawn to the
-    trim, a picture placed on the trim only)."""
+def stops_at_trim(out: Layer, bleed_px: int) -> dict[str, list[tuple[int, int]]]:
+    """Where the art stops at the trim instead of running into the bleed (paper
+    showing, a box drawn to the trim, a picture placed on the trim only).
+
+    Each edge is split into stretches about as long as the bleed is deep. A stretch
+    stops when the bleed beside it differs from the art just inside the trim, so a
+    gradient or texture that carries on into the bleed does not count. Returns each
+    such edge with its stopped stretches as ``(start, end)`` pixel ranges along it."""
     a = out.numpy(premultiplied=True)
     h, w = a.shape[:2]
     b = bleed_px
+    if b <= 0 or h <= 2 * b or w <= 2 * b:
+        return {}
     k = max(1, b // 4)
-    stopped = []
-    strips = {
-        "top": (a[b:b + k, b:w - b], a[0:k, b:w - b], 1),
-        "bottom": (a[h - b - k:h - b, b:w - b], a[h - k:h, b:w - b], 1),
-        "left": (a[b:h - b, b:b + k], a[b:h - b, 0:k], 0),
-        "right": (a[b:h - b, w - b - k:w - b], a[b:h - b, w - k:w], 0),
+    sides = {  # (just inside the trim, the bleed beside it, axis the edge runs along, length)
+        "top": (a[b:b + k], a[0:b], 1, w),
+        "bottom": (a[h - b - k:h - b], a[h - b:h], 1, w),
+        "left": (a[:, b:b + k], a[:, 0:b], 0, h),
+        "right": (a[:, w - b - k:w - b], a[:, w - b:w], 0, h),
     }
-    for side, (inner, outer, along) in strips.items():
-        n = inner.shape[along]
-        if n == 0:
-            continue
-        cuts = np.linspace(0, n, min(SEGMENTS, n) + 1).astype(int)
-        changed = 0
+    stopped: dict[str, list[tuple[int, int]]] = {}
+    for side, (inner, band, along, n) in sides.items():
+        count = max(1, round((n - 2 * b) / b))
+        cuts = np.linspace(b, n - b, count + 1).round().astype(int)
+        ranges = []
         for c0, c1 in zip(cuts[:-1], cuts[1:]):
             sl = (slice(None), slice(c0, c1)) if along == 1 else (slice(c0, c1), slice(None))
             mi = inner[sl].reshape(-1, 4).mean(axis=0)
-            mo = outer[sl].reshape(-1, 4).mean(axis=0)
-            if float(np.abs(mi - mo).max()) > SEGMENT_CHANGE:
-                changed += 1
-        if changed >= STOPS_SHARE * (len(cuts) - 1):
-            stopped.append(side)
+            mb = band[sl].reshape(-1, 4).mean(axis=0)
+            if float(np.abs(mi - mb).max()) > SEGMENT_CHANGE:
+                if ranges and ranges[-1][1] == c0:
+                    ranges[-1] = (ranges[-1][0], int(c1))
+                else:
+                    ranges.append((int(c0), int(c1)))
+        if ranges:
+            stopped[side] = ranges
     return stopped
 
 
-def collect(prog: Any, facts: dict, density: float, bleed_px: int, stopped: list[str] | None,
-            warnings: list[str]) -> dict[str, Any]:
+def collect(prog: Any, facts: dict, density: float, bleed_px: int,
+            stopped: dict[str, list[tuple[int, int]]] | None, warnings: list[str]) -> dict[str, Any]:
     """The ``print`` section of the facts: ``trim``, ``safe`` and ``bleed`` boxes in
     document units, ``outside_safe`` (text and named layers closer to the trim than
     the safe margin) and, for a bleed render, ``stops_at_trim`` (from
@@ -130,35 +133,39 @@ def collect(prog: Any, facts: dict, density: float, bleed_px: int, stopped: list
             warnings.append(f"layer '{name}' is closer than the safe margin ({margin}) to the {_edges(edges)}; "
                             f"keep key art inside p.safe_box, or run it off the edge into the bleed")
     if stopped is not None:
-        res["stops_at_trim"] = stopped
-        if stopped:
-            warnings.append(f"the art stops at the trim on the {_edges(stopped)} instead of running into the "
+        edges = [side for side in ("top", "bottom", "left", "right") if side in stopped]
+        res["stops_at_trim"] = edges
+        if edges:
+            warnings.append(f"the art stops at the trim on the {_edges(edges)} instead of running into the "
                             f"bleed, so the bleed repeats the edge pixels there; draw backgrounds and edge-to-edge "
                             f"art over p.bleed_box (p.background() already covers it)")
     return res
 
 
-def fill_bleed(out: Layer, bleed_px: int, sides: list[str]) -> Layer:
-    """The picture with the bleed on ``sides`` (where the art stops at the trim)
-    replaced by the trim's edge pixels stretched outward, so the art runs on past the
-    cut instead of stopping at it."""
-    if not sides:
+def fill_bleed(out: Layer, bleed_px: int, stopped: dict[str, list[tuple[int, int]]]) -> Layer:
+    """The picture with the bleed beside each stopped stretch (see
+    :func:`stops_at_trim`) replaced by the trim's edge pixels stretched outward, so
+    the art runs on past the cut there. The rest of the bleed is left as drawn."""
+    if not stopped:
         return out
     a = out.numpy(premultiplied=True)
     b = bleed_px
     h, w = a.shape[:2]
-    if h <= 2 * b or w <= 2 * b:
-        return out
     ext = np.pad(a[b:h - b, b:w - b], ((b, b), (b, b), (0, 0)), mode="edge")
     band = np.zeros((h, w), bool)
-    if "top" in sides:
-        band[:b] = True
-    if "bottom" in sides:
-        band[h - b:] = True
-    if "left" in sides:
-        band[:, :b] = True
-    if "right" in sides:
-        band[:, w - b:] = True
+    for side, ranges in stopped.items():
+        for c0, c1 in ranges:
+            # A stretch at either end of an edge takes the corner beside it too.
+            c0 = 0 if c0 <= b else c0
+            c1 = (w if side in ("top", "bottom") else h) if c1 >= (w if side in ("top", "bottom") else h) - b else c1
+            if side == "top":
+                band[:b, c0:c1] = True
+            elif side == "bottom":
+                band[h - b:, c0:c1] = True
+            elif side == "left":
+                band[c0:c1, :b] = True
+            else:
+                band[c0:c1, w - b:] = True
     filled = a.copy()
     filled[band] = ext[band]
     res = Layer.from_numpy(np.ascontiguousarray(filled, dtype=np.float32), density=out.density, premultiplied=True)
