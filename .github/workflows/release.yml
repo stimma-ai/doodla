@@ -184,10 +184,47 @@ jobs:
           name: sdist
           path: dist/*.tar.gz
 
+  fonts-cjk:
+    name: Build doodla-fonts-cjk
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Fetch the fonts (pinned, checked by SHA-256)
+        run: python3 packages/doodla-fonts-cjk/fetch_fonts.py
+
+      - name: Build the wheel
+        run: uv build --wheel packages/doodla-fonts-cjk --out-dir dist-fonts
+
+      - name: Smoke-test wheel
+        run: |
+          ls -lh dist-fonts/
+          uv venv /tmp/fonts-venv
+          uv pip install --python /tmp/fonts-venv/bin/python dist-fonts/*.whl
+          cd /tmp
+          /tmp/fonts-venv/bin/python -c '
+          import doodla_fonts_cjk as f
+          for k, p in f.font_paths().items():
+              assert p.stat().st_size > 30_000_000, (k, p)
+          print("doodla-fonts-cjk smoke OK:", f.__version__)
+          '
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: fonts-cjk
+          path: dist-fonts/*.whl
+
   publish:
     name: Publish to GitHub Release & PyPI
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, macos, windows, sdist]
+    needs: [linux, macos, windows, sdist, fonts-cjk]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -200,11 +237,25 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The font package publishes on its own and stays off the GitHub release.
+      - name: Set the font package apart
+        run: |
+          mkdir dist-fonts
+          mv dist/doodla_fonts_cjk-*.whl dist-fonts/
+
       - name: List release artifacts
-        run: ls -lh dist/
+        run: ls -lh dist/ dist-fonts/
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+
+      # The font package changes rarely: a release whose version is already on PyPI
+      # is skipped. Bump its version when the fonts change.
+      - name: Publish doodla-fonts-cjk to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-fonts/
+          skip-existing: true
 
       - name: Create GitHub Release
         env:

@@ -53,6 +53,15 @@ jobs:
         with:
           enable-cache: true
 
+      # The CJK fonts (90 MB) live outside the repository; the tests need them.
+      - uses: actions/cache@v4
+        with:
+          path: packages/doodla-fonts-cjk/src/doodla_fonts_cjk/fonts
+          key: cjk-fonts-${{ hashFiles('packages/doodla-fonts-cjk/fetch_fonts.py') }}
+
+      - name: Fetch CJK fonts
+        run: python3 packages/doodla-fonts-cjk/fetch_fonts.py
+
       - name: Rust tests
         run: cargo test --workspace --exclude doodla-py
 
@@ -60,4 +69,6 @@ jobs:
         run: ./dev build
 
       - name: Python tests
+        env:
+          DOODLA_REQUIRE_CJK_FONTS: "1"
         run: uv run --no-sync pytest -q tests

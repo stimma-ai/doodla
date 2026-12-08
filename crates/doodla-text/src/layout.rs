@@ -504,17 +504,23 @@ fn break_lines(shaped: &Shaped, opts: &LayoutOpts, slots: Option<&[Slot]>) -> (V
                     build_breakpoints(shaped, para, ptext, n, s, track, use_hyphen, &visible_end, &mut hyphen_em);
                 // Refine hyphen width estimates for any soft hyphen that splits a ligature cluster.
                 let lig_widths = compute_ligature_split_widths(shaped, para, ptext, &bps, &cluster_start, s, track);
-                let mut lines = optimal_break(
-                    &bps,
-                    w,
-                    s,
-                    opts.align == HAlign::Justify,
-                    &width_of,
-                    &space_prefix,
-                    &space_w_prefix,
-                    &cjk,
-                    &lig_widths,
-                );
+                // Ragged CJK text fills each line in turn, as CJK typesetting does; the
+                // line-start and line-end rules are already in the breakpoints.
+                let mut lines = if opts.align != HAlign::Justify && cjk.dominant(ptext) {
+                    greedy_break(&bps, w, &width_of, &lig_widths)
+                } else {
+                    optimal_break(
+                        &bps,
+                        w,
+                        s,
+                        opts.align == HAlign::Justify,
+                        &width_of,
+                        &space_prefix,
+                        &space_w_prefix,
+                        &cjk,
+                        &lig_widths,
+                    )
+                };
                 // Handle Wrap::Char for any single unbreakable word that still overflows `w`.
                 if opts.wrap == Wrap::Char {
                     lines = split_overflowing_lines(lines, ptext, w, &width_of, &adv, &cluster_start, track);
@@ -620,10 +626,8 @@ fn position(
             Some(sl) => (sl.x, Some(sl.w)),
             None => (opts.x, opts.width),
         };
-        let justify = opts.align == HAlign::Justify
-            && !rl.last_of_paragraph
-            && rl.spaces + rl.cjk_gaps > 0
-            && box_w.is_some();
+        let justify =
+            opts.align == HAlign::Justify && !rl.last_of_paragraph && rl.spaces + rl.cjk_gaps > 0 && box_w.is_some();
         let lw = if justify { box_w.unwrap_or(rl.width) } else { rl.width };
         let start_side_right = rl.rtl;
         let lx = match (box_w, opts.align) {
@@ -772,8 +776,11 @@ fn slot_break(
                     } else {
                         (diff / w.max(1e-6)).max(0.0) * 3.0
                     };
-                    let badness =
-                        if justify && spaces + gaps == 0 && diff > 1e-6 { 1e5 } else { (100.0 * r * r * r.max(1.0)).min(1e5) };
+                    let badness = if justify && spaces + gaps == 0 && diff > 1e-6 {
+                        1e5
+                    } else {
+                        (100.0 * r * r * r.max(1.0)).min(1e5)
+                    };
                     let penalty = match bps[j].kind {
                         BreakKind::SoftHyphen => 50.0,
                         BreakKind::ExplicitHyphen => 15.0,
@@ -871,6 +878,12 @@ impl CjkGaps {
             last = e;
         }
         CjkGaps { prefix, ends }
+    }
+
+    /// Whether square-body characters are most of the paragraph's visible text.
+    fn dominant(&self, ptext: &str) -> bool {
+        let visible = ptext.chars().filter(|c| !c.is_whitespace()).count();
+        2 * self.prefix[ptext.len()] > visible
     }
 
     /// Gaps on the line from byte `start` to `end`: one after each square-body
@@ -1210,6 +1223,48 @@ fn optimal_break(
             starts_after_hyphen: (start_bp.kind == BreakKind::SoftHyphen).then_some(start_bp.word),
             ends_with_hyphen: (end_bp.kind == BreakKind::SoftHyphen).then_some(end_bp.word),
         });
+    }
+    out
+}
+
+/// Line breaking that fills each line before starting the next (the way CJK text is
+/// set): every line takes the furthest breakpoint that fits, or the nearest one when
+/// none does.
+fn greedy_break(
+    bps: &[Bp],
+    w: f64,
+    width_of: &impl Fn(usize, usize) -> f64,
+    lig_widths: &HashMap<usize, (f64, f64)>,
+) -> Vec<LineBreak> {
+    let m = bps.len();
+    if m <= 1 {
+        return vec![LineBreak { start: 0, vis_end: 0, starts_after_hyphen: None, ends_with_hyphen: None }];
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < m - 1 {
+        let start = bps[i].byte;
+        let post_delta = lig_widths.get(&i).map(|x| x.1).unwrap_or(0.0);
+        let mut best = i + 1;
+        for j in i + 1..m {
+            let end = bps[j].vis_end;
+            if end < start {
+                continue;
+            }
+            let pre_delta = lig_widths.get(&j).map(|x| x.0).unwrap_or(0.0);
+            if width_of(start, end) + bps[j].hyphen_w + pre_delta + post_delta > w + 1e-6 {
+                break;
+            }
+            best = j;
+        }
+        let (a, b) = (bps[i], bps[best]);
+        out.push(LineBreak {
+            start: a.byte,
+            vis_end: b.vis_end,
+            starts_after_hyphen: (a.kind == BreakKind::SoftHyphen).then_some(a.word),
+            ends_with_hyphen: (b.kind == BreakKind::SoftHyphen).then_some(b.word),
+        });
+        i = best;
     }
     out
 }
@@ -1713,5 +1768,36 @@ mod tests {
         // The Hebrew word's first letter (logically) is drawn to the right of its last.
         let heb: Vec<&Placed> = l.glyphs.iter().filter(|g| g.cluster >= 4 && g.cluster < 12).collect();
         assert!(heb.first().unwrap().cluster > heb.last().unwrap().cluster);
+    }
+
+    #[test]
+    fn cjk_wraps_fills_and_keeps_kinsoku() {
+        if !crate::fonts::test_cjk_fonts() {
+            return;
+        }
+        let text = "「わかりました。」と彼は言った。（でも、本当は）ちょっと待って！ええ、そうです。春が来た。";
+        let s = shaped(text);
+        let no_start = "、。」）！ー";
+        let no_end = "「（";
+        for align in [HAlign::Left, HAlign::Justify] {
+            for w in [70.0, 90.0, 110.0, 130.0] {
+                let l = layout(&s, &LayoutOpts { size: 10.0, width: Some(w), align, ..Default::default() });
+                assert!(l.lines.len() > 3);
+                let texts: Vec<&str> = l.lines.iter().map(|ln| &text[ln.text.clone()]).collect();
+                assert_eq!(texts.concat(), text);
+                for (k, pair) in texts.windows(2).enumerate() {
+                    let first = pair[1].chars().next().unwrap();
+                    let last = pair[0].chars().next_back().unwrap();
+                    assert!(!no_start.contains(first) && !no_end.contains(last), "{pair:?}");
+                    let ln = &l.lines[k];
+                    assert!(ln.width <= w + 1e-6);
+                    // Filled to within two characters (one kinsoku pull-back); flush when justified.
+                    assert!(ln.width >= w - 20.0 - 1e-6, "{} short in {w}: {pair:?}", ln.width);
+                    if align == HAlign::Justify {
+                        assert!((ln.width - w).abs() < 1e-6);
+                    }
+                }
+            }
+        }
     }
 }

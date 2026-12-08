@@ -286,3 +286,12 @@ def test_latin_only_programs_do_not_load_cjk(monkeypatch):
         assert not calls
     finally:
         text_family._CJK_LOADED.update(loaded)
+
+
+def test_ragged_cjk_lines_fill_the_measure():
+    width = 12 * 15
+    r = dd.text_layout(JA, width=width, size=12)
+    for ln in r["lines"][:-1]:
+        # Short of the measure by at most a character and a kinsoku pull-back.
+        assert ln["width"] >= width - 2 * 12 - 1e-6, ln
+    assert sum(ln["width"] >= width - 12 - 1e-6 for ln in r["lines"][:-1]) >= len(r["lines"]) // 2

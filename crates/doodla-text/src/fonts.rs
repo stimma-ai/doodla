@@ -588,7 +588,10 @@ fn best_match(cands: &[&Arc<Face>], weight: f32, italic: bool) -> Option<Arc<Fac
         let registered = if f.bundled { 0.0 } else { 0.5 };
         style + wd + registered
     };
-    cands.iter().min_by(|a, b| score(a).partial_cmp(&score(b)).unwrap_or(std::cmp::Ordering::Equal)).map(|f| (*f).clone())
+    cands
+        .iter()
+        .min_by(|a, b| score(a).partial_cmp(&score(b)).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|f| (*f).clone())
 }
 
 /// `" Did you mean 'x'?"` for the closest of `choices`, or an empty string.

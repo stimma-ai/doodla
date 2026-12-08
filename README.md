@@ -91,6 +91,18 @@ Everything drawn through the canvas follows its transform (`translate`, `rotate`
 `stroke()` is called, so `fill(color); text(...)` comes out exactly that color. For
 handwriting use `p.handwrite(text, x, y, medium="pen")`.
 
+Chinese, Japanese and Korean text needs one optional package of fonts (50 MB,
+loaded only when a program draws those characters):
+
+```bash
+pip install "doodla[cjk]"      # doodla plus doodla-fonts-cjk
+```
+
+`p.text_lang("ja")` (or `lang=` on `text_font` and `text`) picks the regional
+forms of Chinese characters; without it kana mean Japanese, Hangul Korean, and
+other Chinese characters Simplified Chinese. Without the package those characters
+draw as boxes and `facts["warnings"]` says what to install.
+
 The full reference is generated into [docs/api/](docs/api/README.md); the design
 contract is [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -110,6 +122,10 @@ You need `cargo` (the toolchain is pinned in `rust-toolchain.toml`) and
 ./dev gallery          # out/gallery/index.html: every sheet and benchmark
 uv run --no-sync doodla --help
 ```
+
+The CJK fonts are not in the repository; fetch them once (90 MB, pinned and
+checked by SHA-256) before running the CJK tests and sheet:
+`python3 packages/doodla-fonts-cjk/fetch_fonts.py`.
 
 See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for how to add an op.
 

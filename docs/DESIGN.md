@@ -237,6 +237,7 @@ tests/<family>/            pytest golden tests, small images
 bench/<family>.json        latest benchmark numbers, committed
 docs/api/                  generated reference
 assets/fonts/              open-licensed fonts for defaults, tests and sheets
+packages/doodla-fonts-cjk/ optional data package: the CJK fonts, fetched at build time
 ```
 
 ## Quality bar
