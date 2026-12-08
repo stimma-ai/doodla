@@ -131,3 +131,13 @@ def test_text_color_follows_stroke_in_hsb():
     inner = a[70:130, 90:210]
     reds = (inner[..., 0] > 0.7) & (inner[..., 1] < 0.3) & (inner[..., 2] < 0.3)
     assert reds.mean() > 0.01
+
+
+def test_burst_single_puff_clears_the_body():
+    b = dd.bubble_path(0, 0, 180, 100, to=(70, -65), shape="burst", tail="thought", puffs=1, parts=True)
+    assert b.body.intersect(b.tails[0]).area() == pytest.approx(0, abs=1e-3)
+
+
+def test_zigzag_toward_a_corner_stays_one_outline():
+    b = dd.bubble_path(0, 0, 180, 100, to=(97, 78), shape="rect", tail="zigzag")
+    assert len(b.subpaths()) == 1

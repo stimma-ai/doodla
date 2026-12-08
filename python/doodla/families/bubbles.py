@@ -166,6 +166,27 @@ def _body(shape: str, x: float, y: float, w: float, h: float, *, radius: float |
     raise AssertionError(shape)
 
 
+def _bolt(body: Path, bx: float, by: float, tx: float, ty: float, px: float, py: float, tw: float, m: float,
+          segs: int, scale: float, seed: int) -> Path:
+    """A zigzag tail from ``(bx, by)`` to ``(tx, ty)``, kinked ``scale`` times the usual amount."""
+    rng = random.Random(seed * 13 + 3)
+    left, right = [], []
+    for i in range(segs):
+        t = i / segs
+        amp = scale * (0.16 * m) * (1 if i % 2 else -1) * (0.8 + 0.4 * rng.random())
+        cx = bx + (tx - bx) * t
+        cy = by + (ty - by) * t
+        hw = tw / 2 * (1 - t) ** 0.8
+        kx, ky = cx + px * amp, cy + py * amp
+        # Kink only where the whole width of the bolt is clear of the body.
+        if i > 0 and not any(body.contains(kx + px * o, ky + py * o) for o in (-hw, 0.0, hw)) \
+                and not body.contains(cx, cy):
+            cx, cy = kx, ky
+        left.append((cx + px * hw, cy + py * hw))
+        right.append((cx - px * hw, cy - py * hw))
+    return Path.polyline(left + [(tx, ty)] + right[::-1], close=True)
+
+
 def _edge(body: Path, x: float, y: float, ux: float, uy: float, reach: float) -> float:
     """Distance from ``(x, y)`` along ``(ux, uy)`` to where it leaves the body."""
     lo, hi = 0.0, reach
@@ -226,11 +247,11 @@ def _tail(kind: str, body: Path, x: float, y: float, w: float, h: float, to: tup
         # the puffs again into what is left of the trail.
         clear = max(0.3 * gap, 0.01 * m)
         slide = 0.0
-        for _ in range(60):
+        for _ in range(80):
+            # Checked on the refitted puff, so the one drawn is the one that clears.
             if body.intersect(puff(0, radii[0] + clear, slide + gap + radii[0])).area() <= 1e-6:
                 break
             slide += 0.1 * radii[0]
-        if slide > 0:
             radii, gap = fit(max(out_len - slide, 1e-6))
         s = slide + gap
         pieces = []
@@ -256,24 +277,12 @@ def _tail(kind: str, body: Path, x: float, y: float, w: float, h: float, to: tup
 
     if kind == "zigzag":
         segs = max(3, min(7, round(length / (0.22 * m))))
-        rng = random.Random(seed * 13 + 3)
-        left, right = [], []
-        for i in range(segs):
-            t = i / segs
-            amp = (0.16 * m) * (1 if i % 2 else -1) * (0.8 + 0.4 * rng.random())
-            cx = bx + (tx - bx) * t
-            cy = by + (ty - by) * t
-            hw = tw / 2 * (1 - t) ** 0.8
-            kx, ky = cx + px * amp, cy + py * amp
-            # Kink only where the whole width of the bolt is clear of the body, so
-            # it cannot dip back in.
-            if i > 0 and not any(body.contains(kx + px * o, ky + py * o) for o in (-hw, 0.0, hw)) \
-                    and not body.contains(cx, cy):
-                cx, cy = kx, ky
-            left.append((cx + px * hw, cy + py * hw))
-            right.append((cx - px * hw, cy - py * hw))
-        pts = left + [(tx, ty)] + right[::-1]
-        return Path.polyline(pts, close=True), []
+        # Each retry kinks less, until the bolt leaves the body once (one outline).
+        for scale in (1.0, 0.6, 0.35, 0.0):
+            bolt = _bolt(body, bx, by, tx, ty, px, py, tw, m, segs, scale, seed)
+            if len(body.union(bolt).subpaths()) == 1:
+                break
+        return bolt, []
 
     b = {"straight": 0.0, "chat": bend * 2.6}.get(kind, bend)
     off = b * length
