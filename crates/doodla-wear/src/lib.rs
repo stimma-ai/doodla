@@ -166,7 +166,8 @@ fn scuff_marks(
             }
         } else {
             let a = size * 0.5 * (0.6 + 0.7 * rand(seed, i, 5));
-            let b = a * (0.35 + 0.3 * rand(seed, i, 6));
+            let dark = kind == "dark";
+            let b = a * if dark { 0.14 + 0.12 * rand(seed, i, 6) } else { 0.35 + 0.3 * rand(seed, i, 6) };
             patches.push(marks::Scuff {
                 c: (cx, cy),
                 a,
@@ -176,6 +177,7 @@ fn scuff_marks(
                 k,
                 streaks: Fbm::new(seed ^ i ^ 0x7a3c, (b * 0.05).max(inch / 500.0), 3.0, 0.55, g),
                 rim: Fbm::new(seed ^ i ^ 0x2b9d, b * 0.6, 4.0, 0.6, g),
+                dark,
             });
         }
     }
@@ -194,7 +196,7 @@ fn apply_scuffs(layer: &mut Layer, set: &ScuffSet, k: &[f32], kind: &str, color:
     scale(&mut acc, k);
     if kind == "dark" {
         // Rubber leaves a gray-black film: denser where rubbed harder.
-        let amt: Vec<f32> = acc.iter().map(|a| a.min(1.2) * 0.8).collect();
+        let amt: Vec<f32> = acc.iter().map(|a| a.min(1.0) * 3.2).collect();
         common::stain(layer, &amt, color.map(|c| c.max(0.05)));
     } else {
         common::lift(layer, &acc, to);

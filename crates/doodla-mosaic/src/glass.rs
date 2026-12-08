@@ -16,6 +16,14 @@ use doodla_core::color::{linear_to_srgb, srgb_to_linear};
 use doodla_core::{Layer, Rect, par};
 use std::f64::consts::{PI, TAU};
 
+/// How much lightness counts against hue when a picture is cut into pieces.
+const LIGHTNESS_WEIGHT: f32 = 0.45;
+
+/// A weighted OKLab color back to plain OKLab.
+fn unweigh(c: [f32; 3]) -> [f32; 3] {
+    [c[0] / LIGHTNESS_WEIGHT, c[1], c[2]]
+}
+
 /// Glass kinds.
 pub const KINDS: [&str; 4] = ["cathedral", "antique", "opalescent", "flat"];
 /// Layouts without a picture, and from a picture.
@@ -125,8 +133,39 @@ pub fn stained_glass(layer: &mut Layer, src: &Layer, g: &Glass, canvas: Rect) {
     let (grid, centers) = if picture {
         let mut grid = lab_grid(src, &wk, [0.5, 0.5, 0.5]);
         crate::common::blur3(&mut grid, wk.w, wk.h, 0.8);
+        // Pieces are chosen by hue more than by lightness: a glazier cuts a face
+        // from one or two sheets and paints its shading on, rather than cutting a
+        // band for every step of light and shade.
+        for c in grid.iter_mut() {
+            c[0] *= LIGHTNESS_WEIGHT;
+        }
         let w = vec![1.0f32; grid.len()];
         let centers = kmeans(&grid, &w, g.colors.max(2), 10);
+        // Glaziers do not cut slivers: each cell takes the color most of its
+        // neighbors have (twice over), so specks and thin bands merge into the
+        // pieces around them; the result is softened just enough for the lead to
+        // run in smooth curves.
+        let mut label: Vec<u16> = grid.iter().map(|c| nearest(&centers, c) as u16).collect();
+        for _ in 0..2 {
+            let prev = label.clone();
+            par::rows_mut(&mut label, wk.w, |j, row| {
+                let mut votes = vec![0u8; centers.len()];
+                for (i, o) in row.iter_mut().enumerate() {
+                    votes.iter_mut().for_each(|v| *v = 0);
+                    for jj in j.saturating_sub(1)..=(j + 1).min(wk.h - 1) {
+                        for ii in i.saturating_sub(1)..=(i + 1).min(wk.w - 1) {
+                            votes[prev[jj * wk.w + ii] as usize] += 1;
+                        }
+                    }
+                    let own = prev[j * wk.w + i] as usize;
+                    let (best, n) =
+                        votes.iter().enumerate().fold((own, 0u8), |a, (k, &v)| if v > a.1 { (k, v) } else { a });
+                    *o = if n > votes[own] { best as u16 } else { own as u16 };
+                }
+            });
+        }
+        let mut grid: Vec<[f32; 3]> = label.iter().map(|&k| centers[k as usize]).collect();
+        crate::common::blur3(&mut grid, wk.w, wk.h, 0.9);
         (grid, centers)
     } else {
         (Vec::new(), Vec::new())
@@ -145,7 +184,7 @@ pub fn stained_glass(layer: &mut Layer, src: &Layer, g: &Glass, canvas: Rect) {
                 let yp = (j + 1).min(wk2.h - 1);
                 let dx = fine[j * wk2.w + xp][0] - fine[j * wk2.w + xm][0];
                 let dy = fine[yp * wk2.w + i][0] - fine[ym * wk2.w + i][0];
-                e[j * wk2.w + i] = [(dx * dx + dy * dy).sqrt(), 0.0, 0.0];
+                e[j * wk2.w + i] = [(dx * dx + dy * dy).sqrt(), fine[j * wk2.w + i][0], 0.0];
             }
         }
         Some((e, wk2))
@@ -239,7 +278,12 @@ pub fn stained_glass(layer: &mut Layer, src: &Layer, g: &Glass, canvas: Rect) {
                 let (k, de, dj) = voronoi(&cuts, &cb, x, y);
                 let piece = (lab_i as u64) << 32 | k as u64;
                 let dist = dc.min(de);
-                Hit { piece, color: rgb(centers[lab_i]), dist, joint: if dc < de { de.min(dj) } else { dc.min(dj) } }
+                Hit {
+                    piece,
+                    color: rgb(unweigh(centers[lab_i])),
+                    dist,
+                    joint: if dc < de { de.min(dj) } else { dc.min(dj) },
+                }
             }
         }
     };
@@ -268,10 +312,11 @@ pub fn stained_glass(layer: &mut Layer, src: &Layer, g: &Glass, canvas: Rect) {
             }
             // Each piece its own sheet: a little lighter or darker, warmer or cooler.
             let mut l = lab(ht.color);
+            let piece_l = l[0];
             let j = ht.piece;
             // Glass is luminous: a picture's darks become deep but clear colors.
             if picture {
-                l[0] = 0.3 + 0.72 * l[0];
+                l[0] = 0.38 + 0.64 * l[0];
             }
             l[0] += 0.06 * (rand(g.seed, j, 41) as f32 - 0.5);
             l[1] = l[1] * 1.5 + 0.02 * (rand(g.seed, j, 42) as f32 - 0.5);
@@ -313,14 +358,18 @@ pub fn stained_glass(layer: &mut Layer, src: &Layer, g: &Glass, canvas: Rect) {
             }
             // Painted detail: dark trace lines where the picture has edges.
             let mut paint = 0.0f32;
+            let mut matte = 0.0f32;
             if let Some((e, wk2)) = &paint_grid {
-                let gm = bilinear3(e, wk2, [pxd, py])[0];
-                paint = g.paint * smoothstep(0.08, 0.2, gm);
+                let f = bilinear3(e, wk2, [pxd, py]);
+                paint = g.paint * smoothstep(0.1, 0.24, f[0]);
+                // Matting: shading painted on where the picture is darker than the
+                // piece's own glass, which gives the cut shapes their form.
+                matte = (g.paint / 0.45).min(1.4) * 0.7 * smoothstep(0.02, 0.32, piece_l - f[1]);
             }
             let back =
                 g.backlight * (0.85 + 0.3 * sky.at(pxd, py)) * (1.0 - 0.15 * ((py - canvas.y) / canvas.h) as f32);
             for v in lin.iter_mut() {
-                *v *= back * (1.0 - 0.9 * paint) * 1.25;
+                *v *= back * (1.0 - 0.9 * paint) * (1.0 - matte.min(0.85)) * 1.25;
             }
             let lead = smoothstep((lw * 0.5 + px * 0.5) as f32, (lw * 0.5 - px * 0.5) as f32, ht.dist as f32);
             // Solder where pieces meet: the lead swells into a blob.

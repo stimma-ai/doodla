@@ -551,7 +551,7 @@ pub const BORDER: OpSpec = OpSpec {
         ParamSpec::rect("rect").doc("(x, y, width, height) the border runs around (just inside); default the canvas."),
         ParamSpec::new("path", ParamKind::Any, DefaultValue::None).geo(doodla_core::op::Geo::Points)
             .doc("An (N, 2) array of points to run the border along instead of a rectangle."),
-        ParamSpec::length("width", 0.0).optional().range(1e-6, 1e9).sweep(10.0, 60.0).doc("Width of the band, document units (default 0.3 inch)."),
+        ParamSpec::length("width", 0.0).optional().range(1e-6, 1e9).sweep(10.0, 60.0).doc("Width of the band, document units (default 0.3 inch; 0.42 for knot)."),
         ParamSpec::length("margin", 0.0).optional().range(0.0, 1e9).sweep(0.0, 60.0).doc("Space between rect's edge and the band (default 0.2 inch)."),
         ParamSpec::length("repeat", 0.0).optional().range(1e-6, 1e9).sweep(10.0, 80.0).doc("Length of one motif along the band (default per style); adjusted so each side holds whole motifs."),
         ParamSpec::choice("corner", &["block", "rosette", "round", "none"], "block").doc(
@@ -584,7 +584,7 @@ fn border_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let c = canvas(ctx);
     let inch = ctx.inch;
     let r = rect_or(p, "rect", c);
-    let w = len_or(p, "width", inch * 0.3);
+    let w = len_or(p, "width", inch * if p.s("style") == "knot" { 0.42 } else { 0.3 });
     let margin = len_or(p, "margin", inch * 0.2);
     let style = p.s("style").to_string();
     let corner = p.s("corner").to_string();
@@ -739,7 +739,9 @@ fn border_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                 if path.is_none() && !continuous {
                     continue;
                 }
-                let s = h * 0.5;
+                // Two cells fill the band; the bands nearly fill their cells, as in
+                // carved and painted knotwork borders.
+                let s = w * 0.5;
                 if path.is_none() {
                     let rr = Rect::new(r.x + margin, r.y + margin, r.w - 2.0 * margin, r.h - 2.0 * margin);
                     let nx = ((rr.w / s).round() as usize).max(4);
@@ -748,7 +750,7 @@ fn border_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     let mut g = knot::Grid::ring(nx, ny, 2);
                     knot::breaks(&mut g, "ring", 0.3, seed);
                     let lines = knot_lines(&g, rr, sx);
-                    let b = band(p, sx * 0.707 * 0.55);
+                    let b = band(p, sx * 0.707 * 0.7);
                     draw_strands(ctx, layer, lines, &[ink], &b)?;
                 } else {
                     let nx = ((len / s).round() as usize).max(2);
@@ -762,7 +764,7 @@ fn border_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                             (border::map(t, &q), true)
                         })
                         .collect();
-                    let b = band(p, s * 0.707 * 0.55);
+                    let b = band(p, s * 0.707 * 0.7);
                     draw_strands(ctx, layer, lines, &[ink], &b)?;
                 }
             }

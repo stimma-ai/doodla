@@ -80,6 +80,8 @@ pub struct Tone {
     grain: f32,
     fold: f32,
     cloud: f32,
+    yarn: f32,
+    slub: f32,
 }
 
 /// The cloth's color at a document point, and its height (0..1) for anything
@@ -132,7 +134,28 @@ impl Shader {
         };
         let cloud =
             1.0 + 0.015 * self.noise.fbm2(NoiseKind::Simplex, x / (pitch * 120.0), y / (pitch * 120.0), 3.0, 0.5);
-        Tone { wear, grain, fold, cloud }
+        // Yarn: groups of threads spun a little thicker or thinner, dyed a little
+        // lighter or darker, run as faint streaks along warp and weft; they stay
+        // visible long after single threads are finer than the pixels.
+        let across = (pitch * 3.0 / self.px).max(1e-6);
+        let wa = self.fine.fbm2_px(NoiseKind::Simplex, x / (pitch * 3.0), y / (pitch * 90.0), 3.0, across, 0.55);
+        let wb = self.fine.fbm2_px(NoiseKind::Simplex, x / (pitch * 90.0) + 50.0, y / (pitch * 3.0), 3.0, across, 0.55);
+        let yarn = 0.5 * (wa + wb);
+        // Silk is reeled with slubs: short thick bright dashes along the weft.
+        let slub = if c.kind == Kind::Silk {
+            let n = self.noise.fbm2_px(
+                NoiseKind::Simplex,
+                x / (pitch * 70.0),
+                y / (pitch * 3.0),
+                3.0,
+                (pitch * 3.0 / self.px).max(1e-6),
+                0.5,
+            );
+            smooth(0.25, 0.65, n) - 0.5 * smooth(-0.65, -0.3, n)
+        } else {
+            0.0
+        };
+        Tone { wear, grain, fold, cloud, yarn, slub }
     }
 
     /// (sRGB color, height) at `(x, y)`.
@@ -260,8 +283,15 @@ impl Shader {
                 col[q] *= (1.0 - 0.55 * hole * bvis) * block;
             }
         }
-        // A little unevenness over the whole cloth.
-        let cloud = t.cloud;
+        // A little unevenness over the whole cloth, and the yarn streaks.
+        let yarn_amp = match c.kind {
+            Kind::Plain | Kind::Linen => 0.06,
+            Kind::Silk => 0.05,
+            Kind::Aida => 0.03,
+            Kind::Twill => 0.04,
+            Kind::Felt => 0.0,
+        };
+        let cloud = t.cloud * (1.0 + yarn_amp * t.yarn) * (1.0 + 0.16 * t.slub);
         (col.map(|v| (v * cloud).clamp(0.0, 1.0)), h * vis + 0.4 * (1.0 - vis))
     }
 }

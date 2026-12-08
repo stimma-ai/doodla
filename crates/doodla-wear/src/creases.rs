@@ -65,6 +65,47 @@ pub fn random(n: usize, r: Rect, seed: u64) -> Vec<Crease> {
         .collect()
 }
 
+/// Coverage of lost chips at `(x, y)`: the plane is cut into cells around jittered
+/// points `cell` apart, and the cell holding the point is lost when its random draw
+/// falls under `odds(center)`. The edge between a lost and a kept cell is
+/// antialiased over a pixel `px` wide.
+fn chip(x0: f64, y0: f64, cell: f64, px: f64, seed: u64, warp: &Fbm, odds: impl Fn(f64, f64) -> f32) -> f32 {
+    // A little warp makes the chips' edges ragged rather than straight.
+    let (x, y) = (
+        x0 + (warp.at(x0, y0) as f64 - 0.5) * cell * 0.9,
+        y0 + (warp.at(y0 + 31.7, x0 - 11.3) as f64 - 0.5) * cell * 0.9,
+    );
+    let (gx, gy) = ((x / cell).floor() as i64, (y / cell).floor() as i64);
+    let mut best = [(f64::INFINITY, 0i64, 0i64, 0.0f64, 0.0f64); 2];
+    for j in gy - 1..=gy + 1 {
+        for i in gx - 1..=gx + 1 {
+            let cx = (i as f64 + rand(seed ^ 0xc41b, (i as u64) << 32 ^ j as u64 & 0xffff_ffff, 1)) * cell;
+            let cy = (j as f64 + rand(seed ^ 0xc41b, (i as u64) << 32 ^ j as u64 & 0xffff_ffff, 2)) * cell;
+            let d = (cx - x).powi(2) + (cy - y).powi(2);
+            if d < best[0].0 {
+                best[1] = best[0];
+                best[0] = (d, i, j, cx, cy);
+            } else if d < best[1].0 {
+                best[1] = (d, i, j, cx, cy);
+            }
+        }
+    }
+    let lost = |b: &(f64, i64, i64, f64, f64)| -> f32 {
+        let r = rand(seed ^ 0x5eed, (b.1 as u64) << 32 ^ b.2 as u64 & 0xffff_ffff, 3) as f32;
+        if r < odds(b.3, b.4) { 1.0 } else { 0.0 }
+    };
+    let (a, b) = (lost(&best[0]), lost(&best[1]));
+    if a == b {
+        return a;
+    }
+    // Distance to the shared edge (the bisector of the two points).
+    let (p, q) = ((best[0].3, best[0].4), (best[1].3, best[1].4));
+    let l = ((q.0 - p.0).powi(2) + (q.1 - p.1).powi(2)).sqrt().max(1e-12);
+    let e = ((q.0 - p.0) * (q.0 + p.0 - 2.0 * x) + (q.1 - p.1) * (q.1 + p.1 - 2.0 * y)) / (2.0 * l);
+    let t = (0.5 + e / px).clamp(0.0, 1.0) as f32;
+    b + (a - b) * t
+}
+
 /// Per-pixel effects of the creases: ink lifted along the crack, darkening in the
 /// fold line, and a light factor (1 flat, above 1 lit side, below 1 shaded side).
 pub struct Effects {
@@ -86,6 +127,7 @@ pub fn effects(g: &Grid, creases: &[Crease], width: f64, strength: &[f32], light
     let mut lit = vec![1.0f32; n];
     let crack = Fbm::new(seed ^ 0x51ab, width * 2.5, 3.0, 0.45, g);
     let fleck = Fbm::new(seed ^ 0x77f1, width * 0.45, 3.0, 0.5, g);
+    let ragged = Fbm::new(seed ^ 0x4a99, width * 0.25, 3.0, 0.6, g);
     let (ls, lc) = light.sin_cos();
     let reach = width * 10.0;
     let prepared: Vec<(f64, f64, f64, f64, f64, f64, f64)> = creases
@@ -125,13 +167,18 @@ pub fn effects(g: &Grid, creases: &[Crease], width: f64, strength: &[f32], light
                 let along = (ax + ux * t * len, ay + uy * t * len);
                 let hw = width * 0.5 * (0.3 + 1.2 * crack.at(along.0, along.1)) as f64;
                 let a = (s.abs() / hw.max(1e-9)) as f32;
-                // Ink flakes off in pieces: bare along the ridge, then islands of ink
-                // breaking away toward the edge of the band, and a few loose flakes
-                // beyond it.
+                // Ink flakes off in angular chips: a thin bare line along the ridge,
+                // then whole chips (cells of a jittered grid) lost with odds that
+                // fall away from the ridge, their edges straight and sharp.
                 let fl = fleck.at(px, py);
-                let bare = smoothstep(0.55, 0.25, a);
-                let flakes = smoothstep(1.6, 0.6, a) * smoothstep(0.52, 0.66, fl);
-                let cracked = bare.max(flakes);
+                let bare = smoothstep(0.32, 0.12, a);
+                let chips = chip(px, py, width * 0.3, g.d, seed, &ragged, |cx, cy| {
+                    let (rx, ry) = (cx - ax, cy - ay);
+                    let tc = (rx * ux + ry * uy) / len;
+                    let sc = (-rx * uy + ry * ux - bow * 4.0 * tc * (1.0 - tc)).abs();
+                    ((1.0 - sc / (hw * 1.5)).clamp(0.0, 1.0) as f32).powf(1.2) * 0.8
+                });
+                let cracked = bare.max(chips);
                 o[0] = 1.0 - (1.0 - o[0]) * (1.0 - (k * cracked).min(1.0));
                 // The fine shadow in the fold itself, and dirt worked into it.
                 let core = (-(s / (width * 0.1)).powi(2)).exp() as f32;

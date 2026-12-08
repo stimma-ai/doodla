@@ -21,6 +21,9 @@ pub struct Scuff {
     pub streaks: Fbm,
     /// The ragged rim.
     pub rim: Fbm,
+    /// A dark rubber scuff (a smear that starts hard and trails off) rather than
+    /// rubbed-off ink.
+    pub dark: bool,
 }
 
 impl Mark for Scuff {
@@ -42,6 +45,15 @@ impl Mark for Scuff {
         let r = r2.sqrt() as f32 + (self.rim.at(x, y) - 0.5) * 0.9;
         let env = smoothstep(1.0, 0.2, r);
         if env <= 0.0 {
+            return;
+        }
+        if self.dark {
+            // Rubber smears: dense where it first struck, trailing off along the
+            // rub in fine parallel streaks.
+            let ramp = (1.0 - (u as f32 + 1.0) * 0.5).clamp(0.0, 1.0).powf(0.6);
+            let s = self.streaks.streak(x, y, self.cos, self.sin, 60.0);
+            let streak = smoothstep(0.35, 0.7, s);
+            *acc += self.k * env * ramp * (0.3 + 0.7 * streak);
             return;
         }
         // Worn ink goes in a mottle (the paper's high spots first), crossed by fine

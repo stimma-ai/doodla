@@ -19,7 +19,7 @@ Returns the layer, changed in place, so calls chain.
 | `style` | `'meander'` \| `'rope'` \| `'braid'` \| `'knot'` \| `'beads'` \| `'dentil'` \| `'chevron'` \| `'scallop'` | `'meander'` |  | The motif (see above). |
 | `rect` | rect | `None` |  | (x, y, width, height) the border runs around (just inside); default the canvas. |
 | `path` | any | `None` |  | An (N, 2) array of points to run the border along instead of a rectangle. |
-| `width` | length | `None` | 1e-06 to 1e+09 | Width of the band, document units (default 0.3 inch). |
+| `width` | length | `None` | 1e-06 to 1e+09 | Width of the band, document units (default 0.3 inch; 0.42 for knot). |
 | `margin` | length | `None` | 0 to 1e+09 | Space between rect's edge and the band (default 0.2 inch). |
 | `repeat` | length | `None` | 1e-06 to 1e+09 | Length of one motif along the band (default per style); adjusted so each side holds whole motifs. |
 | `corner` | `'block'` \| `'rosette'` \| `'round'` \| `'none'` | `'block'` |  | block (a square at each corner with a small star), rosette (a rosette over each corner), round (the band turns a rounded corner) or none. |

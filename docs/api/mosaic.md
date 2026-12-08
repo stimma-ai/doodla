@@ -9,7 +9,7 @@
 *material*. Stained glass lit from behind: the picture made of pieces of colored glass held in dark lead, the lead following its color areas and straight cuts dividing large areas, each piece its own sheet of slightly different glass (hammered cathedral glass, streaky antique glass with seeds, milky opalescent glass, or flat), glowing over the edges of the lead, soldered at the joints, with dark painted detail. Without a picture: a quarry lattice of diamonds, a rose window or random cells. Example: `p.stained_glass(photo)`; `p.stained_glass(pattern="rose")`.
 
 ```python
-layer.stained_glass(source=None, pattern='picture', size=None, lead=None, glass='cathedral', colors=10, palette=None, backlight=1.0, paint=0.6, center=None, seed=None, *, mask=None, amount=1.0)
+layer.stained_glass(source=None, pattern='picture', size=None, lead=None, glass='cathedral', colors=8, palette=None, backlight=1.0, paint=0.45, center=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 Returns the layer, changed in place, so calls chain.
@@ -21,10 +21,10 @@ Returns the layer, changed in place, so calls chain.
 | `size` | length | `None` | 1e-06 to 1e+09 | Typical piece size, document units (default 0.6 inch). |
 | `lead` | length | `None` | 0 to 1e+09 | Width of the lead lines, document units (default 1/18 inch). |
 | `glass` | `'cathedral'` \| `'antique'` \| `'opalescent'` \| `'flat'` | `'cathedral'` |  | cathedral (hammered, rippled), antique (streaks and air bubbles), opalescent (milky swirls) or flat. |
-| `colors` | int | `10` | 2 to 64 | For a picture: how many glass colors. |
+| `colors` | int | `8` | 2 to 64 | For a picture: how many glass colors. |
 | `palette` | any | `None` |  | Glass colors for the patterns, a list of colors (default ruby, cobalt, emerald, amber, violet, pale, gold, turquoise, orange). |
 | `backlight` | number or Field | `1.0` | 0 to 3 | How bright the light behind the glass is. |
-| `paint` | float | `0.6` | 0 to 1 | For a picture: how strongly its fine edges are painted on in dark glass paint. |
+| `paint` | float | `0.45` | 0 to 1 | For a picture: how strongly its fine edges are painted on in dark glass paint. |
 | `center` | point | `None` |  | (x, y) of a rose window; default the middle of the canvas. |
 | `seed` | seed | `None` |  | Random seed for cuts and glass. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
