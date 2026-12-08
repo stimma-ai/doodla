@@ -1129,14 +1129,14 @@ pub const DUOTONE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Maps shadows to one color and highlights to another, blending through OKLab, like a two-ink print.",
     params: &[
-        ParamSpec::color("dark", "#1c2340").doc("Color for black."),
-        ParamSpec::color("light", "#f6d7a7").doc("Color for white."),
+        ParamSpec::color("dark_color", "#1c2340").doc("Color for black."),
+        ParamSpec::color("light_color", "#f6d7a7").doc("Color for white."),
     ],
     run: duotone,
 };
 
 fn duotone(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let stops = [(0.0, p.color("dark")), (1.0, p.color("light"))];
+    let stops = [(0.0, p.color("dark_color")), (1.0, p.color("light_color"))];
     apply_ramp(ctx, Ramp::new(&stops, "oklab"))
 }
 
@@ -1147,15 +1147,15 @@ pub const TRITONE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Maps shadows, midtones and highlights to three colors, blending through OKLab.",
     params: &[
-        ParamSpec::color("dark", "#16182c").doc("Color for black."),
-        ParamSpec::color("mid", "#b0485a").doc("Color for middle gray."),
-        ParamSpec::color("light", "#fbe7c0").doc("Color for white."),
+        ParamSpec::color("dark_color", "#16182c").doc("Color for black."),
+        ParamSpec::color("mid_color", "#b0485a").doc("Color for middle gray."),
+        ParamSpec::color("light_color", "#fbe7c0").doc("Color for white."),
     ],
     run: tritone,
 };
 
 fn tritone(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let stops = [(0.0, p.color("dark")), (0.5, p.color("mid")), (1.0, p.color("light"))];
+    let stops = [(0.0, p.color("dark_color")), (0.5, p.color("mid_color")), (1.0, p.color("light_color"))];
     apply_ramp(ctx, Ramp::new(&stops, "oklab"))
 }
 

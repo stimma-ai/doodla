@@ -755,7 +755,7 @@ pub const VIGNETTE: OpSpec = OpSpec {
     doc: "Darkens (or tints) the layer toward its edges, like light falling off in a lens.",
     params: &[
         ParamSpec::float("strength", 0.6).range(0.0, 1.0).sweep(0.0, 1.0).doc("How far the edges go toward the color."),
-        ParamSpec::float("size", 0.55)
+        ParamSpec::float("clear_fraction", 0.55)
             .range(0.0, 3.0)
             .sweep(0.2, 1.0)
             .doc("Size of the untouched middle, as a fraction of the frame (1 reaches the edges)."),
@@ -774,7 +774,7 @@ pub const VIGNETTE: OpSpec = OpSpec {
 
 fn vignette(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let st = p.f("strength") as f32;
-    let size = p.f("size") as f32;
+    let size = p.f("clear_fraction") as f32;
     let feather = p.f("feather") as f32;
     let shape = p.s("shape").to_string();
     let linear = p.b("linear");

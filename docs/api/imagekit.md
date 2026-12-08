@@ -55,7 +55,7 @@ Returns the layer, changed in place, so calls chain.
 
 ### `palette`
 
-*constructor*. The dominant colors of a picture, clustered in OKLab. Returns a dict: 'colors' (hex strings, most common first), 'weights' (share of the picture), and the roles 'lightest', 'darkest' and 'accent' (the color that stands out most from the picture's overall cast). Every entry is a color argument, so other elements can match the picture. Examples, with `pal = dd.palette(photo)`: type in its accent, `p.fill(pal['accent']); p.text('Hello', 40, 80)`; a background from its own colors, `p.background(p.linear_gradient(0, 0, 0, p.height, [pal['lightest'], pal['colors'][1]]))`; another picture graded to it, `other.match_color(palette=pal['colors'])`; a duotone in its colors, `photo.duotone(dark=pal['darkest'], light=pal['lightest'])`.
+*constructor*. The dominant colors of a picture, clustered in OKLab. Returns a dict: 'colors' (hex strings, most common first), 'weights' (share of the picture), and the roles 'lightest', 'darkest' and 'accent' (the color that stands out most from the picture's overall cast). Every entry is a color argument, so other elements can match the picture. Examples, with `pal = dd.palette(photo)`: type in its accent, `p.fill(pal['accent']); p.text('Hello', 40, 80)`; a background from its own colors, `p.background(p.linear_gradient(0, 0, 0, p.height, [pal['lightest'], pal['colors'][1]]))`; another picture graded to it, `other.match_color(palette=pal['colors'])`; a duotone in its colors, `photo.duotone(dark_color=pal['darkest'], light_color=pal['lightest'])`.
 
 ```python
 dd.palette(image, n=5)

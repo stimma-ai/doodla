@@ -306,15 +306,15 @@ Returns the layer, changed in place, so calls chain.
 *filter*. Maps shadows to one color and highlights to another, blending through OKLab, like a two-ink print.
 
 ```python
-layer.duotone(dark='#1c2340', light='#f6d7a7', *, mask=None, amount=1.0)
+layer.duotone(dark_color='#1c2340', light_color='#f6d7a7', *, mask=None, amount=1.0)
 ```
 
 Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `dark` | color | `'#1c2340'` |  | Color for black. |
-| `light` | color | `'#f6d7a7'` |  | Color for white. |
+| `dark_color` | color | `'#1c2340'` |  | Color for black. |
+| `light_color` | color | `'#f6d7a7'` |  | Color for white. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -946,16 +946,16 @@ Also available as `toneMap`.
 *filter*. Maps shadows, midtones and highlights to three colors, blending through OKLab.
 
 ```python
-layer.tritone(dark='#16182c', mid='#b0485a', light='#fbe7c0', *, mask=None, amount=1.0)
+layer.tritone(dark_color='#16182c', mid_color='#b0485a', light_color='#fbe7c0', *, mask=None, amount=1.0)
 ```
 
 Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `dark` | color | `'#16182c'` |  | Color for black. |
-| `mid` | color | `'#b0485a'` |  | Color for middle gray. |
-| `light` | color | `'#fbe7c0'` |  | Color for white. |
+| `dark_color` | color | `'#16182c'` |  | Color for black. |
+| `mid_color` | color | `'#b0485a'` |  | Color for middle gray. |
+| `light_color` | color | `'#fbe7c0'` |  | Color for white. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 

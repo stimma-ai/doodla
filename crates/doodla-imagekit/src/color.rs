@@ -229,7 +229,7 @@ pub const PALETTE: OpSpec = OpSpec {
           `p.fill(pal['accent']); p.text('Hello', 40, 80)`; a background from its own colors, \
           `p.background(p.linear_gradient(0, 0, 0, p.height, [pal['lightest'], pal['colors'][1]]))`; another \
           picture graded to it, `other.match_color(palette=pal['colors'])`; a duotone in its colors, \
-          `photo.duotone(dark=pal['darkest'], light=pal['lightest'])`.",
+          `photo.duotone(dark_color=pal['darkest'], light_color=pal['lightest'])`.",
     params: &[
         ParamSpec::layer("image").required().doc("The picture to read colors from."),
         ParamSpec::int("n", 5).range(1.0, 16.0).sweep(2.0, 8.0).doc("How many colors."),

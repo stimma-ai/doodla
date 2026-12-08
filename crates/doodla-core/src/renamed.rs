@@ -152,6 +152,10 @@ pub static RENAMED: &[Renamed] = &[
     r(&["gel"], "tint", "tint_color"),
     r(&["stipple"], "size", "diameter_fraction"),
     r(&["letterpress", "screenprint"], "light", "light_angle"),
+    r(&["duotone", "tritone"], "dark", "dark_color"),
+    r(&["duotone", "tritone"], "light", "light_color"),
+    r(&["tritone"], "mid", "mid_color"),
+    r(&["vignette"], "size", "clear_fraction"),
 ];
 
 /// Bath methods that take `center=(x, y)` in place of `x=` and `y=`.

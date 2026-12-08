@@ -1065,7 +1065,7 @@ Returns the layer, changed in place, so calls chain.
 *filter*. Darkens (or tints) the layer toward its edges, like light falling off in a lens.
 
 ```python
-layer.vignette(strength=0.6, size=0.55, feather=0.8, shape='ellipse', color='black', center=None, linear=True, *, mask=None, amount=1.0)
+layer.vignette(strength=0.6, clear_fraction=0.55, feather=0.8, shape='ellipse', color='black', center=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 Returns the layer, changed in place, so calls chain.
@@ -1073,7 +1073,7 @@ Returns the layer, changed in place, so calls chain.
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `0.6` | 0 to 1 | How far the edges go toward the color. |
-| `size` | float | `0.55` | 0 to 3 | Size of the untouched middle, as a fraction of the frame (1 reaches the edges). |
+| `clear_fraction` | float | `0.55` | 0 to 3 | Size of the untouched middle, as a fraction of the frame (1 reaches the edges). |
 | `feather` | float | `0.8` | 0.001 to 3 | Width of the fade, as a fraction of the frame. |
 | `shape` | `'ellipse'` \| `'circle'` \| `'rectangle'` | `'ellipse'` |  | ellipse (fits the frame), circle, or rectangle (with rounded corners). |
 | `color` | color | `'black'` |  | Color the edges fade to. |

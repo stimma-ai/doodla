@@ -306,7 +306,7 @@ def light() -> Path:
         ("chromatic_aberration", photo().chromatic_aberration(30)),
         ("chromatic_aberration(lateral)", photo().chromatic_aberration(16, mode="lateral", angle=0.5)),
         ("vignette", photo().vignette()),
-        ("vignette(rect, warm)", photo().vignette(0.8, size=0.6, feather=0.5, shape="rectangle", color="#3a1d08")),
+        ("vignette(rect, warm)", photo().vignette(0.8, clear_fraction=0.6, feather=0.5, shape="rectangle", color="#3a1d08")),
         ("light_leak", photo().light_leak(seed=3)),
         ("light_leak(left, strong)", photo().light_leak(angle=3.14, strength=1.2, size=600, seed=8)),
         ("soft_focus", photo().soft_focus()),

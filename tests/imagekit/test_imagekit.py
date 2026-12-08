@@ -144,7 +144,7 @@ def test_palette_feeds_the_color_filters():
     pal = dd.palette(image=picture(), n=4)
     lay = picture()
     lay.match_color(palette=pal["colors"])
-    lay.duotone(dark=pal["darkest"], light=pal["lightest"])
+    lay.duotone(dark_color=pal["darkest"], light_color=pal["lightest"])
     assert lay.numpy()[..., 3].min() > 0.99
 
 
