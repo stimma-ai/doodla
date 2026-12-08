@@ -65,6 +65,10 @@ pub static RENAMED: &[Renamed] = &[
     r(&["zoom_blur", "spin_blur"], "x", "center"),
     r(&["zoom_blur", "spin_blur"], "y", "center"),
     r(&["temperature"], "tint", "tint_shift"),
+    // paper: paper= is a sheet or a stock name everywhere; other roles have their own names
+    r(&["paper"], "tone", "color"),
+    r(&["paper", "crumple", "fold", "wrinkle", "marble_stone"], "light", "light_strength"),
+    r(&["halftone", "marble"], "paper", "paper_color"),
 ];
 
 /// Effects that take one `center=(x, y)` in place of `x=` and `y=`.

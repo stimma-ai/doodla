@@ -79,7 +79,7 @@ def test_controls_affect_output():
         {"vein_density": 0.0},
         {"vein_density": 2.2},
         {"vein_contrast": 0.3},
-        {"light": 0.0},
+        {"light_strength": 0.0},
         {"light_angle": "180deg"},
     ):
         alt = slab(px=128).marble_stone(variety="calacatta_gold", _inch=INCH, _seed=4, **kw).numpy()

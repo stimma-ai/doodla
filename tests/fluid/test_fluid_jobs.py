@@ -11,7 +11,9 @@ def job(make, background=(246, 244, 238), paper=None):
     @dd.program(size=(300, 300), inch=100)
     def prog(p):
         p.background(*background)
-        sheet = p.paper(paper) if paper else None
+        if paper:
+            p.paper(paper)
+        sheet = paper or None
         f = dd.fluid(paper=sheet) if sheet else dd.fluid(absorbency=0)
         make(f)
         p.draw_fluid(f)

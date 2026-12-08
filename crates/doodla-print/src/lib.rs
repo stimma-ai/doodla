@@ -198,7 +198,7 @@ macro_rules! process_op {
                 ParamSpec::scalar("absorbency", $abs).range(0.0, 1.0).sweep(0.0, 1.0)
                     .doc("How much the stock wicks ink outward and dulls it, 0..1 or a Field."),
                 ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
-                    "The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=).",
+                    "A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=).",
                 ),
                 ParamSpec::float("opacity", $opacity).range(0.0, 1.0).sweep(0.0, 1.0)
                     .doc("Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent."),
@@ -456,7 +456,7 @@ fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64, can
         banding: f32p(p, "banding"),
         pressure: f32p(p, "pressure"),
         paper_tooth: paper_field_arc(p, "tooth"),
-        paper_height: paper_field_arc(p, "height"),
+        paper_height: paper_field_arc(p, "relative_height"),
         tooth: p.scalar("tooth"),
         absorbency: paper_field(p, "absorbency").unwrap_or_else(|| p.scalar("absorbency")),
         opacity: f32p(p, "opacity"),
@@ -469,7 +469,7 @@ fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64, can
     }
 }
 
-/// One Field of the `paper=` dict (what `paper()` returns).
+/// One Field of the `paper=` dict (what `paper_sheet()` returns).
 fn paper_field_arc(p: &Params, key: &str) -> Option<Arc<Field>> {
     let Value::Dict(items) = p.get("paper") else { return None };
     items.iter().find(|(k, _)| k == key).and_then(|(_, v)| match v {
@@ -478,7 +478,7 @@ fn paper_field_arc(p: &Params, key: &str) -> Option<Arc<Field>> {
     })
 }
 
-/// One Field of the `paper=` dict (what `paper()` returns), as a scalar.
+/// One Field of the `paper=` dict (what `paper_sheet()` returns), as a scalar.
 fn paper_field(p: &Params, key: &str) -> Option<Scalar> {
     paper_field_arc(p, key).map(|field| Scalar::Field { field, scale: 1.0 })
 }
@@ -637,7 +637,7 @@ pub const HALFTONE: OpSpec = OpSpec {
     name: "halftone",
     family: "print",
     kind: OpKind::Filter,
-    doc: "Turns the layer into a clean halftone: one ink from its tones (mono), or a CMYK separation with rosettes. Without paper= the background stays clear. Halftone an image: img.halftone(), or img.halftone(lpi=40, mode='cmyk', paper='white') for color.",
+    doc: "Turns the layer into a clean halftone: one ink from its tones (mono), or a CMYK separation with rosettes. Without paper= the background stays clear. Halftone an image: img.halftone(), or img.halftone(lpi=40, mode='cmyk', paper_color='white') for color.",
     params: &[
         ParamSpec::float("lpi", 25.0).range(1.0, 1000.0).sweep(5.0, 80.0).doc("Screen ruling in lines per inch."),
         ParamSpec::angle("angle", 45.0 * DEG).doc("Screen angle (the black plate's in CMYK)."),
@@ -648,8 +648,9 @@ pub const HALFTONE: OpSpec = OpSpec {
             .doc("One ink from the layer's tones, or four process inks."),
         ParamSpec::new("ink", ParamKind::Any, DefaultValue::Str("black"))
             .doc("Ink for mono (an ink name or any color)."),
-        ParamSpec::new("paper", ParamKind::Any, DefaultValue::None)
-            .doc("Paper color under the dots; clear when not given (white for cmyk)."),
+        ParamSpec::new("paper_color", ParamKind::Any, DefaultValue::Str("white")).doc(
+            "Paper color under the dots, white by default; 'transparent' leaves clear screen dots for compositing.",
+        ),
         ParamSpec::length("grain", 0.0)
             .optional()
             .range(0.0, 1e9)
@@ -667,7 +668,7 @@ fn halftone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let cell_px = px_per_inch / p.f("lpi");
     let mm = px_per_inch / 25.4;
     let ink = inks::color(p.get("ink"))?;
-    let paper = if p.is_set("paper") { Some(inks::color(p.get("paper"))?) } else { None };
+    let paper = if p.is_set("paper_color") { inks::color(p.get("paper_color"))? } else { Color::WHITE };
     let cmyk = p.s("mode") == "cmyk";
     let seed = ctx.seed;
     let canvas_hint = if ctx.canvas.w > 0.0 && ctx.canvas.h > 0.0 { ctx.canvas } else { ctx.extent };
@@ -721,9 +722,10 @@ fn halftone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             (pl, f)
         })
         .collect();
-    match paper.or(cmyk.then_some(Color::WHITE)) {
-        Some(c) => layer.fill(c),
-        None => layer.data.fill(0.0),
+    if paper.a > 0.0 {
+        layer.fill(paper);
+    } else {
+        layer.data.fill(0.0);
     }
     plate::print(layer, &plates, None, None);
     Ok(Value::None)
@@ -909,7 +911,7 @@ mod tests {
     fn halftone_filter_keeps_the_mean_tone() {
         let r = reg();
         let mut l = Layer::filled(128, 128, 1.0, Color::rgb(0.5, 0.5, 0.5));
-        call(&r, "halftone", &mut l, vec![("lpi", Value::Float(10.0)), ("paper", Value::Str("white".into()))]);
+        call(&r, "halftone", &mut l, vec![("lpi", Value::Float(10.0)), ("paper_color", Value::Str("white".into()))]);
         let mean_lin: f32 =
             l.data.chunks_exact(4).map(|p| doodla_core::color::srgb_to_linear(p[0])).sum::<f32>() / (128.0 * 128.0);
         let target = doodla_core::color::srgb_to_linear(0.5);

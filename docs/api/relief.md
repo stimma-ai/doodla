@@ -152,7 +152,7 @@ layer.enamel(shape, metal='gold', lines=None, line_width=None, rim=None, depth=N
 *material*. Foil stamping: metal foil pressed into the sheet in the shape, reflecting a studio, with fine surface texture, a slight deboss, bright edges and optional wear.
 
 ```python
-layer.foil(shape, metal='gold', color=None, finish='bright', texture=1.0, paper=None, deboss=None, wear=0.0, edge=0.6, environment='studio', sheen_angle=0.0, seed=None, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+layer.foil(shape, metal='gold', color=None, finish='bright', texture=1.0, paper=None, height=None, deboss=None, wear=0.0, edge=0.6, environment='studio', sheen_angle=0.0, seed=None, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -162,7 +162,8 @@ layer.foil(shape, metal='gold', color=None, finish='bright', texture=1.0, paper=
 | `color` | color | `None` |  | A colored metallic foil of this color instead of a metal. |
 | `finish` | `'mirror'` \| `'bright'` \| `'satin'` \| `'matte'` | `'bright'` |  | Surface finish: mirror, bright, satin or matte. |
 | `texture` | float | `1.0` | 0 to 4 | Fine surface texture from the paper under the foil. |
-| `paper` | field | `None` |  | The sheet's surface height, the 'height' Field paper() returns; the foil then follows its tooth. |
+| `paper` | any | `None` |  | The sheet under the foil: a stock name such as 'cotton_rag', or the dict paper_sheet() returns; the foil then follows its tooth. |
+| `height` | field | `None` |  | The surface height under the foil, 0..1, in place of the sheet's. |
 | `deboss` | length | `None` | 0 to 100000 | How far the die presses the foil in; default about 0.05 mm. |
 | `wear` | float | `0.0` | 0 to 1 | Imperfect adhesion: foil missing at the edges and in pinholes. |
 | `edge` | float | `0.6` | 0 to 4 | Light catching the stamped edges. |
@@ -211,7 +212,7 @@ layer.gel(shape, tint='#ffffff', saturation=1.0, refraction=1.0, profile='dome',
 *material*. Holographic or iridescent foil stamping: colors that sweep with angle and position, from a diffraction rainbow, a pearly thin film or an oil-slick film, optionally broken into a fine diffraction pattern.
 
 ```python
-layer.holo_foil(shape, style='rainbow', pattern='smooth', cell=None, strength=1.0, finish='bright', texture=0.5, paper=None, deboss=None, wear=0.0, edge=0.6, environment='studio', sheen_angle=0.0, seed=None, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+layer.holo_foil(shape, style='rainbow', pattern='smooth', cell=None, strength=1.0, finish='bright', texture=0.5, paper=None, height=None, deboss=None, wear=0.0, edge=0.6, environment='studio', sheen_angle=0.0, seed=None, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -223,7 +224,8 @@ layer.holo_foil(shape, style='rainbow', pattern='smooth', cell=None, strength=1.
 | `strength` | float | `1.0` | 0 to 1 | Strength of the color over plain silver. |
 | `finish` | `'mirror'` \| `'bright'` \| `'satin'` \| `'matte'` | `'bright'` |  | Surface finish: mirror, bright, satin or matte. |
 | `texture` | float | `0.5` | 0 to 4 | Fine surface texture. |
-| `paper` | field | `None` |  | The sheet's surface height (paper()['height']); the foil then follows its tooth. |
+| `paper` | any | `None` |  | The sheet under the foil: a stock name such as 'cotton_rag', or the dict paper_sheet() returns; the foil then follows its tooth. |
+| `height` | field | `None` |  | The surface height under the foil, 0..1, in place of the sheet's. |
 | `deboss` | length | `None` | 0 to 100000 | How far the die presses in; default about 0.05 mm. |
 | `wear` | float | `0.0` | 0 to 1 | Imperfect adhesion at the edges and in pinholes. |
 | `edge` | float | `0.6` | 0 to 4 | Light catching the stamped edges. |

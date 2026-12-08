@@ -33,7 +33,7 @@ def lunar_new_year():
     """A red card with gold foil: a diamond with the character for fortune, the
     greeting in serif, and wishes below."""
     c = card("#a5141c")
-    c.paper(stock="cardstock", tone="#a5141c", seed=3)
+    c.paper(stock="cardstock", color="#a5141c", seed=3)
     gold = dd.Canvas(W, W, density=1)
     gold.no_stroke()
     gold.fill(255)
@@ -62,7 +62,7 @@ def lunar_new_year():
 def japanese_menu():
     """A menu card in Mincho (serif) with dot leaders and a red seal."""
     c = card("#f4ede0")
-    c.paper(stock="washi", tone="#f4ede0", seed=2)
+    c.paper(stock="washi", color="#f4ede0", seed=2)
     c.fill(INK)
     c.text_font("serif", lang="ja")
     c.text("お品書き", 320, 96, size=56, weight=700, align="center", tracking=200)
@@ -250,7 +250,7 @@ def flow_and_fit():
 def seal_and_ring():
     """CJK on a circle: a round seal with the greeting around its rim."""
     c = card("#f4ede0")
-    c.paper(stock="washi", tone="#f4ede0", seed=9)
+    c.paper(stock="washi", color="#f4ede0", seed=9)
     red = dd.Canvas(W, W, density=1)
     red.no_fill()
     red.stroke(255)

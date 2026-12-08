@@ -47,9 +47,11 @@ def test_paper_fields_drive_contact():
     smooth = dd.Layer(128, 128)
     rough = dd.Layer(128, 128)
     smooth.paper("hot_press", _inch=25.0, _seed=1)
-    fields = rough.paper("rough", _inch=25.0, _seed=1)
+    rough.paper("rough", _inch=25.0, _seed=1)
+    fields = dd.paper_sheet("rough", _inch=25.0, _seed=1, like=rough)
     art = square(128, 0.0, 1.0)
-    smooth.letterpress(art, paper=smooth.paper("hot_press", _inch=25.0, _seed=1), _inch=25.0)
+    smooth.paper("hot_press", _inch=25.0, _seed=1)
+    smooth.letterpress(art, paper=dd.paper_sheet("hot_press", like=smooth, _inch=25.0, _seed=1), _inch=25.0)
     rough.letterpress(art, paper=fields, pressure=0.4, _inch=25.0)
 
     def voids(layer):
@@ -83,7 +85,7 @@ def test_halftone_filter_keeps_the_mean_tone():
     a = np.ones((128, 128, 4), np.float32)
     a[..., :3] = 0.6
     layer = dd.Layer.from_numpy(a)
-    layer.halftone(lpi=12, paper="white", _inch=100.0)
+    layer.halftone(lpi=12, paper_color="white", _inch=100.0)
     px = layer.numpy()[..., 0]
     lin = lambda v: np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)  # noqa: E731
     assert abs(lin(px).mean() - lin(0.6)) < 0.04
@@ -97,7 +99,8 @@ def test_unknown_ink_suggests_a_name():
 
 @dd.program(size=("2in", "1.5in"))
 def two_color(p, seed: int = 3):
-    fields = p.paper("recycled")
+    p.paper("recycled")
+    fields = dd.paper_sheet("recycled", like=p)
     a = p.create_graphics(p.width, p.height)
     a.no_stroke()
     a.fill(0)
@@ -131,7 +134,8 @@ def test_deterministic_across_threads():
 
 @dd.program(size=("2in", "1.5in"))
 def preview_card(p, process: str = "riso", seed: int = 5):
-    fields = p.paper("cotton_rag")
+    p.paper("cotton_rag")
+    fields = dd.paper_sheet("cotton_rag", like=p)
     g = p.create_graphics(p.width, p.height)
     g.image(inputs.photo("pearl-earring", 256), 0, 0, p.width, p.width)
     getattr(p, process)(g, paper=fields)
@@ -174,7 +178,7 @@ def test_halftone_tone_accuracy_and_dot_gain():
             a[..., :3] = srgb_gray
             layer = dd.Layer.from_numpy(a)
             expected = 1.0 - lin(layer.numpy()[0, 0, 0])
-            layer.halftone(lpi=20, screen=screen, ink="#000000", paper="#ffffff", _inch=100.0, _seed=3)
+            layer.halftone(lpi=20, screen=screen, ink="#000000", paper_color="#ffffff", _inch=100.0, _seed=3)
             actual = 1.0 - lin(layer.numpy()[..., 0]).mean()
             assert abs(actual - expected) < 0.005, f"{screen} tone {expected:.4f} -> {actual:.4f}"
 
@@ -182,7 +186,7 @@ def test_halftone_tone_accuracy_and_dot_gain():
     a = np.ones((160, 160, 4), np.float32)
     a[..., :3] = 0.7353569  # linear 0.5
     layer = dd.Layer.from_numpy(a)
-    layer.halftone(lpi=20, gain=0.15, ink="#000000", paper="#ffffff", _inch=100.0, _seed=3)
+    layer.halftone(lpi=20, gain=0.15, ink="#000000", paper_color="#ffffff", _inch=100.0, _seed=3)
     actual = 1.0 - lin(layer.numpy()[..., 0]).mean()
     assert abs(actual - 0.65) < 0.01, f"gain=0.15 gave {actual:.4f}"
 
@@ -209,7 +213,8 @@ def test_paper_tooth_drives_valley_voids_and_letterpress_squash_ring():
     voids = {}
     for stock_name in ("vellum", "handmade"):
         layer = dd.Layer(160, 160)
-        fields = layer.paper(stock_name, _inch=100.0, _seed=2)
+        layer.paper(stock_name, _inch=100.0, _seed=2)
+        fields = dd.paper_sheet(stock_name, _inch=100.0, _seed=2, like=layer)
         layer.letterpress(art, paper=fields, pressure=0.62, deboss=0, _inch=100.0, _seed=2)
         voids[stock_name] = (layer.numpy()[16:-16, 16:-16, 1] > 0.45).mean()
     assert voids["vellum"] < 0.005, voids
@@ -308,7 +313,8 @@ def _fidelity_card(process, stock=None, **kw):
     @dd.program(size=(FID_W, FID_H), inch=FID_INCH)
     def card(p, seed: int = 5):
         if stock:
-            kw["paper"] = p.paper(stock)
+            p.paper(stock)
+            kw["paper"] = stock
         else:
             p.background(255)
         do = getattr(p, process)
@@ -513,7 +519,8 @@ def test_every_print_op_declares_its_reach():
 def test_region_render_matches_for_every_process(process):
     @dd.program(size=("2in", "1.5in"))
     def card(p, seed: int = 6):
-        fields = p.paper("cotton_rag")
+        p.paper("cotton_rag")
+        fields = dd.paper_sheet("cotton_rag", like=p)
         g = p.create_graphics(p.width, p.height)
         g.no_stroke()
         g.fill(0)

@@ -130,7 +130,7 @@ fn suminagashi_defaults_to_paper_and_supports_transparency() {
     r.call(
         "marble",
         Target::Layer(&mut clear_paper),
-        args(&[("pattern", Value::Str("suminagashi".into())), ("paper", Value::Str("clear".into()))]),
+        args(&[("pattern", Value::Str("suminagashi".into())), ("paper_color", Value::Str("clear".into()))]),
         e,
     )
     .unwrap();

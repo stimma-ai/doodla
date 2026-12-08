@@ -32,11 +32,11 @@ def test_suminagashi_paper_default_and_transparent_option():
     # Explicit transparency options leave un-inked water clear.
     trans = layer().marble(pattern="suminagashi", transparent=True, _inch=INCH, _seed=3).numpy()
     assert trans[..., 3].min() < 0.01 and trans[..., 3].mean() < 0.85
-    clear_paper = layer().marble(pattern="suminagashi", paper="clear", _inch=INCH, _seed=3).numpy()
+    clear_paper = layer().marble(pattern="suminagashi", paper_color="clear", _inch=INCH, _seed=3).numpy()
     assert np.array_equal(trans, clear_paper)
 
     # Custom paper color shows through un-inked areas.
-    tinted = layer().marble(pattern="suminagashi", paper="#cce0f0", _inch=INCH, _seed=3).numpy()
+    tinted = layer().marble(pattern="suminagashi", paper_color="#cce0f0", _inch=INCH, _seed=3).numpy()
     uninked = trans[..., 3] < 1e-4
     assert uninked.sum() > 200
     assert np.allclose(tinted[uninked, :3], [0xcc / 255.0, 0xe0 / 255.0, 0xf0 / 255.0], atol=0.01)
@@ -105,7 +105,8 @@ def test_paper_tooth_lightens_ink_in_the_valleys():
     assert rough[..., :3].mean() > smooth[..., :3].mean() + 0.03
     assert rough[..., 3].min() > 0.999
     lay = dd.Layer(200, 200, density=0.5)
-    f = lay.paper("rough", _inch=INCH)
+    lay.paper("rough", _inch=INCH)
+    f = dd.paper_sheet("rough", _inch=INCH, like=lay)
     lay.marble(pattern="nonpareil", tooth=f["tooth"], absorbency=f["absorbency"], _inch=INCH)
     assert lay.numpy()[..., 3].min() > 0.9
 

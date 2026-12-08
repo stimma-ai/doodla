@@ -204,7 +204,7 @@ def test_paper_tooth_does_not_relight_unstamped_paper():
     from doodla.sheets import call
 
     call("foil", a, shape=shape, deboss=0, texture=4, inch=500)
-    call("foil", b, shape=shape, deboss=0, texture=4, paper=bumps, inch=500)
+    call("foil", b, shape=shape, deboss=0, texture=4, height=bumps, inch=500)
     assert np.abs(a.numpy()[:20] - b.numpy()[:20]).max() < 2e-3
 
 

@@ -26,7 +26,8 @@ def cell(fn):
 
 @cell
 def drops_dry(p, seed: int = 4):
-    sheet = p.paper("cold_press")
+    p.paper("cold_press")
+    sheet = dd.paper_sheet("cold_press", like=p)
     f = dd.fluid(paper=sheet)
     for x, y, s, c, liq in [
         (70, 75, 34, "#1d2236", "ink"),
@@ -43,7 +44,8 @@ def drops_dry(p, seed: int = 4):
 
 @cell
 def drops_wet(p, seed: int = 4):
-    sheet = p.paper("cold_press")
+    p.paper("cold_press")
+    sheet = dd.paper_sheet("cold_press", like=p)
     f = dd.fluid(paper=sheet, wet=1.0)
     for x, y, s, c in [(80, 85, 30, "#1d2236"), (200, 90, 40, "#8a1c2b"), (110, 205, 34, "#1f5fa8"),
                        (215, 210, 26, "#24613a")]:
@@ -90,7 +92,8 @@ def strokes(p, seed: int = 3):
 
 @cell
 def washes(p, seed: int = 3):
-    sheet = p.paper("cold_press")
+    p.paper("cold_press")
+    sheet = dd.paper_sheet("cold_press", like=p)
     f = dd.fluid(paper=sheet)
     f.fill(np.array([[30, 30], [270, 40], [260, 150], [40, 140]], float), depth="0.35mm", liquid="watercolor",
            color="#3b5ba5", granulation=0.8)
@@ -113,7 +116,8 @@ def resin_word(p, seed: int = 3):
 def splat(energy, angle=None, color="#121212"):
     @cell
     def prog(p, seed: int = 7):
-        sheet = p.paper("hot_press")
+        p.paper("hot_press")
+        sheet = dd.paper_sheet("hot_press", like=p)
         f = dd.fluid(paper=sheet)
         x = 150 if angle is None else 95
         f.splatter(x, 150, size=250, energy=energy, angle=angle, color=color)
@@ -138,7 +142,8 @@ def marble(p, seed: int = 11):
 
 @cell
 def bloom(p, seed: int = 3):
-    sheet = p.paper("cold_press")
+    p.paper("cold_press")
+    sheet = dd.paper_sheet("cold_press", like=p)
     f = dd.fluid(paper=sheet, wet=1.0)
     f.fill(np.array([[30, 40], [270, 40], [270, 260], [30, 260]], float), depth="0.2mm", liquid="watercolor",
            color="#e0a23a", pigment=0.5)
@@ -209,7 +214,8 @@ def sheet():
 @dd.program(size=(1000, 1000))
 def splatter_composition(p, seed: int = 3):
     """Five ink splatters and a dozen drops on hot-press paper."""
-    sheet = p.paper("hot_press")
+    p.paper("hot_press")
+    sheet = dd.paper_sheet("hot_press", like=p)
     f = dd.fluid(paper=sheet)
     for i, (x, y, e) in enumerate([(250, 260, 0.7), (700, 300, 0.4), (480, 650, 0.9), (220, 780, 0.3),
                                    (800, 760, 0.6)]):

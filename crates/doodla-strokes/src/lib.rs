@@ -211,8 +211,8 @@ const TOOTH: ParamSpec = ParamSpec::scalar("tooth", 0.5).range(0.0, 1.0).sweep(0
      gives the paper's surface height (0 in the valleys, 1 on the peaks).",
 );
 const PAPER_SHEET: ParamSpec = ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
-    "The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel \
-     in place of tooth and absorbency.",
+    "The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, \
+     relative_height and absorbency fields drive every pixel in place of tooth and absorbency.",
 );
 const ABSORBENCY: ParamSpec = ParamSpec::scalar("absorbency", 0.3).range(0.0, 1.0).sweep(0.0, 1.0).doc(
     "How readily the paper drinks liquid: higher feathers and spreads wet edges. A number, or a Field that varies \
@@ -279,7 +279,7 @@ fn sheet_field(p: &Params, key: &str) -> Result<Option<Arc<doodla_core::Field>>>
             _ => None,
         })),
         v => Err(doodla_core::Error::type_(format!(
-            "paper expects the dict that paper() returns, got {}",
+            "paper expects a stock name or the dict paper_sheet() returns, got {}",
             v.type_name()
         ))),
     }
@@ -288,7 +288,7 @@ fn sheet_field(p: &Params, key: &str) -> Result<Option<Arc<doodla_core::Field>>>
 /// Builds the per-pixel [`Paper`] surface from `paper`, `tooth` and `absorbency`.
 fn paper(p: &Params, ctx: &mut OpCtx, absorb_fallback: Option<f32>) -> Result<Paper> {
     let sheet_tooth = sheet_field(p, "tooth")?;
-    let sheet_height = sheet_field(p, "height")?;
+    let sheet_height = sheet_field(p, "relative_height")?;
     let sheet_absorb = sheet_field(p, "absorbency")?;
     // An absorbency Field given directly varies it per pixel like the sheet's.
     let (sheet_absorb, absorb_const) = match absorb_fallback {

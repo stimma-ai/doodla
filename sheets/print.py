@@ -3,7 +3,7 @@ separated photograph on its usual stock, with close-ups; a registration sweep; t
 riso overprint chart; halftone close-ups at high density; letterpress pressed into
 soft paper under raking light.
 
-Every cell is an ordinary program: ``p.paper()`` lays the stock and returns its
+Every cell is an ordinary program: ``p.paper()`` lays the stock and ``paper_sheet()`` gives its
 Fields, art is drawn with p5 verbs or ``text_field``, and each process call prints
 one plate (or a separation) onto the sheet.
 """
@@ -102,7 +102,8 @@ def card(process, content, **over):
         tone = cfg.get("tone") if stock == cfg["stock"] else None
         if stock in TRANSLUCENT:
             p.background(255)
-        fields = p.paper(stock, **({"tone": tone} if tone else {}))
+        p.paper(stock, **({"color": tone} if tone else {}))
+        fields = stock
         do = getattr(p, process)
         if content == "shapes":
             a, b = _shapes(p)
@@ -146,7 +147,8 @@ def processes():
 def two_color(p, misregister: float = 0.0, seed: int = 11):
     """A two-color riso design whose plates are meant to fit: a pink fill inside a
     blue keyline, and blue type knocked out of a pink band."""
-    fields = p.paper("recycled")
+    p.paper("recycled")
+    fields = dd.paper_sheet("recycled", like=p)
     w, h = p.width, p.height
     mis = f"{misregister}mm"
     fill, line = _art(p), p.create_graphics(w, h)
@@ -188,7 +190,8 @@ RISO_INKS = ["yellow", "orange", "red", "pink", "purple", "aqua", "teal", "blue"
 def overprint_chart(p, seed: int = 3):
     """Each riso ink as a row (full strength fading to a 20% tint), then each again
     as a column on top, so every crossing shows the two inks' overprint."""
-    fields = p.paper("cardstock")
+    p.paper("cardstock")
+    fields = dd.paper_sheet("cardstock", like=p)
     n = len(RISO_INKS)
     m = p.width * 0.14
     cell = (p.width - m - p.width * 0.02) / n
@@ -243,7 +246,9 @@ def _photo_detail(process, name="pearl-earring", at=(0.52, 0.47), zoom=4.0, **kw
     @dd.program(size=("1in", "0.66in"))
     def prog(p, seed: int = 2):
         stock = {"newsprint": "newsprint", "riso": "recycled"}.get(process, "hot_press")
-        fields = p.paper(stock) if process != "halftone" else None
+        if process != "halftone":
+            p.paper(stock)
+        fields = stock if process != "halftone" else None
         g = p.create_graphics(p.width, p.height)
         s = p.width * zoom
         g.image(_photo(name), p.width / 2 - at[0] * s, p.height / 2 - at[1] * s, s, s)
@@ -279,7 +284,8 @@ def halftones():
 def _letterpress(depth, light, ink, word="Impress", stock="cotton_rag", **kw):
     @dd.program(size=("3in", "1.5in"))
     def prog(p, seed: int = 4):
-        fields = p.paper(stock, light_angle=light, light=0.8)
+        p.paper(stock, light_angle=light, light_strength=0.8)
+        fields = dd.paper_sheet(stock, light_angle=light, light_strength=0.8, like=p)
         big = p.text_field(word, p.width * 0.06, p.height * 0.62, size=p.height * 0.5, font="serif", weight=700)
         small = p.text_field("PRESSED INTO SOFT COTTON", p.width * 0.065, p.height * 0.86, size=p.height * 0.085,
                              font="sans", weight=600, tracking=0.12)
@@ -370,7 +376,8 @@ def offset_photo(p, seed: int = 1):
 def riso_poster(p, seed: int = 1):
     """A two-color riso of a photograph on recycled stock, inks chosen automatically,
     with a line of type in a third ink on the bare paper below it."""
-    fields = p.paper("recycled")
+    p.paper("recycled")
+    fields = dd.paper_sheet("recycled", like=p)
     w, h = p.width, p.height
     g = p.create_graphics(w, h)
     g.image(_photo("blue-marble"), w * 0.14, h * 0.06, w * 0.72, w * 0.72)

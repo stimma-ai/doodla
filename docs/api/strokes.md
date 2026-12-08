@@ -29,7 +29,7 @@ layer.airbrush(points, color='#1c1c22', size=None, flow=0.5, spray=0.0, pressure
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -58,7 +58,7 @@ layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -85,7 +85,7 @@ layer.charcoal(points, color='#141414', size=None, softness=0.6, side=0.0, dust=
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -111,7 +111,7 @@ layer.crayon(points, color='#2c5fb4', size=None, softness=0.4, side=0.0, pressur
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -134,7 +134,7 @@ layer.erase(points, size=None, strength=0.9, ground=None, pressure=0.7, profile=
 | `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -159,7 +159,7 @@ layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.785398
 | `size` | length | `None` | 0 to 1e+07 | Stroke width, in document units. Defaults to the medium's usual fine width. |
 | `pressure` | float | `0.7` | 0 to 1 | How hard each stroke is pressed. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -204,7 +204,7 @@ layer.highlighter(points, color='#fff13a', size=None, angle=-1.35, load=1.0, pre
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -232,7 +232,7 @@ layer.marker(points, color='#2a6fdb', size=None, tip='bullet', angle=-0.7, load=
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -259,7 +259,7 @@ layer.pastel(points, color='#f3efe4', size=None, softness=0.5, side=0.0, dust=0.
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -289,7 +289,7 @@ layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -315,7 +315,7 @@ layer.pencil(points, color='#2b2b30', size=None, softness=0.5, side=0.0, pressur
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -337,7 +337,7 @@ layer.smudge(points, size=None, strength=0.6, pressure=0.7, profile='natural', s
 | `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -362,7 +362,7 @@ layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948
 | `edge` | float | `0.5` | 0 to 1 | Darkening along the edge where the wash dried. |
 | `wet` | bool | `False` |  | Paint into wet paper: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to 4 mm (0.15 inch) past the shape whatever its size, so a petal under 1 cm is mostly bloom and shapes closer than about 8 mm run together. For crisp small shapes over a soft ground, lay a wet underpainting first and the shapes dry on top: p.wash(dd.Path.circle(500, 500, 180), wet=True); p.wash(dd.Path.circle(500, 500, 40)). |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -391,7 +391,7 @@ layer.watercolor(points, color='#2f6aa3', size=None, pigment=0.6, water=0.5, gra
 | `smooth` | float | `0.0` | 0 to 1 | Rounds corners and irons out jitter: 0 draws straight segments between the points, 1 a soft curve through them. |
 | `wobble` | float | `0.0` | 0 to 1 | Hand tremor: a small sideways wander of the line. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
-| `paper` | any | `None` |  | The sheet to draw on: the dict paper() returns. Its tooth, height and absorbency fields drive every pixel in place of tooth and absorbency. |
+| `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |

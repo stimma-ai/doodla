@@ -56,10 +56,11 @@ TARGETS = {
 @dd.program(size=("3.5in", "2in"))
 def card(p, name: str = "Ada Lin", metal: str = "gold"):
     """A business card: the name foil stamped, a blind embossed rule and seal."""
-    sheet = p.paper("cotton_rag", tone="#f3efe6")
+    p.paper("cotton_rag", color="#f3efe6")
+    sheet = dd.paper_sheet("cotton_rag", color="#f3efe6", like=p)
     w, h = p.width, p.height
     name_f = p.text_field(name, w / 2, h * 0.52, size=h * 0.2, align="center", font="serif")
-    p.foil(name_f, metal=metal, paper=sheet["height"])
+    p.foil(name_f, metal=metal, paper=sheet)
     seal = p.text_field("A", w / 2, h * 0.3, size=h * 0.2, align="center", font="display", weight=800)
     p.emboss(seal)
 
@@ -73,9 +74,10 @@ PROGRAMS = {"card": card}
 def sheet_of(stock: str, w_in: float, h_in: float, px: int, tone=None, seed: int = 3) -> dd.Layer:
     """A sheet of real paper w_in x h_in inches, px pixels on its long edge."""
     lay = dd.Layer(w_in * INCH, h_in * INCH, density=px / (max(w_in, h_in) * INCH))
-    kw = {"tone": tone} if tone is not None else {}
-    fields = call("paper", lay, stock=stock, seed=seed, **kw)
-    _LAST[:] = [lay, fields["height"]]
+    kw = {"color": tone} if tone is not None else {}
+    call("paper", lay, stock=stock, seed=seed, **kw)
+    fields = dd.paper_sheet(stock=stock, seed=seed, like=lay, **kw)
+    _LAST[:] = [lay, fields["relative_height"]]
     return lay
 
 
@@ -89,9 +91,9 @@ def height_of(lay: dd.Layer) -> dd.Field | None:
 
 
 def tooth(lay: dd.Layer) -> dict:
-    """The paper= argument for foil on the sheet just made by sheet_of."""
+    """The height= argument for foil on the sheet just made by sheet_of."""
     h = height_of(lay)
-    return {"paper": h} if h is not None else {}
+    return {"height": h} if h is not None else {}
 
 
 def plain(w_in: float, h_in: float, px: int, color) -> dd.Layer:

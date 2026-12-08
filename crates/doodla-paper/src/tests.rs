@@ -24,7 +24,10 @@ pub(crate) fn sheet(stock: &str, w: f64, h: f64, density: f64, extra: &[(&str, V
     let mut l = Layer::with_doc_size(w, h, density);
     let mut a = args(&[("stock", Value::Str(stock.into())), ("seed", Value::Int(3))]);
     a.extend(args(extra));
-    let out = reg().call("paper", Target::Layer(&mut l), a, env()).unwrap();
+    let sheet_args = a.clone();
+    reg().call("paper", Target::Layer(&mut l), a, env()).unwrap();
+    let env = Env { extent: l.extent(), density, ..env() };
+    let out = reg().call("paper_sheet", Target::None, sheet_args, env).unwrap();
     (l, out)
 }
 
@@ -64,7 +67,7 @@ fn every_stock_renders_with_normalized_fields() {
         let (l, out) = sheet(s, 96.0, 64.0, 1.5, &[]);
         let a: f32 = l.data.chunks_exact(4).map(|p| p[3]).sum::<f32>() / (l.width * l.height) as f32;
         assert!(a > 0.5 && a <= 1.0 + 1e-5, "{s}: alpha {a}");
-        for name in ["height", "tooth", "absorbency"] {
+        for name in ["relative_height", "tooth", "absorbency"] {
             let f = field(&out, name);
             assert_eq!((f.width, f.height), (l.width, l.height));
             let (lo, hi) = f.min_max();
@@ -140,8 +143,13 @@ fn preview_matches_final() {
 
 #[test]
 fn tone_recolors_the_sheet() {
-    let (l, _) =
-        sheet("construction", 48.0, 48.0, 1.0, &[("tone", Value::Str("#2050c0".into())), ("light", Value::Float(0.0))]);
+    let (l, _) = sheet(
+        "construction",
+        48.0,
+        48.0,
+        1.0,
+        &[("color", Value::Str("#2050c0".into())), ("light_strength", Value::Float(0.0))],
+    );
     let p = l.pixel(20, 20);
     assert!(p[2] > p[0] + 0.3, "{p:?}");
 }
@@ -213,7 +221,7 @@ fn handling_changes_shading_but_not_alpha() {
 
 #[test]
 fn age_yellows_edges_more_than_the_middle() {
-    let (mut l, _) = sheet("cardstock", 192.0, 192.0, 1.0, &[("light", Value::Float(0.0))]);
+    let (mut l, _) = sheet("cardstock", 192.0, 192.0, 1.0, &[("light_strength", Value::Float(0.0))]);
     run(&mut l, "age", &[("foxing", Value::Float(0.0)), ("stains", Value::Float(0.0)), ("fade", Value::Float(0.0))]);
     let blue_drop = |x: usize, y: usize| {
         let p = l.pixel(x, y);
@@ -224,7 +232,7 @@ fn age_yellows_edges_more_than_the_middle() {
 
 #[test]
 fn watermark_takes_a_field() {
-    let (mut l, _) = sheet("laid", 64.0, 64.0, 1.0, &[("light", Value::Float(0.0))]);
+    let (mut l, _) = sheet("laid", 64.0, 64.0, 1.0, &[("light_strength", Value::Float(0.0))]);
     let mut m = doodla_core::Field::new(64, 64, l.extent());
     for y in 20..44 {
         for x in 20..44 {
@@ -247,7 +255,7 @@ fn watermark_light_and_shaded_styles() {
         }
         std::sync::Arc::new(m)
     };
-    let (mut l_light, _) = sheet("kraft", 96.0, 96.0, 1.0, &[("light", Value::Float(0.0))]);
+    let (mut l_light, _) = sheet("kraft", 96.0, 96.0, 1.0, &[("light_strength", Value::Float(0.0))]);
     let before = l_light.pixel(48, 48)[1];
     let mask = make_mask(l_light.extent());
     run(
@@ -261,7 +269,7 @@ fn watermark_light_and_shaded_styles() {
     );
     assert!(l_light.pixel(48, 48)[1] > before + 0.01, "light watermark should brighten");
 
-    let (mut l_shaded, _) = sheet("laid", 96.0, 96.0, 1.0, &[("light", Value::Float(0.0))]);
+    let (mut l_shaded, _) = sheet("laid", 96.0, 96.0, 1.0, &[("light_strength", Value::Float(0.0))]);
     run(
         &mut l_shaded,
         "watermark",
@@ -275,7 +283,7 @@ fn watermark_light_and_shaded_styles() {
 
 #[test]
 fn map_fold_has_no_harsh_center_line() {
-    let (mut l, _) = sheet("newsprint", 256.0, 192.0, 1.0, &[("light", Value::Float(0.0))]);
+    let (mut l, _) = sheet("newsprint", 256.0, 192.0, 1.0, &[("light_strength", Value::Float(0.0))]);
     let before_mid = l.pixel(128, 96)[1];
     run(&mut l, "fold", &[("pattern", Value::Str("map".into())), ("strength", Value::Float(1.0))]);
     // No pixel along the horizontal center fold should plunge to a harsh black crease line.

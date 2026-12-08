@@ -378,7 +378,9 @@ pub const HOLO_FOIL: OpSpec = OpSpec {
         ParamSpec::float("strength", 1.0).range(0.0, 1.0).sweep(0.0, 1.0).doc("Strength of the color over plain silver."),
         ParamSpec::choice("finish", &FINISH_NAMES, "bright").doc("Surface finish: mirror, bright, satin or matte."),
         ParamSpec::float("texture", 0.5).range(0.0, 4.0).sweep(0.0, 2.0).doc("Fine surface texture."),
-        ParamSpec::field("paper").doc("The sheet's surface height (paper()['height']); the foil then follows its tooth."),
+        ParamSpec::new("paper", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::None)
+            .doc("The sheet under the foil: a stock name such as 'cotton_rag', or the dict paper_sheet() returns; the foil then follows its tooth."),
+        ParamSpec::field("height").doc("The surface height under the foil, 0..1, in place of the sheet's."),
         ParamSpec::length("deboss", 0.0).optional().range(0.0, 1.0e5).doc("How far the die presses in; default about 0.05 mm."),
         ParamSpec::float("wear", 0.0).range(0.0, 1.0).sweep(0.0, 1.0).doc("Imperfect adhesion at the edges and in pinholes."),
         ParamSpec::float("edge", 0.6).range(0.0, 4.0).sweep(0.0, 2.0).doc("Light catching the stamped edges."),
@@ -448,9 +450,9 @@ fn holo_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         canvas: ctx.canvas,
         film: Some(film),
     };
-    let paper = p.field("paper").cloned();
+    let paper = crate::ops::sheet_height(p, "holo_foil")?;
     if let Some(f) = &paper {
-        check_field(f, "holo_foil", "paper")?;
+        check_field(f, "holo_foil", "height")?;
     }
     let shape = p.get("shape").clone();
     check_shape(&shape, "holo_foil")?;

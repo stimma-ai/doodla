@@ -149,14 +149,15 @@ def test_paper_sheet_drives_media():
     change = {}
     for stock in ("rough", "hot_press"):
         layer = paper(200, 80, density=3)
-        sheet = layer.paper(stock=stock)
+        layer.paper(stock=stock)
+        sheet = dd.paper_sheet(stock=stock, like=layer)
         before = layer.numpy()[..., 0].copy()
         layer.pencil(pts, side=1.0, size=4, pressure=0.6, paper=sheet)
         change[stock] = layer.numpy()[..., 0] - before
     # Rough paper leaves more of the sheet showing through than smooth paper.
     gaps = {k: float((d[100:140, 90:510] > -0.02).mean()) for k, d in change.items()}
     assert gaps["rough"] > gaps["hot_press"]
-    with pytest.raises(TypeError, match="paper expects the dict"):
+    with pytest.raises(TypeError, match="paper expects a stock name or the dict"):
         paper().pencil(pts, paper=3)
 
 
@@ -219,7 +220,7 @@ def test_per_pixel_absorbency_field():
     flat = dd.Field(np.full((h, w), 0.5, dtype=np.float32))
     ab_arr = np.zeros((h, w), dtype=np.float32)
     ab_arr[:, w // 2:] = 1.0
-    sheet = {"tooth": flat, "height": flat, "absorbency": dd.Field(ab_arr)}
+    sheet = {"tooth": flat, "relative_height": flat, "absorbency": dd.Field(ab_arr)}
 
     # Pen and sumi brush both wick and bleed further on the absorbent right half. Wicking
     # is a physical length, so look at about 100 pixels per inch.

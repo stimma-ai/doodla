@@ -8,14 +8,15 @@ STOCKS = [c for p in dd.ops() if p["name"] == "paper" for c in p["params"][0]["c
 
 def sheet(stock="cold_press", w=96, h=64, density=1.0, **kw):
     layer = dd.Layer(w, h, density=density)
-    fields = layer.paper(stock, seed=2, **kw)
+    layer.paper(stock, seed=2, **kw)
+    fields = dd.paper_sheet(stock, seed=2, **kw, like=layer)
     return layer, fields
 
 
 @pytest.mark.parametrize("stock", STOCKS)
 def test_each_stock_returns_its_fields(stock):
     layer, fields = sheet(stock)
-    assert set(fields) == {"height", "tooth", "absorbency"}
+    assert set(fields) == {"relative_height", "tooth", "absorbency"}
     for f in fields.values():
         assert f.size == layer.size
         lo, hi = f.min_max()
@@ -92,3 +93,19 @@ def test_handling_map_fold_and_crumple():
         assert np.isfinite(after).all()
         assert np.allclose(after[..., 3], 1.0, atol=1e-5)
         assert float(np.abs(after - before).mean()) > 1e-4
+
+
+def test_paper_returns_the_layer_and_paper_sheet_matches_it():
+    layer = dd.Layer(120, 80, density=2)
+    out = layer.paper("cold_press", seed=4, scale=1.5)
+    assert out is layer
+    sheet = dd.paper_sheet("cold_press", seed=4, scale=1.5, like=layer)
+    assert set(sheet) == {"relative_height", "tooth", "absorbency"}
+    assert (sheet["tooth"].width, sheet["tooth"].height) == (layer.width, layer.height)
+    # A stock name in paper= gives the same strokes as the sheet itself.
+    pts = [(10, 40), (110, 40)]
+    a = dd.Layer(120, 80, density=2)
+    b = dd.Layer(120, 80, density=2)
+    a.pencil(pts, paper=dd.paper_sheet("rough", seed=1, like=a), seed=1)
+    b.pencil(pts, paper="rough", seed=1)
+    assert np.array_equal(a.numpy(), b.numpy())

@@ -808,7 +808,7 @@ pub const MARBLE: OpSpec = OpSpec {
         ParamSpec::new("colors", ParamKind::Any, DefaultValue::None).doc(COLORS_DOC),
         ParamSpec::new("weights", ParamKind::Any, DefaultValue::None).doc("Weights for the colors."),
         ParamSpec::new("ground", ParamKind::Color, DefaultValue::None).doc("Bath color where no ink lands."),
-        ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
+        ParamSpec::new("paper_color", ParamKind::Any, DefaultValue::None).doc(
             "Paper color beneath un-inked areas (such as suminagashi); defaults to the layer beneath or warm paper \
              for suminagashi. Pass 'transparent' or 'clear' to leave un-inked areas transparent.",
         ),
@@ -860,8 +860,8 @@ fn marble(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let paper = if p.b("transparent") || explicit_transparent_ground {
         None
-    } else if p.is_set("paper") {
-        let c = parse_color(p.get("paper"), "marble")?;
+    } else if p.is_set("paper_color") {
+        let c = parse_color(p.get("paper_color"), "marble")?;
         (c.a > 0.0).then_some([c.r, c.g, c.b, c.a])
     } else {
         bath.paper.map(|c| [c.r, c.g, c.b, c.a])

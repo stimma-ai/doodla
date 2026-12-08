@@ -58,7 +58,7 @@ fn press(p: &Params) -> f64 {
 }
 
 fn foil(p: &Params) -> f64 {
-    if p.f("wear") > 0.0 && p.is_set("paper") {
+    if p.f("wear") > 0.0 && (p.is_set("paper") || p.is_set("height")) {
         // Wear follows the paper's grain measured over the whole stamp.
         return f64::INFINITY;
     }

@@ -102,7 +102,7 @@ def handwrite(self, text: str, x: float = 0.0, y: float = 0.0, size: float | Non
     text size); ``style`` is ``'script'`` (joined handwriting) or ``'block'``
     (printed capitals). ``color`` defaults to the canvas fill; ``width`` sets the
     stroke width (default in proportion to the size). Other keywords go to the
-    medium's op, such as ``paper=sheet``. Follows the canvas transform. Characters the letters
+    medium's op, such as ``paper="cotton_rag"``. Follows the canvas transform. Characters the letters
     lack are swapped for the nearest (an accented letter for the plain one) or drawn
     as a question mark, and listed in the render's warnings.
 

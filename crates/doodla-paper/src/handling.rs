@@ -108,7 +108,7 @@ pub const FOLD: OpSpec = OpSpec {
         ParamSpec::new("points", ParamKind::Points, DefaultValue::None).doc(
             "For pattern 'lines': pairs of (x, y) points, each pair one fold line, alternating valley and mountain.",
         ),
-        ParamSpec::float("light", 1.0).range(0.0, 3.0).sweep(0.0, 2.0).doc("Strength of the raking light."),
+        ParamSpec::float("light_strength", 1.0).range(0.0, 3.0).sweep(0.0, 2.0).doc("Strength of the raking light."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE).doc("Direction the light comes from."),
         ParamSpec::bool("linear", true).doc("Light the relief in linear light (true) or on the encoded values."),
         ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
@@ -170,7 +170,7 @@ fn fold_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let linear = p.b("linear");
     let strength = p.f("strength");
     let sharp = p.f("sharpness");
-    let light_strength = p.f("light");
+    let light_strength = p.f("light_strength");
     let light_angle = p.angle("light_angle");
     let seed = p.seed("seed");
     let pts = match p.get("points") {
@@ -253,7 +253,7 @@ pub const CRUMPLE: OpSpec = OpSpec {
     params: &[
         ParamSpec::float("strength", 1.0).range(0.0, 5.0).sweep(0.0, 2.0).doc("How hard the sheet was crumpled."),
         ParamSpec::length("scale", 0.0).optional().range(0.0, 1e9).doc("Size of the largest facets; default 1 inch."),
-        ParamSpec::float("light", 1.0).range(0.0, 3.0).sweep(0.0, 2.0).doc("Strength of the raking light."),
+        ParamSpec::float("light_strength", 1.0).range(0.0, 3.0).sweep(0.0, 2.0).doc("Strength of the raking light."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE).doc("Direction the light comes from."),
         ParamSpec::bool("linear", true).doc("Light the relief in linear light (true) or on the encoded values."),
         ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
@@ -466,7 +466,7 @@ fn crumple_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let linear = p.b("linear");
     let strength = p.f("strength") as f32;
     let scale = if p.is_set("scale") && p.f("scale") > 0.0 { p.f("scale") / inch } else { 1.0 };
-    let light_strength = p.f("light");
+    let light_strength = p.f("light_strength");
     let light_angle = p.angle("light_angle");
     let seed = p.seed("seed");
     let layer = ctx.layer()?;
@@ -552,7 +552,7 @@ pub const WRINKLE: OpSpec = OpSpec {
         ParamSpec::float("strength", 1.0).range(0.0, 5.0).sweep(0.0, 2.0).doc("How pronounced the wrinkles are."),
         ParamSpec::length("scale", 0.0).optional().range(0.0, 1e9).doc("Spacing of the wrinkles; default 0.8 inch."),
         ParamSpec::angle("angle", 1.2).doc("Direction the wrinkles run."),
-        ParamSpec::float("light", 1.0).range(0.0, 3.0).sweep(0.0, 2.0).doc("Strength of the raking light."),
+        ParamSpec::float("light_strength", 1.0).range(0.0, 3.0).sweep(0.0, 2.0).doc("Strength of the raking light."),
         ParamSpec::angle("light_angle", LIGHT_ANGLE).doc("Direction the light comes from."),
         ParamSpec::bool("linear", true).doc("Light the relief in linear light (true) or on the encoded values."),
         ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
@@ -566,7 +566,7 @@ fn wrinkle_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
     let strength = p.f("strength") as f32;
     let scale = if p.is_set("scale") && p.f("scale") > 0.0 { p.f("scale") / inch } else { 0.8 };
     let ang = p.angle("angle");
-    let light_strength = p.f("light");
+    let light_strength = p.f("light_strength");
     let light_angle = p.angle("light_angle");
     let seed = p.seed("seed");
     let layer = ctx.layer()?;

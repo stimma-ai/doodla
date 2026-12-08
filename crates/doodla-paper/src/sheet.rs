@@ -14,16 +14,54 @@ use std::sync::Arc;
 /// Default light direction: from the upper left.
 pub(crate) const LIGHT_ANGLE: f64 = 3.0 * std::f64::consts::FRAC_PI_4 + std::f64::consts::FRAC_PI_2;
 
+/// The parameters of `paper` and `paper_sheet`.
+const PARAMS: &[ParamSpec] = &[
+    ParamSpec::choice("stock", STOCK_NAMES, "cold_press").doc(
+        "The paper: cold_press, rough, hot_press (watercolor), laid, cotton_rag, handmade, kraft, newsprint, \
+             recycled, cardstock, vellum (translucent), parchment, washi (translucent, long fibers), construction, \
+             linen (embossed weave), chipboard.",
+    ),
+    ParamSpec::new("color", ParamKind::Color, DefaultValue::None)
+        .doc("Color of the sheet; defaults to the stock's natural color. Fibers and mottling follow it."),
+    ParamSpec::float("scale", 1.0)
+        .range(0.05, 20.0)
+        .sweep(0.5, 3.0)
+        .doc("Size of every surface feature relative to the real stock; 1 is true to life."),
+    ParamSpec::float("tooth", 1.0)
+        .range(0.0, 5.0)
+        .sweep(0.0, 2.5)
+        .doc("Depth of the surface relief relative to the real stock; 0 is perfectly flat."),
+    ParamSpec::float("fibers", 1.0)
+        .range(0.0, 10.0)
+        .sweep(0.0, 3.0)
+        .doc("Amount of visible fibers, 1 as in the real stock."),
+    ParamSpec::float("flecks", 1.0)
+        .range(0.0, 20.0)
+        .sweep(0.0, 4.0)
+        .doc("Amount of flecks and inclusions, 1 as in the real stock."),
+    ParamSpec::float("mottle", 1.0)
+        .range(0.0, 5.0)
+        .sweep(0.0, 3.0)
+        .doc("Strength of natural variation in tone and formation, 1 as in the real stock."),
+    ParamSpec::float("light_strength", 0.6).range(0.0, 3.0).sweep(0.0, 1.5).doc(
+        "Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light. Textured \
+                  stocks (cold_press, watercolor) read strongly across a whole card: 0.3 to 0.4 there.",
+    ),
+    ParamSpec::angle("light_angle", LIGHT_ANGLE)
+        .doc("Direction the light comes from (0 = from the right, '-90deg' = from the top); default upper left."),
+    ParamSpec::bool("tile", false).doc("Make the sheet repeat seamlessly across the layer."),
+    ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
+];
+
 /// The `paper` op.
 pub const PAPER: OpSpec = OpSpec {
     name: "paper",
     family: "paper",
     kind: OpKind::Material,
     doc: "Lays a sheet of real paper over the layer: tone, fibers, flecks and surface relief under a soft raking \
-          light, at true physical scale. Returns a dict of Fields on the layer's grid for strokes and print ops: \
-          'height' (surface relief, 0 valleys to 1 peaks), 'tooth' (how readily dry media catch, 0..1, low in \
-          valleys of rough stocks, near 1 everywhere on smooth ones) and 'absorbency' (how readily wet media soak \
-          in and spread, 0..1).\n\n\
+          light, at true physical scale. Returns the layer. Strokes, print, fluid and foil ops meet the same \
+          surface when given paper= with the stock name (paper='cotton_rag'), or the sheet that \
+          paper_sheet() returns for the same arguments.\n\n\
           Which stock for what:\n\
           - Invitations and wedding stationery: cotton_rag with a deckle edge; linen or cardstock for crisp cards.\n\
           - Letterpress: cotton_rag (soft and thick, takes a deep impression); cardstock for a firmer bite.\n\
@@ -32,44 +70,23 @@ pub const PAPER: OpSpec = OpSpec {
           - Newsprint zines and flyers: newsprint; recycled for a homemade, flecked look.\n\
           - Vellum overlays: vellum over the art beneath; washi for a soft, fibrous overlay.\n\
           - Old letters, certificates and maps: laid or parchment, with age.",
-    params: &[
-        ParamSpec::choice("stock", STOCK_NAMES, "cold_press").doc(
-            "The paper: cold_press, rough, hot_press (watercolor), laid, cotton_rag, handmade, kraft, newsprint, \
-             recycled, cardstock, vellum (translucent), parchment, washi (translucent, long fibers), construction, \
-             linen (embossed weave), chipboard.",
-        ),
-        ParamSpec::new("tone", ParamKind::Color, DefaultValue::None)
-            .doc("Color of the sheet; defaults to the stock's natural color. Fibers and mottling follow it."),
-        ParamSpec::float("scale", 1.0)
-            .range(0.05, 20.0)
-            .sweep(0.5, 3.0)
-            .doc("Size of every surface feature relative to the real stock; 1 is true to life."),
-        ParamSpec::float("tooth", 1.0)
-            .range(0.0, 5.0)
-            .sweep(0.0, 2.5)
-            .doc("Depth of the surface relief relative to the real stock; 0 is perfectly flat."),
-        ParamSpec::float("fibers", 1.0)
-            .range(0.0, 10.0)
-            .sweep(0.0, 3.0)
-            .doc("Amount of visible fibers, 1 as in the real stock."),
-        ParamSpec::float("flecks", 1.0)
-            .range(0.0, 20.0)
-            .sweep(0.0, 4.0)
-            .doc("Amount of flecks and inclusions, 1 as in the real stock."),
-        ParamSpec::float("mottle", 1.0)
-            .range(0.0, 5.0)
-            .sweep(0.0, 3.0)
-            .doc("Strength of natural variation in tone and formation, 1 as in the real stock."),
-        ParamSpec::float("light", 0.6).range(0.0, 3.0).sweep(0.0, 1.5).doc(
-            "Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light. Textured \
-                  stocks (cold_press, watercolor) read strongly across a whole card: 0.3 to 0.4 there.",
-        ),
-        ParamSpec::angle("light_angle", LIGHT_ANGLE)
-            .doc("Direction the light comes from (0 = from the right, '-90deg' = from the top); default upper left."),
-        ParamSpec::bool("tile", false).doc("Make the sheet repeat seamlessly across the layer."),
-        ParamSpec::seed("seed").doc("Random seed; defaults to the program seed."),
-    ],
+    params: PARAMS,
     run: paper_op,
+};
+
+/// The `paper_sheet` query: the surface of a sheet without painting it.
+pub const PAPER_SHEET: OpSpec = OpSpec {
+    name: "paper_sheet",
+    family: "paper",
+    kind: OpKind::Field,
+    doc: "The surface of a sheet of paper, without painting it: a dict of Fields on the canvas grid that \
+          strokes, print, fluid and foil ops take as paper=. 'relative_height' (surface relief, 0 valleys to 1 \
+          peaks, not a length), 'tooth' (how readily dry media catch, 0..1, low in valleys of rough stocks, near \
+          1 everywhere on smooth ones) and 'absorbency' (how readily wet media soak in and spread, 0..1). Takes \
+          the same arguments as paper(), so sheet = dd.paper_sheet(stock='kraft', scale=2) matches \
+          p.paper(stock='kraft', scale=2).",
+    params: PARAMS,
+    run: paper_sheet_op,
 };
 
 /// Everything the renderer needs besides the stock.
@@ -87,29 +104,44 @@ pub(crate) struct Opts {
     pub seed: u64,
 }
 
-fn paper_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
-    let st = stock(p.s("stock"));
-    let tone = p.is_set("tone").then(|| {
-        let c = p.color("tone");
+fn options(p: &Params) -> Opts {
+    let tone = p.is_set("color").then(|| {
+        let c = p.color("color");
         [c.r, c.g, c.b]
     });
-    let opts = Opts {
+    Opts {
         tone,
         scale: p.f("scale"),
         tooth: p.f("tooth"),
         fibers: p.f("fibers"),
         flecks: p.f("flecks"),
         mottle: p.f("mottle"),
-        light: p.f("light"),
+        light: p.f("light_strength"),
         light_angle: p.angle("light_angle"),
         tile: p.b("tile"),
         seed: p.seed("seed"),
-    };
+    }
+}
+
+fn paper_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let st = stock(p.s("stock"));
+    let opts = options(p);
     let inch = ctx.inch;
     let layer = ctx.layer()?;
-    let fields = render(layer, inch, st, &opts);
+    render(layer, inch, st, &opts);
+    Ok(Value::None)
+}
+
+fn paper_sheet_op(ctx: &mut OpCtx, p: &Params) -> doodla_core::Result<Value> {
+    let (w, h) = ctx.grid();
+    ctx.check_grid("paper_sheet", w, h, 1 << 28)?;
+    let mut layer = Layer::new(w, h, ctx.density);
+    layer.origin = (ctx.extent.x, ctx.extent.y);
+    let st = stock(p.s("stock"));
+    let opts = options(p);
+    let fields = render(&mut layer, ctx.inch, st, &opts);
     Ok(Value::Dict(vec![
-        ("height".into(), Value::Field(Arc::new(fields.height))),
+        ("relative_height".into(), Value::Field(Arc::new(fields.height))),
         ("tooth".into(), Value::Field(Arc::new(fields.tooth))),
         ("absorbency".into(), Value::Field(Arc::new(fields.absorbency))),
     ]))

@@ -46,7 +46,7 @@ def test_a_fast_column_beside_slow_ones_does_not_create_liquid():
 
 def test_steep_paper_relief_does_not_create_liquid():
     layer = dd.Layer(20, 20, density=1)
-    f = dd.fluid(canvas=layer, cell=2, roughness=1, absorbency=0, paper={"height": dd.ramp(like=layer) * 1000})
+    f = dd.fluid(canvas=layer, cell=2, roughness=1, absorbency=0, paper={"relative_height": dd.ramp(like=layer) * 1000})
     f.fill(box(0, 0, 20, 20), depth="1mm", liquid="water")
     h0, _, _ = totals(f)
     f.run(0.02)
@@ -213,7 +213,7 @@ def test_bad_sizes_and_inputs_are_errors_not_panics():
     with pytest.raises(ValueError, match="exceeds"):
         dd.fluid(canvas=dd.Layer(1024, 1024), cell=0.1)
     with pytest.raises(ValueError, match="finite"):
-        dd.fluid(canvas=layer, paper={"height": dd.Field(np.full((2, 2), np.nan, np.float32), extent=(0, 0, 80, 80))})
+        dd.fluid(canvas=layer, paper={"relative_height": dd.Field(np.full((2, 2), np.nan, np.float32), extent=(0, 0, 80, 80))})
     with pytest.raises(ValueError, match="empty"):
         f.fill(dd.Field(np.empty((0, 8), np.float32)))
     # Nothing above poisoned the sheet.

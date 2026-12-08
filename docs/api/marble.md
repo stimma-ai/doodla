@@ -237,7 +237,7 @@ bath.vortex(x, y, radius, turns=1.0)
 *material*. Lays traditional Ebru marbled paper ink onto the layer, as when a sheet is lowered onto a bath and lifted. Renders `bath` (from marble_bath) or, without one, a traditional bookbinding `pattern` in `colors`. Sharp at any size. Lay it on a paper layer and pass the paper's tooth and absorbency fields for the ink to sit in the paper. For realistic geological stone marble slabs and countertops, use `marble_stone()`.
 
 ```python
-layer.marble(bath=None, pattern='stone', colors=None, weights=None, ground=None, paper=None, transparent=False, scale=1.0, angle=0.0, veins=0.0, variation=0.25, opacity=0.93, tooth=1.0, absorbency=0.5, seed=None, *, mask=None, amount=1.0)
+layer.marble(bath=None, pattern='stone', colors=None, weights=None, ground=None, paper_color=None, transparent=False, scale=1.0, angle=0.0, veins=0.0, variation=0.25, opacity=0.93, tooth=1.0, absorbency=0.5, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -247,7 +247,7 @@ layer.marble(bath=None, pattern='stone', colors=None, weights=None, ground=None,
 | `colors` | any | `None` |  | Palette: a list of colors, each optionally paired with a weight, e.g. ['#1c2a4a', ('#d2a04a', 2)]. Weights set each color's share of the area. 'clear' is bare water. |
 | `weights` | any | `None` |  | Weights for the colors. |
 | `ground` | color | `None` |  | Bath color where no ink lands. |
-| `paper` | any | `None` |  | Paper color beneath un-inked areas (such as suminagashi); defaults to the layer beneath or warm paper for suminagashi. Pass 'transparent' or 'clear' to leave un-inked areas transparent. |
+| `paper_color` | any | `None` |  | Paper color beneath un-inked areas (such as suminagashi); defaults to the layer beneath or warm paper for suminagashi. Pass 'transparent' or 'clear' to leave un-inked areas transparent. |
 | `transparent` | bool | `False` |  | Leave un-inked areas transparent instead of laying them on a default paper color. |
 | `scale` | float | `1.0` | 0.05 to 50 | Pattern size relative to a real sheet. |
 | `angle` | angle | `0.0` | -10000 to 10000 | Turns the pattern's combing direction. |
@@ -284,7 +284,7 @@ Also available as `marbleBath`.
 *material*. Lays a geological stone marble slab onto the layer: metamorphic carbonate rock with sweeping mineral strata, smoky dolomite halos, branching tectonic fissures, crystalline grain, and a polished or honed finish (distinct from `marble()`, which models Ebru paper marbling). Varieties: carrara, calacatta, calacatta_gold, nero_marquina, verde_alpi, and emperador.
 
 ```python
-layer.marble_stone(variety='calacatta_gold', finish='polished', base=None, vein=None, accent=None, scale=1.0, angle=None, vein_density=1.0, vein_contrast=1.0, grain=1.0, light=0.55, light_angle=3.9269908169872414, tile=False, seed=None, *, mask=None, amount=1.0)
+layer.marble_stone(variety='calacatta_gold', finish='polished', base=None, vein=None, accent=None, scale=1.0, angle=None, vein_density=1.0, vein_contrast=1.0, grain=1.0, light_strength=0.55, light_angle=3.9269908169872414, tile=False, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -299,7 +299,7 @@ layer.marble_stone(variety='calacatta_gold', finish='polished', base=None, vein=
 | `vein_density` | float | `1.0` | 0 to 3 | Amount and coverage of mineral veining; 0 gives pure cloudy stone, 1 is natural, higher is heavily veined. |
 | `vein_contrast` | float | `1.0` | 0 to 2.5 | Strength and boldness of veins and smoky halos relative to the stone matrix. |
 | `grain` | float | `1.0` | 0 to 3 | Strength of micro-crystalline calcite grain and subtle mineral mottling. |
-| `light` | float | `0.55` | 0 to 2 | Strength of polished surface sheen or honed micro-relief shading; 0 gives flat unlit stone. |
+| `light_strength` | float | `0.55` | 0 to 2 | Strength of polished surface sheen or honed micro-relief shading; 0 gives flat unlit stone. |
 | `light_angle` | angle | `3.9269908169872414` | -10000 to 10000 | Direction light arrives from; defaults to upper left. |
 | `tile` | bool | `False` |  | Make the stone slab repeat seamlessly across the document. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |

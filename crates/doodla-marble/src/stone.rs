@@ -69,7 +69,7 @@ pub const MARBLE_STONE: OpSpec = OpSpec {
             .range(0.0, 3.0)
             .sweep(0.0, 2.0)
             .doc("Strength of micro-crystalline calcite grain and subtle mineral mottling."),
-        ParamSpec::float("light", 0.55)
+        ParamSpec::float("light_strength", 0.55)
             .range(0.0, 2.0)
             .sweep(0.0, 1.5)
             .doc("Strength of polished surface sheen or honed micro-relief shading; 0 gives flat unlit stone."),
@@ -123,7 +123,7 @@ fn marble_stone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         vein_density: p.f("vein_density") as f32,
         vein_contrast: p.f("vein_contrast") as f32,
         grain: p.f("grain") as f32,
-        light: p.f("light") as f32,
+        light: p.f("light_strength") as f32,
         light_angle: p.angle("light_angle"),
         tile: p.b("tile"),
         seed: p.seed("seed"),

@@ -6,10 +6,10 @@
 
 ### `halftone`
 
-*filter*. Turns the layer into a clean halftone: one ink from its tones (mono), or a CMYK separation with rosettes. Without paper= the background stays clear. Halftone an image: img.halftone(), or img.halftone(lpi=40, mode='cmyk', paper='white') for color.
+*filter*. Turns the layer into a clean halftone: one ink from its tones (mono), or a CMYK separation with rosettes. Without paper= the background stays clear. Halftone an image: img.halftone(), or img.halftone(lpi=40, mode='cmyk', paper_color='white') for color.
 
 ```python
-layer.halftone(lpi=25.0, angle=0.7853981633974483, dot='round', screen='halftone', mode='mono', ink='black', paper=None, grain=None, gain=0.0, *, mask=None, amount=1.0)
+layer.halftone(lpi=25.0, angle=0.7853981633974483, dot='round', screen='halftone', mode='mono', ink='black', paper_color='white', grain=None, gain=0.0, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -20,7 +20,7 @@ layer.halftone(lpi=25.0, angle=0.7853981633974483, dot='round', screen='halftone
 | `screen` | `'halftone'` \| `'lines'` \| `'stochastic'` | `'halftone'` |  | Dots, lines, or stochastic grain. |
 | `mode` | `'mono'` \| `'cmyk'` | `'mono'` |  | One ink from the layer's tones, or four process inks. |
 | `ink` | any | `'black'` |  | Ink for mono (an ink name or any color). |
-| `paper` | any | `None` |  | Paper color under the dots; clear when not given (white for cmyk). |
+| `paper_color` | any | `'white'` |  | Paper color under the dots, white by default; 'transparent' leaves clear screen dots for compositing. |
 | `grain` | length | `None` | 0 to 1e+09 | Grain size for the stochastic screen (default a third of a halftone cell). |
 | `gain` | float | `0.0` | -0.5 to 0.5 | Dot gain: how much a 50% screen tone darkens on press. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -54,7 +54,7 @@ layer.letterpress(art, ink='auto', screen='auto', lpi=100.0, angle=None, dot='ro
 | `pressure` | float | `0.62` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.6` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.25` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.1` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -92,7 +92,7 @@ layer.linocut(art, ink='auto', screen='auto', lpi=40.0, angle=None, dot='round',
 | `pressure` | float | `0.62` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.5` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.25` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.25` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.05` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -129,7 +129,7 @@ layer.newsprint(art, ink='auto', screen='auto', lpi=75.0, angle=None, dot='round
 | `pressure` | float | `0.82` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.45` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.6` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.0` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `0.85` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -166,7 +166,7 @@ layer.offset_print(art, ink='auto', screen='auto', lpi=150.0, angle=None, dot='r
 | `pressure` | float | `0.95` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.25` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.1` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.0` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -203,7 +203,7 @@ layer.photocopy(art, ink='auto', screen='auto', lpi=85.0, angle=None, dot='round
 | `pressure` | float | `0.82` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.3` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.0` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.6` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -242,7 +242,7 @@ layer.riso(art, ink='auto', screen='auto', lpi=60.0, angle=None, dot='round', gr
 | `pressure` | float | `0.72` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.5` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.2` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.04` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -277,7 +277,7 @@ layer.screenprint(art, ink='auto', screen='auto', lpi=45.0, angle=None, dot='rou
 | `pressure` | float | `0.85` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.3` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.05` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.9` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.1` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -331,7 +331,7 @@ layer.stamp(art, ink='auto', screen='auto', lpi=60.0, angle=None, dot='round', g
 | `pressure` | float | `0.52` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.6` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.35` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.08` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -369,7 +369,7 @@ layer.woodblock(art, ink='auto', screen='auto', lpi=40.0, angle=None, dot='round
 | `pressure` | float | `0.6` | 0 to 1.5 | How firmly the ink meets the paper; low pressure skips the low spots of the surface. |
 | `tooth` | number or Field | `0.55` | 0 to 2 | Paper surface roughness 0..1, or a Field of paper surface height (0..1, high is a peak). |
 | `absorbency` | number or Field | `0.35` | 0 to 1 | How much the stock wicks ink outward and dulls it, 0..1 or a Field. |
-| `paper` | any | `None` |  | The dict paper() returned, or a stock name such as 'cotton_rag' (laid first when the layer is clear): the ink meets that sheet's real surface ('tooth' and 'height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
+| `paper` | any | `None` |  | A stock name such as 'cotton_rag' (laid first when the layer is clear), or the dict paper_sheet() returns: the ink meets that sheet's real surface ('tooth' and 'relative_height') and soaks in by its 'absorbency' (in place of tooth= and absorbency=). |
 | `opacity` | float | `0.15` | 0 to 1 | Hiding power: 0 is a transparent ink that overprints, 1 covers what is under it; a separated image always prints translucent. |
 | `strength` | float | `1.0` | 0 to 3 | Ink film thickness. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |

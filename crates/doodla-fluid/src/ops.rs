@@ -151,7 +151,8 @@ pub const FLUID: OpSpec = OpSpec {
     params: &[
         ParamSpec::layer("canvas").doc("The layer to cover, when not inside a program (which covers its canvas)."),
         ParamSpec::new("paper", ParamKind::Any, DefaultValue::None).doc(
-            "The sheet: the dict paper() returns. Its absorbency and relief drive soaking and how edges catch.",
+            "The sheet: a stock name such as 'cold_press', or the dict paper_sheet() returns. Its absorbency and relief \
+             drive soaking and how edges catch.",
         ),
         ParamSpec::new("absorbency", ParamKind::Scalar, DefaultValue::None).varying().range(0.0, 1.0).doc(
             "How readily the surface drinks liquid, 0 (glass, enamel, primed board) to 1 (blotting paper); a \
@@ -218,8 +219,8 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     _ => None,
                 })
             };
-            let (a, h) = (get("absorbency"), get("height"));
-            for (f, key) in [(&a, "absorbency"), (&h, "height")] {
+            let (a, h) = (get("absorbency"), get("relative_height"));
+            for (f, key) in [(&a, "absorbency"), (&h, "relative_height")] {
                 if let Some(f) = f {
                     checked_field(f, &format!("fluid: paper['{key}']"))?;
                 }
@@ -227,7 +228,12 @@ fn fluid_new(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             (a, h)
         }
         Value::None => (None, None),
-        v => return Err(Error::type_(format!("fluid: paper expects the dict paper() returns, got {}", v.type_name()))),
+        v => {
+            return Err(Error::type_(format!(
+                "fluid: paper expects a stock name or the dict paper_sheet() returns, got {}",
+                v.type_name()
+            )));
+        }
     };
     let rough = if p.is_set("roughness") {
         p.f("roughness")
@@ -1040,7 +1046,7 @@ pub const BLOOM: OpSpec = OpSpec {
     family: "fluid",
     kind: OpKind::Method,
     doc: "An ink drop blooming on wet paper: wets the paper around (x, y), drops the ink and lets it feather out \
-          along the fibers for a few seconds. Example: `f = dd.fluid(paper=p.paper(\"cold_press\")); \
+          along the fibers for a few seconds. Example: `p.paper(\"cold_press\"); f = dd.fluid(paper=\"cold_press\"); \
           f.bloom(150, 150); p.draw_fluid(f)`.",
     params: &[
         ParamSpec::float("x", 0.0).required().doc("Where, document units."),

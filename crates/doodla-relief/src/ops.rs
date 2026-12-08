@@ -459,8 +459,9 @@ pub const FOIL: OpSpec = OpSpec {
             .range(0.0, 4.0)
             .sweep(0.0, 2.0)
             .doc("Fine surface texture from the paper under the foil."),
-        ParamSpec::field("paper")
-            .doc("The sheet's surface height, the 'height' Field paper() returns; the foil then follows its tooth.",),
+        ParamSpec::new("paper", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::None)
+            .doc("The sheet under the foil: a stock name such as 'cotton_rag', or the dict paper_sheet() returns; the foil then follows its tooth."),
+        ParamSpec::field("height").doc("The surface height under the foil, 0..1, in place of the sheet's."),
         ParamSpec::length("deboss", 0.0)
             .optional()
             .range(0.0, 1.0e5)
@@ -554,10 +555,10 @@ fn foil_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     let shape = p.get("shape").clone();
     let source = p.s("source").to_string();
-    let paper = p.field("paper").cloned();
+    let paper = sheet_height(p, "foil")?;
     check_shape(&shape, "foil")?;
     if let Some(f) = &paper {
-        check_field(f, "foil", "paper")?;
+        check_field(f, "foil", "height")?;
     }
     let layer = ctx.layer()?;
     let cov = coverage_on(&shape, layer, &source)?;
@@ -639,6 +640,26 @@ fn spot_gloss_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let cov = coverage_on(&shape, layer, &source)?;
     surface::spot_gloss(layer, &cov, &gloss, &light);
     Ok(Value::None)
+}
+
+/// The surface height a foil follows: `height=`, or the `relative_height` Field of the
+/// `paper=` sheet (the dict `paper_sheet()` returns).
+pub(crate) fn sheet_height(p: &Params, op: &str) -> Result<Option<std::sync::Arc<doodla_core::Field>>> {
+    if let Some(f) = p.field("height") {
+        return Ok(Some(f.clone()));
+    }
+    match p.get("paper") {
+        Value::None => Ok(None),
+        Value::Dict(items) => Ok(items.iter().find(|(k, _)| k == "relative_height").and_then(|(_, v)| match v {
+            Value::Field(f) => Some(f.clone()),
+            _ => None,
+        })),
+        v => Err(Error::type_(format!(
+            "{op}: paper expects a stock name or the dict paper_sheet() returns, got {} (a height Field goes in \
+             height=)",
+            v.type_name()
+        ))),
+    }
 }
 
 #[cfg(test)]

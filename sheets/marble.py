@@ -160,7 +160,8 @@ def suminagashi(px):
     cells.append(lay)
     labels.append("sumi on washi")
     lay = square(6, px)
-    f = lay.paper("hot_press", _inch=INCH, _seed=3)
+    lay.paper("hot_press", _inch=INCH, _seed=3)
+    f = dd.paper_sheet("hot_press", _inch=INCH, _seed=3, like=lay)
     lay.marble(pattern="suminagashi", colors=SUMI_INDIGO, _inch=INCH, _seed=5, tooth=f["tooth"],
                absorbency=f["absorbency"])
     cells.append(lay)
@@ -286,7 +287,8 @@ def stone_countertop(p, variety: str = "calacatta_gold", finish: str = "polished
 @dd.program(size=("6in", "9in"))
 def endpaper(p, pattern: str = "nonpareil", stock: str = "laid", seed: int = 7):
     """A marbled endpaper: the pattern lifted onto real paper, ink sitting in its tooth."""
-    sheet = p.paper(stock)
+    p.paper(stock)
+    sheet = dd.paper_sheet(stock, like=p)
     b = dd.marble_bath(colors=PALETTES["venetian"])
     b.pattern(pattern)
     p.marble(b, tooth=sheet["tooth"], absorbency=sheet["absorbency"])

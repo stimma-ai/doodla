@@ -21,15 +21,16 @@ pub use age::AGE;
 pub use edge::{PAPER_EDGE, PERFORATE, PUNCH};
 pub use handling::{CRUMPLE, CURL, FOLD, WRINKLE};
 pub use marks::{RULING, WATERMARK};
-pub use sheet::PAPER;
+pub use sheet::{PAPER, PAPER_SHEET};
 
 /// Adds this family's ops to the registry. Called once by the Python extension.
 pub fn register(reg: &mut Registry) {
-    for op in [PAPER, PAPER_EDGE, PERFORATE, PUNCH, FOLD, CRUMPLE, WRINKLE, CURL, RULING, WATERMARK, AGE] {
+    for op in [PAPER, PAPER_SHEET, PAPER_EDGE, PERFORATE, PUNCH, FOLD, CRUMPLE, WRINKLE, CURL, RULING, WATERMARK, AGE] {
         reg.add(op);
     }
     // A sheet is computed from document positions; lighting reads one pixel around.
     reg.set_reach("paper", Reach::Fn(paper_reach));
+    reg.set_reach("paper_sheet", Reach::Fn(paper_reach));
     // Holes are drawn from their centers; each pixel reads only itself.
     reg.set_reach("perforate", Reach::Local);
     reg.set_reach("punch", Reach::Local);

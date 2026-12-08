@@ -2,7 +2,7 @@
 
 # paper
 
-[`age`](#age) [`crumple`](#crumple) [`curl`](#curl) [`fold`](#fold) [`paper`](#paper) [`paper_edge`](#paper_edge) [`perforate`](#perforate) [`punch`](#punch) [`ruling`](#ruling) [`watermark`](#watermark) [`wrinkle`](#wrinkle)
+[`age`](#age) [`crumple`](#crumple) [`curl`](#curl) [`fold`](#fold) [`paper`](#paper) [`paper_edge`](#paper_edge) [`paper_sheet`](#paper_sheet) [`perforate`](#perforate) [`punch`](#punch) [`ruling`](#ruling) [`watermark`](#watermark) [`wrinkle`](#wrinkle)
 
 ### `age`
 
@@ -28,14 +28,14 @@ layer.age(strength=0.5, yellowing=1.0, foxing=1.0, stains=1.0, fade=1.0, seed=No
 *filter*. Shows the sheet crumpled into a ball and smoothed out again: a network of sharp creases between softly shaded facets at several sizes, lit from the side.
 
 ```python
-layer.crumple(strength=1.0, scale=None, light=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
+layer.crumple(strength=1.0, scale=None, light_strength=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `1.0` | 0 to 5 | How hard the sheet was crumpled. |
 | `scale` | length | `None` | 0 to 1e+09 | Size of the largest facets; default 1 inch. |
-| `light` | float | `1.0` | 0 to 3 | Strength of the raking light. |
+| `light_strength` | float | `1.0` | 0 to 3 | Strength of the raking light. |
 | `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from. |
 | `linear` | bool | `True` |  | Light the relief in linear light (true) or on the encoded values. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -65,7 +65,7 @@ layer.curl(side='bottom_right', size=None, strength=1.0, light_angle=3.926990816
 *filter*. Shows the sheet folded and opened flat again: flat panels tilted slightly toward and away from the light, meeting at a crisp crease (a fine ridge or groove) or a soft bend at every fold. Folds are placed on the sheet's bounding box.
 
 ```python
-layer.fold(pattern='letter', strength=1.0, sharpness=1.0, points=None, light=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
+layer.fold(pattern='letter', strength=1.0, sharpness=1.0, points=None, light_strength=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -74,7 +74,7 @@ layer.fold(pattern='letter', strength=1.0, sharpness=1.0, points=None, light=1.0
 | `strength` | float | `1.0` | 0 to 5 | How much the panels still tilt, 1 for a sheet that was folded flat once. |
 | `sharpness` | float | `1.0` | 0 to 1 | 1 for a crisp creased fold, 0 for a soft rounded bend. |
 | `points` | points | `None` |  | For pattern 'lines': pairs of (x, y) points, each pair one fold line, alternating valley and mountain. |
-| `light` | float | `1.0` | 0 to 3 | Strength of the raking light. |
+| `light_strength` | float | `1.0` | 0 to 3 | Strength of the raking light. |
 | `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from. |
 | `linear` | bool | `True` |  | Light the relief in linear light (true) or on the encoded values. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -83,7 +83,7 @@ layer.fold(pattern='letter', strength=1.0, sharpness=1.0, points=None, light=1.0
 
 ### `paper`
 
-*material*. Lays a sheet of real paper over the layer: tone, fibers, flecks and surface relief under a soft raking light, at true physical scale. Returns a dict of Fields on the layer's grid for strokes and print ops: 'height' (surface relief, 0 valleys to 1 peaks), 'tooth' (how readily dry media catch, 0..1, low in valleys of rough stocks, near 1 everywhere on smooth ones) and 'absorbency' (how readily wet media soak in and spread, 0..1).
+*material*. Lays a sheet of real paper over the layer: tone, fibers, flecks and surface relief under a soft raking light, at true physical scale. Returns the layer. Strokes, print, fluid and foil ops meet the same surface when given paper= with the stock name (paper='cotton_rag'), or the sheet that paper_sheet() returns for the same arguments.
 
 Which stock for what:
 - Invitations and wedding stationery: cotton_rag with a deckle edge; linen or cardstock for crisp cards.
@@ -95,19 +95,19 @@ Which stock for what:
 - Old letters, certificates and maps: laid or parchment, with age.
 
 ```python
-layer.paper(stock='cold_press', tone=None, scale=1.0, tooth=1.0, fibers=1.0, flecks=1.0, mottle=1.0, light=0.6, light_angle=3.9269908169872414, tile=False, seed=None, *, mask=None, amount=1.0)
+layer.paper(stock='cold_press', color=None, scale=1.0, tooth=1.0, fibers=1.0, flecks=1.0, mottle=1.0, light_strength=0.6, light_angle=3.9269908169872414, tile=False, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `stock` | `'cold_press'` \| `'rough'` \| `'hot_press'` \| `'laid'` \| `'cotton_rag'` \| `'handmade'` \| `'kraft'` \| `'newsprint'` \| `'recycled'` \| `'cardstock'` \| `'vellum'` \| `'parchment'` \| `'washi'` \| `'construction'` \| `'linen'` \| `'chipboard'` | `'cold_press'` |  | The paper: cold_press, rough, hot_press (watercolor), laid, cotton_rag, handmade, kraft, newsprint, recycled, cardstock, vellum (translucent), parchment, washi (translucent, long fibers), construction, linen (embossed weave), chipboard. |
-| `tone` | color | `None` |  | Color of the sheet; defaults to the stock's natural color. Fibers and mottling follow it. |
+| `color` | color | `None` |  | Color of the sheet; defaults to the stock's natural color. Fibers and mottling follow it. |
 | `scale` | float | `1.0` | 0.05 to 20 | Size of every surface feature relative to the real stock; 1 is true to life. |
 | `tooth` | float | `1.0` | 0 to 5 | Depth of the surface relief relative to the real stock; 0 is perfectly flat. |
 | `fibers` | float | `1.0` | 0 to 10 | Amount of visible fibers, 1 as in the real stock. |
 | `flecks` | float | `1.0` | 0 to 20 | Amount of flecks and inclusions, 1 as in the real stock. |
 | `mottle` | float | `1.0` | 0 to 5 | Strength of natural variation in tone and formation, 1 as in the real stock. |
-| `light` | float | `0.6` | 0 to 3 | Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light. Textured stocks (cold_press, watercolor) read strongly across a whole card: 0.3 to 0.4 there. |
+| `light_strength` | float | `0.6` | 0 to 3 | Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light. Textured stocks (cold_press, watercolor) read strongly across a whole card: 0.3 to 0.4 there. |
 | `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from (0 = from the right, '-90deg' = from the top); default upper left. |
 | `tile` | bool | `False` |  | Make the sheet repeat seamlessly across the layer. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -136,6 +136,30 @@ layer.paper_edge(style='deckle', sides='all', margin=0.0, radius=0.0, roughness=
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
 Also available as `paperEdge`.
+
+### `paper_sheet`
+
+*field*. The surface of a sheet of paper, without painting it: a dict of Fields on the canvas grid that strokes, print, fluid and foil ops take as paper=. 'relative_height' (surface relief, 0 valleys to 1 peaks, not a length), 'tooth' (how readily dry media catch, 0..1, low in valleys of rough stocks, near 1 everywhere on smooth ones) and 'absorbency' (how readily wet media soak in and spread, 0..1). Takes the same arguments as paper(), so sheet = dd.paper_sheet(stock='kraft', scale=2) matches p.paper(stock='kraft', scale=2).
+
+```python
+dd.paper_sheet(stock='cold_press', color=None, scale=1.0, tooth=1.0, fibers=1.0, flecks=1.0, mottle=1.0, light_strength=0.6, light_angle=3.9269908169872414, tile=False, seed=None, *, like=None, extent=None)
+```
+
+| parameter | type | default | range | |
+|---|---|---|---|---|
+| `stock` | `'cold_press'` \| `'rough'` \| `'hot_press'` \| `'laid'` \| `'cotton_rag'` \| `'handmade'` \| `'kraft'` \| `'newsprint'` \| `'recycled'` \| `'cardstock'` \| `'vellum'` \| `'parchment'` \| `'washi'` \| `'construction'` \| `'linen'` \| `'chipboard'` | `'cold_press'` |  | The paper: cold_press, rough, hot_press (watercolor), laid, cotton_rag, handmade, kraft, newsprint, recycled, cardstock, vellum (translucent), parchment, washi (translucent, long fibers), construction, linen (embossed weave), chipboard. |
+| `color` | color | `None` |  | Color of the sheet; defaults to the stock's natural color. Fibers and mottling follow it. |
+| `scale` | float | `1.0` | 0.05 to 20 | Size of every surface feature relative to the real stock; 1 is true to life. |
+| `tooth` | float | `1.0` | 0 to 5 | Depth of the surface relief relative to the real stock; 0 is perfectly flat. |
+| `fibers` | float | `1.0` | 0 to 10 | Amount of visible fibers, 1 as in the real stock. |
+| `flecks` | float | `1.0` | 0 to 20 | Amount of flecks and inclusions, 1 as in the real stock. |
+| `mottle` | float | `1.0` | 0 to 5 | Strength of natural variation in tone and formation, 1 as in the real stock. |
+| `light_strength` | float | `0.6` | 0 to 3 | Strength of the raking light that reveals the relief; 0 is flat, 1 is a strong side light. Textured stocks (cold_press, watercolor) read strongly across a whole card: 0.3 to 0.4 there. |
+| `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from (0 = from the right, '-90deg' = from the top); default upper left. |
+| `tile` | bool | `False` |  | Make the sheet repeat seamlessly across the layer. |
+| `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
+
+Also available as `paperSheet`.
 
 ### `perforate`
 
@@ -216,7 +240,7 @@ layer.watermark(shape, style='dark', strength=0.5, softness=None, light_angle=3.
 *filter*. Adds soft wrinkles and gentle creases, as in a sheet that was damp or handled, running mostly along one direction.
 
 ```python
-layer.wrinkle(strength=1.0, scale=None, angle=1.2, light=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
+layer.wrinkle(strength=1.0, scale=None, angle=1.2, light_strength=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -224,7 +248,7 @@ layer.wrinkle(strength=1.0, scale=None, angle=1.2, light=1.0, light_angle=3.9269
 | `strength` | float | `1.0` | 0 to 5 | How pronounced the wrinkles are. |
 | `scale` | length | `None` | 0 to 1e+09 | Spacing of the wrinkles; default 0.8 inch. |
 | `angle` | angle | `1.2` |  | Direction the wrinkles run. |
-| `light` | float | `1.0` | 0 to 3 | Strength of the raking light. |
+| `light_strength` | float | `1.0` | 0 to 3 | Strength of the raking light. |
 | `light_angle` | angle | `3.9269908169872414` |  | Direction the light comes from. |
 | `linear` | bool | `True` |  | Light the relief in linear light (true) or on the encoded values. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |

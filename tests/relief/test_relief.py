@@ -141,7 +141,7 @@ def test_foil_follows_the_paper_tooth():
     yy, xx = np.mgrid[0:128, 0:128].astype(np.float32)
     bumps = dd.Field(0.5 + 0.5 * np.sin(xx * 0.9) * np.sin(yy * 0.7), extent=(0, 0, 128, 128))
     flat = paper(128).foil(shape, seed=2).numpy()
-    rough = paper(128).foil(shape, seed=2, paper=bumps).numpy()
+    rough = paper(128).foil(shape, seed=2, height=bumps).numpy()
     inside = np.s_[52:76, 52:76]
     assert np.abs(rough[inside] - flat[inside]).mean() > 0.02
     assert np.allclose(rough[2, 2], flat[2, 2], atol=1e-3)
@@ -182,10 +182,10 @@ def test_matte_and_satin_foils_are_distinct_and_pick_up_grain():
 
     matte_flat = paper(160, color=(0.12, 0.18, 0.16)).foil(shape, metal="gold", finish="matte", seed=4).numpy()
     matte_grain = (
-        paper(160, color=(0.12, 0.18, 0.16)).foil(shape, metal="gold", finish="matte", paper=grain, seed=4).numpy()
+        paper(160, color=(0.12, 0.18, 0.16)).foil(shape, metal="gold", finish="matte", height=grain, seed=4).numpy()
     )
-    satin = paper(160, color=(0.12, 0.18, 0.16)).foil(shape, metal="gold", finish="satin", paper=grain, seed=4).numpy()
-    bright = paper(160, color=(0.12, 0.18, 0.16)).foil(shape, metal="gold", finish="bright", paper=grain, seed=4).numpy()
+    satin = paper(160, color=(0.12, 0.18, 0.16)).foil(shape, metal="gold", finish="satin", height=grain, seed=4).numpy()
+    bright = paper(160, color=(0.12, 0.18, 0.16)).foil(shape, metal="gold", finish="bright", height=grain, seed=4).numpy()
 
     # Matte picks up paper grain noticeably and has a soft directional sheen (not a flat fill).
     assert np.abs(matte_grain[inside] - matte_flat[inside]).mean() > 0.008
@@ -202,8 +202,8 @@ def test_foil_wear_favors_high_paper_grain():
     heights[:, 80:] = 0.85
     grain = dd.Field(heights, extent=(0, 0, 160, 160))
     bg = (0.12, 0.16, 0.24)
-    clean = paper(160, color=bg).foil(shape, metal="gold", wear=0.0, paper=grain, seed=7).numpy()
-    worn = paper(160, color=bg).foil(shape, metal="gold", wear=0.65, paper=grain, seed=7).numpy()
+    clean = paper(160, color=bg).foil(shape, metal="gold", wear=0.0, height=grain, seed=7).numpy()
+    worn = paper(160, color=bg).foil(shape, metal="gold", wear=0.65, height=grain, seed=7).numpy()
     low_diff = np.abs(clean[60:100, 48:76, :3] - worn[60:100, 48:76, :3]).mean()
     high_diff = np.abs(clean[60:100, 84:112, :3] - worn[60:100, 84:112, :3]).mean()
     assert high_diff > low_diff * 1.5, (low_diff, high_diff)
@@ -218,7 +218,7 @@ def test_colored_foil_ring_leaves_interior_paper_intact():
     grain = dd.Field(0.5 + 0.4 * np.sin(xx * 0.5) * np.cos(yy * 0.5), extent=(0, 0, n, n))
     base = paper(n, color=(0.94, 0.91, 0.84))
     before = base.numpy().copy()
-    base.foil(dd.Field(ring, extent=(0, 0, n, n)), color="#2050c0", paper=grain)
+    base.foil(dd.Field(ring, extent=(0, 0, n, n)), color="#2050c0", height=grain)
     after = base.numpy()
     # Center of the ring (far from the foil edge) must remain exact untouched paper.
     center = np.s_[64:96, 64:96, :3]
@@ -239,7 +239,7 @@ def test_thread_count_determinism():
         "g = dd.Field(0.5 + 0.3 * np.sin(xx * 0.4), extent=(0, 0, 128, 128)); "
         "base = np.ones((128, 128, 4), np.float32); base[..., :3] = (0.92, 0.90, 0.85); "
         "l1 = dd.Layer.from_numpy(base.copy()).emboss(f, depth=2, width=6); "
-        "l2 = dd.Layer.from_numpy(base.copy()).foil(f, metal='gold', finish='satin', wear=0.4, paper=g, seed=5); "
+        "l2 = dd.Layer.from_numpy(base.copy()).foil(f, metal='gold', finish='satin', wear=0.4, height=g, seed=5); "
         "out = np.concatenate([l1.numpy().ravel(), l2.numpy().ravel()]); "
         "print(f'{out.sum():.6f},{np.abs(np.diff(out)).sum():.6f}')"
     )

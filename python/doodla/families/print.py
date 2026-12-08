@@ -1,9 +1,9 @@
 """Hand-written parts of the ``print`` family.
 
-The print processes take ``paper=`` as the dict ``paper()`` returned. Here they also
-take a stock name, so the common job is one call::
+The print processes take ``paper=`` as the dict ``paper_sheet()`` returns, or a stock
+name, so the common job is one call::
 
-    layer.letterpress(dd.text_field("Hello", 40, 120, size=72), paper="cotton_rag")
+    layer.letterpress(dd.text_field("Hello", 40, 120, font_size=72), paper="cotton_rag")
 
 A stock name lays that stock first when the layer is still clear, then prints onto
 its surface. On a layer that already holds a sheet (a second plate, or a background
@@ -27,12 +27,12 @@ PROCESSES = ("letterpress", "riso", "screenprint", "offset_print", "newsprint", 
 def _stock_fields(layer, name: str, kwargs: dict) -> dict:
     """The surface Fields of stock ``name`` on ``layer``'s grid, laying the stock when
     the layer is clear."""
-    extra = {k: v for k, v in kwargs.items() if k.startswith("_")}
-    if "seed" in kwargs:
-        extra["seed"] = kwargs["seed"]
+    from .paper import sheet_for
+
+    seed = kwargs.get("seed")
     if float(layer.numpy()[..., 3].max(initial=0.0)) <= 0.0:
-        return layer.paper(name, **extra)
-    return layer.copy().paper(name, **extra)
+        _Layer.paper(layer, name, **({"seed": seed} if seed is not None else {}))
+    return sheet_for(name, layer, seed)
 
 
 def _wrap(name: str) -> None:

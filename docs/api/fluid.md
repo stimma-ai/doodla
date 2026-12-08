@@ -38,7 +38,7 @@ dd.fluid(canvas=None, paper=None, absorbency=None, roughness=None, wet=0.0, tilt
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `canvas` | layer | `None` |  | The layer to cover, when not inside a program (which covers its canvas). |
-| `paper` | any | `None` |  | The sheet: the dict paper() returns. Its absorbency and relief drive soaking and how edges catch. |
+| `paper` | any | `None` |  | The sheet: a stock name such as 'cold_press', or the dict paper_sheet() returns. Its absorbency and relief drive soaking and how edges catch. |
 | `absorbency` | number or Field | `None` | 0 to 1 | How readily the surface drinks liquid, 0 (glass, enamel, primed board) to 1 (blotting paper); a number or a Field. Default: the paper's, or 0.3. |
 | `roughness` | float | `None` | 0 to 1 | Surface roughness, 0..1: rough surfaces snag edges into ragged, irregular shapes. Default 0.2 (0.45 on paper). |
 | `wet` | number or Field | `0.0` | 0 to 1 | How wet the surface already is, 0..1 (a number or a Field): liquid spreads and blooms softly into wet paper instead of stopping at a crisp edge. |
@@ -49,7 +49,7 @@ dd.fluid(canvas=None, paper=None, absorbency=None, roughness=None, wet=0.0, tilt
 
 ### `fluid.bloom`
 
-*method*. An ink drop blooming on wet paper: wets the paper around (x, y), drops the ink and lets it feather out along the fibers for a few seconds. Example: `f = dd.fluid(paper=p.paper("cold_press")); f.bloom(150, 150); p.draw_fluid(f)`.
+*method*. An ink drop blooming on wet paper: wets the paper around (x, y), drops the ink and lets it feather out along the fibers for a few seconds. Example: `p.paper("cold_press"); f = dd.fluid(paper="cold_press"); f.bloom(150, 150); p.draw_fluid(f)`.
 
 ```python
 fluid.bloom(x, y, size=None, wet=1.0, spread=5.0, time=4.0, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)

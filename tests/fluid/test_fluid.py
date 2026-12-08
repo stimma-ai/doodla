@@ -92,7 +92,8 @@ def test_same_pixels_on_any_thread_count():
         """
         import numpy as np, doodla as dd
         layer = dd.Layer(120, 120, density=1, background=250)
-        sheet = layer.paper("cold_press")
+        layer.paper("cold_press")
+        sheet = dd.paper_sheet("cold_press", like=layer)
         f = dd.fluid(canvas=layer, paper=sheet, tilt="50deg")
         f.splatter(40, 40, size=70, energy=0.7, seed=2)
         f.pour([[60, 30], [90, 50]], amount=0.2, duration=1, color=["#c0392b", "#2e6fb7"], seed=3)
@@ -123,7 +124,8 @@ def test_enamel_bead_forms_smooth_round_dome():
 def test_wet_paper_feathers_and_backruns():
     @dd.program(size=(200, 200), inch=100)
     def ink_drop(p, seed: int = 1, wet: float = 0.0):
-        sheet = p.paper("cold_press")
+        p.paper("cold_press")
+        sheet = dd.paper_sheet("cold_press", like=p)
         f = dd.fluid(paper=sheet, wet=wet)
         f.drop(100, 100, size=36, liquid="ink", color="#1b2d6b", pigment=1.2)
         f.run(4)
@@ -146,7 +148,8 @@ def test_wet_paper_feathers_and_backruns():
 def test_preview_matches_final_for_wet_paper_and_drips():
     @dd.program(size=(200, 200), inch=100)
     def wet_and_drip(p, seed: int = 3):
-        sheet = p.paper("cold_press")
+        p.paper("cold_press")
+        sheet = dd.paper_sheet("cold_press", like=p)
         f = dd.fluid(paper=sheet, wet=0.9)
         f.drop(70, 100, size=34, liquid="ink", color="#1b2d6b", pigment=1.1)
         f.run(3)

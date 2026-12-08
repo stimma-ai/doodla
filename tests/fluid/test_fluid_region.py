@@ -18,7 +18,7 @@ def region_matches(prog, region, density=1.0, tol=1e-5):
 @dd.program(size=(200, 160), inch=100)
 def busy(p, seed: int = 4):
     p.background(245, 242, 236)
-    f = dd.fluid(paper=p.paper("cold_press"), tilt="40deg")
+    f = dd.fluid(paper="cold_press", tilt="40deg")
     f.splatter(60, 60, size=90, energy=0.6)
     f.drop(150, 50, size=30, liquid="watercolor", color="#2f6aa3")
     f.pour([[110, 110], [160, 120]], amount=0.3, duration=1, color=["#c0392b", "#f2c14e"])

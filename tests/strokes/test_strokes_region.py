@@ -29,7 +29,8 @@ def wave(x0, x1, y, amp, n=90):
 @dd.program(size=(256, 192))
 def sketch(p):
     p.background(250, 248, 240)
-    sheet = p.paper("hot_press", seed=2, light=0.3)
+    p.paper("hot_press", seed=2, light_strength=0.3)
+    sheet = dd.paper_sheet("hot_press", seed=2, light_strength=0.3, like=p)
     # Long strokes cross the whole sheet, so a region sees them trimmed far from it.
     p.pencil(wave(-20, 280, 30, 14), paper=sheet, smooth=0.6, wobble=0.5)
     p.charcoal(wave(-10, 270, 60, 10), size=5, paper=sheet)
@@ -50,7 +51,8 @@ def sketch(p):
 @dd.program(size=(256, 192))
 def wet(p):
     p.background(255)
-    sheet = p.paper("cold_press", seed=3)
+    p.paper("cold_press", seed=3)
+    sheet = dd.paper_sheet("cold_press", seed=3, like=p)
     p.watercolor(wave(-10, 266, 60, 20), color="#2e86c1", paper=sheet, water=0.6)
     p.watercolor(wave(-10, 266, 130, 15), color="#c0392b", wet=True, size=10)
     p.wash([(20, 20), (200, 10), (240, 180), (40, 170)], color="#f39c12", water=0.5, paper=sheet)
@@ -59,7 +61,8 @@ def wet(p):
 
 @dd.program(size=(256, 192))
 def ink_on_a_sheet(p):
-    sheet = p.paper("cotton_rag", seed=5)
+    p.paper("cotton_rag", seed=5)
+    sheet = dd.paper_sheet("cotton_rag", seed=5, like=p)
     p.pen(wave(-10, 266, 90, 30), paper=sheet, size=2)
     p.brush(wave(-10, 266, 40, 20), paper=sheet, water=0.6)
 

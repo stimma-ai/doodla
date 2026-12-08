@@ -118,7 +118,7 @@ def test_dense_ruling_keeps_its_ink_in_previews():
     # 0.1 in apart and 0.04 in wide: 40% ink, whatever the density.
     def red(dpi):
         layer = dd.Layer(1000, 1000, density=dpi / 100)
-        layer.paper("hot_press", tone="white", tooth=0, fibers=0, flecks=0, mottle=0, light=0, _inch=100)
+        layer.paper("hot_press", color="white", tooth=0, fibers=0, flecks=0, mottle=0, light_strength=0, _inch=100)
         layer.ruling(style="ruled", color="black", top=0, margin=0, spacing="0.1in", weight="0.04in", _inch=100)
         px = layer.numpy()
         h, w = px.shape[:2]
@@ -141,12 +141,14 @@ def test_ruling_color_alpha_lightens_the_ink():
 
 def test_flat_paper_has_flat_fields():
     flat = dd.Layer(96, 96)
-    f0 = flat.paper("rough", tooth=0, seed=3)
-    lo, hi = f0["height"].min_max()
+    flat.paper("rough", tooth=0, seed=3)
+    f0 = dd.paper_sheet("rough", tooth=0, seed=3, like=flat)
+    lo, hi = f0["relative_height"].min_max()
     assert hi - lo < 1e-6
     full = dd.Layer(96, 96)
-    f1 = full.paper("rough", tooth=1, seed=3)
-    lo1, hi1 = f1["height"].min_max()
+    full.paper("rough", tooth=1, seed=3)
+    f1 = dd.paper_sheet("rough", tooth=1, seed=3, like=full)
+    lo1, hi1 = f1["relative_height"].min_max()
     assert hi1 - lo1 > 0.3
 
 
@@ -179,7 +181,7 @@ def test_disabled_fibers_and_flecks_render():
 
 def _fold_row(pattern, y, w=400, h=300):
     layer = dd.Layer(w, h, density=1)
-    layer.paper("hot_press", tone="white", tooth=0, fibers=0, flecks=0, mottle=0, light=0, _inch=100)
+    layer.paper("hot_press", color="white", tooth=0, fibers=0, flecks=0, mottle=0, light_strength=0, _inch=100)
     layer.fold(pattern=pattern, _inch=100, _seed=1)
     px = layer.numpy()
     return px[y, :, :3].mean(-1), px[:, w // 8, :3].mean(-1)
