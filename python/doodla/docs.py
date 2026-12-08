@@ -491,7 +491,8 @@ def index_markdown(families: dict[str, list[dict]]) -> str:
     lines += ["", CONVENTIONS]
     lines += ["", "## Families", "", "| family | ops |", "|---|---|"]
     for fam, specs in families.items():
-        lines.append(f"| [{fam}]({fam}.md) | {', '.join(f'`{s['name']}`' for s in specs)} |")
+        names = ", ".join(f"`{s['name']}`" for s in specs)  # no nested quotes: Python 3.10 and 3.11 parse it
+        lines.append(f"| [{fam}]({fam}.md) | {names} |")
     lines.append("")
     return "\n".join(lines)
 

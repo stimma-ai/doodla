@@ -62,6 +62,9 @@ jobs:
       - name: Fetch CJK fonts
         run: python3 packages/doodla-fonts-cjk/fetch_fonts.py
 
+      - name: Python 3.10 syntax (the oldest Python doodla supports)
+        run: uv run --no-project --python 3.10 python -m compileall -q python/doodla
+
       - name: Rust tests
         run: cargo test --workspace --exclude doodla-py
 
