@@ -26,7 +26,7 @@ layer.chrome(shape, metal='chrome', profile='round', bevel=None, depth=None, rou
 | `horizon` | length | `None` |  | Document y where the horizon crosses flat faces; default the middle of the shape. |
 | `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
 | `shadow` | float | `0.45` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -53,7 +53,7 @@ layer.clay(shape, color='#e2603a', puff=0.8, fingerprints=0.6, texture=1.0, ridg
 | `seed` | seed | `None` |  | Seed for fingerprints and lumps. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
 | `shadow` | float | `0.6` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -81,7 +81,7 @@ layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=
 | `sheen` | float | `0.0` | 0 to 2 | Optional satin sheen where pressed paper is heavily calendered; 0 (default) keeps matte paper. |
 | `burnish` | float | `0.44` | 0 to 1 | How much the die compresses fine paper tooth inside the pressed area. |
 | `strength` | float | `1.0` | 0 to 20 | Exaggerates the relief. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `linear` | bool | `True` |  | Light in linear light, like the real thing. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
@@ -110,7 +110,7 @@ layer.emboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=
 | `sheen` | float | `0.0` | 0 to 2 | Optional satin sheen where pressed paper is heavily calendered; 0 (default) keeps matte paper. |
 | `burnish` | float | `0.34` | 0 to 1 | How much the die compresses fine paper tooth inside the pressed area. |
 | `strength` | float | `1.0` | 0 to 20 | Exaggerates the relief. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `linear` | bool | `True` |  | Light in linear light, like the real thing. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
@@ -139,7 +139,7 @@ layer.enamel(shape, metal='gold', lines=None, line_width=None, rim=None, depth=N
 | `gloss` | float | `0.9` | 0 to 1 | Gloss of the enamel. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
 | `shadow` | float | `0.5` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -170,7 +170,7 @@ layer.foil(shape, metal='gold', color=None, finish='bright', texture=1.0, paper=
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in the reflection: studio, softbox, window, dark or sky. |
 | `sheen_angle` | angle | `0.0` |  | Turns the studio, moving the sheen across the foil. |
 | `seed` | seed | `None` |  | Seed for texture and wear. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -183,13 +183,13 @@ layer.foil(shape, metal='gold', color=None, finish='bright', texture=1.0, paper=
 *material*. Lays a clear raised shape of gel, resin or glass on the layer: what is beneath shows through, bent at the edges and colored by the tint, with an inner shadow, bright rim highlights and a tinted shadow.
 
 ```python
-layer.gel(shape, tint='#ffffff', saturation=1.0, refraction=1.0, profile='dome', bevel=None, puff=0.7, frost=0.0, environment='studio', sheen_angle=0.0, shadow=0.5, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+layer.gel(shape, tint_color='#ffffff', saturation=1.0, refraction=1.0, profile='dome', bevel=None, puff=0.7, frost=0.0, environment='studio', sheen_angle=0.0, shadow=0.5, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
-| `tint` | color | `'#ffffff'` |  | Color of the material; white is clear. |
+| `tint_color` | color | `'#ffffff'` |  | Color of the material; white is clear. |
 | `saturation` | float | `1.0` | 0 to 8 | How deeply the tint colors what shows through where the material is thick. |
 | `refraction` | float | `1.0` | 0 to 4 | How far the edges bend what is beneath. |
 | `profile` | `'dome'` \| `'round'` \| `'flat'` \| `'chisel'` \| `'pillow'` | `'dome'` |  | dome: swollen right across like a drop of gel; or a bevel profile with a flat top. |
@@ -199,7 +199,7 @@ layer.gel(shape, tint='#ffffff', saturation=1.0, refraction=1.0, profile='dome',
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
 | `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
 | `shadow` | float | `0.5` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -232,7 +232,7 @@ layer.holo_foil(shape, style='rainbow', pattern='smooth', cell=None, strength=1.
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
 | `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
 | `seed` | seed | `None` |  | Seed for texture, pattern and wear. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -259,7 +259,7 @@ layer.inflate(shape, color='#ff4f9a', finish='glossy', puff=1.0, environment='st
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
 | `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
 | `shadow` | float | `0.6` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -286,7 +286,7 @@ layer.plastic(shape, color='#d8262e', profile='round', bevel=None, depth=None, g
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in reflections: studio, softbox, window, dark or sky. |
 | `sheen_angle` | angle | `0.0` |  | Turns the surroundings, moving the reflections. |
 | `shadow` | float | `0.5` | 0 to 1 | Darkness of the shadow the raised shape casts on the ground. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -299,7 +299,7 @@ layer.plastic(shape, color='#d8262e', profile='round', bevel=None, depth=None, g
 *filter*. Lights the layer as if its surface had the given heights: diffuse light, highlights, soft cast shadows and shading in the valleys. Flat areas keep their color unless keep_flat=False.
 
 ```python
-layer.relief(height, strength=1.0, ambient=0.35, ambient_color='white', intensity=1.0, specular=0.15, gloss=0.35, shadow=0.5, shadow_softness=None, occlusion=0.3, occlusion_radius=None, keep_flat=True, linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+layer.relief(height, strength=1.0, ambient=0.35, ambient_color='white', light_strength=1.0, specular=0.15, gloss=0.35, shadow=0.5, shadow_softness=None, occlusion=0.3, occlusion_radius=None, keep_flat=True, linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -308,7 +308,7 @@ layer.relief(height, strength=1.0, ambient=0.35, ambient_color='white', intensit
 | `strength` | float | `1.0` | 0 to 100 | Multiplies the heights. |
 | `ambient` | float | `0.35` | 0 to 1 | Share of light from everywhere; the rest comes from the key light. |
 | `ambient_color` | color | `'white'` |  | Color of the ambient light. |
-| `intensity` | float | `1.0` | 0 to 10 | Brightness of the key light. |
+| `light_strength` | float | `1.0` | 0 to 10 | Brightness of the key light. |
 | `specular` | float | `0.15` | 0 to 4 | Highlight strength. |
 | `gloss` | float | `0.35` | 0 to 1 | Highlight tightness: 0 broad and dull, 1 small and glassy. |
 | `shadow` | float | `0.5` | 0 to 1 | Darkness of shadows cast by the relief. |
@@ -340,7 +340,7 @@ dd.relief_height(shape, profile='flat', width=None, depth=None, soften=0.0, offs
 | `depth` | length | `None` | -100000 to 100000 | Full height; negative pushes down. Default about 0.4 mm. |
 | `soften` | length | `0.0` | 0 to 100000 | Extra Gaussian softening of the heights. |
 | `offset` | length | `0.0` | -100000 to 100000 | Grow (positive) or shrink (negative) the shape before raising it. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 
 Also available as `reliefHeight`.
 
@@ -362,7 +362,7 @@ layer.spot_gloss(shape, thickness=None, edge_width=None, shine=1.0, roughness=0.
 | `deepen` | float | `0.8` | 0 to 1 | How much the coat deepens the colors under it. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | Surroundings seen in the reflection: studio, softbox, window, dark or sky. |
 | `sheen_angle` | angle | `0.0` |  | Turns the studio, moving the sheen. |
-| `source` | `'auto'` \| `'coverage'` \| `'distance'` | `'auto'` |  | How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values. |
+| `source` | `'auto'` \| `'coverage'` \| `'distance'` \| `'darkness'` | `'auto'` |  | How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top, '-135deg' (default) from the top left. |
 | `light_elevation` | angle | `0.6108652381980153` | 0 to 1.5708 | Height of the light above the page: small values graze, '90deg' is straight overhead. |
 | `light_position` | any | `None` |  | A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation. |
@@ -377,14 +377,13 @@ Also available as `spotGloss`.
 *material*. Pours and presses a sealing-wax seal: a pool of wax with a soft irregular edge, a ring squeezed up around the die, and the die's design standing up in the pressed face.
 
 ```python
-layer.wax_seal(design=None, x=None, y=None, radius=None, color='#8c1c22', irregular=0.5, gloss=0.5, seed=None, environment='studio', shadow=0.55, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
+layer.wax_seal(design=None, center=None, radius=None, color='#8c1c22', irregular=0.5, gloss=0.5, seed=None, environment='studio', shadow=0.55, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `design` | any | `None` |  | The stamp's design, a Layer (alpha) or coverage Field placed where it should appear, e.g. a letter from text_field(). |
-| `x` | length | `None` |  | Center x; default the middle of the design (or of the canvas). |
-| `y` | length | `None` |  | Center y; default the middle of the design (or of the canvas). |
+| `center` | point | `None` |  | Center (x, y); default the middle of the design (or of the canvas). |
 | `radius` | length | `None` | 0 to 100000 | Radius of the pool of wax; default just larger than the design. |
 | `color` | color | `'#8c1c22'` |  | Wax color. |
 | `irregular` | float | `0.5` | 0 to 1 | How unevenly the wax ran out. |

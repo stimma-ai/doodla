@@ -23,7 +23,7 @@ pub const SCATTER: OpSpec = OpSpec {
             .range(1e-6, 1e9)
             .sweep(6.0, 60.0)
             .doc("Distance between neighbors, in document units; poisson also takes a Field of lengths."),
-        ParamSpec::field("density").doc(
+        ParamSpec::field("density_field").doc(
             "0..1 Field of where points go. poisson spaces points wider where it is low; grid, hex and sunflower keep points where it is above 0.5; jitter and random keep each point with that probability.",
         ),
         ParamSpec::float("jitter", 0.7).range(0.0, 1.0).sweep(0.0, 1.0).doc("For jitter: how far points wander from their grid spot, as a fraction of spacing."),
@@ -50,7 +50,7 @@ fn shrink(r: Rect, m: f64) -> Rect {
 fn scatter_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let region = shrink(region_of(ctx, p, "scatter")?, p.f("margin"));
     let spacing = p.scalar("spacing");
-    let density = p.field("density").cloned();
+    let density = p.field("density_field").cloned();
     let dens = |x: f64, y: f64| density.as_ref().map_or(1.0, |f| f.sample(x, y).clamp(0.0, 1.0) as f64);
     let base = spacing.at(region.x + region.w / 2.0, region.y + region.h / 2.0).max(1e-6);
     let seed = p.seed("seed");
@@ -446,7 +446,8 @@ pub const PACK_CIRCLES: OpSpec = OpSpec {
             .sweep(1.0, 20.0)
             .doc("Smallest circle radius, in document units."),
         ParamSpec::length("max_radius", 40.0).range(1e-6, 1e9).sweep(10.0, 120.0).doc("Largest circle radius."),
-        ParamSpec::field("size").doc("0..1 Field: target radius from min (0) to max (1). Default: as large as fits."),
+        ParamSpec::field("radius_field")
+            .doc("0..1 Field: target radius from min (0) to max (1). Default: as large as fits."),
         ParamSpec::field("mask").doc("Circles stay where this Field is above 0.5 (e.g. a shape's alpha)."),
         ParamSpec::length("padding", 1.0)
             .range(0.0, 1e9)
@@ -467,7 +468,7 @@ fn pack_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let region = region_of(ctx, p, "pack_circles")?;
     let (rmin, rmax) = (p.f("min_radius"), p.f("max_radius").max(p.f("min_radius")));
     let pad = p.f("padding");
-    let size = p.field("size").cloned();
+    let size = p.field("radius_field").cloned();
     let mask = p.field("mask").cloned();
     let inside = p.b("inside");
     let mut r = rng(p.seed("seed"), 0xc1c1);

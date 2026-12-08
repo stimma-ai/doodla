@@ -174,7 +174,7 @@ Also available as `penInk`.
 *material*. Stippling: dots placed with even, random (blue-noise) spacing, crowding together in the dark and thinning out in the light, larger where the tone is deeper. Example: `layer.stipple(photo)` stipples a photo; `spacing="0.02in"` for finer dots.
 
 ```python
-layer.stipple(source=None, color='#14110e', spacing=None, size=0.8, variation=0.6, gamma=1.0, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
+layer.stipple(source=None, color='#14110e', spacing=None, diameter_fraction=0.8, variation=0.6, gamma=1.0, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -182,7 +182,7 @@ layer.stipple(source=None, color='#14110e', spacing=None, size=0.8, variation=0.
 | `source` | any | `None` |  | What to draw: a Layer (a picture, read by its tone) or a Field of ink coverage 0..1. Default: the layer's own picture, which the line work replaces. |
 | `color` | color | `'#14110e'` |  | Ink color. |
 | `spacing` | length | `None` | 0.001 to 1e+07 | Distance between neighboring dots where the tone is darkest, in document units (default 1/32 inch). |
-| `size` | float | `0.8` | 0.05 to 2 | Dot diameter in the darkest tone, as a fraction of the spacing. |
+| `diameter_fraction` | float | `0.8` | 0.05 to 2 | Dot diameter in the darkest tone, as a fraction of the spacing. |
 | `variation` | float | `0.6` | 0 to 1 | How much dots shrink in light tones: 0 all one size, 1 size follows tone fully. |
 | `gamma` | float | `1.0` | 0.1 to 5 | Tone curve: above 1 leaves more white, below 1 more ink. |
 | `contrast` | float | `0.0` | -0.3 to 3 | Steepens the midtones toward solid ink and bare paper (0 leaves the tone as it is). |

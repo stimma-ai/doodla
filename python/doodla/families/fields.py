@@ -8,7 +8,7 @@ Everything here is a thin layer over registered ops:
   ``f.apply(numpy_function)``;
 - ``Layer`` gets ``facts()``, ``contrast()``, ``seam_error()`` and ``field(channel)``;
 - field generators that are handed a Layer or a Field (``distance(layer)``,
-  ``scatter(density=f)``) take their canvas grid from it when ``like=``/``size=``
+  ``scatter(density_field=f)``) take their canvas grid from it when ``like=``/``extent=``
   are not given;
 - ``field_from_function(fn, ...)`` samples a numpy-vectorized ``fn(x, y)``.
 """

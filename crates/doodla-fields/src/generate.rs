@@ -885,8 +885,7 @@ pub const RAMP: OpSpec = OpSpec {
         ParamSpec::choice("kind", &["linear", "radial", "angular", "square", "diamond"], "linear")
             .doc("linear, radial, angular, square or diamond."),
         ParamSpec::angle("angle", 0.0).doc("Direction of a linear ramp (0 runs left to right), or where an angular ramp starts."),
-        ParamSpec::length("x", 0.0).optional().doc("Center x in document units; default the canvas center."),
-        ParamSpec::length("y", 0.0).optional().doc("Center y in document units; default the canvas center."),
+        ParamSpec::point("center").geo(doodla_core::op::Geo::None).doc("Center (x, y) in document units; default the canvas center."),
         ParamSpec::length("radius", 0.0)
             .optional()
             .range(1e-9, 1e9)
@@ -901,8 +900,7 @@ fn ramp_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut field = ctx.new_field();
     let ext = field.extent;
     let canvas = ctx.canvas;
-    let cxd = if p.is_set("x") { p.f("x") } else { canvas.x + canvas.w / 2.0 };
-    let cyd = if p.is_set("y") { p.f("y") } else { canvas.y + canvas.h / 2.0 };
+    let [cxd, cyd] = p.point_doc("center").unwrap_or([canvas.x + canvas.w / 2.0, canvas.y + canvas.h / 2.0]);
     let angle = p.angle("angle");
     let (sa, ca) = angle.sin_cos();
     let kind = p.s("kind").to_string();
@@ -974,8 +972,9 @@ pub const PATTERN: OpSpec = OpSpec {
             .sweep(0.05, 0.9)
             .doc("Mark width as a fraction of spacing (dot diameter for dots). Default 0.5, or 0.1 for grid."),
         ParamSpec::angle("angle", 0.0).doc("Direction the stripes, waves or grid run."),
-        ParamSpec::length("x", 0.0).optional().doc("Origin x (center of rings and spiral); default the canvas center."),
-        ParamSpec::length("y", 0.0).optional().doc("Origin y; default the canvas center."),
+        ParamSpec::point("center")
+            .geo(doodla_core::op::Geo::None)
+            .doc("Origin (x, y): the center of rings and spiral; default the canvas center."),
         ParamSpec::float("amplitude", 0.5)
             .range(0.0, 10.0)
             .sweep(0.0, 2.0)
@@ -1004,8 +1003,7 @@ fn pattern_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         0.5
     };
     let half = thick * sp * 0.5;
-    let ox = if p.is_set("x") { p.f("x") } else { canvas.x + canvas.w / 2.0 };
-    let oy = if p.is_set("y") { p.f("y") } else { canvas.y + canvas.h / 2.0 };
+    let [ox, oy] = p.point_doc("center").unwrap_or([canvas.x + canvas.w / 2.0, canvas.y + canvas.h / 2.0]);
     let (sa, ca) = p.angle("angle").sin_cos();
     let amp = p.f("amplitude") * sp;
     let wl = if p.is_set("wavelength") { p.f("wavelength") } else { 4.0 * sp };

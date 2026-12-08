@@ -109,7 +109,7 @@ def test_gel_shows_what_is_beneath_and_keeps_transparency():
     out = run("gel", lay, shape=disc(r=0.35))
     inside = out[70:90, 60:100, 0]
     assert inside.max() - inside.min() > 0.3  # the stripes show through
-    tinted = run("gel", dd.Layer.from_numpy(a.copy()), shape=disc(r=0.35), tint="#3fb6ff", saturation=2)
+    tinted = run("gel", dd.Layer.from_numpy(a.copy()), shape=disc(r=0.35), tint_color="#3fb6ff", saturation=2)
     assert tinted[80, 80, 2] > tinted[80, 80, 0] + 0.1
     clear = dd.Layer(N, N)
     assert run("gel", clear, shape=disc())[80, 80, 3] == 0.0
@@ -136,7 +136,7 @@ def test_wax_seal_pours_around_the_design_and_raises_it():
     cov[70:90, 60:100] = 1
     design = dd.Field(cov, extent=(0, 0, N, N))
     out = run("wax_seal", ground(), design=design, radius=50, light_angle="-90deg")
-    plain = run("wax_seal", ground(), x=80, y=80, radius=50, light_angle="-90deg")
+    plain = run("wax_seal", ground(), center=(80, 80), radius=50, light_angle="-90deg")
     wax = out[80, 40, :3]
     assert wax[0] > wax[1] + 0.2, wax  # red wax beyond the design
     # The design stands up: its top edge catches the light differently from the plain face.

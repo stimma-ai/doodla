@@ -146,3 +146,28 @@ def test_bath_spiral_turns_sign_sets_direction():
     # check both wind ink, and that the old flag names the new spelling.
     with pytest.raises(TypeError, match="sign"):
         dd.marble_bath(extent=(200, 200)).spiral(center=(100, 100), radius=80, clockwise=True)
+
+
+def test_builders_share_a_transforms_key():
+    sym = dd.symmetry("kaleidoscope", n=6, center=(50, 50))
+    border = dd.along_path([(0, 0), (100, 0), (100, 100), (0, 100)], spacing=20)
+    assert set(sym) == {"transforms"} and "transforms" in border and "corners" in border
+    leaf = [(0, 0), (6, 2), (2, 6)]
+    assert len(dd.place(leaf, sym)) == len(sym["transforms"])
+    assert len(dd.place(leaf, border)) >= len(border["transforms"])
+
+
+def test_relief_shapes_take_paths_and_dark_ink():
+    import doodla as dd
+
+    sheet = dd.Layer(120, 80, density=1, background="white")
+    square = [(30, 20), (90, 20), (90, 60), (30, 60)]
+    a = sheet.copy().emboss(square)
+    assert not np.array_equal(a.numpy(), sheet.numpy())
+    drawing = dd.Canvas(120, 80)
+    drawing.background("white")
+    drawing.fill("black")
+    drawing.rect(30, 20, 60, 40)
+    whole = sheet.copy().emboss(drawing)  # alpha: the whole opaque sheet
+    ink = sheet.copy().emboss(drawing, source="darkness")  # only the dark ink
+    assert not np.array_equal(whole.numpy(), ink.numpy())

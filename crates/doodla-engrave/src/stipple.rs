@@ -433,7 +433,7 @@ pub fn stipple_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let mut tone = Tone::from_value(&src, canvas, canvas, is_self, d / 2.0, "stipple")?;
     tone.blur(0.5 * d);
     tone.shape(p.f("gamma"), p.f("contrast"));
-    let (size, var) = (p.f("size"), p.f("variation"));
+    let (size, var) = (p.f("diameter_fraction"), p.f("variation"));
 
     let pts = blue_noise_tiles(
         canvas,

@@ -139,6 +139,19 @@ pub static RENAMED: &[Renamed] = &[
     r(&["bath.sprinkle"], "height", "region"),
     r(&["marble_bath"], "width", "extent"),
     r(&["marble_bath"], "height", "extent"),
+    // fields
+    r(&["pattern", "ramp", "symmetry"], "x", "center"),
+    r(&["pattern", "ramp", "symmetry"], "y", "center"),
+    r(&["pack_circles"], "size", "radius_field"),
+    r(&["scatter"], "density", "density_field"),
+    r(&["field_sharpen"], "amount", "strength"),
+    // relief, engrave, print
+    r(&["relief"], "intensity", "light_strength"),
+    r(&["wax_seal"], "x", "center"),
+    r(&["wax_seal"], "y", "center"),
+    r(&["gel"], "tint", "tint_color"),
+    r(&["stipple"], "size", "diameter_fraction"),
+    r(&["letterpress", "screenprint"], "light", "light_angle"),
 ];
 
 /// Bath methods that take `center=(x, y)` in place of `x=` and `y=`.

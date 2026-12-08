@@ -157,15 +157,16 @@ def test_structure_helpers():
     rect = [(10, 10), (190, 10), (190, 90), (10, 90)]
     b = dd.along_path(rect, spacing=20)
     assert b["corners"].shape == (4, 6)
-    assert len(b["edges"]) == 9 + 4 + 9 + 4
+    assert len(b["transforms"]) == 9 + 4 + 9 + 4
     leaf = np.array([(0, 0), (5, -3), (10, 0), (5, 3), (0, 0)], np.float32)
-    copies = dd.place(leaf, b["edges"])
-    assert len(copies) == len(b["edges"])
-    k = dd.symmetry("kaleidoscope", n=6, x=50, y=50)
+    copies = dd.place(leaf, b["transforms"])
+    assert len(copies) == len(b["transforms"])
+    k = dd.symmetry("kaleidoscope", n=6, center=(50, 50))["transforms"]
     assert k.shape == (12, 6)
     for g in ["p1", "p2", "pm", "pg", "cm", "pmm", "pmg", "pgg", "cmm", "p4", "p4m", "p4g", "p3", "p3m1",
               "p31m", "p6", "p6m", "p1_frieze", "p11g", "p1m1", "p2_frieze", "p2mg", "p11m", "p2mm"]:
-        t = dd.symmetry(g, cell=40, region=(0, 0, 200, 200), y=100 if "frieze" in g or g.startswith("p1") else 0)
+        t = dd.symmetry(g, cell=40, region=(0, 0, 200, 200),
+                        center=(0, 100 if "frieze" in g or g.startswith("p1") else 0))["transforms"]
         assert t.shape[1] == 6 and len(t) > 1, g
     with pytest.raises(TypeError, match="region"):
         dd.symmetry("p4m")
@@ -177,7 +178,7 @@ def test_scatter_packing_and_cells():
         pts = dd.scatter(kind, spacing=8, like=g)
         assert pts.shape[1] == 3 and len(pts) > 20, kind
     dens = dd.ramp(like=g)
-    pts = dd.scatter(spacing=4, density=dens)  # grid comes from the density field
+    pts = dd.scatter(spacing=4, density_field=dens)  # grid comes from the density field
     left = (pts[:, 0] < 32).sum()
     right = (pts[:, 0] > 96).sum()
     assert right > 3 * left
@@ -215,14 +216,14 @@ def test_along_path_border_helpers():
         scale=scale_f,
         taper=0.6,
     )
-    assert set(b.keys()) == {"edges", "corners", "even", "odd"}
+    assert set(b.keys()) == {"transforms", "corners", "even", "odd"}
     assert len(b["corners"]) == 4
-    assert len(b["even"]) + len(b["odd"]) == len(b["edges"])
+    assert len(b["even"]) + len(b["odd"]) == len(b["transforms"])
     # Inset rect is [30, 170]^2 (side 140); minus 2*20 margin = 100 -> 5 motifs/side = 20 total.
-    assert len(b["edges"]) == 20
+    assert len(b["transforms"]) == 20
     # Field-driven scale increases from left side (x=30) to right side (x=170).
-    left_scale = np.hypot(b["edges"][17, 0], b["edges"][17, 1])
-    right_scale = np.hypot(b["edges"][7, 0], b["edges"][7, 1])
+    left_scale = np.hypot(b["transforms"][17, 0], b["transforms"][17, 1])
+    right_scale = np.hypot(b["transforms"][7, 0], b["transforms"][7, 1])
     assert right_scale > left_scale * 1.4
     # place() accepts the full dict with alt and corner motifs.
     motif = [(-4, 0), (4, 0)]
@@ -329,10 +330,10 @@ def test_colorize_keeps_the_extent_of_an_anisotropic_field():
 
 def test_patterns_finer_than_a_pixel_average_out():
     for y in (0, 0.25, 0.4):
-        f = dd.pattern("stripes", spacing=0.5, x=0, y=y, extent=(4, 4))
+        f = dd.pattern("stripes", spacing=0.5, center=(0, y), extent=(4, 4))
         assert np.allclose(f.numpy(), 0.5, atol=1e-6)
     # Coarse patterns are untouched: crisp 0 and 1 between the edges.
-    f = dd.pattern("stripes", spacing=8, x=0, y=0, extent=(16, 16)).numpy()
+    f = dd.pattern("stripes", spacing=8, center=(0, 0), extent=(16, 16)).numpy()
     assert f.min() == 0 and f.max() == 1
 
 

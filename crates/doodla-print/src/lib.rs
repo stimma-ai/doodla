@@ -212,7 +212,7 @@ macro_rules! process_op {
 }
 
 const fn light() -> ParamSpec {
-    ParamSpec::angle("light", -135.0 * DEG)
+    ParamSpec::angle("light_angle", -135.0 * DEG)
         .doc("Direction the raking light comes from (0 is from the right, -90deg from the top).")
 }
 
@@ -419,7 +419,7 @@ fn base_plate(spec: &OpSpec, p: &Params, process: Process, px_per_inch: f64, can
     let x = Extras {
         squash: num("squash", 0.0),
         deboss_px: if spec.param("deboss").is_some() { opt_len(p, "deboss", 0.12 * mm) } else { 0.0 },
-        light: if spec.param("light").is_some() { p.angle("light") } else { -135.0 * DEG },
+        light: if spec.param("light_angle").is_some() { p.angle("light_angle") } else { -135.0 * DEG },
         mesh_px: if spec.param("mesh").is_some() { px_per_inch / p.f("mesh") } else { 0.0 },
         pinholes: num("pinholes", 0.0),
         ridge: num("ridge", 0.0),

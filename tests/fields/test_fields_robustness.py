@@ -153,8 +153,8 @@ def test_duplicate_voronoi_sites_own_nothing():
 
 def test_open_path_keeps_its_way_back():
     out = dd.along_path([(0, 0), (10, 0), (0, 0)], spacing=5, closed=False)
-    xs = sorted(round(float(t[4]), 6) for t in out["edges"])
-    assert len(out["edges"]) == 4 and xs == [2.5, 2.5, 7.5, 7.5]
+    xs = sorted(round(float(t[4]), 6) for t in out["transforms"])
+    assert len(out["transforms"]) == 4 and xs == [2.5, 2.5, 7.5, 7.5]
 
 
 def test_streamline_does_not_go_round_twice():

@@ -190,10 +190,10 @@ pub(crate) const T: ParamSpec = ParamSpec::float("progress", 1.0)
     .doc("Growth progress: 0 nothing yet, 1 fully grown.");
 pub(crate) const SMOOTH: ParamSpec =
     ParamSpec::int("smooth", 2).range(0.0, 5.0).doc("Corner-rounding passes on each branch line.");
-pub(crate) const WANDER: ParamSpec = ParamSpec::float("wander", 0.2)
+pub(crate) const WANDER: ParamSpec = ParamSpec::angle("wander", 0.2)
     .range(0.0, 3.0)
     .sweep(0.0, 1.5)
-    .doc("Random turn at each step, radians: 0 grows straight toward the points, higher wiggles.");
+    .doc("Random turn at each step, radians or '10deg': 0 grows straight toward the points, higher wiggles.");
 pub(crate) const AVOID: ParamSpec = ParamSpec::new("avoid", ParamKind::Any, DefaultValue::None)
     .doc("Where branches may not grow: a Layer (its alpha), a Field (above 0.5) or a polygon.");
 
@@ -307,7 +307,7 @@ fn tree_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         reach: spacing * 3.5,
         kill: spacing * 1.0,
         tropism: [0.0, -up * 0.6],
-        wander: p.f("wander"),
+        wander: p.angle("wander"),
         avoid: avoid(p, "tree")?,
         max_nodes: MAX_NODES,
         seed,
@@ -390,7 +390,7 @@ fn roots_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         reach: spacing * 3.5,
         kill: spacing * 1.0,
         tropism: [0.0, p.f("downward") * 0.6],
-        wander: p.f("wander"),
+        wander: p.angle("wander"),
         avoid: avoid(p, "roots")?,
         max_nodes: MAX_NODES,
         seed,
@@ -471,7 +471,7 @@ fn veins_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         reach: spacing * 2.5,
         kill: spacing * 0.8,
         tropism: [dir[0] * 0.15, dir[1] * 0.15],
-        wander: p.f("wander") * 0.5,
+        wander: p.angle("wander") * 0.5,
         avoid: None,
         max_nodes: MAX_NODES,
         seed,
@@ -614,7 +614,7 @@ fn colonize_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         reach: spacing * p.f("reach"),
         kill: spacing * 1.1,
         tropism: [pa.cos() * pull, pa.sin() * pull],
-        wander: p.f("wander"),
+        wander: p.angle("wander"),
         avoid: avoid(p, "colonize")?,
         max_nodes: MAX_NODES,
         seed,

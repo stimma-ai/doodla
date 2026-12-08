@@ -32,7 +32,7 @@ def _program(op, **kw):
             h = dd.relief_height(shape, width=8, depth=6, profile="pillow")
             p.relief(h, shadow=0, occlusion=0)
         elif op == "wax_seal":
-            p.wax_seal(design=_disc(90, 80, 15), x=90, y=80, radius=40)
+            p.wax_seal(design=_disc(90, 80, 15), center=(90, 80), radius=40)
         else:
             getattr(p, op)(shape, **kw)
         # A second, distant shape so the region must not see the first.

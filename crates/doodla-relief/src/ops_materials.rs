@@ -54,6 +54,7 @@ fn shape_cov(p: &Params, layer: &Layer, op: &str, name: &str) -> Result<Vec<f32>
 /// Bounds of a shape value in document units.
 fn shape_bounds(v: &Value, source: &str) -> Option<Rect> {
     match v {
+        Value::Layer(l) if source == "darkness" => field_bounds(&crate::ops::darkness(l)),
         Value::Layer(l) => field_bounds(&Field::from_alpha(l)),
         Value::Field(f) if is_distance(f, source) => {
             let inside: Vec<f32> = f.data.iter().map(|&d| if d < 0.0 { 1.0 } else { 0.0 }).collect();
@@ -305,7 +306,7 @@ pub const GEL: OpSpec = OpSpec {
     doc: "Lays a clear raised shape of gel, resin or glass on the layer: what is beneath shows through, bent at the edges and colored by the tint, with an inner shadow, bright rim highlights and a tinted shadow.",
     params: lit![
         P_SHAPE,
-        ParamSpec::color("tint", "#ffffff").doc("Color of the material; white is clear."),
+        ParamSpec::color("tint_color", "#ffffff").doc("Color of the material; white is clear."),
         ParamSpec::float("saturation", 1.0)
             .range(0.0, 8.0)
             .sweep(0.0, 3.0)
@@ -341,7 +342,7 @@ fn gel_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         name => Some((Profile::from_name(name).unwrap_or(Profile::Round), len_or(p, "bevel", 0.8 * mm))),
     };
     let m = Gel {
-        tint: lin(p.color("tint")),
+        tint: lin(p.color("tint_color")),
         saturation: p.f("saturation") as f32,
         refraction: p.f("refraction") as f32,
         puff: p.f("puff") as f32,
@@ -481,8 +482,7 @@ pub const WAX_SEAL: OpSpec = OpSpec {
         ParamSpec::new("design", ParamKind::Any, DefaultValue::None)
             .placed()
             .doc("The stamp's design, a Layer (alpha) or coverage Field placed where it should appear, e.g. a letter from text_field()."),
-        ParamSpec::length("x", 0.0).optional().geo(doodla_core::op::Geo::X).doc("Center x; default the middle of the design (or of the canvas)."),
-        ParamSpec::length("y", 0.0).optional().geo(doodla_core::op::Geo::Y).doc("Center y; default the middle of the design (or of the canvas)."),
+        ParamSpec::point("center").doc("Center (x, y); default the middle of the design (or of the canvas)."),
         ParamSpec::length("radius", 0.0)
             .optional()
             .range(0.0, 1.0e5)
@@ -517,7 +517,7 @@ fn wax_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         None => (c.x + 0.5 * c.w, c.y + 0.5 * c.h, 0.3 * c.w.min(c.h)),
     };
     let seal = WaxSeal {
-        center: (len_or(p, "x", cx), len_or(p, "y", cy)),
+        center: p.point_doc("center").map_or((cx, cy), |[x, y]| (x, y)),
         radius: len_or(p, "radius", r0).max(1e-6),
         color: lin(p.color("color")),
         irregular: p.f("irregular") as f32,

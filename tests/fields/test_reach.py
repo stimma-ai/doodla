@@ -63,7 +63,7 @@ CASES = {
     "curl_angle": _show(lambda: dd.curl_flow(scale=50, seed=3).angle() * (1 / 6.3) + 0.5),
     # Neighborhoods.
     "blur": _show(lambda: dd.pattern("checkers", spacing=24).blur(radius=5)),
-    "sharpen": _show(lambda: dd.noise(scale=20, seed=1).sharpen(radius=3, amount=2)),
+    "sharpen": _show(lambda: dd.noise(scale=20, seed=1).sharpen(radius=3, strength=2)),
     "warp": _show(lambda: dd.pattern("stripes", spacing=10).warp(dd.curl_flow(scale=60, seed=2), distance=14)),
     "slope": _show(lambda: dd.noise(scale=25, seed=6).slope(scale=10)),
     "gradient": _show(lambda: dd.field_gradient(dd.noise(scale=25, seed=6)).magnitude() * 10),

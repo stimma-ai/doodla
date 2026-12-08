@@ -73,7 +73,7 @@ dd.colonize(start, toward=None, inside=None, along=None, band=30.0, spacing=20.0
 | `reach` | float | `5.0` | 1 to 50 | How far a point pulls, in spacings: larger gives longer, straighter branches. |
 | `pull_angle` | angle | `-1.5707963267948966` |  | Direction of a steady pull such as light or gravity. |
 | `pull` | float | `0.0` | -2 to 2 | Strength of the steady pull. |
-| `wander` | float | `0.2` | 0 to 3 | Random turn at each step, radians: 0 grows straight toward the points, higher wiggles. |
+| `wander` | angle | `0.2` | 0 to 3 | Random turn at each step, radians or '10deg': 0 grows straight toward the points, higher wiggles. |
 | `width` | length | `6.0` | 0 to 1e+06 | Width at the start. |
 | `tip_width` | length | `0.6` | 0 to 1e+06 | Width at the tips. |
 | `avoid` | any | `None` |  | Where branches may not grow: a Layer (its alpha), a Field (above 0.5) or a polygon. |
@@ -427,7 +427,7 @@ dd.roots(base=None, depth=None, spread=None, inside=None, branches=1.0, downward
 | `inside` | any | `None` |  | The soil's shape instead of a half ellipse: a Layer, a Field or a polygon. |
 | `branches` | float | `1.0` | 0.05 to 8 | How finely branched. |
 | `downward` | float | `0.2` | -1 to 1 | Pull of gravity on the roots. |
-| `wander` | float | `0.2` | 0 to 3 | Random turn at each step, radians: 0 grows straight toward the points, higher wiggles. |
+| `wander` | angle | `0.2` | 0 to 3 | Random turn at each step, radians or '10deg': 0 grows straight toward the points, higher wiggles. |
 | `width` | length | `None` | 0 to 1e+06 | Width at the base. Default: depth / 18. |
 | `tip_width` | length | `None` | 0 to 1e+06 | Width of the finest roots. |
 | `avoid` | any | `None` |  | Where branches may not grow: a Layer (its alpha), a Field (above 0.5) or a polygon. |
@@ -453,7 +453,7 @@ dd.tree(base=None, height=None, spread=None, crown=None, branches=1.0, twigs=0.6
 | `twigs` | float | `0.6` | 0 to 3 | Fine side twigs along the outer branches: 0 none, 1 dense. |
 | `trunk` | float | `0.35` | 0 to 0.9 | Share of the height that is bare trunk below the crown. |
 | `upward` | float | `0.25` | -1 to 1 | Pull toward the light: higher grows upright branches, negative weeping ones. |
-| `wander` | float | `0.2` | 0 to 3 | Random turn at each step, radians: 0 grows straight toward the points, higher wiggles. |
+| `wander` | angle | `0.2` | 0 to 3 | Random turn at each step, radians or '10deg': 0 grows straight toward the points, higher wiggles. |
 | `width` | length | `None` | 0 to 1e+06 | Trunk width. Default: height / 22. |
 | `tip_width` | length | `None` | 0 to 1e+06 | Twig width. Default: 4% of width. |
 | `avoid` | any | `None` |  | Where branches may not grow: a Layer (its alpha), a Field (above 0.5) or a polygon. |
@@ -476,7 +476,7 @@ dd.veins(base=None, tip=None, width=None, shape=None, density=1.0, wander=0.2, v
 | `width` | length | `None` | 0 to 1e+06 | Blade width. Default: half the length. |
 | `shape` | any | `None` |  | Any blade shape instead (a Layer, a Field or a polygon); veins start at base. |
 | `density` | float | `1.0` | 0.1 to 8 | How many veins: higher is finer. |
-| `wander` | float | `0.2` | 0 to 3 | Random turn at each step, radians: 0 grows straight toward the points, higher wiggles. |
+| `wander` | angle | `0.2` | 0 to 3 | Random turn at each step, radians or '10deg': 0 grows straight toward the points, higher wiggles. |
 | `vein_width` | length | `None` | 0 to 1e+06 | Midrib width. Default: length / 60. |
 | `progress` | float | `1.0` | 0 to 1 | Growth progress: 0 nothing yet, 1 fully grown. |
 | `smooth` | int | `2` | 0 to 5 | Corner-rounding passes on each branch line. |

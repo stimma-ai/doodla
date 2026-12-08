@@ -139,11 +139,11 @@ fn declare_reach(reg: &mut Registry) {
     // Driven by fields that a region render only has near the region.
     fn scatter_reach(p: &Params) -> f64 {
         let field = |n: &str| matches!(p.get(n), Value::Field(_));
-        if field("density") || field("spacing") { f64::INFINITY } else { 0.0 }
+        if field("density_field") || field("spacing") { f64::INFINITY } else { 0.0 }
     }
     reg.set_reach("scatter", Reach::Fn(scatter_reach));
     fn pack_reach(p: &Params) -> f64 {
-        if matches!(p.get("size"), Value::Field(_)) || matches!(p.get("mask"), Value::Field(_)) {
+        if matches!(p.get("radius_field"), Value::Field(_)) || matches!(p.get("mask"), Value::Field(_)) {
             f64::INFINITY
         } else {
             0.0

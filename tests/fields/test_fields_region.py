@@ -25,8 +25,8 @@ def _at(op, region, **kw):
     ("noise", {"scale": 40, "seed": 3}),
     ("noise", {"scale": 40, "warp": 20, "style": "ridged", "seed": 3}),
     ("cells", {"scale": 30, "seed": 3}),
-    ("pattern", {"kind": "dots", "spacing": 13, "x": 0, "y": 0}),
-    ("ramp", {"kind": "radial", "x": 100, "y": 75, "radius": 90}),
+    ("pattern", {"kind": "dots", "spacing": 13, "center": (0, 0)}),
+    ("ramp", {"kind": "radial", "center": (100, 75), "radius": 90}),
     ("distance", {"source": [(20, 20), (180, 130)]}),
 ])
 def test_region_matches_whole(op, kw):

@@ -290,7 +290,7 @@ def _letterpress(depth, light, ink, word="Impress", stock="cotton_rag", **kw):
         small = p.text_field("PRESSED INTO SOFT COTTON", p.width * 0.065, p.height * 0.86, font_size=p.height * 0.085,
                              font="sans", weight=600, tracking=0.12)
         for art in (big, small):
-            p.letterpress(art, ink=ink, deboss=depth, light=light, paper=fields, **kw)
+            p.letterpress(art, ink=ink, deboss=depth, light_angle=light, paper=fields, **kw)
 
     return prog
 

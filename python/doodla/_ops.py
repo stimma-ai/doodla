@@ -257,6 +257,10 @@ def _function(spec: dict):
             for g, ug in grid_keys:
                 if g in kwargs:
                     v = kwargs.pop(g)
+                    if g == "density" and isinstance(v, _native.Field):
+                        raise TypeError(f"{name}(): density= is the grid's pixels per document unit; a Field of "
+                                        f"densities goes in density_field=" if "density_field" in own else
+                                        f"{name}(): density= is the grid's pixels per document unit, not a Field")
                     if v is not None:
                         kwargs[ug] = v
                         if ug == "_size":

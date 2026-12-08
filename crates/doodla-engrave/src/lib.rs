@@ -241,7 +241,7 @@ pub const STIPPLE: OpSpec = OpSpec {
         source(),
         color(),
         spacing("Distance between neighboring dots where the tone is darkest, in document units (default 1/32 inch)."),
-        ParamSpec::float("size", 0.8)
+        ParamSpec::float("diameter_fraction", 0.8)
             .range(0.05, 2.0)
             .sweep(0.3, 1.2)
             .doc("Dot diameter in the darkest tone, as a fraction of the spacing."),

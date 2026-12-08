@@ -322,7 +322,7 @@ def bubble_path(x: float, y: float, w: float, h: float | None = None, to: Any = 
                 tail: str | None = None, tail_width: float | None = None, bend: float = 0.12, puffs: int = 3,
                 gap: float = 0.0,
                 radius: float | None = None, bumps: int | None = None, depth: float = 0.3,
-                jitter: float = 0.25, seed: int = 0, parts: bool = False):
+                jitter: float = 0.25, seed: int | None = None, parts: bool = False):
     """The outline of a speech or thought bubble as one ``Path``.
 
     The body is centered at ``(x, y)``, ``w`` wide and ``h`` tall (``h`` defaults to
@@ -340,7 +340,8 @@ def bubble_path(x: float, y: float, w: float, h: float | None = None, to: Any = 
     the other way). ``puffs`` counts thought puffs. ``radius`` rounds 'rounded' and
     'jagged' corners. ``bumps`` sets how many puffs, points or wobbles go round the
     body; ``depth`` how deep a burst's spikes cut (0..1); ``jitter`` how irregular
-    puffs and spikes are (0 even). ``seed`` picks the irregularity.
+    puffs and spikes are (0 even). ``seed`` picks the irregularity (default the
+    program's seed, or 0 outside a program).
 
     ``parts=True`` returns a ``Bubble`` with the body, tails and text area too.
     """
@@ -348,6 +349,10 @@ def bubble_path(x: float, y: float, w: float, h: float | None = None, to: Any = 
     w, h = float(w), float(h)
     if w <= 0 or h <= 0:
         raise ValueError(f"bubble size must be positive, got {w} x {h}")
+    if seed is None:
+        from .._ops import ENV
+
+        seed = int(ENV.get().get("_seed", 0))
     shape = _check("shape", shape, SHAPES)
     kind = _check("tail", tail if tail is not None else _DEFAULT_TAIL.get(shape, "speech"), TAILS)
     body = _body(shape, x, y, w, h, radius=radius, bumps=bumps, depth=float(depth), jitter=float(jitter), seed=seed)

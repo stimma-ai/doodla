@@ -18,7 +18,7 @@ pub const ALONG_PATH: OpSpec = OpSpec {
     name: "along_path",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "Places a motif evenly along a path, the way borders are built: returns {'edges': (n, 6), 'corners': (m, 6), 'even': (n0, 6), 'odd': (n1, 6)} transforms. Each side between corners gets a whole number of motifs, centered and inset by corner_margin, closing cleanly on closed paths.",
+    doc: "Places a motif evenly along a path, the way borders are built: returns {'transforms': (n, 6) along the sides, 'corners': (m, 6), 'even': (n0, 6), 'odd': (n1, 6)}, the same keys symmetry() and place() use. Each side between corners gets a whole number of motifs, centered and inset by corner_margin, closing cleanly on closed paths.",
     params: &[
         ParamSpec::new("path", ParamKind::Any, DefaultValue::Required)
             .doc("The path: an (n, 2) array or list of (x, y). For a rectangle border: its four corners clockwise."),
@@ -327,7 +327,7 @@ fn along_path_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     }
 
     Ok(dict(vec![
-        ("edges", rows_value(&edges)),
+        ("transforms", rows_value(&edges)),
         ("corners", rows_value(&corner_ts)),
         ("even", rows_value(&even_edges)),
         ("odd", rows_value(&odd_edges)),
@@ -339,12 +339,12 @@ pub const PLACE: OpSpec = OpSpec {
     name: "place",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "Copies a polyline motif by each transform (an (n, 6) array from symmetry/along_path, or the full dict returned by along_path) and returns all copies as a list of (n, 2) arrays. Pass alt= for an alternating edge motif and corner= for a corner motif when given an along_path dict.",
+    doc: "Copies a polyline motif by each transform (the dict symmetry() or along_path() returns, or an (n, 6) array of transforms) and returns all copies as a list of (n, 2) arrays. Pass alt= for an alternating edge motif and corner= for a corner motif when given an along_path dict.",
     params: &[
         ParamSpec::new("motif", ParamKind::Any, DefaultValue::Required)
             .doc("A polyline or a list of polylines, drawn around (0, 0)."),
         ParamSpec::new("transforms", ParamKind::Any, DefaultValue::Required)
-            .doc("(n, 6) transforms [a, b, c, d, e, f], or the dict returned by along_path."),
+            .doc("The dict symmetry() or along_path() returns, or (n, 6) transforms [a, b, c, d, e, f]."),
         ParamSpec::new("corner", ParamKind::Any, DefaultValue::None)
             .doc("Optional polyline or list of polylines placed at corners when transforms is an along_path dict."),
         ParamSpec::new("alt", ParamKind::Any, DefaultValue::None)
@@ -406,7 +406,7 @@ fn place_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     out.reserve(motif.len() * ev_ts.len() + alt_m.len() * od_ts.len());
                     emit(&mut out, &motif, &ev_ts);
                     emit(&mut out, alt_m, &od_ts);
-                } else if let Some(ed) = dict_field(items, "edges") {
+                } else if let Some(ed) = dict_field(items, "transforms") {
                     let ts = parse_transforms(ed)?;
                     for (i, t) in ts.iter().enumerate() {
                         let m = if i % 2 == 1 { alt_m } else { &motif };
@@ -415,12 +415,14 @@ fn place_op(_ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                         }
                     }
                 }
-            } else if let Some(ed) = dict_field(items, "edges") {
+            } else if let Some(ed) = dict_field(items, "transforms") {
                 let ts = parse_transforms(ed)?;
                 out.reserve(motif.len() * ts.len());
                 emit(&mut out, &motif, &ts);
             } else {
-                return Err(Error::type_("place: dict transforms must have an 'edges' key"));
+                return Err(Error::type_(
+                    "place: a dict of transforms needs a 'transforms' key, as symmetry() and along_path() return",
+                ));
             }
             if let Some(corner_m) = &corner
                 && let Some(cval) = dict_field(items, "corners")
@@ -483,14 +485,15 @@ pub const SYMMETRY: OpSpec = OpSpec {
     name: "symmetry",
     family: "fields",
     kind: OpKind::Constructor,
-    doc: "Transforms that repeat a motif with a symmetry: rotate (n-fold), mirror, kaleidoscope (n mirrors), the seven frieze groups (a strip along x) or the seventeen wallpaper groups (a plane). Returns (n, 6) transforms; draw the motif around (0, 0), off-center, and repeat it.",
+    doc: "Transforms that repeat a motif with a symmetry: rotate (n-fold), mirror, kaleidoscope (n mirrors), the seven frieze groups (a strip along x) or the seventeen wallpaper groups (a plane). Returns {'transforms': (n, 6)} for place(); draw the motif around (0, 0), off-center, and repeat it.",
     params: &[
         ParamSpec::choice("group", &GROUPS, "kaleidoscope").doc(
             "rotate, mirror, kaleidoscope; friezes p1_frieze, p11g, p1m1, p2_frieze, p2mg, p11m, p2mm; wallpapers p1, p2, pm, pg, cm, pmm, pmg, pgg, cmm, p4, p4m, p4g, p3, p3m1, p31m, p6, p6m.",
         ),
         ParamSpec::int("n", 6).range(1.0, 360.0).sweep(2.0, 12.0).doc("Copies around the center for rotate and kaleidoscope."),
-        ParamSpec::length("x", 0.0).doc("Center of a rosette, or origin of the lattice, in document units."),
-        ParamSpec::length("y", 0.0).doc("Center y."),
+        ParamSpec::point("center")
+            .geo(doodla_core::op::Geo::None)
+            .doc("Center of a rosette, or origin of the lattice, (x, y) in document units; default (0, 0)."),
         ParamSpec::length("cell", 100.0).range(1e-6, 1e9).sweep(20.0, 200.0).doc("Repeat distance of friezes and wallpapers, in document units."),
         ParamSpec::float("ratio", 1.0).range(0.05, 20.0).doc("Height of a cell relative to its width, for groups with rectangular or oblique cells."),
         ParamSpec::angle("skew", 1.309).range(0.1, 3.05).doc("Angle between the cell sides of the oblique groups p1 and p2."),
@@ -692,7 +695,7 @@ pub(crate) fn tiling_transforms(group: &str, t: Tiling, region: Rect) -> Result<
 
 fn symmetry_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let group = p.s("group").to_string();
-    let (cx, cy) = (p.f("x"), p.f("y"));
+    let [cx, cy] = p.point_doc("center").unwrap_or([0.0, 0.0]);
     let angle = p.angle("angle");
     let place = compose(&crate::util::rotate_translate(angle, cx, cy), &IDENTITY);
     let mut out: Vec<Affine> = Vec::new();
@@ -722,7 +725,7 @@ fn symmetry_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             out = tiling_transforms(&group, tiling, region)?;
         }
     }
-    Ok(rows_value(&out))
+    Ok(Value::Dict(vec![("transforms".into(), rows_value(&out))]))
 }
 
 #[cfg(test)]
@@ -740,6 +743,8 @@ mod tests {
     fn rows(v: &Value) -> Vec<[f64; 6]> {
         match v {
             Value::Array(a) => a.data.chunks_exact(6).map(|c| std::array::from_fn(|k| c[k] as f64)).collect(),
+            // symmetry's {'transforms': ...}
+            Value::Dict(items) if items.len() == 1 => rows(&items[0].1),
             _ => panic!("{v:?}"),
         }
     }

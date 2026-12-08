@@ -6,7 +6,7 @@
 
 ### `along_path`
 
-*constructor*. Places a motif evenly along a path, the way borders are built: returns {'edges': (n, 6), 'corners': (m, 6), 'even': (n0, 6), 'odd': (n1, 6)} transforms. Each side between corners gets a whole number of motifs, centered and inset by corner_margin, closing cleanly on closed paths.
+*constructor*. Places a motif evenly along a path, the way borders are built: returns {'transforms': (n, 6) along the sides, 'corners': (m, 6), 'even': (n0, 6), 'odd': (n1, 6)}, the same keys symmetry() and place() use. Each side between corners gets a whole number of motifs, centered and inset by corner_margin, closing cleanly on closed paths.
 
 ```python
 dd.along_path(path, spacing=20.0, closed=None, corner_angle=0.5, align=True, stretch=False, offset=0.0, corner_margin=0.0, corner_mode='rotate', corner_scale=1.0, alternate='none', mirror=False, mirror_sides=False, scale=1.0, taper=1.0)
@@ -361,14 +361,14 @@ Also available as `fieldSeamless`.
 *constructor*. Unsharp mask: pushes each value away from its blurred surroundings, crisping edges and detail.
 
 ```python
-dd.field_sharpen(field, radius=2.0, amount=1.0)
+dd.field_sharpen(field, radius=2.0, strength=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `field` | field | required |  | The input field. |
 | `radius` | length | `2.0` | 0 to 1e+09 | Size of the detail to sharpen, in document units. |
-| `amount` | float | `1.0` | 0 to 100 | Strength; 1 doubles the detail. |
+| `strength` | float | `1.0` | 0 to 100 | Strength; 1 doubles the detail. |
 
 Also available as `fieldSharpen`.
 
@@ -581,14 +581,14 @@ dd.noise(scale=100.0, octaves=5, roughness=0.5, kind='gradient', style='fbm', wa
 *field*. Packs non-overlapping circles into the canvas, largest first, as an (n, 3) array of x, y, r. A size Field picks each circle's target radius (0 smallest, 1 largest); a mask keeps circles inside a shape.
 
 ```python
-dd.pack_circles(min_radius=3.0, max_radius=40.0, size=None, mask=None, padding=1.0, inside=True, attempts=None, region=None, seed=None, *, like=None, extent=None)
+dd.pack_circles(min_radius=3.0, max_radius=40.0, radius_field=None, mask=None, padding=1.0, inside=True, attempts=None, region=None, seed=None, *, like=None, extent=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `min_radius` | length | `3.0` | 1e-06 to 1e+09 | Smallest circle radius, in document units. |
 | `max_radius` | length | `40.0` | 1e-06 to 1e+09 | Largest circle radius. |
-| `size` | field | `None` |  | 0..1 Field: target radius from min (0) to max (1). Default: as large as fits. |
+| `radius_field` | field | `None` |  | 0..1 Field: target radius from min (0) to max (1). Default: as large as fits. |
 | `mask` | field | `None` |  | Circles stay where this Field is above 0.5 (e.g. a shape's alpha). |
 | `padding` | length | `1.0` | 0 to 1e+09 | Gap between circles, in document units. |
 | `inside` | bool | `True` |  | Keep circles entirely inside the region. |
@@ -603,7 +603,7 @@ Also available as `packCircles`.
 *field*. A crisp, antialiased 0..1 pattern: stripes, dots, grid, checkers, waves, rings or spiral. 1 on the marks, 0 between.
 
 ```python
-dd.pattern(kind='stripes', spacing=40.0, thickness=None, angle=0.0, x=None, y=None, amplitude=0.5, wavelength=None, arms=1, softness=0.0, *, like=None, extent=None)
+dd.pattern(kind='stripes', spacing=40.0, thickness=None, angle=0.0, center=None, amplitude=0.5, wavelength=None, arms=1, softness=0.0, *, like=None, extent=None)
 ```
 
 | parameter | type | default | range | |
@@ -612,8 +612,7 @@ dd.pattern(kind='stripes', spacing=40.0, thickness=None, angle=0.0, x=None, y=No
 | `spacing` | length | `40.0` | 1e-06 to 1e+09 | Distance between repeats, in document units. |
 | `thickness` | float | `None` | 0 to 1 | Mark width as a fraction of spacing (dot diameter for dots). Default 0.5, or 0.1 for grid. |
 | `angle` | angle | `0.0` |  | Direction the stripes, waves or grid run. |
-| `x` | length | `None` |  | Origin x (center of rings and spiral); default the canvas center. |
-| `y` | length | `None` |  | Origin y; default the canvas center. |
+| `center` | point | `None` |  | Origin (x, y): the center of rings and spiral; default the canvas center. |
 | `amplitude` | float | `0.5` | 0 to 10 | Wave height as a fraction of spacing. |
 | `wavelength` | length | `None` | 1e-06 to 1e+09 | Wave length; default 4 times spacing. |
 | `arms` | int | `1` | 1 to 64 | Number of spiral arms. |
@@ -621,7 +620,7 @@ dd.pattern(kind='stripes', spacing=40.0, thickness=None, angle=0.0, x=None, y=No
 
 ### `place`
 
-*constructor*. Copies a polyline motif by each transform (an (n, 6) array from symmetry/along_path, or the full dict returned by along_path) and returns all copies as a list of (n, 2) arrays. Pass alt= for an alternating edge motif and corner= for a corner motif when given an along_path dict.
+*constructor*. Copies a polyline motif by each transform (the dict symmetry() or along_path() returns, or an (n, 6) array of transforms) and returns all copies as a list of (n, 2) arrays. Pass alt= for an alternating edge motif and corner= for a corner motif when given an along_path dict.
 
 ```python
 dd.place(motif, transforms, corner=None, alt=None)
@@ -630,7 +629,7 @@ dd.place(motif, transforms, corner=None, alt=None)
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `motif` | any | required |  | A polyline or a list of polylines, drawn around (0, 0). |
-| `transforms` | any | required |  | (n, 6) transforms [a, b, c, d, e, f], or the dict returned by along_path. |
+| `transforms` | any | required |  | The dict symmetry() or along_path() returns, or (n, 6) transforms [a, b, c, d, e, f]. |
 | `corner` | any | `None` |  | Optional polyline or list of polylines placed at corners when transforms is an along_path dict. |
 | `alt` | any | `None` |  | Optional second motif placed on odd slots (using transforms['odd'] or every odd row). |
 
@@ -639,15 +638,14 @@ dd.place(motif, transforms, corner=None, alt=None)
 *field*. A 0..1 ramp: linear (along angle), radial (out from a center), angular (around a center), square or diamond (out from a center). Repeat makes bands.
 
 ```python
-dd.ramp(kind='linear', angle=0.0, x=None, y=None, radius=None, repeat='none', *, like=None, extent=None)
+dd.ramp(kind='linear', angle=0.0, center=None, radius=None, repeat='none', *, like=None, extent=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `kind` | `'linear'` \| `'radial'` \| `'angular'` \| `'square'` \| `'diamond'` | `'linear'` |  | linear, radial, angular, square or diamond. |
 | `angle` | angle | `0.0` |  | Direction of a linear ramp (0 runs left to right), or where an angular ramp starts. |
-| `x` | length | `None` |  | Center x in document units; default the canvas center. |
-| `y` | length | `None` |  | Center y in document units; default the canvas center. |
+| `center` | point | `None` |  | Center (x, y) in document units; default the canvas center. |
 | `radius` | length | `None` | 1e-09 to 1e+09 | Where the ramp reaches 1: radius from the center, or a linear ramp's length. Default reaches the canvas edges. |
 | `repeat` | `'none'` \| `'repeat'` \| `'mirror'` | `'none'` |  | Beyond 1: none holds at 1, repeat starts over, mirror goes back down. |
 
@@ -656,14 +654,14 @@ dd.ramp(kind='linear', angle=0.0, x=None, y=None, radius=None, repeat='none', *,
 *field*. Points spread over the canvas, as an (n, 3) array of x, y and r (half the local spacing). poisson: random but evenly spaced (blue noise); jitter: a grid nudged randomly; grid; hex; sunflower: a golden-angle spiral disc; random: uniform.
 
 ```python
-dd.scatter(kind='poisson', spacing=20.0, density=None, jitter=0.7, count=None, margin=0.0, region=None, seed=None, *, like=None, extent=None)
+dd.scatter(kind='poisson', spacing=20.0, density_field=None, jitter=0.7, count=None, margin=0.0, region=None, seed=None, *, like=None, extent=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `kind` | `'poisson'` \| `'jitter'` \| `'grid'` \| `'hex'` \| `'sunflower'` \| `'random'` | `'poisson'` |  | How points are arranged. |
 | `spacing` | length or Field | `20.0` | 1e-06 to 1e+09 | Distance between neighbors, in document units; poisson also takes a Field of lengths. |
-| `density` | field | `None` |  | 0..1 Field of where points go. poisson spaces points wider where it is low; grid, hex and sunflower keep points where it is above 0.5; jitter and random keep each point with that probability. |
+| `density_field` | field | `None` |  | 0..1 Field of where points go. poisson spaces points wider where it is low; grid, hex and sunflower keep points where it is above 0.5; jitter and random keep each point with that probability. |
 | `jitter` | float | `0.7` | 0 to 1 | For jitter: how far points wander from their grid spot, as a fraction of spacing. |
 | `count` | int | `None` | 1 to 1e+07 | For random and sunflower: how many points (default fills the area at spacing). |
 | `margin` | length | `0.0` |  | Keep points this far inside the region, in document units. |
@@ -686,18 +684,17 @@ Also available as `seamError`.
 
 ### `symmetry`
 
-*constructor*. Transforms that repeat a motif with a symmetry: rotate (n-fold), mirror, kaleidoscope (n mirrors), the seven frieze groups (a strip along x) or the seventeen wallpaper groups (a plane). Returns (n, 6) transforms; draw the motif around (0, 0), off-center, and repeat it.
+*constructor*. Transforms that repeat a motif with a symmetry: rotate (n-fold), mirror, kaleidoscope (n mirrors), the seven frieze groups (a strip along x) or the seventeen wallpaper groups (a plane). Returns {'transforms': (n, 6)} for place(); draw the motif around (0, 0), off-center, and repeat it.
 
 ```python
-dd.symmetry(group='kaleidoscope', n=6, x=0.0, y=0.0, cell=100.0, ratio=1.0, skew=1.309, angle=0.0, region=None)
+dd.symmetry(group='kaleidoscope', n=6, center=None, cell=100.0, ratio=1.0, skew=1.309, angle=0.0, region=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `group` | `'rotate'` \| `'mirror'` \| `'kaleidoscope'` \| `'p1_frieze'` \| `'p11g'` \| `'p1m1'` \| `'p2_frieze'` \| `'p2mg'` \| `'p11m'` \| `'p2mm'` \| `'p1'` \| `'p2'` \| `'pm'` \| `'pg'` \| `'cm'` \| `'pmm'` \| `'pmg'` \| `'pgg'` \| `'cmm'` \| `'p4'` \| `'p4m'` \| `'p4g'` \| `'p3'` \| `'p3m1'` \| `'p31m'` \| `'p6'` \| `'p6m'` | `'kaleidoscope'` |  | rotate, mirror, kaleidoscope; friezes p1_frieze, p11g, p1m1, p2_frieze, p2mg, p11m, p2mm; wallpapers p1, p2, pm, pg, cm, pmm, pmg, pgg, cmm, p4, p4m, p4g, p3, p3m1, p31m, p6, p6m. |
 | `n` | int | `6` | 1 to 360 | Copies around the center for rotate and kaleidoscope. |
-| `x` | length | `0.0` |  | Center of a rosette, or origin of the lattice, in document units. |
-| `y` | length | `0.0` |  | Center y. |
+| `center` | point | `None` |  | Center of a rosette, or origin of the lattice, (x, y) in document units; default (0, 0). |
 | `cell` | length | `100.0` | 1e-06 to 1e+09 | Repeat distance of friezes and wallpapers, in document units. |
 | `ratio` | float | `1.0` | 0.05 to 20 | Height of a cell relative to its width, for groups with rectangular or oblique cells. |
 | `skew` | angle | `1.309` | 0.1 to 3.05 | Angle between the cell sides of the oblique groups p1 and p2. |

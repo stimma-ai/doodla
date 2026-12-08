@@ -94,7 +94,7 @@ fn enamel(p: &Params) -> f64 {
 }
 
 fn wax(p: &Params) -> f64 {
-    if !(p.is_set("x") && p.is_set("y") && p.is_set("radius")) {
+    if !(p.is_set("center") && p.is_set("radius")) {
         // The pool is placed and sized from the whole design.
         return f64::INFINITY;
     }

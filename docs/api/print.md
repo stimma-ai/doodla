@@ -31,7 +31,7 @@ layer.halftone(lpi=25.0, angle=0.7853981633974483, dot='round', screen='halftone
 *material*. Letterpress: relief type and cuts pressed into soft paper. Ink squashes into a darker rim at the edges, solids are slightly salty, and the impression is shaded by raking light. Type on cotton paper in one call: `p.letterpress(p.text_field('Hello', 40, 120, font_size=72), paper='cotton_rag')` (p.text_field fills the canvas's grid; dd.text_field needs like=layer outside a program). Small type stays crisp: the squashed rim only builds up on strokes wider than about 0.5 mm. Draw p5 shapes for a cut on an offscreen canvas (create_graphics) and pass it as art.
 
 ```python
-layer.letterpress(art, ink='auto', screen='auto', lpi=100.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.14, mottle=0.25, streaks=0.0, banding=0.0, pressure=0.62, tooth=0.6, absorbency=0.25, paper=None, opacity=0.1, strength=1.0, seed=None, squash=0.5, deboss=None, light=-2.356194490192345, *, mask=None, amount=1.0)
+layer.letterpress(art, ink='auto', screen='auto', lpi=100.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.14, mottle=0.25, streaks=0.0, banding=0.0, pressure=0.62, tooth=0.6, absorbency=0.25, paper=None, opacity=0.1, strength=1.0, seed=None, squash=0.5, deboss=None, light_angle=-2.356194490192345, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -60,7 +60,7 @@ layer.letterpress(art, ink='auto', screen='auto', lpi=100.0, angle=None, dot='ro
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `squash` | float | `0.5` | 0 to 1 | Ink squeezed out to a darker ring along every edge. |
 | `deboss` | length | `None` | 0 to 1e+09 | Depth of the impression in the paper (default 0.12 mm; 0 for a kiss impression). |
-| `light` | angle | `-2.356194490192345` |  | Direction the raking light comes from (0 is from the right, -90deg from the top). |
+| `light_angle` | angle | `-2.356194490192345` |  | Direction the raking light comes from (0 is from the right, -90deg from the top). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -254,7 +254,7 @@ layer.riso(art, ink='auto', screen='auto', lpi=60.0, angle=None, dot='round', gr
 *material*. Screen print: a thick, opaque ink film with a faint mesh texture, slightly raised edges and the odd pinhole. Light inks cover dark stock. A poster in three inks: `layer.screenprint(photo, ink=['#f2c14e', '#e4572e', '#1d3557'], paper='cardstock')`, where photo is any Layer with the design in color.
 
 ```python
-layer.screenprint(art, ink='auto', screen='auto', lpi=45.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.12, streaks=0.1, banding=0.0, pressure=0.85, tooth=0.3, absorbency=0.05, paper=None, opacity=0.9, strength=1.1, seed=None, mesh=200.0, pinholes=0.3, ridge=0.5, light=-2.356194490192345, *, mask=None, amount=1.0)
+layer.screenprint(art, ink='auto', screen='auto', lpi=45.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.12, streaks=0.1, banding=0.0, pressure=0.85, tooth=0.3, absorbency=0.05, paper=None, opacity=0.9, strength=1.1, seed=None, mesh=200.0, pinholes=0.3, ridge=0.5, light_angle=-2.356194490192345, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -284,7 +284,7 @@ layer.screenprint(art, ink='auto', screen='auto', lpi=45.0, angle=None, dot='rou
 | `mesh` | float | `200.0` | 20 to 500 | Mesh count in threads per inch; coarser meshes show more texture. |
 | `pinholes` | float | `0.3` | 0 to 1 | Tiny voids in the ink film. |
 | `ridge` | float | `0.5` | 0 to 1 | Ink piled up along the edges, catching the light. |
-| `light` | angle | `-2.356194490192345` |  | Direction the raking light comes from (0 is from the right, -90deg from the top). |
+| `light_angle` | angle | `-2.356194490192345` |  | Direction the raking light comes from (0 is from the right, -90deg from the top). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 

@@ -684,7 +684,7 @@ def _printed(lay, shape):
 
 def gel(px):
     t = _type("Gel", 0.85, font="sans")
-    return material_section(px, "Clear gel and glass: gel(shape, tint=...)", "gel", [
+    return material_section(px, "Clear gel and glass: gel(shape, tint_color=...)", "gel", [
         ("clear, over stripes", False, t, {}, _printed),
         ("aqua gel star, light", False, star, {"tint": "#3fb6ff"}, None),
         ("green gel star, dark", True, star, {"tint": "#52e07a", "saturation": 0.6}, None),

@@ -449,12 +449,12 @@ pub const SHARPEN: OpSpec = OpSpec {
             .range(0.0, 1e9)
             .sweep(0.5, 10.0)
             .doc("Size of the detail to sharpen, in document units."),
-        ParamSpec::float("amount", 1.0).range(0.0, 100.0).sweep(0.0, 3.0).doc("Strength; 1 doubles the detail."),
+        ParamSpec::float("strength", 1.0).range(0.0, 100.0).sweep(0.0, 3.0).doc("Strength; 1 doubles the detail."),
     ],
     run: |_, p| {
         let a = field_in(p)?;
         let b = blur_field(&a, p.f("radius"), Edge::Extend);
-        let k = p.f("amount") as f32;
+        let k = p.f("strength") as f32;
         let bo = Operand::Grid(std::borrow::Cow::Owned(b));
         Ok(field_value(zip(&a, &bo, move |v, s| v + (v - s) * k)))
     },

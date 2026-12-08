@@ -38,8 +38,8 @@ pub(crate) const P_ELEV: ParamSpec = ParamSpec::angle("light_elevation", 35.0 * 
 pub(crate) const P_POS: ParamSpec = ParamSpec::new("light_position", ParamKind::Any, DefaultValue::None)
     .doc("A positioned light, (x, y) or (x, y, z) in document units with z above the page; replaces light_angle and light_elevation.");
 pub(crate) const P_LCOLOR: ParamSpec = ParamSpec::color("light_color", "white").doc("Color of the key light.");
-pub(crate) const P_SOURCE: ParamSpec = ParamSpec::choice("source", &["auto", "coverage", "distance"], "auto").doc(
-    "How to read a Field shape: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it). auto decides from the values.",
+pub(crate) const P_SOURCE: ParamSpec = ParamSpec::choice("source", &["auto", "coverage", "distance", "darkness"], "auto").doc(
+    "How to read the shape. A Field: coverage 0..1, or signed distance in document units (negative inside, as text_field(kind='distance') and distance(signed=True) give it); auto decides from the values. A Layer: its alpha (auto, coverage), or darkness for dark ink on an opaque sheet, so a black-on-white drawing raises only its lines.",
 );
 
 macro_rules! with_light {
@@ -113,7 +113,7 @@ pub(crate) fn check_shape(v: &Value, op: &str) -> Result<()> {
 pub(crate) fn coverage_on<'a>(v: &'a Value, layer: &Layer, source: &str) -> Result<Cow<'a, Field>> {
     match v {
         Value::Layer(l) => {
-            let f = Field::from_alpha(l);
+            let f = if source == "darkness" { darkness(l) } else { Field::from_alpha(l) };
             if f.width == layer.width && f.height == layer.height && f.extent == layer.extent() {
                 Ok(Cow::Owned(f))
             } else {
@@ -130,8 +130,22 @@ pub(crate) fn coverage_on<'a>(v: &'a Value, layer: &Layer, source: &str) -> Resu
                 Ok(g)
             }
         }
-        v => Err(Error::type_(format!("shape expects a Layer or a Field, got {}", v.type_name()))),
+        v => Err(Error::type_(format!(
+            "shape expects a Layer, a Field, or paths (a list of (x, y) points, a Path, or text_paths()), got {}",
+            v.type_name()
+        ))),
     }
+}
+
+/// How much dark ink covers each pixel of `l`: alpha less the light the pixel
+/// reflects (premultiplied luminance), 0..1.
+pub(crate) fn darkness(l: &Layer) -> Field {
+    let data = l
+        .data
+        .chunks_exact(4)
+        .map(|c| (c[3] - (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])).clamp(0.0, 1.0))
+        .collect();
+    Field::from_data(l.width, l.height, l.extent(), data)
 }
 
 pub(crate) fn is_distance(f: &Field, source: &str) -> bool {
@@ -162,7 +176,7 @@ pub const RELIEF: OpSpec = OpSpec {
             .sweep(0.0, 0.9)
             .doc("Share of light from everywhere; the rest comes from the key light."),
         ParamSpec::color("ambient_color", "white").doc("Color of the ambient light."),
-        ParamSpec::float("intensity", 1.0).range(0.0, 10.0).sweep(0.5, 2.0).doc("Brightness of the key light."),
+        ParamSpec::float("light_strength", 1.0).range(0.0, 10.0).sweep(0.5, 2.0).doc("Brightness of the key light."),
         ParamSpec::float("specular", 0.15).range(0.0, 4.0).sweep(0.0, 1.0).doc("Highlight strength."),
         ParamSpec::float("gloss", 0.35)
             .range(0.0, 1.0)
@@ -195,7 +209,7 @@ fn relief_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let enc = |c: Color| if linear { lin(c) } else { [c.r, c.g, c.b] };
     let light = {
         let mut l = read_light(p, ctx)?;
-        l.intensity = p.f("intensity") as f32;
+        l.intensity = p.f("light_strength") as f32;
         l.color = enc(p.color("light_color"));
         l
     };
@@ -256,6 +270,7 @@ fn relief_height_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     check_shape(p.get("shape"), "relief_height")?;
     let out = match p.get("shape") {
+        Value::Layer(l) if p.s("source") == "darkness" => height::height_from_coverage(&darkness(l), &spec),
         Value::Layer(l) => height::height_from_alpha(l, &spec),
         Value::Field(f) => {
             if is_distance(f, p.s("source")) {

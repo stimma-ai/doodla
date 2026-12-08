@@ -177,7 +177,7 @@ def math_section():
         ("checkers", dd.pattern("checkers", spacing=40, like=g), "blur 6",
          dd.pattern("checkers", spacing=40, like=g).blur(6)),
         ("soft photo", inputs.photo("pearl-earring", 384, 400.0).field("lightness").blur(2.5), "sharpen",
-         inputs.photo("pearl-earring", 384, 400.0).field("lightness").blur(2.5).sharpen(radius=3, amount=2.5)),
+         inputs.photo("pearl-earring", 384, 400.0).field("lightness").blur(2.5).sharpen(radius=3, strength=2.5)),
         ("stripes", stripes, "warp by curl flow", stripes.warp(flow, distance=35)),
         ("noise, 3 octaves", dd.noise(scale=150, octaves=3, like=g, seed=8), "slope",
          dd.noise(scale=150, octaves=3, like=g, seed=8).slope().normalize()),
@@ -296,7 +296,7 @@ def _border_botanical():
     berries = dd.along_path(
         rect, spacing=37.0, corner_margin=44, alternate="flip_y", mirror_sides=True, taper=0.78
     )
-    for t in berries["edges"]:
+    for t in berries["transforms"]:
         if near_side_mid(t, 14.0):
             continue
         c.push()
@@ -392,7 +392,7 @@ def _border_art_deco():
     dia_even = [(0.0, -4.2), (4.6, 0.0), (0.0, 4.2), (-4.6, 0.0)]
     dia_odd = [(0.0, -5.8), (3.0, 0.0), (0.0, 5.8), (-3.0, 0.0)]
 
-    for t in b["edges"]:
+    for t in b["transforms"]:
         c.push()
         c.apply_matrix(t)
         c.no_fill()
@@ -488,12 +488,12 @@ def _border_rope_oval():
     outer_dots = dd.along_path(oval, spacing=10.5, offset=-13.0)
     c.no_stroke()
     c.fill(bronze)
-    for t in outer_dots["edges"]:
+    for t in outer_dots["transforms"]:
         c.circle(t[4], t[5], 2.5)
 
     inner_dots = dd.along_path(oval, spacing=11.0, offset=12.0)
     c.fill(ink)
-    for t in inner_dots["edges"]:
+    for t in inner_dots["transforms"]:
         c.circle(t[4], t[5], 2.7)
 
     # Twisted rope braid: exact closed-loop stretch with shingled S-strands.
@@ -520,7 +520,7 @@ def _border_rope_oval():
         c.draw_path(strand_hi)
         c.pop()
 
-    edges = rope["edges"]
+    edges = rope["transforms"]
     # Draw in reverse so each strand's head overlaps the next strand's tail cleanly.
     for t in reversed(edges):
         draw_strand(t)
@@ -669,7 +669,7 @@ def _border_filigree():
         .close()
     )
     mids = ((200, 44), (356, 200), (200, 356), (44, 200))
-    for t in b["edges"]:
+    for t in b["transforms"]:
         if any(math.hypot(t[4] - mx, t[5] - my) < 15.0 for mx, my in mids):
             continue
         c.push()
@@ -839,16 +839,16 @@ def symmetry_section():
         if gname in ("rotate", "mirror", "kaleidoscope"):
             a = 300
             m = motif(a) * 0.75 + np.array([10, -120])
-            ts = dd.symmetry(gname, n=7 if gname == "rotate" else 6, x=150, y=150)
+            ts = dd.symmetry(gname, n=7 if gname == "rotate" else 6, center=(150, 150))
         elif gname in ("p1_frieze", "p11g", "p1m1", "p2_frieze", "p2mg", "p11m", "p2mm"):
             a = 100
             m = motif(a) * 1.1 + np.array([0.0, 2.0])
-            ts = dd.symmetry(gname, cell=a, x=0, y=150, region=(0, 0, 300, 300))
+            ts = dd.symmetry(gname, cell=a, center=(0, 150), region=(0, 0, 300, 300))
         else:
             hexa = gname in ("p3", "p3m1", "p31m", "p6", "p6m")
             a = 110 if hexa else 100
             m = motif(a) * (0.8 if gname in ("p6m", "p4m", "p4g", "cmm", "p3m1", "p31m", "p6") else 1.0)
-            ts = dd.symmetry(gname, cell=a, x=0, y=0, region=(0, 0, 300, 300), ratio=1.2 if gname in
+            ts = dd.symmetry(gname, cell=a, center=(0, 0), region=(0, 0, 300, 300), ratio=1.2 if gname in
                              ("pm", "pg", "pmm", "pmg", "pgg", "cm", "cmm", "p1", "p2") else 1.0)
         items = []
         for t in ts:
@@ -872,7 +872,7 @@ def scatter_section():
         labels.append(f"scatter {kind} ({len(pts)})")
     # Stippling: Poisson disk with density from the photo's darkness.
     dens = photo.field("lightness").invert().levels(black=0.3, white=0.95, gamma=0.9)
-    pts = dd.scatter(spacing=2.6, density=dens, seed=2)
+    pts = dd.scatter(spacing=2.6, density_field=dens, seed=2)
     dots = [circle(x, y, 1.05, 8) for x, y, r in pts]
     cells.append(paint(g, (fill_ink(dots, g), "#141414")))
     labels.append(f"poisson stipple, density from a photo ({len(pts)})")
@@ -903,7 +903,7 @@ def scatter_section():
         items.append((c, "#%02x%02x%02x" % tuple(int(v * 255) for v in col)))
     cells.append(polygons(g, items, outline="#1d2433", width=0.6))
     labels.append(f"voronoi relax=3, colored from a photo ({len(rel)})")
-    pts = dd.scatter(spacing=16, density=photo.field("lightness").slope().normalize().levels(0, 0.4) + 0.08, seed=1)
+    pts = dd.scatter(spacing=16, density_field=photo.field("lightness").slope().normalize().levels(0, 0.4) + 0.08, seed=1)
     corners = [(0, 0), (400, 0), (400, 400), (0, 400)]
     tris = dd.delaunay(np.vstack([pts[:, :2], corners]))
     items = []
