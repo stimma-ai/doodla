@@ -535,8 +535,9 @@ pub const GLASS: OpSpec = OpSpec {
         ParamSpec::length("thickness", 0.0).optional().range(0.0, 1.0e6).sweep(5.0, 120.0).doc(
             "How far behind the glass the picture lies, in document units (or '12mm'). Each rib or dimple \
              bends the view by its slope times this distance, so the look depends on it compared with the \
-             pattern size: about one reed pitch keeps type readable with soft ribbing; three or more pitches \
-             and each reed shows its own squeezed, mirrored sliver. Default: about one pattern size.",
+             pattern size: a quarter of a reed pitch keeps type readable with soft ribbing; about one pitch \
+             breaks it into ribs; three or more pitches and each reed shows its own squeezed, mirrored sliver. \
+             Default: a quarter pitch for reeds, about one pattern size for the other surfaces.",
         ),
         P_IOR,
         P_DISPERSION,
@@ -559,12 +560,12 @@ pub const GLASS: OpSpec = OpSpec {
 };
 
 /// How far beneath patterned glass the picture lies by default, in pattern sizes.
-/// Reeds sit about one pitch above it, so type behind them stays readable with soft
-/// ribbing; a larger `thickness` takes them past their focal length, where each rib
-/// shows its own squeezed, mirrored sliver.
+/// Reeds sit about a quarter pitch above it, so type behind them stays readable with
+/// soft ribbing; a larger `thickness` takes them toward and past their focal length,
+/// where each rib shows its own squeezed, mirrored sliver.
 fn thick_factor(kind: Kind) -> f64 {
     match kind {
-        Kind::Reeded => 1.1,
+        Kind::Reeded => 0.25,
         Kind::Dimpled => 1.5,
         Kind::Hammered => 1.3,
         Kind::Pebbled => 1.1,

@@ -22,7 +22,7 @@ Returns the layer, changed in place, so calls chain.
 | `angle` | angle | `0.0` |  | Rotation of the pattern; reeds run vertically at 0. |
 | `depth` | float | `None` | -4 to 4 | How pronounced the relief is (negative inverts it: reeds become flutes). Default suits the surface or the op. |
 | `irregularity` | float | `0.15` | 0 to 2 | How far the pattern wanders from perfectly regular, as in hand-rolled glass. |
-| `thickness` | length | `None` | 0 to 1e+06 | How far behind the glass the picture lies, in document units (or '12mm'). Each rib or dimple bends the view by its slope times this distance, so the look depends on it compared with the pattern size: about one reed pitch keeps type readable with soft ribbing; three or more pitches and each reed shows its own squeezed, mirrored sliver. Default: about one pattern size. |
+| `thickness` | length | `None` | 0 to 1e+06 | How far behind the glass the picture lies, in document units (or '12mm'). Each rib or dimple bends the view by its slope times this distance, so the look depends on it compared with the pattern size: a quarter of a reed pitch keeps type readable with soft ribbing; about one pitch breaks it into ribs; three or more pitches and each reed shows its own squeezed, mirrored sliver. Default: a quarter pitch for reeds, about one pattern size for the other surfaces. |
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.3` | 0 to 2 | Color fringes where the surface is steep (red and blue bend differently), 0 none. |
 | `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
