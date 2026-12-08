@@ -6,7 +6,7 @@
 
 ### `contours`
 
-*material*. Contour lines of a field, as on a topographic map: a fine line every `interval`, a heavier index contour every `index_every` lines with its elevation set along it (the line cut away under the number, the top of the number facing uphill). Example: `p.contours(land, interval=20)`.
+*material*. Contour lines of a field, as on a topographic map: a fine line every `interval`, a heavier index contour every `index_every` lines with its elevation set along it (the line cut away under the number, the top of the number facing uphill). Example: `p.contours(dd.terrain(like=p, peak=1500), interval=20)`.
 
 ```python
 layer.contours(height, interval=None, index_every=5, levels=None, color='#9b6534', width=None, index_width=None, labels=True, label_size=None, label_spacing=None, font='sans', seed=None, *, mask=None, amount=1.0)
@@ -31,7 +31,7 @@ layer.contours(height, interval=None, index_every=5, levels=None, color='#9b6534
 
 ### `hillshade`
 
-*filter*. Shaded relief: lights the land of an elevation field from the top left so slopes facing the light brighten and those turned away fall into shadow, over what the layer already shows (multiply), as a gray relief alone (gray), or in the Swiss manner with cool blue-gray shadows, warm light and hazier lowlands (swiss). Example: `p.hillshade(land, style="swiss")`.
+*filter*. Shaded relief: lights the land of an elevation field from the top left so slopes facing the light brighten and those turned away fall into shadow, over what the layer already shows (multiply), as a gray relief alone (gray), or in the Swiss manner with cool blue-gray shadows, warm light and hazier lowlands (swiss). Example: `p.hillshade(dd.terrain(like=p), style="swiss")`.
 
 ```python
 layer.hillshade(height, style='multiply', strength=0.8, light_angle=-2.356194490192345, light_elevation=0.7853981633974483, exaggeration=1.0, z_scale=None, shadow_color=None, highlight_color=None, *, mask=None, amount=1.0)
@@ -53,7 +53,7 @@ layer.hillshade(height, style='multiply', strength=0.8, light_angle=-2.356194490
 
 ### `hypsometric`
 
-*material*. Elevation tints (hypsometric tints): paints the layer with a color for each elevation, lowland greens through tan and brown to pale summits, and water in blues that deepen offshore. Smooth, or in bands with `interval`. Example: `p.hypsometric(land, palette="alpine")`.
+*material*. Elevation tints (hypsometric tints): paints the layer with a color for each elevation, lowland greens through tan and brown to pale summits, and water in blues that deepen offshore. Smooth, or in bands with `interval`. Example: `p.hypsometric(dd.terrain(like=p, sea=0.3), palette="alpine")`.
 
 ```python
 layer.hypsometric(height, palette='atlas', colors=None, sea_level=0.0, water=True, low=None, high=None, interval=0.0, *, mask=None, amount=1.0)

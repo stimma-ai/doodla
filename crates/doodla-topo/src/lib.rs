@@ -153,7 +153,7 @@ pub const CONTOURS: OpSpec = OpSpec {
     name: "contours",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Contour lines of a field, as on a topographic map: a fine line every `interval`, a heavier index contour every `index_every` lines with its elevation set along it (the line cut away under the number, the top of the number facing uphill). Example: `p.contours(land, interval=20)`.",
+    doc: "Contour lines of a field, as on a topographic map: a fine line every `interval`, a heavier index contour every `index_every` lines with its elevation set along it (the line cut away under the number, the top of the number facing uphill). Example: `p.contours(dd.terrain(like=p, peak=1500), interval=20)`.",
     params: &[
         height(),
         interval(),
@@ -304,7 +304,7 @@ pub const HYPSOMETRIC: OpSpec = OpSpec {
     name: "hypsometric",
     family: FAMILY,
     kind: OpKind::Material,
-    doc: "Elevation tints (hypsometric tints): paints the layer with a color for each elevation, lowland greens through tan and brown to pale summits, and water in blues that deepen offshore. Smooth, or in bands with `interval`. Example: `p.hypsometric(land, palette=\"alpine\")`.",
+    doc: "Elevation tints (hypsometric tints): paints the layer with a color for each elevation, lowland greens through tan and brown to pale summits, and water in blues that deepen offshore. Smooth, or in bands with `interval`. Example: `p.hypsometric(dd.terrain(like=p, sea=0.3), palette=\"alpine\")`.",
     params: &[
         height(),
         ParamSpec::choice("palette", &shade::PALETTES, "atlas").doc(
@@ -366,7 +366,7 @@ pub const HILLSHADE: OpSpec = OpSpec {
     name: "hillshade",
     family: FAMILY,
     kind: OpKind::Filter,
-    doc: "Shaded relief: lights the land of an elevation field from the top left so slopes facing the light brighten and those turned away fall into shadow, over what the layer already shows (multiply), as a gray relief alone (gray), or in the Swiss manner with cool blue-gray shadows, warm light and hazier lowlands (swiss). Example: `p.hillshade(land, style=\"swiss\")`.",
+    doc: "Shaded relief: lights the land of an elevation field from the top left so slopes facing the light brighten and those turned away fall into shadow, over what the layer already shows (multiply), as a gray relief alone (gray), or in the Swiss manner with cool blue-gray shadows, warm light and hazier lowlands (swiss). Example: `p.hillshade(dd.terrain(like=p), style=\"swiss\")`.",
     params: &[
         height(),
         ParamSpec::choice("style", &["multiply", "gray", "swiss"], "multiply")

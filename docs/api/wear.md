@@ -27,7 +27,7 @@ layer.creases(pattern='crumple', count=4, width=None, strength=0.8, light_angle=
 
 ### `edge_wear`
 
-*filter*. Edge wear: corners rounded off, small chips bitten out of the edge, ink rubbed pale in a band along the edges (worst at the corners), and grime where hands hold it. Follows the layer's rectangle when it is opaque, else the outline of what is on it. Example: `card.edge_wear()`.
+*filter*. Edge wear: corners rounded off, small chips bitten out of the edge, ink rubbed pale in a band along the edges (worst at the corners), and grime where hands hold it. Follows the layer's rectangle when it is opaque, else the outline of what is on it. Example: `p.edge_wear()`; `p.edge_wear(rounding="0.2in", chips=0.8)`.
 
 ```python
 layer.edge_wear(width=None, strength=0.8, rounding=None, chips=0.4, soil=0.3, soil_color='#6a5a48', paper_color='#f2ecdf', erase=False, seed=None, *, mask=None, amount=1.0)

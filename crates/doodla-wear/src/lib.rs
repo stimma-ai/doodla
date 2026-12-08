@@ -765,7 +765,7 @@ pub const EDGE_WEAR: OpSpec = OpSpec {
     name: "edge_wear",
     family: FAMILY,
     kind: OpKind::Filter,
-    doc: "Edge wear: corners rounded off, small chips bitten out of the edge, ink rubbed pale in a band along the edges (worst at the corners), and grime where hands hold it. Follows the layer's rectangle when it is opaque, else the outline of what is on it. Example: `card.edge_wear()`.",
+    doc: "Edge wear: corners rounded off, small chips bitten out of the edge, ink rubbed pale in a band along the edges (worst at the corners), and grime where hands hold it. Follows the layer's rectangle when it is opaque, else the outline of what is on it. Example: `p.edge_wear()`; `p.edge_wear(rounding=\"0.2in\", chips=0.8)`.",
     params: &[
         ParamSpec::length("width", 0.0)
             .optional()
