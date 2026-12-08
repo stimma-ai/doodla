@@ -207,6 +207,8 @@ def apply(r: Roles, kwargs: dict, m: tuple, inch: float, density: float, target:
     k = scale_of(m)
     for name in r.rects:
         v = kwargs.get(name)
+        if isinstance(v, np.ndarray):
+            v = v.ravel().tolist()  # [[x, y], [w, h]] is a rectangle too
         if v is not None and len(v) == 2:
             v = (0.0, 0.0, *v)  # (width, height) sits at the origin
         if v is not None and len(v) == 4:

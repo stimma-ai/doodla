@@ -29,7 +29,7 @@ def _stock_fields(layer, name: str, kwargs: dict) -> dict:
     the layer is clear."""
     from .paper import sheet_for
 
-    extra = {k: v for k, v in kwargs.items() if k in ("_inch", "_seed", "_density")}
+    extra = {k: v for k, v in kwargs.items() if k in ("_inch", "_seed")}
     if kwargs.get("seed") is not None:
         extra["seed"] = kwargs["seed"]
     if float(layer.numpy()[..., 3].max(initial=0.0)) <= 0.0:

@@ -223,3 +223,13 @@ def test_rect_given_as_size_follows_the_transform():
     a.glass_panel(rect=(100, 100), reflection=0)
     b.glass_panel(rect=(0, 0, 100, 100), reflection=0)
     assert np.array_equal(a.numpy(), b.numpy())
+
+
+def test_rect_as_array_rows_follows_the_transform():
+    a, b = dd.Canvas(120, 120), dd.Canvas(120, 120)
+    for c in (a, b):
+        c.background(240)
+        c.translate(10, 10)
+    a.glass_panel(rect=np.array([[0, 0], [60, 60]]), reflection=0)
+    b.glass_panel(rect=(0, 0, 60, 60), reflection=0)
+    assert np.array_equal(a.numpy(), b.numpy())

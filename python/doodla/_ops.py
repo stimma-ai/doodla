@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import inspect
+import numbers
 from typing import Any
 
 from . import _native, _transform
@@ -195,9 +196,9 @@ def _check_color_mode(name: str, surface: Any, colors: tuple, kwargs: dict) -> N
 
     for k in colors:
         v = kwargs.get(k)
-        numeric = (isinstance(v, (int, float)) and not isinstance(v, bool)) or (
+        numeric = (isinstance(v, numbers.Real) and not isinstance(v, bool)) or (
             isinstance(v, (list, tuple)) and not isinstance(v, Color) and v
-            and all(isinstance(c, (int, float)) for c in v))
+            and all(isinstance(c, numbers.Real) for c in v))
         if numeric:
             m = mode()
             if tuple(m) != ("rgb", 255.0, 255.0, 255.0, 255.0):
