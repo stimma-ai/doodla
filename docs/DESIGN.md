@@ -225,6 +225,7 @@ workspace list, the `register` call list) are wired for every crate up front.
 | `doodla-print` | Letterpress, riso, halftone, screenprint |
 | `doodla-imagekit` | Sticker outline, torn edge, shadows, palette from image, duotone |
 | `doodla-smoke`, `doodla-fluid`, `doodla-glow`, `doodla-marble`, `doodla-growth`, `doodla-engrave`, `doodla-glass` | Later engines, stubbed now |
+| `doodla-ornament` | Ornamental geometry: interlace, knotwork, Islamic star patterns, rosettes, borders and frames |
 | `doodla-wear` | Wear and aging on any layer: scuffs, creases, stains, fading, foxing, sun bleaching, edge wear |
 | `doodla-topo` | Topographic maps: terrain, contours with labels, hypsometric tints, hillshade |
 | `bubbles` (Python only, `python/doodla/families/bubbles.py`) | Speech and thought bubbles: bodies, tails and text fitting, built on `Path` geometry |

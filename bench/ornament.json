@@ -1,0 +1,60 @@
+{
+  "family": "ornament",
+  "ops": {
+    "border": {
+      "kind": "material",
+      "ms": {
+        "1024": 3.27,
+        "2048": 4.1
+      },
+      "target_ms": 150.0
+    },
+    "interlace": {
+      "kind": "material",
+      "ms": {
+        "1024": 6.58,
+        "2048": 10.44
+      },
+      "target_ms": 150.0
+    },
+    "knotwork": {
+      "kind": "material",
+      "ms": {
+        "1024": 14.04,
+        "2048": 25.3
+      },
+      "target_ms": 150.0
+    },
+    "rosette": {
+      "kind": "material",
+      "ms": {
+        "1024": 5.83,
+        "2048": 11.25
+      },
+      "target_ms": 100.0
+    },
+    "star_pattern": {
+      "kind": "material",
+      "ms": {
+        "1024": 53.55,
+        "2048": 73.78
+      },
+      "target_ms": 200.0
+    }
+  },
+  "programs": {
+    "certificate": {
+      "kind": "program",
+      "ms": {
+        "1024": 65.77,
+        "2048": 173.56
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}

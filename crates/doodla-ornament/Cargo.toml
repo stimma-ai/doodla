@@ -1,0 +1,14 @@
+[package]
+name = "doodla-ornament"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+doodla-core.workspace = true
+doodla-fields = { path = "../doodla-fields" }
+doodla-vector = { path = "../doodla-vector" }
+
+[lints]
+workspace = true
