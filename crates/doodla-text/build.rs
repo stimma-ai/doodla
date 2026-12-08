@@ -44,12 +44,7 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let fonts_dir = manifest_dir.join("../../assets/fonts");
 
-    for &(name, rel) in CORE_FONTS {
+    for &(name, rel) in CORE_FONTS.iter().chain(FALLBACK_FONTS) {
         compress_font(&fonts_dir, &out_dir, name, rel);
-    }
-    if env::var_os("CARGO_FEATURE_FALLBACK_FONTS").is_some() {
-        for &(name, rel) in FALLBACK_FONTS {
-            compress_font(&fonts_dir, &out_dir, name, rel);
-        }
     }
 }

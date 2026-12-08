@@ -4,9 +4,9 @@ The five core families (Inter, EB Garamond, Playfair Display, Great Vibes and
 JetBrains Mono) are deflate-compressed at build time and compiled into
 `crates/doodla-text`, so default text works with zero configuration and no disk
 reads. The three Noto fallback script fonts (Arabic, Hebrew and Devanagari) are
-optional: they load lazily on demand in the Python frontend when those scripts
-are drawn, or can be compiled into the Rust library with the `fallback-fonts`
-Cargo feature.
+compiled in the same way, but the Python frontend registers each one only the
+first time text uses its script. The `fallback-fonts` Cargo feature registers
+them up front instead.
 
 Each font is licensed under the SIL Open Font License 1.1; the license travels
 with each family in its folder (`OFL.txt`). The files are unmodified copies
@@ -19,9 +19,9 @@ from the Google Fonts repository (`ofl/<family>/`).
 | Display serif | Playfair Display | `playfairdisplay/` roman and italic | `wght` 400..900 | Yes |
 | Calligraphic script | Great Vibes | `greatvibes/` | none | Yes |
 | Monospace | JetBrains Mono | `jetbrainsmono/` roman and italic | `wght` 100..800 | Yes |
-| Fallback: Arabic | Noto Naskh Arabic | `notonaskharabic/` | `wght` 400..700 | Feature `fallback-fonts` / lazy |
-| Fallback: Hebrew | Noto Sans Hebrew | `notosanshebrew/` | `wdth`, `wght` | Feature `fallback-fonts` / lazy |
-| Fallback: Devanagari | Noto Sans Devanagari | `notosansdevanagari/` | `wdth`, `wght` | Feature `fallback-fonts` / lazy |
+| Fallback: Arabic | Noto Naskh Arabic | `notonaskharabic/` | `wght` 400..700 | Yes, registered on first use |
+| Fallback: Hebrew | Noto Sans Hebrew | `notosanshebrew/` | `wdth`, `wght` | Yes, registered on first use |
+| Fallback: Devanagari | Noto Sans Devanagari | `notosansdevanagari/` | `wdth`, `wght` | Yes, registered on first use |
 
 Chinese, Japanese and Korean come from a separate optional package,
 `doodla-fonts-cjk` (`packages/doodla-fonts-cjk/`), because the fonts are 90 MB:

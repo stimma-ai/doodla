@@ -298,6 +298,13 @@ def _install(ns: dict) -> None:
                     except (ValueError, OSError):
                         pass
                     break
+            else:
+                data = _native.bundled_fallback_font(key)
+                if data:
+                    try:
+                        register_font(np.frombuffer(data, np.uint8))
+                    except ValueError:
+                        pass
 
     def _wrap_text_fn(orig):
         @functools.wraps(orig)

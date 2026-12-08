@@ -90,12 +90,7 @@ impl Face {
 
     /// Builds a face from build-time deflate-compressed static bytes.
     fn from_deflated(data: &'static [u8], bundled: bool) -> Result<Face> {
-        use flate2::read::DeflateDecoder;
-        use std::io::Read;
-        let mut dec = DeflateDecoder::new(data);
-        let mut raw = Vec::with_capacity(data.len() * 2);
-        dec.read_to_end(&mut raw).map_err(|e| Error::runtime(format!("a bundled font failed to decompress: {e}")))?;
-        Self::from_bytes(Arc::new(raw), 0, bundled)
+        Self::from_bytes(Arc::new(inflate(data)?), 0, bundled)
     }
 
     fn from_font(font: HrFont, bundled: bool) -> Face {
@@ -258,11 +253,11 @@ macro_rules! bundled {
     };
 }
 
-/// The bundled fonts: always the five core families; the three Noto fallback
-/// script fonts are included when the `fallback-fonts` feature is enabled
-/// (otherwise frontends load them lazily on demand).
+/// The bundled fonts: always the five core families, plus the three Noto
+/// fallback script fonts when the `fallback-fonts` feature is enabled (otherwise
+/// frontends register them on demand with [`bundled_fallback_font`]).
 fn bundled_files() -> Vec<Bundled> {
-    vec![
+    let mut files = vec![
         bundled!("inter_roman"),
         bundled!("inter_italic"),
         bundled!("ebgaramond_roman"),
@@ -272,13 +267,37 @@ fn bundled_files() -> Vec<Bundled> {
         bundled!("greatvibes_regular"),
         bundled!("jetbrainsmono_roman"),
         bundled!("jetbrainsmono_italic"),
-        #[cfg(feature = "fallback-fonts")]
-        bundled!("noto_arabic"),
-        #[cfg(feature = "fallback-fonts")]
-        bundled!("noto_hebrew"),
-        #[cfg(feature = "fallback-fonts")]
-        bundled!("noto_devanagari"),
-    ]
+    ];
+    if cfg!(feature = "fallback-fonts") {
+        files.extend(FALLBACK_DATA.iter().map(|&(_, data)| Bundled { data }));
+    }
+    files
+}
+
+/// The Noto fallback script fonts, deflate-compressed by `build.rs`, by script.
+/// They are always compiled in, so an installed wheel needs no font files on disk.
+const FALLBACK_DATA: &[(&str, &[u8])] = &[
+    ("arabic", include_bytes!(concat!(env!("OUT_DIR"), "/noto_arabic.ttf.deflate"))),
+    ("hebrew", include_bytes!(concat!(env!("OUT_DIR"), "/noto_hebrew.ttf.deflate"))),
+    ("devanagari", include_bytes!(concat!(env!("OUT_DIR"), "/noto_devanagari.ttf.deflate"))),
+];
+
+/// The font file of the bundled fallback font for `script` ("arabic", "hebrew"
+/// or "devanagari"), uncompressed and ready to register, or `None` for any
+/// other script.
+pub fn bundled_fallback_font(script: &str) -> Option<Vec<u8>> {
+    let &(_, data) = FALLBACK_DATA.iter().find(|(s, _)| *s == script)?;
+    inflate(data).ok()
+}
+
+fn inflate(data: &[u8]) -> Result<Vec<u8>> {
+    use flate2::read::DeflateDecoder;
+    use std::io::Read;
+    let mut raw = Vec::with_capacity(data.len() * 2);
+    DeflateDecoder::new(data)
+        .read_to_end(&mut raw)
+        .map_err(|e| Error::runtime(format!("a bundled font failed to decompress: {e}")))?;
+    Ok(raw)
 }
 
 /// Generic family names and the bundled family each stands for.
@@ -671,6 +690,18 @@ pub(crate) fn test_cjk_fonts() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_fonts_are_compiled_in() {
+        for (script, family) in
+            [("arabic", "Noto Naskh Arabic"), ("hebrew", "Noto Sans Hebrew"), ("devanagari", "Noto Sans Devanagari")]
+        {
+            let data = bundled_fallback_font(script).unwrap_or_else(|| panic!("no bundled {script} font"));
+            let face = Face::from_bytes(Arc::new(data), 0, false).unwrap();
+            assert_eq!(face.family, family);
+        }
+        assert!(bundled_fallback_font("latin").is_none());
+    }
 
     #[test]
     fn bundled_fonts_load_and_match() {
