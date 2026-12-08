@@ -58,6 +58,8 @@ jobs:
           arr = img.numpy()
           assert arr.shape == (192, 256, 4) and arr.max() > 0.5
           assert len(img.facts["text"]) == 1
+          glyphs = dd.text_layout("مرحبا שלום", size=24)["glyphs"]
+          assert {g["font"] for g in glyphs if g["text"].strip()} == {"Noto Naskh Arabic", "Noto Sans Hebrew"}
           print("Linux wheel smoke OK:", arr.shape)
           '
 
