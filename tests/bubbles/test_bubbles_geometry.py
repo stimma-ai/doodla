@@ -83,11 +83,16 @@ def test_negative_chat_bend_keeps_one_outline():
     assert len(b.subpaths()) == 1
 
 
-def test_first_puff_clears_the_body():
-    b = dd.bubble_path(0, 0, 180, 100, to=(-90, -76), shape="cloud", parts=True)
-    body = b.body
+@pytest.mark.parametrize("to,gap", [((-90, -76), 10), ((-44, -37), 0)])
+def test_first_puff_clears_the_body_and_trail_stops_at_tip(to, gap):
+    b = dd.bubble_path(0, 0, 180, 100, to=to, shape="cloud", gap=gap, parts=True)
     for puff in b.tails[0].subpaths():
-        assert body.intersect(puff).area() == pytest.approx(0, abs=1e-3)
+        assert b.body.intersect(puff).area() == pytest.approx(0, abs=1e-3)
+    d = (to[0] ** 2 + to[1] ** 2) ** 0.5
+    ux, uy = to[0] / d, to[1] / d
+    x, y, w, h = b.tails[0].bounds()
+    far = max((cx * ux + cy * uy) for cx in (x, x + w) for cy in (y, y + h))
+    assert far <= d - gap + 4  # the last puff ends near the stopping point
 
 
 def test_puffs_leave_the_body_alone():
@@ -96,9 +101,22 @@ def test_puffs_leave_the_body_alone():
     assert len(b.path.subpaths()) == 4
 
 
-def test_zigzag_root_stays_one_outline():
-    b = dd.bubble_path(0, 0, 180, 100, to=(10, 70), tail="zigzag")
+@pytest.mark.parametrize("to", [(10, 70), (95, 95)])
+def test_zigzag_stays_one_outline(to):
+    b = dd.bubble_path(0, 0, 180, 100, to=to, shape="rect", tail="zigzag")
     assert len(b.subpaths()) == 1
+
+
+def test_text_color_follows_stroke_with_custom_maxima():
+    p = dd.Canvas(300, 200)
+    p.background(255)
+    p.color_mode(dd.RGB, 1)
+    p.stroke(1, 0, 0)
+    p.fill(1)
+    p.text_size(30)
+    p.bubble(150, 100, 260, 160, text="RED")
+    inner = p.numpy()[70:130, 90:210]
+    assert ((inner[..., 0] > 0.7) & (inner[..., 1] < 0.3)).mean() > 0.01
 
 
 def test_text_color_follows_stroke_in_hsb():

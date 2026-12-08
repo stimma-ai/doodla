@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 
 from .. import _native
+from .vector import Color
 
 Path = _native.Path
 
@@ -201,36 +202,41 @@ def _tail(kind: str, body: Path, x: float, y: float, w: float, h: float, to: tup
 
     if kind == "thought":
         n = max(1, puffs)
-        r0, r1 = 0.1 * m, 0.035 * m
-        gap = 0.06 * m
-        radii = [r0 + (r1 - r0) * (i / max(1, n - 1)) for i in range(n)]
-        need = sum(2 * r for r in radii) + gap * n
-        # Shrink the puffs to a short trail; on a long one grow them a little and
-        # spread them out so the last puff ends at the tip.
-        k = max(out_len, 1e-6) / need
-        radii = [r * min(k, 1.3) for r in radii]
-        gap = gap * k if k < 1 else (out_len - sum(2 * r for r in radii)) / n
-        s = gap
-        pieces = []
         rng = random.Random(seed * 31 + 5)
+        squash = [0.82 + 0.1 * rng.random() for _ in range(n)]
+        ang = math.atan2(uy, ux) + math.pi / 2
+
+        def puff(i: int, r: float, s: float) -> Path:
+            # A slightly flattened puff, long across the trail.
+            return Path.ellipse(0, 0, r, r * squash[i]).rotate(ang).translate(ex + ux * s, ey + uy * s)
+
+        def fit(length: float) -> tuple[list[float], float]:
+            # Shrink the puffs to a short trail; on a long one grow them a little
+            # and spread them out so the last puff ends at the tip.
+            r0, r1 = 0.1 * m, 0.035 * m
+            radii = [r0 + (r1 - r0) * (i / max(1, n - 1)) for i in range(n)]
+            gap = 0.06 * m
+            k = max(length, 1e-6) / (sum(2 * r for r in radii) + gap * n)
+            radii = [r * min(k, 1.3) for r in radii]
+            return radii, (gap * k if k < 1 else (length - sum(2 * r for r in radii)) / n)
+
+        radii, gap = fit(out_len)
+        # The edge was found along the center line, but a puff is wider than that
+        # line: slide the trail out until the first puff clears the body, then fit
+        # the puffs again into what is left of the trail.
         clear = max(0.3 * gap, 0.01 * m)
+        slide = 0.0
+        for _ in range(60):
+            if body.intersect(puff(0, radii[0] + clear, slide + gap + radii[0])).area() <= 1e-6:
+                break
+            slide += 0.1 * radii[0]
+        if slide > 0:
+            radii, gap = fit(max(out_len - slide, 1e-6))
+        s = slide + gap
+        pieces = []
         for i, r in enumerate(radii):
             s += r
-            cx, cy = ex + ux * s, ey + uy * s
-            if i == 0:
-                # The edge was found along the center line; a puff is wider than
-                # that line, so slide it out until it clears the body all round.
-                ring = [(math.cos(a), math.sin(a)) for a in np.linspace(0, 2 * math.pi, 24, endpoint=False)]
-                for _ in range(40):
-                    if not any(body.contains(cx + (r + clear) * c, cy + (r + clear) * d) for c, d in ring):
-                        break
-                    s += 0.1 * r
-                    cx, cy = ex + ux * s, ey + uy * s
-            squash = 0.82 + 0.1 * rng.random()
-            # A slightly flattened puff, long across the trail.
-            a = Path.ellipse(0, 0, r, r * squash)
-            ang = math.atan2(uy, ux) + math.pi / 2
-            pieces.append(a.rotate(ang).translate(cx, cy))
+            pieces.append(puff(i, r, s))
             s += r + gap
         return None, pieces
 
@@ -257,10 +263,13 @@ def _tail(kind: str, body: Path, x: float, y: float, w: float, h: float, to: tup
             amp = (0.16 * m) * (1 if i % 2 else -1) * (0.8 + 0.4 * rng.random())
             cx = bx + (tx - bx) * t
             cy = by + (ty - by) * t
-            if i > 0 and not body.contains(cx, cy):
-                # Kink only once the bolt has left the body, so it cannot dip back in.
-                cx, cy = cx + px * amp, cy + py * amp
             hw = tw / 2 * (1 - t) ** 0.8
+            kx, ky = cx + px * amp, cy + py * amp
+            # Kink only where the whole width of the bolt is clear of the body, so
+            # it cannot dip back in.
+            if i > 0 and not any(body.contains(kx + px * o, ky + py * o) for o in (-hw, 0.0, hw)) \
+                    and not body.contains(cx, cy):
+                cx, cy = kx, ky
             left.append((cx + px * hw, cy + py * hw))
             right.append((cx - px * hw, cy - py * hw))
         pts = left + [(tx, ty)] + right[::-1]
@@ -425,11 +434,10 @@ def _bubble_method(self, x: float, y: float, w: float | None = None, h: float | 
         self.pop()
     self.draw_path(b.path)
     if text is not None:
-        ink = text_fill if text_fill is not None else (paint.get("stroke") or (0, 0, 0, 255))
+        # A Color keeps its value whatever the color mode or its maxima.
+        ink = text_fill if text_fill is not None else Color(*(paint.get("stroke") or (0, 0, 0, 255)))
         self.push()
         self.no_stroke()
-        if text_fill is None:
-            self.color_mode("rgb")  # the stroke color is stored as 0..255 RGBA
         self.fill(ink)
         if b.text_shape == "ellipse":
             # Lines flow inside the safe ellipse, long in the middle and short at
