@@ -1,0 +1,15 @@
+[package]
+name = "doodla-topo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+doodla-core.workspace = true
+doodla-fields = { path = "../doodla-fields" }
+doodla-vector = { path = "../doodla-vector" }
+doodla-text = { path = "../doodla-text" }
+
+[lints]
+workspace = true

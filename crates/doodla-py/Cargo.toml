@@ -31,6 +31,7 @@ doodla-marble = { path = "../doodla-marble" }
 doodla-growth = { path = "../doodla-growth" }
 doodla-engrave = { path = "../doodla-engrave" }
 doodla-glass = { path = "../doodla-glass" }
+doodla-topo = { path = "../doodla-topo" }
 
 [lints]
 workspace = true

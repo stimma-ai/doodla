@@ -224,6 +224,7 @@ dependencies = [
  "doodla-smoke",
  "doodla-strokes",
  "doodla-text",
+ "doodla-topo",
  "doodla-vector",
  "numpy",
  "pyo3",
@@ -264,6 +265,16 @@ dependencies = [
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
+]
+
+[[package]]
+name = "doodla-topo"
+version = "0.1.2"
+dependencies = [
+ "doodla-core",
+ "doodla-fields",
+ "doodla-text",
+ "doodla-vector",
 ]
 
 [[package]]

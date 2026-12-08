@@ -1,0 +1,68 @@
+{
+  "family": "topo",
+  "ops": {
+    "contours": {
+      "kind": "material",
+      "ms": {
+        "1024": 124.15,
+        "2048": 186.99
+      },
+      "target_ms": 200.0
+    },
+    "hillshade": {
+      "kind": "filter",
+      "ms": {
+        "1024": 4.39,
+        "2048": 10.84
+      },
+      "target_ms": 30.0
+    },
+    "hypsometric": {
+      "kind": "material",
+      "ms": {
+        "1024": 3.18,
+        "2048": 8.13
+      },
+      "target_ms": 30.0
+    },
+    "terrain": {
+      "kind": "field",
+      "ms": {
+        "1024": 81.37,
+        "2048": 140.63
+      },
+      "target_ms": 150.0
+    },
+    "topo_map": {
+      "kind": "material",
+      "ms": {
+        "1024": 150.44,
+        "2048": 314.16
+      },
+      "target_ms": 500.0
+    }
+  },
+  "programs": {
+    "atlas_page": {
+      "kind": "program",
+      "ms": {
+        "1024": 154.14,
+        "2048": 295.86
+      },
+      "target_ms": 2000.0
+    },
+    "survey_sheet": {
+      "kind": "program",
+      "ms": {
+        "1024": 167.02,
+        "2048": 374.06
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}
