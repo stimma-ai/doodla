@@ -25,8 +25,8 @@ def scrapbook(p):
     p.background(240)
     s = _photo()
     s.sticker()  # made apart from the document: reaches the region only by the paste
-    p.paste(s, x=60, y=40)
-    p.paste(_photo(40, 30).blur(radius=3, edges="extend"), x=150, y=110)
+    p.paste(s, center=(60, 40))
+    p.paste(_photo(40, 30).blur(radius=3, edges="extend"), center=(150, 110))
     p.fill(dd.palette(_photo())["accent"])  # taking a palette touches no region surface
     p.rect(10, 150, 30, 30)
 

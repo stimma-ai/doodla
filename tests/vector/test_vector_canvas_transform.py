@@ -64,7 +64,7 @@ def _branches(c, at, k, turn):
 
 def _photo_op(c, at, k, turn):
     x, y = at(30, 20)
-    c.place_photo(_photo(), x=x, y=y, width=40 * k, angle=turn, shadow="none")
+    c.place_photo(_photo(), center=(x, y), width=40 * k, angle=turn, shadow="none")
 
 
 def _emboss(c, at, k, turn):

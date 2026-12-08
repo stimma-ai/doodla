@@ -467,23 +467,23 @@ def every_way():
     add("sticker, cutout", ik(earth(560, at=(220, 220)), "sticker", border=18))
     t = ik(word("doodla", 190, "#e63946"), "sticker", border=22, gloss=0.5)
     page = desk("cardstock")
-    page.paste(image=t, x=500, y=500, angle="-6deg")
+    page.paste(image=t, center=(500, 500), angle="-6deg")
     cells.append(("sticker, type", page))
     cam = ik(camera_cutout(620, at=(190, 260)), "sticker", border=18, gloss=0.6)
     page = desk("kraft")
-    page.paste(image=cam, x=500, y=500, angle="-4deg")
+    page.paste(image=cam, center=(500, 500), angle="-4deg")
     cells.append(("sticker, camera cutout", page))
     mark = ik(emblem_mark(580, at=(210, 210)), "sticker", border=18, gloss=0.75, peel=0.18)
     page = desk("cardstock")
-    page.paste(image=mark, x=500, y=500, angle="3deg")
+    page.paste(image=mark, center=(500, 500), angle="3deg")
     cells.append(("sticker, logo mark", page))
     dood = ik(doodle_cactus(540, at=(230, 190)), "sticker", border=18, gloss=0.35)
     page = desk("kraft")
-    page.paste(image=dood, x=500, y=500, angle="-3deg")
+    page.paste(image=dood, center=(500, 500), angle="-3deg")
     cells.append(("sticker, stroke doodle", page))
     cam_sh = ik(camera_cutout(620, at=(190, 260)), "shadow", style="drop")
     page = desk("cardstock")
-    page.paste(image=cam_sh, x=500, y=500, angle="4deg")
+    page.paste(image=cam_sh, center=(500, 500), angle="4deg")
     cells.append(("cutout object, shadow", page))
     return cells
 
@@ -500,7 +500,7 @@ def jobs():
         return photo("pearl-earring", w, crop=crop)
 
     page = desk("cardstock")
-    page.paste(image=ik(snap(), "sticker"), x=500, y=500)
+    page.paste(image=ik(snap(), "sticker"), center=(500, 500))
     cells.append(("photo.sticker()", page))
     page = desk("cardstock")
     ik(page, "place_photo", image=ik(snap(), "frame", style="print"), x=500, y=500)
@@ -666,7 +666,7 @@ def card(pic, pal, title):
     c = dd.Canvas(W, W, density=pic.density)
     c.no_stroke()
     c.background(c.linear_gradient(0, 0, 0, W, [pal["lightest"], pal["colors"][1]]))
-    c.paste(image=pic, x=W / 2, y=W * 0.42, width=W * 0.62)
+    c.paste(image=pic, center=(W / 2, W * 0.42), width=W * 0.62)
     c.fill(pal["darkest"])
     c.text_font("Playfair Display")
     c.text_size(W * 0.075)
@@ -709,7 +709,7 @@ def collages():
         col = dd.collage(images=src, layout=layout, size=200, shadow="lifted" if layout != "grid" else "drop",
                          seed=4, **kw)
         page = desk("cold_press", *col.extent[2:], seed=21, density=col.density)
-        page.paste(image=col, x=col.extent[2] / 2, y=col.extent[3] / 2)
+        page.paste(image=col, center=(col.extent[2] / 2, col.extent[3] / 2))
         cells.append(page)
         labels.append(f"collage {layout}")
     return cells, labels
@@ -719,12 +719,12 @@ def collages():
 # Harness hooks
 
 ARGS = {
-    "tape": {"x": 500.0, "y": 80.0, "angle": "-8deg"},
-    "photo_corners": {"x": 150.0, "y": 150.0, "width": 700.0, "height": 700.0},
-    "paper_clip": {"x": 200.0, "y": 60.0, "angle": "80deg"},
-    "push_pin": {"x": 500.0, "y": 90.0},
-    "paste": {"x": 500.0, "y": 500.0, "scale": 0.6, "angle": "6deg", "shadow": "lifted"},
-    "place_photo": {"x": 500.0, "y": 500.0, "width": 600.0, "fix": "tape"},
+    "tape": {"center": (500.0, 80.0), "angle": "-8deg"},
+    "photo_corners": {"rect": (150.0, 150.0, 700.0, 700.0)},
+    "paper_clip": {"center": (200.0, 60.0), "angle": "80deg"},
+    "push_pin": {"center": (500.0, 90.0)},
+    "paste": {"center": (500.0, 500.0), "scale": 0.6, "angle": "6deg", "shadow": "lifted"},
+    "place_photo": {"center": (500.0, 500.0), "width": 600.0, "fix": "tape"},
     "collage": {"images": [inputs.photo("pearl-earring", 512), inputs.photo("blue-marble", 512), inputs.scene(512),
                            inputs.photo("pearl-earring", 512)]},
 }

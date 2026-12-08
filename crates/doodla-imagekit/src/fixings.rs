@@ -14,8 +14,10 @@ pub const PATTERNS: [&str; 4] = ["plain", "stripes", "dots", "grid"];
 pub const CORNER_STYLES: [&str; 2] = ["paper", "clear"];
 
 /// A document position in layer pixels.
-fn pos(layer: &Layer, p: &Params, x: &str, y: &str) -> (f32, f32) {
-    ((p.len(x) - layer.origin.0 * layer.density) as f32, (p.len(y) - layer.origin.1 * layer.density) as f32)
+/// A point parameter in pixels of `layer`.
+fn pos(layer: &Layer, p: &Params, name: &str) -> (f32, f32) {
+    let [x, y] = p.point(name).unwrap_or([0.0, 0.0]);
+    ((x - layer.origin.0 * layer.density) as f32, (y - layer.origin.1 * layer.density) as f32)
 }
 
 /// The tape op.
@@ -23,13 +25,12 @@ pub const TAPE: OpSpec = OpSpec {
     name: "tape",
     family: "imagekit",
     kind: OpKind::Filter,
-    doc: "Sticks a strip of tape onto the layer, centered at (x, y): masking (creped, cream), washi \
+    doc: "Sticks a strip of tape onto the layer, centered at center=(x, y): masking (creped, cream), washi \
           (translucent printed paper) or clear (glossy). It has torn ends, a few wrinkles and a faint shadow, \
           and what is under it shows through. To tape a photo to the page in one call, use \
           `p.place_photo(photo, fix='tape')`.",
     params: &[
-        ParamSpec::length("x", 0.0).required().geo(doodla_core::op::Geo::X).doc("Center x in document units."),
-        ParamSpec::length("y", 0.0).required().geo(doodla_core::op::Geo::Y).doc("Center y in document units."),
+        ParamSpec::point("center").required().doc("Center (x, y) in document units."),
         ParamSpec::length("length", 0.0)
             .optional()
             .range(0.0, 1.0e5)
@@ -52,7 +53,7 @@ pub const TAPE: OpSpec = OpSpec {
 fn tape_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let inch_px = (ctx.inch * ctx.density) as f32;
     let layer = ctx.layer()?;
-    let (cx, cy) = pos(layer, p, "x", "y");
+    let (cx, cy) = pos(layer, p, "center");
     let style = p.s("style");
     let mm = inch_px / 25.4;
     let width = if p.is_set("width") {
@@ -289,19 +290,12 @@ pub const PHOTO_CORNERS: OpSpec = OpSpec {
     name: "photo_corners",
     family: "imagekit",
     kind: OpKind::Filter,
-    doc: "Draws four mounting corners holding a photo whose top-left corner is at (x, y), with the given size \
-          and rotation about its center (match what you passed to paste()). Paper or clear, with shadows.",
+    doc: "Draws four mounting corners holding a photo at rect=(x, y, width, height), rotated about its center \
+          (match what you passed to paste()). Paper or clear, with shadows.",
     params: &[
-        ParamSpec::length("x", 0.0)
-            .required()
-            .geo(doodla_core::op::Geo::X)
-            .doc("Photo left edge in document units (before rotation)."),
-        ParamSpec::length("y", 0.0)
-            .required()
-            .geo(doodla_core::op::Geo::Y)
-            .doc("Photo top edge in document units (before rotation)."),
-        ParamSpec::length("width", 0.0).required().range(0.0, 1.0e6).doc("Photo width in document units."),
-        ParamSpec::length("height", 0.0).required().range(0.0, 1.0e6).doc("Photo height in document units."),
+        ParamSpec::rect("rect").required().doc(
+            "The photo's (x, y, width, height) in document units, before rotation (match what you passed to paste()).",
+        ),
         ParamSpec::angle("angle", 0.0)
             .geo(doodla_core::op::Geo::Angle)
             .doc("Photo rotation about its center, clockwise."),
@@ -317,8 +311,9 @@ pub const PHOTO_CORNERS: OpSpec = OpSpec {
 
 fn photo_corners_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
-    let (x0, y0) = pos(layer, p, "x", "y");
-    let (w, h) = (p.len("width") as f32, p.len("height") as f32);
+    let [rx, ry, rw, rh] = p.rect("rect").unwrap_or([0.0; 4]);
+    let (x0, y0) = ((rx - layer.origin.0 * layer.density) as f32, (ry - layer.origin.1 * layer.density) as f32);
+    let (w, h) = (rw as f32, rh as f32);
     let size = if p.is_set("size") { p.len("size") as f32 } else { 0.16 * w.min(h) };
     if !(size > 1e-3) {
         // A corner with no legs draws nothing (and its zero-area triangle would divide by zero).
@@ -385,8 +380,7 @@ pub const PAPER_CLIP: OpSpec = OpSpec {
     doc: "Draws a wire paper clip centered at (x, y), shaded like metal (or plastic-coated in any color), with \
           a tight shadow. Rotate it so it grips the edge of a photo.",
     params: &[
-        ParamSpec::length("x", 0.0).required().geo(doodla_core::op::Geo::X).doc("Center x in document units."),
-        ParamSpec::length("y", 0.0).required().geo(doodla_core::op::Geo::Y).doc("Center y in document units."),
+        ParamSpec::point("center").required().doc("Center (x, y) in document units."),
         ParamSpec::angle("angle", 0.0)
             .geo(doodla_core::op::Geo::Angle)
             .doc("Rotation of the clip's long axis, clockwise from +x."),
@@ -409,7 +403,7 @@ enum Prim {
 fn paper_clip_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let inch_px = (ctx.inch * ctx.density) as f32;
     let layer = ctx.layer()?;
-    let (cx, cy) = pos(layer, p, "x", "y");
+    let (cx, cy) = pos(layer, p, "center");
     let len = if p.is_set("size") { p.len("size") as f32 } else { 33.0 * inch_px / 25.4 };
     let angle = p.angle("angle") as f32;
     let base = rgb(p.color("color"));
@@ -533,17 +527,10 @@ pub const PUSH_PIN: OpSpec = OpSpec {
     name: "push_pin",
     family: "imagekit",
     kind: OpKind::Filter,
-    doc: "Draws a glossy plastic push pin stuck in at (x, y), seen from above, with the long shadow of its head \
+    doc: "Draws a glossy plastic push pin stuck in at center=(x, y), seen from above, with the long shadow of its head \
           and needle.",
     params: &[
-        ParamSpec::length("x", 0.0)
-            .required()
-            .geo(doodla_core::op::Geo::X)
-            .doc("Where the pin goes in, x, in document units."),
-        ParamSpec::length("y", 0.0)
-            .required()
-            .geo(doodla_core::op::Geo::Y)
-            .doc("Where the pin goes in, y, in document units."),
+        ParamSpec::point("center").required().doc("Where the pin goes in, (x, y) in document units."),
         ParamSpec::length("size", 0.0).optional().range(0.0, 1.0e5).doc("Head diameter. Default: a real pin, 11mm."),
         ParamSpec::color("color", "#d62828").doc("Plastic color."),
     ],
@@ -553,7 +540,7 @@ pub const PUSH_PIN: OpSpec = OpSpec {
 fn push_pin_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let inch_px = (ctx.inch * ctx.density) as f32;
     let layer = ctx.layer()?;
-    let (cx, cy) = pos(layer, p, "x", "y");
+    let (cx, cy) = pos(layer, p, "center");
     let size = if p.is_set("size") { p.len("size") as f32 } else { 11.0 * inch_px / 25.4 };
     let rr = 0.5 * size;
     let base = rgb(p.color("color"));

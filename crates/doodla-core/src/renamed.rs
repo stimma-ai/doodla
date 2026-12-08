@@ -121,7 +121,28 @@ pub static RENAMED: &[Renamed] = &[
     r(TEXT_OPS, "size", "font_size"),
     r(&["text_on_circle"], "cx", "center"),
     r(&["text_on_circle"], "cy", "center"),
+    // imagekit
+    r(&["paste", "place_photo", "push_pin", "paper_clip", "tape"], "x", "center"),
+    r(&["paste", "place_photo", "push_pin", "paper_clip", "tape"], "y", "center"),
+    r(&["photo_corners"], "x", "rect"),
+    r(&["photo_corners"], "y", "rect"),
+    r(&["photo_corners"], "width", "rect"),
+    r(&["photo_corners"], "height", "rect"),
+    r(&["shadow"], "angle", "shadow_angle"),
+    // marble
+    r(BATH_CENTERED, "x", "center"),
+    r(BATH_CENTERED, "y", "center"),
+    r(&["bath.spiral"], "clockwise", "turns (its sign: positive turns clockwise, negative counterclockwise)"),
+    r(&["bath.sprinkle"], "x", "region"),
+    r(&["bath.sprinkle"], "y", "region"),
+    r(&["bath.sprinkle"], "width", "region"),
+    r(&["bath.sprinkle"], "height", "region"),
+    r(&["marble_bath"], "width", "extent"),
+    r(&["marble_bath"], "height", "extent"),
 ];
+
+/// Bath methods that take `center=(x, y)` in place of `x=` and `y=`.
+const BATH_CENTERED: &[&str] = &["bath.drop", "bath.rings", "bath.spiral", "bath.stir", "bath.tine", "bath.vortex"];
 
 /// Text ops, whose `size` (the font size) is now `font_size`.
 const TEXT_OPS: &[&str] = &["text", "text_field", "text_layout", "text_on_circle", "text_on_path", "text_paths"];

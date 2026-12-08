@@ -33,10 +33,10 @@ ARGS = {
     "marble": {"pattern": "nonpareil"},
     "marble_stone": {"variety": "calacatta_gold"},
     "marble_bath": {"colors": ["#1c2a4a", "#d2a04a", "#ece2c8"]},
-    "bath.drop": {"x": 500.0, "y": 500.0, "radius": 60.0},
-    "bath.spiral": {"x": 500.0, "y": 500.0, "radius": 200.0, "width": 30.0},
+    "bath.drop": {"center": (500.0, 500.0), "radius": 60.0},
+    "bath.spiral": {"center": (500.0, 500.0), "radius": 200.0, "width": 30.0},
 }
-OBJECTS = {"bath": lambda base: dd.marble_bath(width=base.extent[2], height=base.extent[3])._handle}
+OBJECTS = {"bath": lambda base: dd.marble_bath(extent=(base.extent[2], base.extent[3]))._handle}
 TARGETS = {"marble": 300.0, "marble_stone": 300.0, "marble_bath": 5.0}
 SKIP_SWEEP = ["marble_bath"]
 
@@ -52,7 +52,7 @@ def square(inches: float, px: int, at=(0.0, 0.0)) -> dd.Layer:
 def bath(size, colors=None, seed=4, **kw):
     """A bath `size` = (w, h) in document units, at physical scale."""
     w, h = size
-    return dd.marble_bath(colors=colors, width=w, height=h, _inch=INCH, _seed=seed, **kw)
+    return dd.marble_bath(colors=colors, extent=(w, h), _inch=INCH, _seed=seed, **kw)
 
 
 def marbled(pattern, colors=None, inches=4.0, px=420, seed=4, **kw):
@@ -113,7 +113,7 @@ def bullseyes(b, u, pal):
     inks = [c for c, _ in pal[1:]]
     for j in range(3):
         for i in range(3):
-            b.rings(x=(0.7 + 1.3 * i) * u, y=(0.7 + 1.3 * j) * u, count=14, radius=0.17 * u, colors=inks,
+            b.rings(center=((0.7 + 1.3 * i) * u, (0.7 + 1.3 * j) * u), count=14, radius=0.17 * u, colors=inks,
                     variation=0.0)
 
 
@@ -123,18 +123,18 @@ def tools(px):
     d = math.pi / 2
     demos = {
         "rings (drops on one spot)": lambda b: None,
-        "tine": lambda b: b.tine(x=2 * u, y=2 * u, angle=d, shift=1.2 * u, width=0.12 * u),
+        "tine": lambda b: b.tine(center=(2 * u, 2 * u), angle=d, shift=1.2 * u, width=0.12 * u),
         "comb": lambda b: b.comb(angle=0, spacing=0.5 * u, shift=0.5 * u, width=0.12 * u),
         "comb back and forth": lambda b: (b.comb(angle=d, spacing=1.0 * u, shift=0.6 * u),
                                           b.comb(angle=d, spacing=1.0 * u, shift=-0.6 * u, offset=0.5 * u)),
         "wavy comb": lambda b: b.comb(angle=d, spacing=0.6 * u, shift=0.6 * u, width=0.15 * u, wave=0.2 * u,
                                       wavelength=0.8 * u),
         "bouquet comb": lambda b: b.bouquet_comb(angle=d, spacing=0.85 * u, wavelength=0.85 * u, turns=0.95),
-        "stir": lambda b: b.stir(x=2 * u, y=2 * u, radius=1.1 * u, shift=1.4 * u, width=0.25 * u),
-        "vortex": lambda b: b.vortex(x=2 * u, y=2 * u, radius=0.9 * u, turns=1.2),
+        "stir": lambda b: b.stir(center=(2 * u, 2 * u), radius=1.1 * u, shift=1.4 * u, width=0.25 * u),
+        "vortex": lambda b: b.vortex(center=(2 * u, 2 * u), radius=0.9 * u, turns=1.2),
         "stylus": lambda b: b.stylus([(0.3 * u + t * 3.4 * u, 2 * u + 1.1 * u * math.sin(t * 2 * math.pi * 1.5))
                                       for t in [i / 80 for i in range(81)]], width=0.1 * u),
-        "spiral": lambda b: b.spiral(x=2 * u, y=2 * u, radius=1.6 * u, turns=3, width=0.12 * u),
+        "spiral": lambda b: b.spiral(center=(2 * u, 2 * u), radius=1.6 * u, turns=3, width=0.12 * u),
         "blow": lambda b: b.blow(strength=1.0, scale=2.0 * u),
         "sprinkle over it": lambda b: b.sprinkle(radius=0.12 * u, coverage=0.5, colors=[pal[3][0], pal[2][0]],
                                                  order="mixed", veins=0.8),
@@ -169,7 +169,7 @@ def suminagashi(px):
     # By hand: a few spots dropped on many times, a stylus drawn through, a breath.
     b = bath((6 * u, 6 * u), [("#141414", 1.0)], seed=21)
     for (x, y, n) in [(2.0, 2.2, 90), (4.3, 3.6, 70), (2.6, 4.6, 50)]:
-        b.rings(x=x * u, y=y * u, count=n, radius=0.15 * u, colors=["#141414", "clear"], variation=0.5)
+        b.rings(center=(x * u, y * u), count=n, radius=0.15 * u, colors=["#141414", "clear"], variation=0.5)
     b.stylus([(0.4 * u + t * 5.2 * u, 3.0 * u + 0.8 * u * math.sin(t * 7.0)) for t in [i / 120 for i in range(121)]],
              width=0.15 * u, carry=0.6)
     b.blow(strength=0.7, scale=3.0 * u)

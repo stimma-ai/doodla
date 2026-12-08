@@ -79,12 +79,12 @@ impl Shadow {
         Shadow { style, angle, distance: d * size, blur: b * size + 0.5, opacity: o }
     }
 
-    /// Reads the shared shadow parameters (`angle`, `distance`, `blur`, `opacity`),
+    /// Reads the shared shadow parameters (`shadow_angle`, `distance`, `blur`, `opacity`),
     /// falling back to the style's defaults.
     pub fn from_params(style: Style, p: &Params, size: f32) -> Shadow {
         let mut s = Shadow::defaults(style, size);
-        if p.is_set("angle") {
-            s.angle = p.angle("angle") as f32;
+        if p.is_set("shadow_angle") {
+            s.angle = p.angle("shadow_angle") as f32;
         }
         if p.is_set("distance") {
             s.distance = p.len("distance") as f32;
@@ -373,7 +373,7 @@ pub const SHADOW: OpSpec = OpSpec {
           `p.place_photo(photo)`.",
     params: &[
         ParamSpec::choice("style", &STYLES, "drop").doc("drop, contact, long or lifted."),
-        ParamSpec::angle("angle", 0.0)
+        ParamSpec::angle("shadow_angle", 0.0)
             .optional()
             .doc("Direction the shadow falls, clockwise from +x with y down. Default '70deg' (down, a little right); '45deg' for long."),
         ParamSpec::length("distance", 0.0)

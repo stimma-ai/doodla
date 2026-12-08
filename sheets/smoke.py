@@ -498,9 +498,9 @@ _SRC = [(500.0, 950.0)]
 #: Arguments for sweeps and benchmarks.
 ARGS = {
     "smoke": {"sources": _SRC},
-    "smoke_point": {"x": 500, "y": 900},
+    "smoke_point": {"center": (500, 900)},
     "smoke_line": {"x1": 300, "y1": 900, "x2": 700, "y2": 900},
-    "smoke_ring": {"x": 500, "y": 800, "radius": 100},
+    "smoke_ring": {"center": (500, 800), "radius": 100},
     "smoke_path": {"points": [(300, 900), (500, 850), (700, 900)]},
     "smoke_area": {"field": dd.Field(np.ones((8, 8), np.float32), extent=(400.0, 850.0, 200.0, 100.0))},
     "fog": {"light_x": 800, "light_y": -100, "dust": 0.4},

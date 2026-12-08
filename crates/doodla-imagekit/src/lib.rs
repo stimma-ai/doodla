@@ -95,7 +95,8 @@ fn tape_reach(p: &Params) -> f64 {
 }
 
 fn corners_reach(p: &Params) -> f64 {
-    let size = len_or(p, "size", 0.16 * p.len("width").min(p.len("height")));
+    let [_, _, w, h] = p.rect("rect").unwrap_or([0.0; 4]);
+    let size = len_or(p, "size", 0.16 * w.min(h));
     gauss_reach(0.035 * size + 0.4) + (0.07 * size).ceil() + 2.0
 }
 

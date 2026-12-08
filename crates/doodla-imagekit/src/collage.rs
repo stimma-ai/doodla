@@ -526,18 +526,11 @@ pub const PASTE: OpSpec = OpSpec {
     name: "paste",
     family: "imagekit",
     kind: OpKind::Filter,
-    doc: "Draws another picture onto this layer, centered at (x, y) or where it already sits in the document, \
+    doc: "Draws another picture onto this layer, centered at center=(x, y) or where it already sits in the document, \
           rotated and scaled, with an optional shadow. The layer keeps its size.",
     params: &[
         ParamSpec::layer("image").required().doc("The picture to place."),
-        ParamSpec::length("x", 0.0)
-            .optional()
-            .geo(doodla_core::op::Geo::X)
-            .doc("Center of the picture, in document units. Default: where the picture already sits in the document."),
-        ParamSpec::length("y", 0.0)
-            .optional()
-            .geo(doodla_core::op::Geo::Y)
-            .doc("Center of the picture, in document units. Default: where the picture already sits in the document."),
+        ParamSpec::point("center").doc("Center of the picture (x, y). Default: where the picture already sits in the document."),
         ParamSpec::length("width", 0.0)
             .optional()
             .range(0.0, 1.0e6)
@@ -562,8 +555,7 @@ fn paste_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let own_w = img.width as f64 / img.density;
     let scale = if p.is_set("width") { p.f("width") / own_w } else { p.f("scale") };
     let e = img.extent();
-    let cx = if p.is_set("x") { p.f("x") } else { e.x + 0.5 * e.w };
-    let cy = if p.is_set("y") { p.f("y") } else { e.y + 0.5 * e.h };
+    let [cx, cy] = p.point_doc("center").unwrap_or([e.x + 0.5 * e.w, e.y + 0.5 * e.h]);
     let pl = Placement { cx, cy, scale, angle: p.angle("angle") };
     let sh = shadow_choice(p, "shadow", p.color("shadow_color"));
     let mode = doodla_core::BlendMode::parse(p.s("blend"))?;
@@ -634,8 +626,7 @@ pub fn fix_photo(dst: &mut Layer, g: &PhotoGeom, fix: &str, seed: u64, env: Env)
             call(
                 "tape",
                 vec![
-                    arg("x", Value::Float(x)),
-                    arg("y", Value::Float(y)),
+                    arg("center", Value::List(vec![Value::Float(x), Value::Float(y)])),
                     arg("angle", deg(g.angle + sym(0.12))),
                     arg("width", Value::Float(tw)),
                     arg("length", Value::Float((3.4 + sym(0.5)) * tw)),
@@ -651,8 +642,7 @@ pub fn fix_photo(dst: &mut Layer, g: &PhotoGeom, fix: &str, seed: u64, env: Env)
                 call(
                     "tape",
                     vec![
-                        arg("x", Value::Float(x)),
-                        arg("y", Value::Float(y)),
+                        arg("center", Value::List(vec![Value::Float(x), Value::Float(y)])),
                         arg("angle", deg(a)),
                         arg("width", Value::Float(tw)),
                         arg("length", Value::Float((2.8 + sym(0.4)) * tw)),
@@ -665,16 +655,21 @@ pub fn fix_photo(dst: &mut Layer, g: &PhotoGeom, fix: &str, seed: u64, env: Env)
         "corners" => call(
             "photo_corners",
             vec![
-                arg("x", Value::Float(g.cx - 0.5 * g.w)),
-                arg("y", Value::Float(g.cy - 0.5 * g.h)),
-                arg("width", Value::Float(g.w)),
-                arg("height", Value::Float(g.h)),
+                arg(
+                    "rect",
+                    Value::List(vec![
+                        Value::Float(g.cx - 0.5 * g.w),
+                        Value::Float(g.cy - 0.5 * g.h),
+                        Value::Float(g.w),
+                        Value::Float(g.h),
+                    ]),
+                ),
                 arg("angle", deg(g.angle)),
             ],
         ),
         "pin" => {
             let (x, y) = g.at(sym(0.06 * g.w), -0.5 * g.h + 0.07 * g.h);
-            let mut a = vec![arg("x", Value::Float(x)), arg("y", Value::Float(y))];
+            let mut a = vec![arg("center", Value::List(vec![Value::Float(x), Value::Float(y)]))];
             // A real pin, unless the photo is tiny.
             let real = 11.0 / 25.4 * env.inch;
             if real > 0.2 * short {
@@ -685,8 +680,7 @@ pub fn fix_photo(dst: &mut Layer, g: &PhotoGeom, fix: &str, seed: u64, env: Env)
         "clip" => {
             let (x, y) = g.at(-0.22 * g.w + sym(0.05 * g.w), -0.5 * g.h + 0.06 * short);
             let mut a = vec![
-                arg("x", Value::Float(x)),
-                arg("y", Value::Float(y)),
+                arg("center", Value::List(vec![Value::Float(x), Value::Float(y)])),
                 arg("angle", deg(g.angle + std::f64::consts::FRAC_PI_2 + sym(0.08))),
             ];
             let real = 33.0 / 25.4 * env.inch;
@@ -740,18 +734,11 @@ pub const PLACE_PHOTO: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Lays a photo on this layer the way a print lies on a desk: turned a little (seeded), with the shadow of \
           a print whose corners lift off the surface, and optionally held down with tape, photo corners, a push \
-          pin or a paper clip. Examples: `p.place_photo(photo, x=300, y=200)`; tape it to the page with \
-          `p.place_photo(photo, x=300, y=200, fix='tape')`.",
+          pin or a paper clip. Examples: `p.place_photo(photo, center=(300, 200))`; tape it to the page with \
+          `p.place_photo(photo, center=(300, 200), fix='tape')`.",
     params: &[
         ParamSpec::layer("image").required().doc("The photo (frame or trim it first for a print, instant photo or torn scrap)."),
-        ParamSpec::length("x", 0.0)
-            .optional()
-            .geo(doodla_core::op::Geo::X)
-            .doc("Center of the photo, in document units. Default: where the photo already sits in the document."),
-        ParamSpec::length("y", 0.0)
-            .optional()
-            .geo(doodla_core::op::Geo::Y)
-            .doc("Center of the photo, in document units. Default: where the photo already sits in the document."),
+        ParamSpec::point("center").doc("Center of the photo (x, y). Default: where the photo already sits in the document."),
         ParamSpec::length("width", 0.0)
             .optional()
             .range(0.0, 1.0e6)
@@ -776,8 +763,7 @@ fn place_photo_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let own_w = img.width as f64 / img.density;
     let scale = if p.is_set("width") { p.f("width") / own_w } else { 1.0 };
     let e = img.extent();
-    let cx = if p.is_set("x") { p.f("x") } else { e.x + 0.5 * e.w };
-    let cy = if p.is_set("y") { p.f("y") } else { e.y + 0.5 * e.h };
+    let [cx, cy] = p.point_doc("center").unwrap_or([e.x + 0.5 * e.w, e.y + 0.5 * e.h]);
     let angle = if p.is_set("angle") {
         p.angle("angle")
     } else {

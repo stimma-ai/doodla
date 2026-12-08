@@ -38,7 +38,7 @@ def test_named_pattern_is_laid_out_on_the_document_not_the_region(prog):
 
 @dd.program(size=(200, 220))
 def rocked(p, seed: int = 7):
-    b = dd.marble_bath(width=200, height=220, _inch=20, seed=7).pattern("stone").rock(spacing=3.1)
+    b = dd.marble_bath(extent=(200, 220), _inch=20, seed=7).pattern("stone").rock(spacing=3.1)
     p.marble(b, variation=0, opacity=1)
 
 

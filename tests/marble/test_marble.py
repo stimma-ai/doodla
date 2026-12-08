@@ -49,19 +49,19 @@ def test_suminagashi_paper_default_and_transparent_option():
 
 
 def test_bath_methods_chain_and_report_facts():
-    b = dd.marble_bath(colors=["navy", ("gold", 2), "ivory"], width=200, height=200, _inch=INCH, _seed=1)
+    b = dd.marble_bath(colors=["navy", ("gold", 2), "ivory"], extent=(200, 200), _inch=INCH, _seed=1)
     assert isinstance(b, dd.Bath)
     out = (b.sprinkle(radius=12, coverage=1.5)
            .comb(angle="90deg", spacing=30)
            .bouquet_comb(angle="90deg", spacing=40)
-           .tine(x=100, y=100, angle=0.3, shift=40)
-           .stir(x=100, y=100, radius=50)
-           .vortex(x=60, y=60, radius=25, turns=0.8)
+           .tine(center=(100, 100), angle=0.3, shift=40)
+           .stir(center=(100, 100), radius=50)
+           .vortex(center=(60, 60), radius=25, turns=0.8)
            .stylus([(10, 10), (100, 150), (190, 20)], width=6)
-           .spiral(x=150, y=150, radius=40)
+           .spiral(center=(150, 150), radius=40)
            .blow(strength=0.5)
-           .rings(x=50, y=150, count=10, colors=["black", "clear"])
-           .drop(x=100, y=100, radius=20, color="crimson", veins=0.8)
+           .rings(center=(50, 150), count=10, colors=["black", "clear"])
+           .drop(center=(100, 100), radius=20, color="crimson", veins=0.8)
            .rock()
            .pattern("feather"))
     assert out is not None
@@ -73,9 +73,9 @@ def test_bath_methods_chain_and_report_facts():
 
 
 def test_drop_pushes_ink_outward_and_keeps_its_area():
-    b = dd.marble_bath(colors=["black"], width=100, height=100)
-    b.drop(x=50, y=50, radius=20, color="black")
-    b.drop(x=50, y=50, radius=20, color="white")
+    b = dd.marble_bath(colors=["black"], extent=(100, 100))
+    b.drop(center=(50, 50), radius=20, color="black")
+    b.drop(center=(50, 50), radius=20, color="white")
     lay = dd.Layer(100, 100, density=2.0).marble(b, variation=0, opacity=1)
     a = lay.numpy()
     white = (a[..., 0] > 0.5) & (a[..., 3] > 0.5)
@@ -134,16 +134,16 @@ def test_same_program_same_pixels_and_scale_independent():
 def test_errors_are_helpful():
     with pytest.raises(ValueError, match="Did you mean 'chevron'"):
         layer().marble(pattern="chevorn")
-    with pytest.raises(ValueError, match="width= and height="):
+    with pytest.raises(ValueError, match="extent=\(width, height\)"):
         dd.marble_bath().sprinkle()
     with pytest.raises(ValueError, match="weights has 1 numbers but colors has 2"):
         dd.marble_bath(colors=["red", "blue"], weights=[1])
     with pytest.raises(TypeError, match="Did you mean 'spacing'"):
-        dd.marble_bath(width=10, height=10).comb(spacng=3)
+        dd.marble_bath(extent=(10, 10)).comb(spacng=3)
 
 
 def test_camel_case_names():
-    b = dd.marbleBath(width=100, height=100, _inch=INCH)
+    b = dd.marbleBath(extent=(100, 100), _inch=INCH)
     b.pattern("stone")
     dd.Layer(100, 100).marble(b, variation=0.1)
 
@@ -171,9 +171,9 @@ def test_golden_nonpareil():
 
 
 def test_bath_repr_and_preview():
-    b = dd.marble_bath(width=300, height=200, _inch=INCH).pattern("chevron")
+    b = dd.marble_bath(extent=(300, 200), _inch=INCH).pattern("chevron")
     assert repr(b).startswith("<doodla Bath:") and "300 x 200" in repr(b)
-    lay = b.preview(width=150, veins=0.3)
+    lay = b.preview(width_px=150, veins=0.3)
     assert lay.size == (150, 100) and lay.numpy()[..., 3].mean() > 0.9
     with pytest.raises(ValueError, match="no size"):
         dd.marble_bath().preview()

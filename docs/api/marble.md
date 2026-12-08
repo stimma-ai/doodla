@@ -62,13 +62,12 @@ bath.comb(angle=0.0, spacing=None, shift=None, width=None, offset=0.0, wave=0.0,
 *method*. Drops one disc of ink. Everything already on the bath is pushed outward around it, keeping its area.
 
 ```python
-bath.drop(x, y, radius, color=None, veins=0.0)
+bath.drop(center, radius, color=None, veins=0.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required | -1e+07 to 1e+07 | Center x. |
-| `y` | length | required | -1e+07 to 1e+07 | Center y. |
+| `center` | point | required | -1e+07 to 1e+07 | Center (x, y). |
 | `radius` | length | required | 0 to 1e+07 | Radius of the spread drop. |
 | `color` | any | `None` |  | A color, a palette index, or None to pick from the palette by weight. 'clear' is bare water. |
 | `veins` | float | `0.0` | 0 to 1.5 | Darker rim where pigment gathers. |
@@ -101,13 +100,12 @@ bath.pattern(style='stone', scale=1.0, angle=0.0, seed=None)
 *method*. Drops ink again and again on one spot, cycling through colors, so earlier drops spread into concentric rings: the start of suminagashi. Include 'clear' for bare rings.
 
 ```python
-bath.rings(x, y, count=16, radius=None, variation=0.4, colors=None, seed=None)
+bath.rings(center, count=16, radius=None, variation=0.4, colors=None, seed=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required | -1e+07 to 1e+07 | Center x. |
-| `y` | length | required | -1e+07 to 1e+07 | Center y. |
+| `center` | point | required | -1e+07 to 1e+07 | Center (x, y). |
 | `count` | int | `16` | 1 to 2000 | Number of drops. |
 | `radius` | length | `None` | 0 to 1e+07 | Typical drop radius; default 0.09 inch. |
 | `variation` | float | `0.4` | 0 to 0.95 | Spread of drop sizes. |
@@ -131,28 +129,26 @@ bath.rock(angle=0.7853981633974483, spacing=None, strength=0.78, undulate=None)
 
 ### `bath.spiral`
 
-*method*. Drags a stylus in a spiral from (x, y) out to `radius`, winding the ink into a spiral.
+*method*. Drags a stylus in a spiral from center out to `radius`, winding the ink into a spiral; the sign of `turns` sets the direction.
 
 ```python
-bath.spiral(x, y, radius, turns=3.0, width=None, carry=0.6, clockwise=False)
+bath.spiral(center, radius, turns=3.0, width=None, carry=0.6)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required | -1e+07 to 1e+07 | Center x. |
-| `y` | length | required | -1e+07 to 1e+07 | Center y. |
+| `center` | point | required | -1e+07 to 1e+07 | Center (x, y). |
 | `radius` | length | required | 0 to 1e+07 | Outer radius. |
-| `turns` | float | `3.0` | 0.1 to 100 | Number of turns. |
+| `turns` | float | `3.0` | -100 to 100 | Number of turns; positive winds clockwise on screen (y down), negative counterclockwise. |
 | `width` | length | `None` | 0 to 1e+07 | Falloff distance; default 0.1 inch. |
 | `carry` | float | `0.6` | 0 to 1 | How strongly ink on the path is carried along: 1 most, 0 not at all. |
-| `clockwise` | bool | `False` |  | Wind clockwise on screen instead of counterclockwise. |
 
 ### `bath.sprinkle`
 
 *method*. Sprinkles many drops at random over the bath (or a region) until their area is `coverage` times the region's. In 'sequence' order each color is thrown in turn, so earlier colors are squeezed into veins between later ones: the stone pattern.
 
 ```python
-bath.sprinkle(radius=None, coverage=1.3, variation=0.35, colors=None, weights=None, order='sequence', veins=0.0, x=None, y=None, width=None, height=None, seed=None)
+bath.sprinkle(radius=None, coverage=1.3, variation=0.35, colors=None, weights=None, order='sequence', veins=0.0, region=None, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -164,24 +160,20 @@ bath.sprinkle(radius=None, coverage=1.3, variation=0.35, colors=None, weights=No
 | `weights` | any | `None` |  | Weights for the colors. |
 | `order` | `'sequence'` \| `'mixed'` | `'sequence'` |  | 'sequence' throws each color in turn; 'mixed' interleaves them. |
 | `veins` | float | `0.0` | 0 to 1.5 | Darker rims on these drops. |
-| `x` | length | `None` | -1e+07 to 1e+07 | Region left; default the whole bath plus a margin. |
-| `y` | length | `None` | -1e+07 to 1e+07 | Region top. |
-| `width` | length | `None` | 0 to 1e+07 | Region width. |
-| `height` | length | `None` | 0 to 1e+07 | Region height. |
+| `region` | rect | `None` |  | (x, y, width, height) to sprinkle; default the whole bath plus a margin. |
 | `seed` | seed | `None` |  | Seed; default the bath's next random stream. |
 
 ### `bath.stir`
 
-*method*. Stirs with a stylus around a circle of `radius` about (x, y): ink on the circle moves `shift` along it. With `spacing`, concentric circles that far apart stir together (a circular comb).
+*method*. Stirs with a stylus around a circle of `radius` about center: ink on the circle moves `shift` along it. With `spacing`, concentric circles that far apart stir together (a circular comb).
 
 ```python
-bath.stir(x, y, radius, shift=None, width=None, spacing=0.0)
+bath.stir(center, radius, shift=None, width=None, spacing=0.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required | -1e+07 to 1e+07 | Center x. |
-| `y` | length | required | -1e+07 to 1e+07 | Center y. |
+| `center` | point | required | -1e+07 to 1e+07 | Center (x, y). |
 | `radius` | length | required | 0 to 1e+07 | Radius of the circle. |
 | `shift` | length | `None` | -1e+07 to 1e+07 | Arc length ink on the circle travels; negative stirs the other way. Default one radian. |
 | `width` | length | `None` | 0 to 1e+07 | Falloff distance; default 0.15 inch. |
@@ -203,32 +195,30 @@ bath.stylus(points, width=None, carry=0.8)
 
 ### `bath.tine`
 
-*method*. Draws one straight tine through the whole bath along a line through (x, y). Ink at the line moves `shift` along it; the pull fades with distance over about `width`.
+*method*. Draws one straight tine through the whole bath along a line through center. Ink at the line moves `shift` along it; the pull fades with distance over about `width`.
 
 ```python
-bath.tine(x, y, angle=0.0, shift=None, width=None)
+bath.tine(center, angle=0.0, shift=None, width=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required | -1e+07 to 1e+07 | A point on the line, x. |
-| `y` | length | required | -1e+07 to 1e+07 | A point on the line, y. |
+| `center` | point | required | -1e+07 to 1e+07 | A point (x, y) the line passes through. |
 | `angle` | angle | `0.0` | -10000 to 10000 | Direction the tine moves (0 = right, '90deg' = down). |
 | `shift` | length | `None` | -1e+07 to 1e+07 | How far ink at the tine moves; default 1 inch. |
 | `width` | length | `None` | 0 to 1e+07 | Falloff distance; default 0.15 inch. |
 
 ### `bath.vortex`
 
-*method*. A vortex at (x, y): ink turns `turns` times at the center, less with distance, fading out by about twice the radius. Makes curls and spirals.
+*method*. A vortex at center: ink turns `turns` times at the center, less with distance, fading out by about twice the radius. Makes curls and spirals.
 
 ```python
-bath.vortex(x, y, radius, turns=1.0)
+bath.vortex(center, radius, turns=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required | -1e+07 to 1e+07 | Center x. |
-| `y` | length | required | -1e+07 to 1e+07 | Center y. |
+| `center` | point | required | -1e+07 to 1e+07 | Center (x, y). |
 | `radius` | length | required | 0 to 1e+07 | Size of the vortex core. |
 | `turns` | float | `1.0` | -50 to 50 | Turns at the center; positive turns clockwise on screen (y down), negative counterclockwise. |
 
@@ -265,7 +255,7 @@ layer.marble(bath=None, pattern='stone', colors=None, weights=None, ground=None,
 *constructor*. A marbling bath: a palette of floating inks you drop, comb, stir and blow, then lift onto a layer with layer.marble(bath). Its methods return the bath, so calls chain: `bath = dd.marble_bath(); p.marble(bath.sprinkle().comb(angle='90deg').comb())`. Lengths are document units; inside a program the bath covers the canvas.
 
 ```python
-dd.marble_bath(colors=None, weights=None, ground=None, width=None, height=None, seed=None)
+dd.marble_bath(colors=None, weights=None, ground=None, extent=None, seed=None)
 ```
 
 | parameter | type | default | range | |
@@ -273,8 +263,7 @@ dd.marble_bath(colors=None, weights=None, ground=None, width=None, height=None, 
 | `colors` | any | `None` |  | Palette: colors, each optionally paired with a weight; default indigo, verdigris, madder, ochre, cream. |
 | `weights` | any | `None` |  | Weights for the colors, one per color. |
 | `ground` | color | `None` |  | Color of the bath where no ink lands; default none (the paper shows). |
-| `width` | length | `None` | 0 to 1e+07 | Width of the bath when not in a program. |
-| `height` | length | `None` | 0 to 1e+07 | Height of the bath when not in a program. |
+| `extent` | rect | `None` |  | (width, height) or (x, y, width, height) of the bath when not in a program. |
 | `seed` | seed | `None` |  | Seed for every random choice the bath makes. |
 
 Also available as `marbleBath`.

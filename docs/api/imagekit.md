@@ -67,13 +67,12 @@ dd.palette(image, n=5)
 *filter*. Draws a wire paper clip centered at (x, y), shaded like metal (or plastic-coated in any color), with a tight shadow. Rotate it so it grips the edge of a photo.
 
 ```python
-layer.paper_clip(x, y, angle=0.0, size=None, color='#c9ccd2', *, mask=None, amount=1.0)
+layer.paper_clip(center, angle=0.0, size=None, color='#c9ccd2', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required |  | Center x in document units. |
-| `y` | length | required |  | Center y in document units. |
+| `center` | point | required |  | Center (x, y) in document units. |
 | `angle` | angle | `0.0` |  | Rotation of the clip's long axis, clockwise from +x. |
 | `size` | length | `None` | 0 to 100000 | Length of the clip. Default: a real clip, 33mm. |
 | `color` | color | `'#c9ccd2'` |  | Wire color: silver by default; try gold or any bright plastic color. |
@@ -84,17 +83,16 @@ Also available as `paperClip`.
 
 ### `paste`
 
-*filter*. Draws another picture onto this layer, centered at (x, y) or where it already sits in the document, rotated and scaled, with an optional shadow. The layer keeps its size.
+*filter*. Draws another picture onto this layer, centered at center=(x, y) or where it already sits in the document, rotated and scaled, with an optional shadow. The layer keeps its size.
 
 ```python
-layer.paste(image, x=None, y=None, width=None, scale=1.0, angle=0.0, shadow='none', shadow_color='black', linear=True, blend='normal', opacity=1.0, *, mask=None, amount=1.0)
+layer.paste(image, center=None, width=None, scale=1.0, angle=0.0, shadow='none', shadow_color='black', linear=True, blend='normal', opacity=1.0, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `image` | layer | required |  | The picture to place. |
-| `x` | length | `None` |  | Center of the picture, in document units. Default: where the picture already sits in the document. |
-| `y` | length | `None` |  | Center of the picture, in document units. Default: where the picture already sits in the document. |
+| `center` | point | `None` |  | Center of the picture (x, y). Default: where the picture already sits in the document. |
 | `width` | length | `None` | 0 to 1e+06 | Width on the page in document units. Default: the picture's own width times scale. |
 | `scale` | float | `1.0` | 0 to 100 | Size relative to the picture's own size. |
 | `angle` | angle | `0.0` |  | Rotation, clockwise. |
@@ -108,18 +106,15 @@ layer.paste(image, x=None, y=None, width=None, scale=1.0, angle=0.0, shadow='non
 
 ### `photo_corners`
 
-*filter*. Draws four mounting corners holding a photo whose top-left corner is at (x, y), with the given size and rotation about its center (match what you passed to paste()). Paper or clear, with shadows.
+*filter*. Draws four mounting corners holding a photo at rect=(x, y, width, height), rotated about its center (match what you passed to paste()). Paper or clear, with shadows.
 
 ```python
-layer.photo_corners(x, y, width, height, angle=0.0, size=None, color='#1d1b1a', style='paper', *, mask=None, amount=1.0)
+layer.photo_corners(rect, angle=0.0, size=None, color='#1d1b1a', style='paper', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required |  | Photo left edge in document units (before rotation). |
-| `y` | length | required |  | Photo top edge in document units (before rotation). |
-| `width` | length | required | 0 to 1e+06 | Photo width in document units. |
-| `height` | length | required | 0 to 1e+06 | Photo height in document units. |
+| `rect` | rect | required |  | The photo's (x, y, width, height) in document units, before rotation (match what you passed to paste()). |
 | `angle` | angle | `0.0` |  | Photo rotation about its center, clockwise. |
 | `size` | length | `None` | 0 to 100000 | Leg length of each corner. Default: 16% of the photo's shorter side. |
 | `color` | color | `'#1d1b1a'` |  | Corner color. |
@@ -131,17 +126,16 @@ Also available as `photoCorners`.
 
 ### `place_photo`
 
-*filter*. Lays a photo on this layer the way a print lies on a desk: turned a little (seeded), with the shadow of a print whose corners lift off the surface, and optionally held down with tape, photo corners, a push pin or a paper clip. Examples: `p.place_photo(photo, x=300, y=200)`; tape it to the page with `p.place_photo(photo, x=300, y=200, fix='tape')`.
+*filter*. Lays a photo on this layer the way a print lies on a desk: turned a little (seeded), with the shadow of a print whose corners lift off the surface, and optionally held down with tape, photo corners, a push pin or a paper clip. Examples: `p.place_photo(photo, center=(300, 200))`; tape it to the page with `p.place_photo(photo, center=(300, 200), fix='tape')`.
 
 ```python
-layer.place_photo(image, x=None, y=None, width=None, angle=None, shadow='auto', fix='none', linear=True, seed=None, *, mask=None, amount=1.0)
+layer.place_photo(image, center=None, width=None, angle=None, shadow='auto', fix='none', linear=True, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `image` | layer | required |  | The photo (frame or trim it first for a print, instant photo or torn scrap). |
-| `x` | length | `None` |  | Center of the photo, in document units. Default: where the photo already sits in the document. |
-| `y` | length | `None` |  | Center of the photo, in document units. Default: where the photo already sits in the document. |
+| `center` | point | `None` |  | Center of the photo (x, y). Default: where the photo already sits in the document. |
 | `width` | length | `None` | 0 to 1e+06 | Width on the page in document units. Default: the photo's own width. |
 | `angle` | angle | `None` |  | Rotation, clockwise. Default: a seeded 1.5 to 5 degrees either way. |
 | `shadow` | `'auto'` \| `'none'` \| `'drop'` \| `'contact'` \| `'lifted'` | `'auto'` |  | auto (contact when held by photo corners, lifted otherwise), none, drop, contact or lifted. |
@@ -155,16 +149,15 @@ Also available as `placePhoto`.
 
 ### `push_pin`
 
-*filter*. Draws a glossy plastic push pin stuck in at (x, y), seen from above, with the long shadow of its head and needle.
+*filter*. Draws a glossy plastic push pin stuck in at center=(x, y), seen from above, with the long shadow of its head and needle.
 
 ```python
-layer.push_pin(x, y, size=None, color='#d62828', *, mask=None, amount=1.0)
+layer.push_pin(center, size=None, color='#d62828', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required |  | Where the pin goes in, x, in document units. |
-| `y` | length | required |  | Where the pin goes in, y, in document units. |
+| `center` | point | required |  | Where the pin goes in, (x, y) in document units. |
 | `size` | length | `None` | 0 to 100000 | Head diameter. Default: a real pin, 11mm. |
 | `color` | color | `'#d62828'` |  | Plastic color. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -177,13 +170,13 @@ Also available as `pushPin`.
 *filter*. Puts a shadow under the picture: drop, contact (tight and dark where it meets the surface), long (flat-design extrusion) or lifted (a print whose corners curl up off a desk). The layer grows if the shadow needs room. To lay a photo on a desk, tilted with a lifted shadow, in one call, use `p.place_photo(photo)`.
 
 ```python
-layer.shadow(style='drop', angle=None, distance=None, blur=None, opacity=None, color='black', *, mask=None, amount=1.0)
+layer.shadow(style='drop', shadow_angle=None, distance=None, blur=None, opacity=None, color='black', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `style` | `'drop'` \| `'contact'` \| `'long'` \| `'lifted'` | `'drop'` |  | drop, contact, long or lifted. |
-| `angle` | angle | `None` |  | Direction the shadow falls, clockwise from +x with y down. Default '70deg' (down, a little right); '45deg' for long. |
+| `shadow_angle` | angle | `None` |  | Direction the shadow falls, clockwise from +x with y down. Default '70deg' (down, a little right); '45deg' for long. |
 | `distance` | length | `None` | 0 to 100000 | Offset in document units (for long: the length). Default scales with the picture. |
 | `blur` | length | `None` | 0 to 100000 | Softness in document units. Default scales with the picture. |
 | `opacity` | float | `None` | 0 to 1 | Darkness 0..1. Default depends on the style. |
@@ -214,16 +207,15 @@ layer.sticker(border=None, color='white', smooth=None, shadow=0.6, gloss=0.0, pe
 
 ### `tape`
 
-*filter*. Sticks a strip of tape onto the layer, centered at (x, y): masking (creped, cream), washi (translucent printed paper) or clear (glossy). It has torn ends, a few wrinkles and a faint shadow, and what is under it shows through. To tape a photo to the page in one call, use `p.place_photo(photo, fix='tape')`.
+*filter*. Sticks a strip of tape onto the layer, centered at center=(x, y): masking (creped, cream), washi (translucent printed paper) or clear (glossy). It has torn ends, a few wrinkles and a faint shadow, and what is under it shows through. To tape a photo to the page in one call, use `p.place_photo(photo, fix='tape')`.
 
 ```python
-layer.tape(x, y, length=None, width=None, angle=0.0, style='masking', color=None, pattern='plain', seed=None, *, mask=None, amount=1.0)
+layer.tape(center, length=None, width=None, angle=0.0, style='masking', color=None, pattern='plain', seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required |  | Center x in document units. |
-| `y` | length | required |  | Center y in document units. |
+| `center` | point | required |  | Center (x, y) in document units. |
 | `length` | length | `None` | 0 to 100000 | Length in document units. Default: 3.6 widths. |
 | `width` | length | `None` | 0 to 100000 | Width in document units. Default: real tape (masking 24mm, washi 15mm, clear 19mm). |
 | `angle` | angle | `0.0` |  | Rotation, clockwise, in radians or e.g. '-20deg'. |

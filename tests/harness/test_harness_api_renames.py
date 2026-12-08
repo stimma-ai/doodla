@@ -134,3 +134,15 @@ def test_text_paths_has_flat_outlines_and_grouped_glyphs():
     assert len(r["outlines"]) == sum(len(g["contours"]) for g in r["glyphs"])
     with pytest.raises(TypeError, match="'font_size'"):
         dd.text_paths("Hi", 10, 40, size=30)
+
+
+def test_bath_spiral_turns_sign_sets_direction():
+    a = dd.marble_bath(extent=(200, 200), seed=1).sprinkle().spiral(center=(100, 100), radius=80, turns=2)
+    b = dd.marble_bath(extent=(200, 200), seed=1).sprinkle().spiral(center=(100, 100), radius=80, turns=-2)
+    la, lb = a.preview(width_px=100).numpy(), b.preview(width_px=100).numpy()
+    assert not np.array_equal(la, lb)
+    # Mirrored across the vertical through the center: a clockwise spiral is a
+    # counterclockwise one seen in a mirror only if the ink was symmetric, so just
+    # check both wind ink, and that the old flag names the new spelling.
+    with pytest.raises(TypeError, match="sign"):
+        dd.marble_bath(extent=(200, 200)).spiral(center=(100, 100), radius=80, clockwise=True)

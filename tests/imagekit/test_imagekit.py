@@ -154,7 +154,7 @@ def test_paste_defaults_to_the_pictures_own_position():
     b = bounds(page.numpy())
     assert b == (0, 0, 40, 20)
     page = dd.Layer(200, 200)
-    page.paste(image=picture(40, 20), x=100, y=100)
+    page.paste(image=picture(40, 20), center=(100, 100))
     assert bounds(page.numpy()) == (80, 90, 120, 110)
 
 
@@ -169,10 +169,10 @@ def test_collage_layouts(layout):
 
 def test_fixings_draw_where_asked():
     for op, kw in [
-        ("tape", dict(x=100, y=100)),
-        ("paper_clip", dict(x=100, y=100)),
-        ("push_pin", dict(x=100, y=100)),
-        ("photo_corners", dict(x=40, y=40, width=120, height=120)),
+        ("tape", dict(center=(100, 100))),
+        ("paper_clip", dict(center=(100, 100))),
+        ("push_pin", dict(center=(100, 100))),
+        ("photo_corners", dict(rect=(40, 40, 120, 120))),
     ]:
         page = dd.Layer(200, 200)
         getattr(page, op)(**kw, _inch=100.0)

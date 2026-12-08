@@ -571,7 +571,7 @@ ARGS = {
     "text_paths": {"text": "Outline", "x": 60, "y": 600, "font_size": 240},
     "text_field": {"text": "Doodla", "x": 60, "y": 700, "font_size": 300, "kind": "distance"},
     "text_on_path": {"text": "along a curving path the letters ride", "font_size": 40, "fill": "white"},
-    "text_on_circle": {"text": "AROUND THE WHOLE CIRCLE OF TYPE", "cx": 500, "cy": 500, "radius": 300, "font_size": 48,
+    "text_on_circle": {"text": "AROUND THE WHOLE CIRCLE OF TYPE", "center": (500, 500), "radius": 300, "font_size": 48,
                        "fill": "white", "weight": 700},
     "register_font": {"data": np.frombuffer(
         (Path(__file__).resolve().parents[1] / "assets/fonts/greatvibes/GreatVibes-Regular.ttf").read_bytes(), np.uint8)},

@@ -177,17 +177,21 @@ fn with_bath(ctx: &OpCtx, f: impl FnOnce(&mut Bath) -> Result<()>) -> Result<Val
 }
 
 fn region(p: &Params, b: &Bath, op: &str) -> Result<Rect> {
-    if p.is_set("width") && p.is_set("height") {
-        let x = opt_f(p, "x").unwrap_or(0.0) as f64;
-        let y = opt_f(p, "y").unwrap_or(0.0) as f64;
-        return Ok(Rect::new(x, y, p.f("width"), p.f("height")));
+    if let Some([x, y, w, h]) = p.rect_doc("region") {
+        return Ok(Rect::new(x, y, w, h));
     }
     b.extent.ok_or_else(|| no_size(op))
 }
 
+/// The `center` parameter in document units.
+fn center(p: &Params) -> [f32; 2] {
+    let [x, y] = p.point_doc("center").unwrap_or([0.0, 0.0]);
+    [x as f32, y as f32]
+}
+
 fn no_size(op: &str) -> Error {
     Error::value(format!(
-        "{op}: the bath has no size; make it inside a program, or pass width= and height= to marble_bath()"
+        "{op}: the bath has no size; make it inside a program, or pass extent=(width, height) to marble_bath()"
     ))
 }
 
@@ -253,8 +257,9 @@ pub const MARBLE_BATH: OpSpec = OpSpec {
         ParamSpec::new("weights", ParamKind::Any, DefaultValue::None).doc("Weights for the colors, one per color."),
         ParamSpec::new("ground", ParamKind::Color, DefaultValue::None)
             .doc("Color of the bath where no ink lands; default none (the paper shows)."),
-        ParamSpec::length("width", 0.0).optional().range(0.0, 1e7).doc("Width of the bath when not in a program."),
-        ParamSpec::length("height", 0.0).optional().range(0.0, 1e7).doc("Height of the bath when not in a program."),
+        ParamSpec::rect("extent")
+            .geo(doodla_core::op::Geo::None)
+            .doc("(width, height) or (x, y, width, height) of the bath when not in a program."),
         ParamSpec::seed("seed").doc("Seed for every random choice the bath makes."),
     ],
     run: marble_bath,
@@ -264,8 +269,8 @@ fn marble_bath(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let pal = parse_palette(p.get("colors"), p.get("weights"), "marble_bath")?.unwrap_or_else(default_palette);
     let ground = p.is_set("ground").then(|| p.color("ground"));
     let mut b = Bath::new(pal, ground, p.seed("seed"), ctx.inch);
-    if p.is_set("width") && p.is_set("height") {
-        b.extent = Some(Rect::new(0.0, 0.0, p.f("width"), p.f("height")));
+    if let Some([x, y, w, h]) = p.rect_doc("extent") {
+        b.extent = Some(Rect::new(x, y, w, h));
     } else {
         b.extent = document(ctx);
     }
@@ -282,8 +287,11 @@ pub const DROP: OpSpec = OpSpec {
     kind: OpKind::Method,
     doc: "Drops one disc of ink. Everything already on the bath is pushed outward around it, keeping its area.",
     params: &[
-        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
-        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
+        ParamSpec::point("center")
+            .required()
+            .range(-COORD, COORD)
+            .geo(doodla_core::op::Geo::None)
+            .doc("Center (x, y)."),
         ParamSpec::length("radius", 0.0).required().range(0.0, 1e7).doc("Radius of the spread drop."),
         ParamSpec::new("color", ParamKind::Any, DefaultValue::None)
             .doc("A color, a palette index, or None to pick from the palette by weight. 'clear' is bare water."),
@@ -296,7 +304,8 @@ fn drop_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
         room(b, "drop")?;
         let ink = ink_arg(b, p.get("color"), "drop")?;
-        b.drop(p.f("x") as f32, p.f("y") as f32, p.f("radius") as f32, ink, p.f("veins") as f32);
+        let [x, y] = center(p);
+        b.drop(x, y, p.f("radius") as f32, ink, p.f("veins") as f32);
         Ok(())
     })
 }
@@ -321,13 +330,9 @@ pub const SPRINKLE: OpSpec = OpSpec {
         ParamSpec::choice("order", &["sequence", "mixed"], "sequence")
             .doc("'sequence' throws each color in turn; 'mixed' interleaves them."),
         ParamSpec::float("veins", 0.0).range(0.0, 1.5).sweep(0.0, 1.2).doc("Darker rims on these drops."),
-        ParamSpec::length("x", 0.0)
-            .optional()
-            .range(-COORD, COORD)
-            .doc("Region left; default the whole bath plus a margin."),
-        ParamSpec::length("y", 0.0).optional().range(-COORD, COORD).doc("Region top."),
-        ParamSpec::length("width", 0.0).optional().range(0.0, 1e7).doc("Region width."),
-        ParamSpec::length("height", 0.0).optional().range(0.0, 1e7).doc("Region height."),
+        ParamSpec::rect("region")
+            .geo(doodla_core::op::Geo::None)
+            .doc("(x, y, width, height) to sprinkle; default the whole bath plus a margin."),
         ParamSpec::seed("seed").doc("Seed; default the bath's next random stream."),
     ],
     run: sprinkle_op,
@@ -337,7 +342,7 @@ fn sprinkle_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
         let r = inch_len(b, p, "radius", 0.25);
         let mut reg = region(p, b, "sprinkle")?;
-        if !(p.is_set("width") && p.is_set("height")) {
+        if !p.is_set("region") {
             let m = 2.0 * r as f64;
             reg = Rect::new(reg.x - m, reg.y - m, reg.w + 2.0 * m, reg.h + 2.0 * m);
         }
@@ -367,8 +372,11 @@ pub const RINGS: OpSpec = OpSpec {
     doc: "Drops ink again and again on one spot, cycling through colors, so earlier drops spread into \
           concentric rings: the start of suminagashi. Include 'clear' for bare rings.",
     params: &[
-        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
-        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
+        ParamSpec::point("center")
+            .required()
+            .range(-COORD, COORD)
+            .geo(doodla_core::op::Geo::None)
+            .doc("Center (x, y)."),
         ParamSpec::int("count", 16).range(1.0, 2000.0).sweep(2.0, 40.0).doc("Number of drops."),
         ParamSpec::length("radius", 0.0).optional().range(0.0, 1e7).doc("Typical drop radius; default 0.09 inch."),
         ParamSpec::float("variation", 0.4).range(0.0, 0.95).sweep(0.0, 0.9).doc("Spread of drop sizes."),
@@ -394,8 +402,8 @@ fn rings_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let mut rng = b.next_rng(opt_seed(p, "seed"));
         patterns::rings(
             b,
-            p.f("x") as f32,
-            p.f("y") as f32,
+            center(p)[0],
+            center(p)[1],
             p.i("count") as usize,
             r,
             p.f("variation") as f32,
@@ -411,11 +419,14 @@ pub const TINE: OpSpec = OpSpec {
     name: "bath.tine",
     family: FAMILY,
     kind: OpKind::Method,
-    doc: "Draws one straight tine through the whole bath along a line through (x, y). Ink at the line moves \
+    doc: "Draws one straight tine through the whole bath along a line through center. Ink at the line moves \
           `shift` along it; the pull fades with distance over about `width`.",
     params: &[
-        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("A point on the line, x."),
-        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("A point on the line, y."),
+        ParamSpec::point("center")
+            .required()
+            .range(-COORD, COORD)
+            .geo(doodla_core::op::Geo::None)
+            .doc("A point (x, y) the line passes through."),
         ParamSpec::angle("angle", 0.0)
             .range(-ANGLE, ANGLE)
             .doc("Direction the tine moves (0 = right, '90deg' = down)."),
@@ -433,7 +444,7 @@ fn tine_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         room(b, "tine")?;
         let shift = inch_len(b, p, "shift", 1.0);
         let width = inch_len(b, p, "width", 0.15);
-        b.comb(p.angle("angle") as f32, 0.0, [p.f("x") as f32, p.f("y") as f32], shift, width, 0.0, 0.0, 0.0);
+        b.comb(p.angle("angle") as f32, 0.0, center(p), shift, width, 0.0, 0.0, 0.0);
         Ok(())
     })
 }
@@ -541,11 +552,14 @@ pub const STIR: OpSpec = OpSpec {
     name: "bath.stir",
     family: FAMILY,
     kind: OpKind::Method,
-    doc: "Stirs with a stylus around a circle of `radius` about (x, y): ink on the circle moves `shift` along it. \
+    doc: "Stirs with a stylus around a circle of `radius` about center: ink on the circle moves `shift` along it. \
           With `spacing`, concentric circles that far apart stir together (a circular comb).",
     params: &[
-        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
-        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
+        ParamSpec::point("center")
+            .required()
+            .range(-COORD, COORD)
+            .geo(doodla_core::op::Geo::None)
+            .doc("Center (x, y)."),
         ParamSpec::length("radius", 0.0).required().range(0.0, 1e7).doc("Radius of the circle."),
         ParamSpec::length("shift", 0.0)
             .optional()
@@ -563,7 +577,8 @@ fn stir_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let radius = p.f("radius") as f32;
         let shift = opt_f(p, "shift").unwrap_or(radius);
         let width = inch_len(b, p, "width", 0.15);
-        b.stir(p.f("x") as f32, p.f("y") as f32, radius, shift, width, p.f("spacing") as f32);
+        let [x, y] = center(p);
+        b.stir(x, y, radius, shift, width, p.f("spacing") as f32);
         Ok(())
     })
 }
@@ -573,11 +588,14 @@ pub const VORTEX: OpSpec = OpSpec {
     name: "bath.vortex",
     family: FAMILY,
     kind: OpKind::Method,
-    doc: "A vortex at (x, y): ink turns `turns` times at the center, less with distance, fading out by about \
+    doc: "A vortex at center: ink turns `turns` times at the center, less with distance, fading out by about \
           twice the radius. Makes curls and spirals.",
     params: &[
-        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
-        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
+        ParamSpec::point("center")
+            .required()
+            .range(-COORD, COORD)
+            .geo(doodla_core::op::Geo::None)
+            .doc("Center (x, y)."),
         ParamSpec::length("radius", 0.0).required().range(0.0, 1e7).doc("Size of the vortex core."),
         ParamSpec::float("turns", 1.0)
             .range(-50.0, 50.0)
@@ -590,7 +608,8 @@ pub const VORTEX: OpSpec = OpSpec {
 fn vortex_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
         room(b, "vortex")?;
-        b.vortex(p.f("x") as f32, p.f("y") as f32, p.f("radius") as f32, p.f("turns") as f32);
+        let [x, y] = center(p);
+        b.vortex(x, y, p.f("radius") as f32, p.f("turns") as f32);
         Ok(())
     })
 }
@@ -645,28 +664,33 @@ pub const SPIRAL: OpSpec = OpSpec {
     name: "bath.spiral",
     family: FAMILY,
     kind: OpKind::Method,
-    doc: "Drags a stylus in a spiral from (x, y) out to `radius`, winding the ink into a spiral.",
+    doc: "Drags a stylus in a spiral from center out to `radius`, winding the ink into a spiral; the sign of `turns` sets the direction.",
     params: &[
-        ParamSpec::length("x", 0.0).required().range(-COORD, COORD).doc("Center x."),
-        ParamSpec::length("y", 0.0).required().range(-COORD, COORD).doc("Center y."),
+        ParamSpec::point("center")
+            .required()
+            .range(-COORD, COORD)
+            .geo(doodla_core::op::Geo::None)
+            .doc("Center (x, y)."),
         ParamSpec::length("radius", 0.0).required().range(0.0, 1e7).doc("Outer radius."),
-        ParamSpec::float("turns", 3.0).range(0.1, 100.0).sweep(1.0, 6.0).doc("Number of turns."),
+        ParamSpec::float("turns", 3.0)
+            .range(-100.0, 100.0)
+            .sweep(1.0, 6.0)
+            .doc("Number of turns; positive winds clockwise on screen (y down), negative counterclockwise."),
         ParamSpec::length("width", 0.0).optional().range(0.0, 1e7).doc("Falloff distance; default 0.1 inch."),
         ParamSpec::float("carry", 0.6)
             .range(0.0, 1.0)
             .sweep(0.1, 1.0)
             .doc("How strongly ink on the path is carried along: 1 most, 0 not at all."),
-        ParamSpec::bool("clockwise", false).doc("Wind clockwise on screen instead of counterclockwise."),
     ],
     run: spiral_op,
 };
 
 fn spiral_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     with_bath(ctx, |b| {
-        let (cx, cy, r) = (p.f("x") as f32, p.f("y") as f32, p.f("radius") as f32);
-        let turns = p.f("turns") as f32;
+        let ([cx, cy], r) = (center(p), p.f("radius") as f32);
+        let turns = (p.f("turns") as f32).abs().max(0.1);
         let width = inch_len(b, p, "width", 0.1);
-        let dir = if p.b("clockwise") { 1.0 } else { -1.0 };
+        let dir = if p.f("turns") >= 0.0 { 1.0 } else { -1.0 };
         let n = ((turns * 48.0).ceil() as usize).max(8);
         let pts: Vec<[f32; 2]> = (0..=n)
             .map(|i| {

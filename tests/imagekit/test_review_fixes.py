@@ -100,7 +100,7 @@ def test_collage_centers_on_the_document_not_the_region():
 
 @dd.program(size=(256, 192))
 def washi(p):
-    p.tape(style="washi", x=140, y=95, width=25, length=70)
+    p.tape(style="washi", center=(140, 95), width=25, length=70)
 
 
 def test_washi_texture_is_the_same_in_a_region():
@@ -165,26 +165,26 @@ def test_absurd_sizes_are_refused_not_allocated():
     with pytest.raises(ValueError, match="shadow"):
         red().shadow(distance=100000, blur=100000)
     with pytest.raises(ValueError, match="tape"):
-        dd.Layer(32, 32).tape(x=16, y=16, width=100000)
+        dd.Layer(32, 32).tape(center=(16, 16), width=100000)
 
 
 def test_paste_far_larger_than_the_layer_only_touches_the_layer():
-    big = dd.Layer(32, 32).paste(red(), x=16, y=16, width=100000)
+    big = dd.Layer(32, 32).paste(red(), center=(16, 16), width=100000)
     assert np.allclose(big.numpy()[..., 0], 1.0)
     # A shadow tile only covers what reaches the layer: a big picture with a modest
     # shadow is fine; a shadow blurred over thousands of pixels is refused cleanly.
-    big = dd.Layer(32, 32).paste(red(), x=16, y=16, width=3000, shadow="contact")
+    big = dd.Layer(32, 32).paste(red(), center=(16, 16), width=3000, shadow="contact")
     assert np.allclose(big.numpy()[..., 0], 1.0)
     with pytest.raises(ValueError, match="paste"):
-        dd.Layer(32, 32).paste(red(), x=16, y=16, width=100000, shadow="drop")
+        dd.Layer(32, 32).paste(red(), center=(16, 16), width=100000, shadow="drop")
 
 
 # ---- smaller fixes -------------------------------------------------------------------
 
 
 def test_long_shadow_blur_softens():
-    sharp = red().shadow(style="long", angle=0, distance=20, blur=0).numpy()
-    soft = red().shadow(style="long", angle=0, distance=20, blur=10)
+    sharp = red().shadow(style="long", shadow_angle=0, distance=20, blur=0).numpy()
+    soft = red().shadow(style="long", shadow_angle=0, distance=20, blur=10)
     ex = soft.extent
     s = soft.numpy()
     # A row just above the object picks up some of the blurred shadow.
@@ -199,14 +199,14 @@ def test_paste_resamples_in_linear_light():
     a[0, 1, :3] = 1
     a[..., 3] = 1
     img = dd.Layer.from_numpy(a)
-    out = dd.Layer(4, 4).paste(img, x=2.5, y=2.5).numpy()
+    out = dd.Layer(4, 4).paste(img, center=(2.5, 2.5)).numpy()
     assert out[2, 2, 0] > 0.7
-    out = dd.Layer(4, 4).paste(img, x=2.5, y=2.5, linear=False).numpy()
+    out = dd.Layer(4, 4).paste(img, center=(2.5, 2.5), linear=False).numpy()
     assert abs(out[2, 2, 0] - 0.5) < 0.01
 
 
 def test_clear_tape_stays_valid_premultiplied():
-    a = dd.Layer(64, 64).tape(style="clear", x=32, y=32, width=24, length=48).numpy(premultiplied=True)
+    a = dd.Layer(64, 64).tape(style="clear", center=(32, 32), width=24, length=48).numpy(premultiplied=True)
     assert a[..., 3].max() > 0.1
     assert (a[..., :3] <= a[..., 3:4] + 1e-5).all()
 
@@ -220,7 +220,7 @@ def test_torn_one_side_leaves_gaps_empty():
 
 
 def test_zero_size_photo_corners_draw_nothing():
-    a = dd.Layer(16, 16).photo_corners(x=8.5, y=8.5, width=4, height=4, size=0).numpy()
+    a = dd.Layer(16, 16).photo_corners(rect=(8.5, 8.5, 4, 4), size=0).numpy()
     assert np.isfinite(a).all() and a.max() == 0
 
 
@@ -267,8 +267,8 @@ def photo(w=60, h=80):
 
 
 def test_place_photo_tilts_shadows_and_is_seeded():
-    a = dd.Layer(200, 200, background="white").place_photo(photo(), x=100, y=100, seed=3).numpy()
-    b = dd.Layer(200, 200, background="white").place_photo(photo(), x=100, y=100, seed=3).numpy()
+    a = dd.Layer(200, 200, background="white").place_photo(photo(), center=(100, 100), seed=3).numpy()
+    b = dd.Layer(200, 200, background="white").place_photo(photo(), center=(100, 100), seed=3).numpy()
     assert np.array_equal(a, b)
     # Tilted: the photo's straight top edge no longer lines up with a pixel row.
     dark = a[..., 1] < 0.5
@@ -283,9 +283,9 @@ def test_place_photo_tilts_shadows_and_is_seeded():
 
 @pytest.mark.parametrize("fix", ["tape", "tapes", "corners", "pin", "clip"])
 def test_place_photo_fixes_draw_past_the_photo(fix):
-    plain = dd.Layer(240, 240, background="white").place_photo(photo(), x=120, y=130, angle=0, fix="none",
+    plain = dd.Layer(240, 240, background="white").place_photo(photo(), center=(120, 130), angle=0, fix="none",
                                                               _inch=100).numpy()
-    held = dd.Layer(240, 240, background="white").place_photo(photo(), x=120, y=130, angle=0, fix=fix,
+    held = dd.Layer(240, 240, background="white").place_photo(photo(), center=(120, 130), angle=0, fix=fix,
                                                              _inch=100).numpy()
     diff = np.abs(held - plain).max(-1) > 0.05
     assert diff.sum() > 20

@@ -125,7 +125,7 @@ def _dict_results():
         "contrast": dd.contrast(layer, layer),
         "fonts": dd.fonts()[0],
         "font.info": dd.font("Inter").info(),
-        "bath.info": dd.marble_bath(width=100, height=100).info(),
+        "bath.info": dd.marble_bath(extent=(100, 100)).info(),
         "text_layout": dd.text_layout("Hi", font_size=20),
         "text_paths": dd.text_paths("Hi", font_size=20),
         "guilloche": dd.Layer(300, 200).guilloche(shape="certificate", size=20, _inch=100),

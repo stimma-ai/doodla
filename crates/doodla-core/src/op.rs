@@ -106,7 +106,8 @@ pub enum ParamKind {
     /// One `(x, y)` position; each coordinate is a length (number or string with units).
     /// Read in pixels with [`Params::point`].
     Point,
-    /// A rectangle `(x, y, width, height)` of lengths. Read in pixels with [`Params::rect`].
+    /// A rectangle `(x, y, width, height)` of lengths, or `(width, height)` at the origin.
+    /// Read in pixels with [`Params::rect`].
     Rect,
     /// A float array (numpy in Python).
     Array,
@@ -1549,6 +1550,10 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
             let want = if n == 2 { "an (x, y) pair" } else { "an (x, y, width, height) rectangle" };
             let items: Vec<Value> = match &v {
                 Value::List(items) if items.len() == n => items.clone(),
+                // A rectangle given as (width, height) starts at the origin.
+                Value::List(items) if n == 4 && items.len() == 2 => {
+                    [Value::Float(0.0), Value::Float(0.0), items[0].clone(), items[1].clone()].to_vec()
+                }
                 Value::Array(a) if a.data.len() == n => a.data.iter().map(|&x| Value::Float(x as f64)).collect(),
                 Value::Points(pts) if n == 2 && pts.len() == 1 => {
                     vec![Value::Float(pts[0][0]), Value::Float(pts[0][1])]
@@ -1566,6 +1571,11 @@ fn convert(spec: &OpSpec, p: &ParamSpec, v: Value, env: &Env) -> Result<Value> {
                 };
                 if !x.is_finite() || !(x * env.density).is_finite() {
                     return Err(Error::value(format!("{} must contain only finite numbers, got {x}", who())));
+                }
+                if let Some((lo, hi)) = p.range {
+                    if x < lo || x > hi {
+                        return Err(Error::value(format!("{} must be between {lo} and {hi}, got {x}", who())));
+                    }
                 }
                 out.push(Value::Float(x));
             }

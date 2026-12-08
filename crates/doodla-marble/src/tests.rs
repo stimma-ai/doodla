@@ -56,13 +56,25 @@ fn bath_methods_chain_and_render() {
     call("bath.sprinkle", &[("radius", Value::Float(15.0))]);
     call("bath.comb", &[("angle", Value::Str("90deg".into())), ("spacing", Value::Float(30.0))]);
     call("bath.bouquet_comb", &[("angle", Value::Str("90deg".into())), ("spacing", Value::Float(40.0))]);
-    call("bath.drop", &[("x", Value::Float(100.0)), ("y", Value::Float(100.0)), ("radius", Value::Float(20.0))]);
+    call(
+        "bath.drop",
+        &[("center", Value::List(vec![Value::Float(100.0), Value::Float(100.0)])), ("radius", Value::Float(20.0))],
+    );
     call("bath.stylus", &[("points", Value::Points(vec![[10.0, 10.0], [190.0, 150.0]])), ("width", Value::Float(5.0))]);
-    call("bath.spiral", &[("x", Value::Float(60.0)), ("y", Value::Float(60.0)), ("radius", Value::Float(40.0))]);
-    call("bath.stir", &[("x", Value::Float(140.0)), ("y", Value::Float(60.0)), ("radius", Value::Float(30.0))]);
-    call("bath.vortex", &[("x", Value::Float(60.0)), ("y", Value::Float(140.0)), ("radius", Value::Float(20.0))]);
+    call(
+        "bath.spiral",
+        &[("center", Value::List(vec![Value::Float(60.0), Value::Float(60.0)])), ("radius", Value::Float(40.0))],
+    );
+    call(
+        "bath.stir",
+        &[("center", Value::List(vec![Value::Float(140.0), Value::Float(60.0)])), ("radius", Value::Float(30.0))],
+    );
+    call(
+        "bath.vortex",
+        &[("center", Value::List(vec![Value::Float(60.0), Value::Float(140.0)])), ("radius", Value::Float(20.0))],
+    );
     call("bath.blow", &[]);
-    call("bath.rings", &[("x", Value::Float(150.0)), ("y", Value::Float(150.0))]);
+    call("bath.rings", &[("center", Value::List(vec![Value::Float(150.0), Value::Float(150.0)]))]);
     call("bath.rock", &[]);
     let out = call("bath.pattern", &[("style", Value::Str("chevron".into()))]);
     assert!(matches!(out, Value::Object(_)));
@@ -88,7 +100,7 @@ fn bad_arguments_are_explained() {
     let b = r.call("marble_bath", Target::None, vec![], Env::default()).unwrap();
     let Value::Object(o) = b else { panic!() };
     let e = r.call("bath.sprinkle", Target::Object(&o), vec![], Env::default()).unwrap_err();
-    assert!(e.message.contains("width="), "{}", e.message);
+    assert!(e.message.contains("extent="), "{}", e.message);
 }
 
 #[test]
