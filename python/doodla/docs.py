@@ -132,7 +132,7 @@ FAMILY_NOTES = {
     "text": (
         "**Handwriting and brush lettering.** `text()` sets type from fonts. For letters written with a pen, "
         "brush, marker or watercolor, use single-stroke letters: `p.handwrite('Dear Ada', 40, 120, "
-        "medium='pen')` in one call, or pass `dd.vector_text(text, x, y, size=, style='script')` to `p.pen()`, "
+        "medium='pen')` in one call, or pass `dd.vector_text(text, x, y, font_size=, style='script')` to `p.pen()`, "
         "`p.brush()`, `p.marker()` or `p.watercolor()`. `text_paths()` gives hollow letter outlines (good for "
         "`wash()` and `hatch()` fills), not a pen's path.\n\n"
         "**Outlines.** On a canvas, text is outlined only after the program calls `stroke()`: unlike p5, the "

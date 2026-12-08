@@ -99,7 +99,7 @@ fn absorbency(p: &Params, fallback: Option<f64>) -> Option<f64> {
 
 /// A size parameter in pixels, or its default in inches.
 fn size_reach_px(p: &Params, default_in: f64) -> f64 {
-    if p.is_set("size") { p.len("size") } else { default_in * p.inch() * p.density() }
+    if p.is_set("tip_width") { p.len("tip_width") } else { default_in * p.inch() * p.density() }
 }
 
 /// The ink brush's bleed into absorbent paper (see `engine::draw`).
@@ -148,7 +148,7 @@ fn wet_reach(water: f64, wet: bool, r_px: f64, ppi: f64) -> f64 {
 
 fn watercolor_reach(p: &Params) -> f64 {
     let ppi = p.inch() * p.density();
-    wet_reach(p.f("water"), p.b("wet"), size_reach_px(p, 0.36) * 0.5, ppi) + 1.0
+    wet_reach(p.f("water"), wet_paper(p), size_reach_px(p, 0.36) * 0.5, ppi) + 1.0
 }
 
 fn wash_reach(p: &Params) -> f64 {
@@ -156,7 +156,7 @@ fn wash_reach(p: &Params) -> f64 {
     let water = p.f("water");
     let edge = gauss_reach(0.8 + 0.004 * ppi);
     let rim = gauss_reach((0.007 + 0.018 * water) * ppi + 0.8);
-    edge + wet_reach(water, p.b("wet"), 0.12 * ppi, ppi) + rim + 1.0
+    edge + wet_reach(water, wet_paper(p), 0.12 * ppi, ppi) + rim + 1.0
 }
 
 /// Everything the finger passes over can end up anywhere else along its path: the
@@ -221,7 +221,7 @@ const ABSORBENCY: ParamSpec = ParamSpec::scalar("absorbency", 0.3).range(0.0, 1.
 const SEED: ParamSpec = ParamSpec::seed("seed").doc("Random seed; defaults to the program seed.");
 
 const fn size(doc: &'static str) -> ParamSpec {
-    ParamSpec::new("size", ParamKind::Length, DefaultValue::None).range(0.0, 1e7).doc(doc)
+    ParamSpec::new("tip_width", ParamKind::Length, DefaultValue::None).range(0.0, 1e7).doc(doc)
 }
 
 const fn load(default: f64, doc: &'static str) -> ParamSpec {
@@ -250,7 +250,7 @@ fn flatten_tol(ctx: &OpCtx) -> f64 {
 }
 
 fn size_px(p: &Params, ctx: &OpCtx, default_inches: f32) -> f32 {
-    if p.is_set("size") { p.len("size") as f32 } else { default_inches * ppi(ctx) }
+    if p.is_set("tip_width") { p.len("tip_width") as f32 } else { default_inches * ppi(ctx) }
 }
 
 fn hand(p: &Params, tilt: f32) -> Result<Hand> {
@@ -671,12 +671,18 @@ const GRANULATION: ParamSpec = ParamSpec::float("granulation", 0.4)
     .doc("How much pigment settles into the paper's valleys.");
 const EDGE: ParamSpec =
     ParamSpec::float("edge", 0.5).range(0.0, 1.0).sweep(0.0, 1.0).doc("Darkening along the edge where the wash dried.");
-const WET: ParamSpec = ParamSpec::bool("wet", false).doc(
-    "Paint into wet paper: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to \
-         4 mm (0.15 inch) past the shape whatever its size, so a petal under 1 cm is mostly bloom and shapes \
-         closer than about 8 mm run together. For crisp small shapes over a soft ground, lay a wet underpainting \
-         first and the shapes dry on top: p.wash(dd.Path.circle(500, 500, 180), wet=True); p.wash(dd.Path.circle(500, 500, 40)).",
+const WET: ParamSpec = ParamSpec::float("paper_wetness", 0.0).range(0.0, 1.0).doc(
+    "How wet the paper is, 0 (dry) to 1 (soaked); from 0.5 the paint goes on wet-in-wet: edges bloom outward \
+         and soften instead of drying crisp. The bloom runs about 3 to 4 mm (0.15 inch) past the shape whatever \
+         its size, so a petal under 1 cm is mostly bloom and shapes closer than about 8 mm run together. For crisp \
+         small shapes over a soft ground, lay a wet underpainting first and the shapes dry on top: \
+         p.wash(dd.Path.circle(500, 500, 180), paper_wetness=1); p.wash(dd.Path.circle(500, 500, 40)).",
 );
+
+/// Whether the paper is wet enough to paint wet-in-wet.
+fn wet_paper(p: &Params) -> bool {
+    p.f("paper_wetness") >= 0.5
+}
 
 /// Watercolor strokes.
 pub const WATERCOLOR: OpSpec = OpSpec {
@@ -712,7 +718,7 @@ fn watercolor_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         water: p.f("water") as f32,
         granulation: p.f("granulation") as f32,
         edge: p.f("edge") as f32,
-        wet: p.b("wet"),
+        wet: wet_paper(p),
     };
     let m = medium(ctx, kind, p.color("color"), size_px(p, ctx, 0.36), 0.3);
     draw(ctx, p, m, 0.0, Some(0.3))
@@ -759,7 +765,7 @@ fn wash_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let ppi = ppi(ctx);
     let seed = p.seed("seed");
     let (water, granulation, edge, wet) =
-        (p.f("water") as f32, p.f("granulation") as f32, p.f("edge") as f32, p.b("wet"));
+        (p.f("water") as f32, p.f("granulation") as f32, p.f("edge") as f32, wet_paper(p));
     let m = medium(
         ctx,
         Kind::Watercolor { pigment: p.f("pigment") as f32, water, granulation, edge, wet },
@@ -897,7 +903,7 @@ fn hatch_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let tol = flatten_tol(ctx);
     let shapes = input::shapes_with_tol(p.get("shape"), tol, "shape")?;
     let color = p.is_set("color").then(|| p.color("color"));
-    let size = p.is_set("size").then(|| p.len("size") as f32);
+    let size = p.is_set("tip_width").then(|| p.len("tip_width") as f32);
     let medium_name = p.s("medium").to_string();
     let (mut m, side) = default_medium(ctx, &medium_name, color, size);
     let style = Style::from_name(p.s("style"));
@@ -1109,12 +1115,12 @@ mod tests {
     fn every_stroke_op_marks_white_paper() {
         for op in ["pen", "brush", "pencil", "charcoal", "crayon", "marker", "highlighter", "airbrush", "watercolor"] {
             let mut l = Layer::filled(200, 80, 1.0, Color::WHITE);
-            call(op, &mut l, vec![("points", line(20.0, 40.0, 180.0, 40.0, 8)), ("size", Value::Float(10.0))]);
+            call(op, &mut l, vec![("points", line(20.0, 40.0, 180.0, 40.0, 8)), ("tip_width", Value::Float(10.0))]);
             assert!(ink(&l) > 50.0, "{op} left no mark: {}", ink(&l));
             assert!(l.data.iter().all(|v| v.is_finite()), "{op} wrote a non-finite value");
         }
         let mut l = Layer::filled(200, 80, 1.0, Color::BLACK);
-        call("pastel", &mut l, vec![("points", line(20.0, 40.0, 180.0, 40.0, 8)), ("size", Value::Float(10.0))]);
+        call("pastel", &mut l, vec![("points", line(20.0, 40.0, 180.0, 40.0, 8)), ("tip_width", Value::Float(10.0))]);
         assert!(l.data.chunks_exact(4).map(|p| p[0]).sum::<f32>() > 50.0);
     }
 
@@ -1169,7 +1175,7 @@ mod tests {
             vec![
                 ("points", line(10.0, 60.0, 130.0, 60.0, 4)),
                 ("ground", Value::Str("white".into())),
-                ("size", Value::Float(20.0)),
+                ("tip_width", Value::Float(20.0)),
             ],
         );
         assert!(ink(&l) < before * 0.9);

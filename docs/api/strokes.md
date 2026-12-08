@@ -13,14 +13,14 @@
 *material*. Sprays paint: a soft-edged band that builds up where the hand lingers, from a smooth airbrush to a speckled spray can.
 
 ```python
-layer.airbrush(points, color='#1c1c22', size=None, flow=0.5, spray=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.airbrush(points, color='#1c1c22', tip_width=None, flow=0.5, spray=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#1c1c22'` |  | Paint color. |
-| `size` | length | `None` | 0 to 1e+07 | Width of the spray cone at full pressure, in document units. Default about 12 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width of the spray cone at full pressure, in document units. Default about 12 mm. |
 | `flow` | float | `0.5` | 0 to 1 | Paint per pass. |
 | `spray` | float | `0.0` | 0 to 1 | 0 a smooth airbrush; toward 1 coarser droplets, like a spray can. |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
@@ -39,14 +39,14 @@ layer.airbrush(points, color='#1c1c22', size=None, flow=0.5, spray=0.0, pressure
 *material*. Paints with a loaded bristle brush: sumi ink (transparent, streaked by bristles, breaking into dry brush as the paint runs out or the hand speeds up) or gouache (opaque, slightly streaked).
 
 ```python
-layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0.75, water=0.3, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.brush(points, color='#121214', tip_width=None, paint='ink', bristles=48, load=0.75, water=0.3, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#121214'` |  | Paint color. |
-| `size` | length | `None` | 0 to 1e+07 | Width at full pressure, in document units. Default about 8 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width at full pressure, in document units. Default about 8 mm. |
 | `paint` | `'ink'` \| `'gouache'` | `'ink'` |  | ink (transparent sumi ink) or gouache (opaque). |
 | `bristles` | int | `48` | 4 to 400 | Bristles across the brush: fewer gives coarse streaks, more a smoother mark. |
 | `load` | float | `0.75` | 0 to 1 | Paint in the brush: 1 fully loaded, lower runs dry sooner into broken dry-brush texture. |
@@ -68,14 +68,14 @@ layer.brush(points, color='#121214', size=None, paint='ink', bristles=48, load=0
 *material*. Draws with charcoal: broad, deep black, crumbly at the edges, skipping over the paper's tooth at light pressure, and shedding dust around the stroke.
 
 ```python
-layer.charcoal(points, color='#141414', size=None, softness=0.6, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.charcoal(points, color='#141414', tip_width=None, softness=0.6, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#141414'` |  | Charcoal color. |
-| `size` | length | `None` | 0 to 1e+07 | Width of the stick's end, in document units. Default about 3 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width of the stick's end, in document units. Default about 3 mm. |
 | `softness` | float | `0.6` | 0 to 1 | 0 hard and light to 1 soft and dark. |
 | `side` | float | `0.0` | 0 to 1 | 0 draws with the point; 1 lays the stick on its side for broad, grainy shading. A tilt column in points overrides it. |
 | `dust` | float | `0.5` | 0 to 1 | Loose particles scattered around the stroke. |
@@ -95,14 +95,14 @@ layer.charcoal(points, color='#141414', size=None, softness=0.6, side=0.0, dust=
 *material*. Draws with a wax crayon: waxy, nearly opaque color that skips the paper's valleys, streaked along the direction of travel; fills in as pressure builds.
 
 ```python
-layer.crayon(points, color='#2c5fb4', size=None, softness=0.4, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.crayon(points, color='#2c5fb4', tip_width=None, softness=0.4, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#2c5fb4'` |  | Crayon color. |
-| `size` | length | `None` | 0 to 1e+07 | Width of the crayon tip, in document units. Default about 2.5 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width of the crayon tip, in document units. Default about 2.5 mm. |
 | `softness` | float | `0.4` | 0 to 1 | 0 hard and light to 1 soft and dark. |
 | `side` | float | `0.0` | 0 to 1 | 0 draws with the point; 1 lays the stick on its side for broad, grainy shading. A tilt column in points overrides it. |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
@@ -121,13 +121,13 @@ layer.crayon(points, color='#2c5fb4', size=None, softness=0.4, side=0.0, pressur
 *material*. Erases along a path like a rubber eraser: lifts pigment, leaving a little in the paper's valleys on light passes. Erases to transparency, or to a ground color for drawings made directly on the paper.
 
 ```python
-layer.erase(points, size=None, strength=0.9, ground=None, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.erase(points, tip_width=None, strength=0.9, ground=None, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
-| `size` | length | `None` | 0 to 1e+07 | Width of the eraser, in document units. Default about 5 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width of the eraser, in document units. Default about 5 mm. |
 | `strength` | float | `0.9` | 0 to 1 | How much one pass lifts. |
 | `ground` | color | `None` |  | Color erasing reveals (the paper); by default erased areas become transparent. |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
@@ -144,7 +144,7 @@ layer.erase(points, size=None, strength=0.9, ground=None, pressure=0.7, profile=
 *material*. Fills a shape by hand with a medium: parallel hatching, cross-hatching, a back-and-forth scribble, or stipple dots. Lines are slightly irregular, overshoot or stop short, and taper like real strokes.
 
 ```python
-layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.7853981633974483, jitter=0.5, color=None, size=None, pressure=0.7, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.7853981633974483, jitter=0.5, color=None, tip_width=None, pressure=0.7, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -156,7 +156,7 @@ layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.785398
 | `angle` | angle | `-0.7853981633974483` |  | Stroke direction, radians clockwise from the x axis (y points down); -pi/4 rises to the right. |
 | `jitter` | float | `0.5` | 0 to 1 | How loose the hand is: 0 ruled and even, 1 sketchy. |
 | `color` | color | `None` |  | Color; defaults to the medium's usual color. |
-| `size` | length | `None` | 0 to 1e+07 | Stroke width, in document units. Defaults to the medium's usual fine width. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Stroke width, in document units. Defaults to the medium's usual fine width. |
 | `pressure` | float | `0.7` | 0 to 1 | How hard each stroke is pressed. |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
 | `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
@@ -188,14 +188,14 @@ Also available as `hatchLines`.
 *material*. Draws with a highlighter: a wide chisel of bright translucent ink that tints what is beneath, darker where passes overlap and where the tip rests.
 
 ```python
-layer.highlighter(points, color='#fff13a', size=None, angle=-1.35, load=1.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.highlighter(points, color='#fff13a', tip_width=None, angle=-1.35, load=1.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#fff13a'` |  | Ink color. |
-| `size` | length | `None` | 0 to 1e+07 | Width of the chisel edge, in document units. Default about 5 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width of the chisel edge, in document units. Default about 5 mm. |
 | `angle` | angle | `-1.35` |  | Angle of the chisel's edge, radians clockwise from the x axis. |
 | `load` | float | `1.0` | 0 to 1 | Ink in the highlighter: lower streaks like one running dry. |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
@@ -214,14 +214,14 @@ layer.highlighter(points, color='#fff13a', size=None, angle=-1.35, load=1.0, pre
 *material*. Draws with a felt-tip marker: flat translucent dye that darkens where strokes overlap, with ink blots where the tip rests and streaks as the marker runs dry. Bullet or chisel tip.
 
 ```python
-layer.marker(points, color='#2a6fdb', size=None, tip='bullet', angle=-0.7, load=0.9, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.marker(points, color='#2a6fdb', tip_width=None, tip='bullet', angle=-0.7, load=0.9, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#2a6fdb'` |  | Ink color. |
-| `size` | length | `None` | 0 to 1e+07 | Tip width (a chisel's broad edge), in document units. Default 2 mm bullet, 5 mm chisel. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Tip width (a chisel's broad edge), in document units. Default 2 mm bullet, 5 mm chisel. |
 | `tip` | `'bullet'` \| `'chisel'` | `'bullet'` |  | bullet (round) or chisel (flat edge). |
 | `angle` | angle | `-0.7` |  | Angle of a chisel's edge, radians clockwise from the x axis. |
 | `load` | float | `0.9` | 0 to 1 | Ink in the marker: 1 fresh, lower streaks and fades like a marker running dry. |
@@ -242,14 +242,14 @@ layer.marker(points, color='#2a6fdb', size=None, tip='bullet', angle=-0.7, load=
 *material*. Draws with chalk or soft pastel: opaque color that sits on the peaks of the paper's tooth and skips the valleys, with crumbly edges and dust. Shows light on dark paper.
 
 ```python
-layer.pastel(points, color='#f3efe4', size=None, softness=0.5, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.pastel(points, color='#f3efe4', tip_width=None, softness=0.5, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#f3efe4'` |  | Pastel color. |
-| `size` | length | `None` | 0 to 1e+07 | Width of the stick's end, in document units. Default about 4 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width of the stick's end, in document units. Default about 4 mm. |
 | `softness` | float | `0.5` | 0 to 1 | 0 hard and light to 1 soft and dark. |
 | `side` | float | `0.0` | 0 to 1 | 0 draws with the point; 1 lays the stick on its side for broad, grainy shading. A tilt column in points overrides it. |
 | `dust` | float | `0.5` | 0 to 1 | Loose particles scattered around the stroke. |
@@ -269,14 +269,14 @@ layer.pastel(points, color='#f3efe4', size=None, softness=0.5, side=0.0, dust=0.
 *material*. Draws an ink line with a pen: a flexible pointed nib that swells with pressure, a broad calligraphy edge, a brush pen, or an even technical pen. Ink pools where the pen slows and skips when the nib runs dry.
 
 ```python
-layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.7, load=0.85, pool=0.5, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.pen(points, color='#16161d', tip_width=None, nib='pointed', flex=0.8, angle=-0.7, load=0.85, pool=0.5, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#16161d'` |  | Ink color. |
-| `size` | length | `None` | 0 to 1e+07 | Width at full pressure (for a broad nib, the edge width), in document units. Default about 1 mm; 4 mm for broad, 0.5 mm for fine, 2.5 mm for brush. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width at full pressure (for a broad nib, the edge width), in document units. Default about 1 mm; 4 mm for broad, 0.5 mm for fine, 2.5 mm for brush. |
 | `nib` | `'pointed'` \| `'broad'` \| `'brush'` \| `'fine'` | `'pointed'` |  | pointed (flexible dip pen), broad (calligraphy edge at a fixed angle), brush (brush pen), or fine (technical pen, one width). |
 | `flex` | float | `0.8` | 0 to 1 | How far a pointed nib's tines spread under pressure: 0 a stiff nib with even width, 1 hairlines to full swells. |
 | `angle` | angle | `-0.7` |  | Angle of a broad nib's edge, radians clockwise from the x axis (y points down); -0.7 is the usual 40-degree hand. |
@@ -299,14 +299,14 @@ layer.pen(points, color='#16161d', size=None, nib='pointed', flex=0.8, angle=-0.
 *material*. Draws with a graphite pencil: graphite catches on the peaks of the paper's tooth, darker and deeper with pressure and softer leads; on its side it shades in broad grainy bands.
 
 ```python
-layer.pencil(points, color='#2b2b30', size=None, softness=0.5, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.pencil(points, color='#2b2b30', tip_width=None, softness=0.5, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#2b2b30'` |  | Graphite color. |
-| `size` | length | `None` | 0 to 1e+07 | Width of the point, in document units. Default about 0.7 mm; laid on its side the mark widens. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width of the point, in document units. Default about 0.7 mm; laid on its side the mark widens. |
 | `softness` | float | `0.5` | 0 to 1 | 0 hard and light to 1 soft and dark. |
 | `side` | float | `0.0` | 0 to 1 | 0 draws with the point; 1 lays the stick on its side for broad, grainy shading. A tilt column in points overrides it. |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
@@ -325,13 +325,13 @@ layer.pencil(points, color='#2b2b30', size=None, softness=0.5, side=0.0, pressur
 *material*. Smudges what is already drawn along a path, like a finger or blending stump: picks up pigment and drags it, softening and blending.
 
 ```python
-layer.smudge(points, size=None, strength=0.6, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.smudge(points, tip_width=None, strength=0.6, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
-| `size` | length | `None` | 0 to 1e+07 | Width of the finger or stump, in document units. Default about 8 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Width of the finger or stump, in document units. Default about 8 mm. |
 | `strength` | float | `0.6` | 0 to 1 | How much pigment is dragged along. |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
 | `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
@@ -347,7 +347,7 @@ layer.smudge(points, size=None, strength=0.6, pressure=0.7, profile='natural', s
 *material*. Fills a shape with a watercolor wash, flat or graded, with a darker dried edge and granulation; on wet paper the edges bloom softly.
 
 ```python
-layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948966, water=0.5, granulation=0.4, edge=0.5, wet=False, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948966, water=0.5, granulation=0.4, edge=0.5, paper_wetness=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -360,7 +360,7 @@ layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948
 | `water` | float | `0.5` | 0 to 1 | Water in the brush: wetter washes are paler, spread further and dry with wider edges. |
 | `granulation` | float | `0.4` | 0 to 1 | How much pigment settles into the paper's valleys. |
 | `edge` | float | `0.5` | 0 to 1 | Darkening along the edge where the wash dried. |
-| `wet` | bool | `False` |  | Paint into wet paper: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to 4 mm (0.15 inch) past the shape whatever its size, so a petal under 1 cm is mostly bloom and shapes closer than about 8 mm run together. For crisp small shapes over a soft ground, lay a wet underpainting first and the shapes dry on top: p.wash(dd.Path.circle(500, 500, 180), wet=True); p.wash(dd.Path.circle(500, 500, 40)). |
+| `paper_wetness` | float | `0.0` | 0 to 1 | How wet the paper is, 0 (dry) to 1 (soaked); from 0.5 the paint goes on wet-in-wet: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to 4 mm (0.15 inch) past the shape whatever its size, so a petal under 1 cm is mostly bloom and shapes closer than about 8 mm run together. For crisp small shapes over a soft ground, lay a wet underpainting first and the shapes dry on top: p.wash(dd.Path.circle(500, 500, 180), paper_wetness=1); p.wash(dd.Path.circle(500, 500, 40)). |
 | `tooth` | number or Field | `0.5` | 0 to 1 | The paper surface. A number sets how rough the built-in paper grain is (0 smooth, 1 coarse); a Field gives the paper's surface height (0 in the valleys, 1 on the peaks). |
 | `paper` | any | `None` |  | The sheet to draw on: a stock name such as 'cotton_rag', or the dict paper_sheet() returns. Its tooth, relative_height and absorbency fields drive every pixel in place of tooth and absorbency. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
@@ -372,19 +372,19 @@ layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948
 *material*. Paints transparent watercolor strokes that dry with a darker edge and granulate into the paper. Strokes given together are wet together and merge; a later call glazes over dry paint.
 
 ```python
-layer.watercolor(points, color='#2f6aa3', size=None, pigment=0.6, water=0.5, granulation=0.4, edge=0.5, wet=False, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
+layer.watercolor(points, color='#2f6aa3', tip_width=None, pigment=0.6, water=0.5, granulation=0.4, edge=0.5, paper_wetness=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
 | `color` | color | `'#2f6aa3'` |  | Pigment color (its full strength on white). |
-| `size` | length | `None` | 0 to 1e+07 | Brush width at full pressure, in document units. Default about 9 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Brush width at full pressure, in document units. Default about 9 mm. |
 | `pigment` | float | `0.6` | 0 to 2 | Pigment strength: low for a pale tint, 1 for the full color, higher for a dense, dark wash. |
 | `water` | float | `0.5` | 0 to 1 | Water in the brush: wetter washes are paler, spread further and dry with wider edges. |
 | `granulation` | float | `0.4` | 0 to 1 | How much pigment settles into the paper's valleys. |
 | `edge` | float | `0.5` | 0 to 1 | Darkening along the edge where the wash dried. |
-| `wet` | bool | `False` |  | Paint into wet paper: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to 4 mm (0.15 inch) past the shape whatever its size, so a petal under 1 cm is mostly bloom and shapes closer than about 8 mm run together. For crisp small shapes over a soft ground, lay a wet underpainting first and the shapes dry on top: p.wash(dd.Path.circle(500, 500, 180), wet=True); p.wash(dd.Path.circle(500, 500, 40)). |
+| `paper_wetness` | float | `0.0` | 0 to 1 | How wet the paper is, 0 (dry) to 1 (soaked); from 0.5 the paint goes on wet-in-wet: edges bloom outward and soften instead of drying crisp. The bloom runs about 3 to 4 mm (0.15 inch) past the shape whatever its size, so a petal under 1 cm is mostly bloom and shapes closer than about 8 mm run together. For crisp small shapes over a soft ground, lay a wet underpainting first and the shapes dry on top: p.wash(dd.Path.circle(500, 500, 180), paper_wetness=1); p.wash(dd.Path.circle(500, 500, 40)). |
 | `pressure` | any | `0.7` |  | How hard the tool is pressed, 0..1: a number, 'direction' (heavy on downstrokes, hairline on upstrokes), or one value per point. A pressure column in points takes precedence. |
 | `profile` | `'natural'` \| `'even'` \| `'taper'` \| `'taper_in'` \| `'taper_out'` \| `'script'` \| `'direction'` | `'natural'` |  | How pressure varies along each stroke: natural (touch-down, slight swell and tremor, lift-off), even, taper (thin at both ends), taper_in, taper_out, or script / direction (heavy downstrokes, hairline upstrokes). |
 | `speed` | float | `0.5` | 0 to 1 | How fast the hand moves, 0 slow to 1 fast. Slow strokes deposit more and pool; fast ones thin out and break up. |

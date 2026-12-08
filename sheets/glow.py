@@ -51,12 +51,12 @@ ARGS = {
         "colors": ["#ff3355", "#ffcc22", "#22ff88", "#3388ff"],
         "sparks": 150,
     },
-    "neon_tube": {"points": dd.vector_text("Neon", 500, 620, size=240, align="center", style="script"), "connect": True},
+    "neon_tube": {"points": dd.vector_text("Neon", 500, 620, font_size=240, align="center", style="script"), "connect": True},
     "led_matrix": {"source": _WORD},
     "seven_segment": {"text": "12:45", "x": 60, "y": 330, "size": 300},
     "nixie": {"text": "23:59", "x": 500, "y": 310, "size": 300, "align": "center"},
     "flip_dot": {"source": _WORD, "pitch": 18},
-    "vector_text": {"text": "VECTOR TEXT", "x": 100, "y": 500, "size": 60},
+    "vector_text": {"text": "VECTOR TEXT", "x": 100, "y": 500, "font_size": 60},
 }
 TARGETS = {
     "beam": 25.0,
@@ -118,7 +118,7 @@ def scope(p, t: float = 0.0, ratio: float = 1.5):
 def sign(p, word: str = "OPEN", color: str = "#ff3b22"):
     """A neon sign on a dark wall."""
     p.background(18, 10, 9)
-    p.neon_tube(dd.vector_text(word, 500, 600, size=260, align="center"), color=color, connect=True, supports=200)
+    p.neon_tube(dd.vector_text(word, 500, 600, font_size=260, align="center"), color=color, connect=True, supports=200)
 
 
 PROGRAMS = {"scope": scope, "sign": sign}
@@ -232,7 +232,7 @@ def rose(cx, cy, r, k=5, n=1600):
 def vector_green():
     lay = ground()
     lay.beam(terrain(), color="#46ff7e", width=2.2, intensity=0.8)
-    lay.beam(dd.vector_text("SECTOR 7", 500, 210, size=80, align="center"), color="#46ff7e", width=3, intensity=1.3)
+    lay.beam(dd.vector_text("SECTOR 7", 500, 210, font_size=80, align="center"), color="#46ff7e", width=3, intensity=1.3)
     lay.beam(star(500, 360, 34, 14), color="#46ff7e", width=3)
     lay.tube_face(phosphor="#08140c", reflection=0.35)
     return lay
@@ -242,7 +242,7 @@ def vector_amber():
     lay = ground()
     lay.beam(cube(700, 600, 150, 0.6, 0.45), color="#ffb000", afterglow="#ff7a00", width=3)
     lay.beam(
-        dd.vector_text("AMBER\nSYSTEM\nREADY", 90, 330, size=72, spacing=0.3), color="#ffb000", afterglow="#ff7a00",
+        dd.vector_text("AMBER\nSYSTEM\nREADY", 90, 330, font_size=72, spacing=0.3), color="#ffb000", afterglow="#ff7a00",
         width=3.2, intensity=1.2,
     )
     lay.beam(np.array([[90, 800], [520, 800]], float), color="#ffb000", width=3)
@@ -253,14 +253,14 @@ def vector_amber():
 def vector_white():
     lay = ground()
     lay.beam(_sphere(500, 470, 290, spin=0.6), color="#dfe9ff", width=2.2, intensity=0.9, pacing="per_segment")
-    lay.beam(dd.vector_text("WHITE P4", 500, 880, size=64, align="center"), color="#e8efff", width=3)
+    lay.beam(dd.vector_text("WHITE P4", 500, 880, font_size=64, align="center"), color="#e8efff", width=3)
     lay.tube_face(phosphor="#0e1014", reflection=0.4)
     return lay
 
 
 def vector_jitter():
     lay = ground()
-    lines = dd.vector_text("UNSTEADY\nDEFLECTION", 500, 400, size=90, align="center")
+    lines = dd.vector_text("UNSTEADY\nDEFLECTION", 500, 400, font_size=90, align="center")
     lay.beam(lines, color="#46ff7e", width=3, jitter=2.5, flicker=0.8, t=0.43, intensity=1.2)
     lay.beam(cube(500, 760, 110, 1.0), color="#46ff7e", width=3, jitter=1.5, flicker=0.5, t=0.43, focus=0.4)
     lay.tube_face(phosphor="#08140c", curvature=0.8)
@@ -306,7 +306,7 @@ def decay(t):
 def neon_open():
     lay = bricks(seed=1)
     lay.neon_tube(
-        dd.vector_text("Open", 500, 415, size=240, align="center", style="script"),
+        dd.vector_text("Open", 500, 415, font_size=240, align="center", style="script"),
         color="#ff3b22",
         width=16,
         connect=True,
@@ -324,14 +324,14 @@ def neon_open():
 def neon_bar():
     lay = bricks(seed=3)
     lay.neon_tube(
-        dd.vector_text("Cocktails", 500, 335, size=170, align="center", style="script"),
+        dd.vector_text("Cocktails", 500, 335, font_size=170, align="center", style="script"),
         color="#2fd8ff",
         width=13,
         connect=True,
         supports=170,
     )
     lay.neon_tube(
-        dd.vector_text("BAR & EATS", 390, 580, size=82, align="center", spacing=0.22),
+        dd.vector_text("BAR & EATS", 390, 580, font_size=82, align="center", spacing=0.22),
         color="#ffd23a",
         width=10.5,
         connect=True,
@@ -350,9 +350,9 @@ def neon_bar():
 def neon_off():
     """The same tubes switched on and off, in room light."""
     lay = bricks(seed=5, tone=(0.32, 0.15, 0.11))
-    lay.neon_tube(dd.vector_text("EAT", 500, 360, size=200, align="center"), color="#ff3b22", width=15,
+    lay.neon_tube(dd.vector_text("EAT", 500, 360, font_size=200, align="center"), color="#ff3b22", width=15,
                   brightness=0, connect=True, supports=150, shadow=0.8)
-    lay.neon_tube(dd.vector_text("EAT", 500, 790, size=200, align="center"), color="#ff3b22", width=15,
+    lay.neon_tube(dd.vector_text("EAT", 500, 790, font_size=200, align="center"), color="#ff3b22", width=15,
                   connect=True, supports=150, flicker=0.9, t=0.2, seed=2)
     return lay
 
@@ -474,7 +474,7 @@ def raster_tube():
     lay = ground()
     lay.beam(star(330, 420, 200, 80), color="#ff4a3a", width=5)
     lay.beam(cube(650, 420, 150, 0.4), color="#3aa0ff", width=5)
-    lay.beam(dd.vector_text("RGB", 500, 830, size=150, align="center"), color="#5aff6a", width=6)
+    lay.beam(dd.vector_text("RGB", 500, 830, font_size=150, align="center"), color="#5aff6a", width=6)
     lay.tube_face(raster="shadow_mask", pitch=9, raster_strength=0.8, phosphor="#101010", curvature=0.9)
     return lay
 
@@ -482,7 +482,7 @@ def raster_tube():
 def paint_word():
     """A word written in the air with a penlight."""
     lay = ground((0.01, 0.01, 0.016))
-    lines = dd.vector_text("hello", 485, 585, size=210, align="center", style="script", slant=0.22)
+    lines = dd.vector_text("hello", 485, 585, font_size=210, align="center", style="script", slant=0.22)
     lay.light_trail(lines, colors=["#7af0ff", "#c07aff"], cycle=500, width=9, wobble=4, seed=4)
     return lay
 

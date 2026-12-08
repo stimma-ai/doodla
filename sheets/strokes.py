@@ -119,27 +119,27 @@ def side_shade(op, **kw):
 #:  color on toned ground)
 MEDIA = [
     ("pen: pointed nib", "pen", {}, "script", hatch_with("pen"), stipple_with("pen"), KRAFT, None),
-    ("pen: broad nib", "pen", {"nib": "broad"}, "natural", lines_with("pen", nib="broad", size=4),
-     scribble_with("pen", 12, nib="broad", size=6), KRAFT, None),
-    ("pen: brush pen", "pen", {"nib": "brush"}, "script", lines_with("pen", nib="brush", size=4),
-     scribble_with("pen", 10, nib="brush", size=7), KRAFT, None),
+    ("pen: broad nib", "pen", {"nib": "broad"}, "natural", lines_with("pen", nib="broad", tip_width=4),
+     scribble_with("pen", 12, nib="broad", tip_width=6), KRAFT, None),
+    ("pen: brush pen", "pen", {"nib": "brush"}, "script", lines_with("pen", nib="brush", tip_width=4),
+     scribble_with("pen", 10, nib="brush", tip_width=7), KRAFT, None),
     ("pen: technical", "pen", {"nib": "fine"}, "natural", hatch_with("fineliner"), stipple_with("fineliner"),
      KRAFT, None),
-    ("pen: dry nib (load 0.25)", "pen", {"load": 0.25}, "script", lines_with("pen", load=0.3, size=3),
-     scribble_with("pen", 8, load=0.3, size=5), KRAFT, None),
+    ("pen: dry nib (load 0.25)", "pen", {"load": 0.25}, "script", lines_with("pen", load=0.3, tip_width=3),
+     scribble_with("pen", 8, load=0.3, tip_width=5), KRAFT, None),
     ("brush: sumi ink", "brush", {}, "script", hatch_with("brush", "hatch", spacing=12),
-     scribble_with("brush", 16, size=16), KRAFT, None),
+     scribble_with("brush", 16, tip_width=16), KRAFT, None),
     ("brush: dry brush (load 0.35)", "brush", {"load": 0.35, "speed": 0.8}, "natural",
-     lines_with("brush", spacing=16, load=0.35, speed=0.8, size=14),
-     scribble_with("brush", 18, load=0.4, speed=0.8, size=20), KRAFT, None),
+     lines_with("brush", spacing=16, load=0.35, speed=0.8, tip_width=14),
+     scribble_with("brush", 18, load=0.4, speed=0.8, tip_width=20), KRAFT, None),
     ("brush: gouache", "brush", {"paint": "gouache", "color": "#d4552b"}, "natural",
-     lines_with("brush", spacing=14, paint="gouache", color="#2f6b8f", size=14),
-     scribble_with("brush", 16, paint="gouache", color="#e8c547", size=18), SLATE, "#f0e6d0"),
-    ("pencil", "pencil", {}, "natural", hatch_with("pencil"), side_shade("pencil", size=3), KRAFT, None),
-    ("charcoal", "charcoal", {}, "natural", hatch_with("charcoal", spacing=7), side_shade("charcoal", size=6),
+     lines_with("brush", spacing=14, paint="gouache", color="#2f6b8f", tip_width=14),
+     scribble_with("brush", 16, paint="gouache", color="#e8c547", tip_width=18), SLATE, "#f0e6d0"),
+    ("pencil", "pencil", {}, "natural", hatch_with("pencil"), side_shade("pencil", tip_width=3), KRAFT, None),
+    ("charcoal", "charcoal", {}, "natural", hatch_with("charcoal", spacing=7), side_shade("charcoal", tip_width=6),
      KRAFT, None),
     ("pastel", "pastel", {"color": "#c8553d"}, "natural", hatch_with("pastel", color="#3d7a8c"),
-     side_shade("pastel", size=6, color="#e8b04a"), SLATE, "#f3efe4"),
+     side_shade("pastel", tip_width=6, color="#e8b04a"), SLATE, "#f3efe4"),
     ("crayon", "crayon", {}, "natural", hatch_with("crayon", "hatch", color="#c8402c"),
      scribble_with("crayon", 7, color="#3c8f4a"), KRAFT, None),
     ("marker: bullet", "marker", {}, "natural", hatch_with("marker", "hatch", spacing=8),
@@ -149,12 +149,12 @@ MEDIA = [
      scribble_with("marker", 14, tip="chisel", color="#7a5ad0"), KRAFT, None),
     ("highlighter", "highlighter", {}, "natural", lines_with("highlighter", spacing=14, angle=0.0),
      scribble_with("highlighter", 14, color="#7af0a0"), KRAFT, None),
-    ("airbrush", "airbrush", {"color": "#3a5fb0", "size": 22}, "natural",
-     lines_with("airbrush", spacing=16, color="#c0392b", size=16),
-     scribble_with("airbrush", 16, color="#2a2a30", size=18), SLATE, "#f4d36b"),
-    ("spray can", "airbrush", {"spray": 1.0, "color": "#d6336c", "size": 26}, "natural",
-     lines_with("airbrush", spacing=16, spray=1.0, color="#1d1d24", size=16),
-     scribble_with("airbrush", 18, spray=1.0, color="#2a9d8f", size=20), SLATE, "#f4d36b"),
+    ("airbrush", "airbrush", {"color": "#3a5fb0", "tip_width": 22}, "natural",
+     lines_with("airbrush", spacing=16, color="#c0392b", tip_width=16),
+     scribble_with("airbrush", 16, color="#2a2a30", tip_width=18), SLATE, "#f4d36b"),
+    ("spray can", "airbrush", {"spray": 1.0, "color": "#d6336c", "tip_width": 26}, "natural",
+     lines_with("airbrush", spacing=16, spray=1.0, color="#1d1d24", tip_width=16),
+     scribble_with("airbrush", 18, spray=1.0, color="#2a9d8f", tip_width=20), SLATE, "#f4d36b"),
     ("watercolor", "watercolor", {}, "natural", lines_with("watercolor", spacing=16, color="#b5482f"),
      wash_fill, KRAFT, None),
 ]
@@ -206,20 +206,20 @@ def wash_cells():
 
     c = page("white")
     # Two crossing strokes in one call merge; drawn apart they glaze where they cross.
-    draw(c, "watercolor", [arc(20, 140, 70, 10), np.array([[80, 20], [80, 125]])], size=26, color="#3a7d44",
+    draw(c, "watercolor", [arc(20, 140, 70, 10), np.array([[80, 20], [80, 125]])], tip_width=26, color="#3a7d44",
          seed=3)
-    draw(c, "watercolor", arc(160, 280, 70, 10), size=26, color="#3a7d44", seed=4)
-    draw(c, "watercolor", np.array([[220, 20], [220, 125]]), size=26, color="#3a7d44", seed=5)
+    draw(c, "watercolor", arc(160, 280, 70, 10), tip_width=26, color="#3a7d44", seed=4)
+    draw(c, "watercolor", np.array([[220, 20], [220, 125]]), tip_width=26, color="#3a7d44", seed=5)
     # A blue wash with red dropped in wet: soft blooms.
     fill(c, "wash", rect(25, 170, 275, 280), color="#3a6fb0", seed=6)
     for i, x in enumerate((70, 150, 230)):
-        draw(c, "watercolor", np.array([[x - 6, 220], [x + 6, 230]]), size=36, color="#c0304a", wet=True,
+        draw(c, "watercolor", np.array([[x - 6, 220], [x + 6, 230]]), tip_width=36, color="#c0304a", paper_wetness=1,
              water=0.9, pigment=1.2, seed=7 + i)
     out.append((c, "merged vs glazed; red dropped into wet blue"))
 
     d = page("white")
     for i, w in enumerate([0.1, 0.5, 0.95]):
-        draw(d, "watercolor", arc(25, 275, 55 + 90 * i, 15), size=40, water=w, color="#6b3fa0", seed=6 + i)
+        draw(d, "watercolor", arc(25, 275, 55 + 90 * i, 15), tip_width=40, water=w, color="#6b3fa0", seed=6 + i)
     out.append((d, "water 0.1 / 0.5 / 0.95"))
 
     e = page("#f6f1e4")
@@ -234,13 +234,13 @@ def wash_cells():
     sq = rect(30, 40, 270, 260)
     fill(g, "hatch", sq, medium="charcoal", style="crosshatch", spacing=9, seed=12)
     for i, y in enumerate(np.linspace(70, 230, 6)):
-        draw(g, "smudge", arc(40, 260, y, 10 * (-1) ** i), size=40, strength=0.75, seed=13 + i)
+        draw(g, "smudge", arc(40, 260, y, 10 * (-1) ** i), tip_width=40, strength=0.75, seed=13 + i)
     out.append((g, "charcoal hatching smudged with a finger"))
 
     h = page("white")
     fill(h, "hatch", sq, medium="pencil", style="crosshatch", spacing=4, pressure=0.9, seed=14)
-    draw(h, "erase", flourish(50, 250, 120, 40, loops=2), size=14, ground="white", seed=15)
-    draw(h, "erase", arc(50, 250, 230, 6), size=24, strength=0.5, ground="white", seed=16)
+    draw(h, "erase", flourish(50, 250, 120, 40, loops=2), tip_width=14, ground="white", seed=15)
+    draw(h, "erase", arc(50, 250, 230, 6), tip_width=24, strength=0.5, ground="white", seed=16)
     out.append((h, "pencil lifted with an eraser: full and light passes"))
     return out
 
@@ -258,23 +258,23 @@ def closeups():
     out = []
     a = cu()
     draw(a, "pencil", arc(4, 56, 20, 3), pressure=0.9, softness=0.8)
-    draw(a, "pencil", arc(4, 56, 42, -3), side=1.0, size=1.6, pressure=0.6)
+    draw(a, "pencil", arc(4, 56, 42, -3), side=1.0, tip_width=1.6, pressure=0.6)
     out.append((a, "close-up: pencil point and side"))
     b = cu()
-    draw(b, "charcoal", arc(-5, 65, 30, 6), size=12, pressure=0.6)
+    draw(b, "charcoal", arc(-5, 65, 30, 6), tip_width=12, pressure=0.6)
     out.append((b, "close-up: charcoal"))
     c = cu()
-    draw(c, "brush", arc(-5, 65, 30, 4), size=34, load=0.35, speed=0.85)
+    draw(c, "brush", arc(-5, 65, 30, 4), tip_width=34, load=0.35, speed=0.85)
     out.append((c, "close-up: dry brush"))
     d = cu()
     fill(d, "wash", blob(40, 40, 32, seed=3), color="#2f6aa3", granulation=0.7)
     out.append((d, "close-up: wash edge and granulation"))
     e = cu()
-    draw(e, "pen", flourish(8, 52, 22, 13, loops=2, n=300), profile="script", size=2.2, pool=1.0)
+    draw(e, "pen", flourish(8, 52, 22, 13, loops=2, n=300), profile="script", tip_width=2.2, pool=1.0)
     out.append((e, "close-up: pointed pen, ink pooling"))
     f = cu(KRAFT)
-    draw(f, "crayon", [arc(0, 60, 18 + 9 * i, 2) for i in range(4)], color="#c8402c", size=4)
-    draw(f, "pastel", arc(0, 60, 52, -2), color="#f3efe4", size=6)
+    draw(f, "crayon", [arc(0, 60, 18 + 9 * i, 2) for i in range(4)], color="#c8402c", tip_width=4)
+    draw(f, "pastel", arc(0, 60, 52, -2), color="#f3efe4", tip_width=6)
     out.append((f, "close-up: crayon and chalk on kraft"))
     return out
 
@@ -345,7 +345,7 @@ def border(w=1500.0, h=640.0, px_w=3000):
         (m + 15.5, 49.5, 0.85, gold),
     ):
         svg = _notched_frame_svg(w, h, inset, nr, m)
-        draw(layer, "pen", svg, nib="fine", size=size, color=col, profile="even", seed=1)
+        draw(layer, "pen", svg, nib="fine", tip_width=size, color=col, profile="even", seed=1)
 
     # Corner medallions tucked cleanly inside each concave notch pocket.
     for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
@@ -353,13 +353,13 @@ def border(w=1500.0, h=640.0, px_w=3000):
         py_c = cy - sy * (cy - m - 12.5)
         dia = (f"M {px_c:.1f} {py_c - 6.0:.1f} L {px_c + 6.0:.1f} {py_c:.1f} "
                f"L {px_c:.1f} {py_c + 6.0:.1f} L {px_c - 6.0:.1f} {py_c:.1f} Z")
-        draw(layer, "pen", dia, nib="broad", angle=0.78, size=3.2, color=red, profile="even", seed=3)
+        draw(layer, "pen", dia, nib="broad", angle=0.78, tip_width=3.2, color=red, profile="even", seed=3)
         # Fine gold corner accent arc echoing the concave notch inside the frame.
         nx = cx - sx * (cx - m)
         ny = cy - sy * (cy - m)
         ts = np.linspace(0.32, math.pi / 2 - 0.32, 24)
         arc_in = np.stack([nx + sx * 60.0 * np.cos(ts), ny + sy * 60.0 * np.sin(ts)], 1)
-        draw(layer, "pen", arc_in, nib="fine", size=1.1, color=gold, profile="taper", seed=4)
+        draw(layer, "pen", arc_in, nib="fine", tip_width=1.1, color=gold, profile="taper", seed=4)
 
     # 2. Symmetrical corner scrolls (Spencerian pointed-pen thick-and-thin swells).
     # Horizontal rail scroll: sweeps gracefully from near the corner notch into an airy
@@ -390,14 +390,14 @@ def border(w=1500.0, h=640.0, px_w=3000):
         oy = cy - sy * (cy - m - 42.0)
         rev = sy < 0
         draw(layer, "pen", _cubic_svg(h_scroll, sx, sy, ox, oy, reverse=rev),
-             size=5.8, flex=0.92, color=ink, profile="script", seed=10 + idx)
+             tip_width=5.8, flex=0.92, color=ink, profile="script", seed=10 + idx)
         draw(layer, "pen", _cubic_svg(h_accent, sx, sy, ox, oy, reverse=rev),
-             size=2.8, flex=0.88, color=gold, profile="script", seed=20 + idx)
+             tip_width=2.8, flex=0.88, color=gold, profile="script", seed=20 + idx)
 
         vox = cx - sx * (cx - m - 42.0)
         voy = cy - sy * (cy - m - 72.0)
         draw(layer, "pen", _cubic_svg(v_scroll, sx, sy, vox, voy, reverse=rev),
-             size=4.6, flex=0.90, color=ink, profile="script", seed=30 + idx)
+             tip_width=4.6, flex=0.90, color=ink, profile="script", seed=30 + idx)
 
     # 3. Top & bottom centered calligraphic crests bridging the left and right corner scrolls.
     crest_wing = [
@@ -413,13 +413,13 @@ def border(w=1500.0, h=640.0, px_w=3000):
         rev = sy < 0
         for sx in (1, -1):
             draw(layer, "pen", _cubic_svg(crest_wing, sx, sy, cx, oy, reverse=rev),
-                 size=5.2, flex=0.90, color=ink, profile="script", seed=50 + sy_idx)
+                 tip_width=5.2, flex=0.90, color=ink, profile="script", seed=50 + sy_idx)
             draw(layer, "pen", _cubic_svg(crest_under, sx, sy, cx, oy, reverse=rev),
-                 size=3.0, flex=0.85, color=gold, profile="script", seed=60 + sy_idx)
+                 tip_width=3.0, flex=0.85, color=gold, profile="script", seed=60 + sy_idx)
         # Centered broad-nib carmine lozenge finial with tiny gold heart.
         ky = oy + sy * 14.0
         fin = np.array([[cx, ky - 9], [cx + 11, ky], [cx, ky + 9], [cx - 11, ky], [cx, ky - 9]])
-        draw(layer, "pen", fin, nib="broad", angle=0.78, size=3.8, color=red, profile="even", seed=70 + sy_idx)
+        draw(layer, "pen", fin, nib="broad", angle=0.78, tip_width=3.8, color=red, profile="even", seed=70 + sy_idx)
 
     # 4. Left & right mid-side finials with poised breathing room between vertical scrolls.
     side_brace = [
@@ -429,9 +429,9 @@ def border(w=1500.0, h=640.0, px_w=3000):
     for sx in (1, -1):
         mx = cx - sx * (cx - m - 54.0)
         dia = np.array([[mx, cy - 10], [mx + 7.5, cy], [mx, cy + 10], [mx - 7.5, cy], [mx, cy - 10]])
-        draw(layer, "pen", dia, nib="broad", angle=0.78, size=3.4, color=red, profile="even", seed=75)
+        draw(layer, "pen", dia, nib="broad", angle=0.78, tip_width=3.4, color=red, profile="even", seed=75)
         draw(layer, "pen", _cubic_svg(side_brace, sx, 1.0, mx + sx * 12.0, cy),
-             size=3.2, flex=0.86, color=gold, profile="script", seed=76)
+             tip_width=3.2, flex=0.86, color=gold, profile="script", seed=76)
 
     # 5. Poised centerpiece cartouche: luminous oval gold wash behind an engraved
     # copperplate quatrefoil emblem and sweeping mirrored Spencerian wings.
@@ -460,38 +460,38 @@ def border(w=1500.0, h=640.0, px_w=3000):
     leaf_dn = [((34, 8), (52, 26), (76, 34), (94, 22))]
     for sx in (1, -1):
         draw(layer, "pen", _cubic_svg(wing_main, sx, 1.0, cx, cy, reverse=False),
-             size=6.8, flex=0.93, color=ink, profile="script", seed=90 + sx)
+             tip_width=6.8, flex=0.93, color=ink, profile="script", seed=90 + sx)
         draw(layer, "pen", _cubic_svg(wing_lower, sx, 1.0, cx, cy, reverse=False),
-             size=4.6, flex=0.90, color=ink, profile="script", seed=95 + sx)
+             tip_width=4.6, flex=0.90, color=ink, profile="script", seed=95 + sx)
         draw(layer, "pen", _cubic_svg(wing_gold, sx, 1.0, cx, cy, reverse=False),
-             size=3.2, flex=0.88, color=gold, profile="script", seed=100 + sx)
+             tip_width=3.2, flex=0.88, color=gold, profile="script", seed=100 + sx)
         draw(layer, "pen", _cubic_svg(leaf_up, sx, 1.0, cx, cy),
-             nib="broad", angle=0.52 if sx > 0 else -0.52, size=6.0, color=red, profile="taper", seed=110 + sx)
+             nib="broad", angle=0.52 if sx > 0 else -0.52, tip_width=6.0, color=red, profile="taper", seed=110 + sx)
         draw(layer, "pen", _cubic_svg(leaf_dn, sx, 1.0, cx, cy),
-             nib="broad", angle=-0.52 if sx > 0 else 0.52, size=6.0, color=red, profile="taper", seed=112 + sx)
+             nib="broad", angle=-0.52 if sx > 0 else 0.52, tip_width=6.0, color=red, profile="taper", seed=112 + sx)
 
     # Central engraved double-oval cartouche frame + delicate quatrefoil fleuron inside.
     # Draw the outer oval as two mirrored top-to-bottom halves so its swells are perfectly symmetric.
     ts_half = np.linspace(-math.pi / 2, math.pi / 2, 48)
     for sx in (1, -1):
         ov_h = np.stack([cx + sx * 38.0 * np.cos(ts_half), cy + 26.0 * np.sin(ts_half)], 1)
-        draw(layer, "pen", ov_h, size=3.8, flex=0.85, color=ink, profile="script", seed=120 + sx)
+        draw(layer, "pen", ov_h, tip_width=3.8, flex=0.85, color=ink, profile="script", seed=120 + sx)
     ts_in = np.linspace(0, 2 * math.pi, 96)
     ov_in = np.stack([cx + 31.0 * np.cos(ts_in), cy + 20.0 * np.sin(ts_in)], 1)
-    draw(layer, "pen", ov_in, size=1.4, color=gold, profile="even", seed=122)
+    draw(layer, "pen", ov_in, tip_width=1.4, color=gold, profile="even", seed=122)
 
     # Interlaced 4-petal carmine & ink fleuron inside the central oval.
     petal = [((0, 0), (10, -14), (22, -6), (22, 0)), ((22, 0), (22, 6), (10, 14), (0, 0))]
     for sx in (1, -1):
         draw(layer, "pen", _cubic_svg(petal, sx, 1.0, cx, cy),
-             size=3.2, flex=0.88, color=red, profile="script", seed=124 + sx)
+             tip_width=3.2, flex=0.88, color=red, profile="script", seed=124 + sx)
     petal_v = [((0, 0), (-9, -7), (-5, -16), (0, -16)), ((0, -16), (5, -16), (9, -7), (0, 0))]
     for sy in (1, -1):
         draw(layer, "pen", _cubic_svg(petal_v, 1.0, sy, cx, cy, reverse=sy < 0),
-             size=3.0, flex=0.88, color=ink, profile="script", seed=128 + sy)
+             tip_width=3.0, flex=0.88, color=ink, profile="script", seed=128 + sy)
     # Crisp tiny central gold diamond.
     jd = np.array([[cx, cy - 4.5], [cx + 4.5, cy], [cx, cy + 4.5], [cx - 4.5, cy], [cx, cy - 4.5]])
-    draw(layer, "pen", jd, nib="broad", angle=0.78, size=2.4, color=gold, profile="even", seed=130)
+    draw(layer, "pen", jd, nib="broad", angle=0.78, tip_width=2.4, color=gold, profile="even", seed=130)
 
     # Delicate symmetrical hairline brackets crowning above and below the cartouche.
     crown = [
@@ -502,10 +502,10 @@ def border(w=1500.0, h=640.0, px_w=3000):
         rev = sy < 0
         for sx in (1, -1):
             draw(layer, "pen", _cubic_svg(crown, sx, sy, cx, cy, reverse=rev),
-                 size=4.0, flex=0.90, color=ink, profile="script", seed=140 + sy)
+                 tip_width=4.0, flex=0.90, color=ink, profile="script", seed=140 + sy)
         ay = cy - sy * 92.0
         ad = np.array([[cx, ay - 6.5], [cx + 6.5, ay], [cx, ay + 6.5], [cx - 6.5, ay], [cx, ay - 6.5]])
-        draw(layer, "pen", ad, nib="broad", angle=0.78, size=3.2, color=red, profile="even", seed=145)
+        draw(layer, "pen", ad, nib="broad", angle=0.78, tip_width=3.2, color=red, profile="even", seed=145)
 
     return layer
 
@@ -517,10 +517,10 @@ def on_stocks():
         layer = page("white")
         sheet = dd.sheets.call("paper", layer, stock=stock, inch=INCH)
         draw(layer, "pencil", arc(20, 280, 40, 8), paper=sheet, softness=0.8, pressure=0.9)
-        draw(layer, "pencil", arc(20, 280, 85, 8), paper=sheet, side=1.0, size=4, pressure=0.6)
-        draw(layer, "charcoal", arc(20, 280, 135, 8), paper=sheet, size=10)
-        draw(layer, "pen", flourish(30, 270, 170, 18, loops=3), paper=sheet, profile="script", size=4)
-        draw(layer, "watercolor", arc(20, 280, 255, 8), paper=sheet, size=40, granulation=0.7)
+        draw(layer, "pencil", arc(20, 280, 85, 8), paper=sheet, side=1.0, tip_width=4, pressure=0.6)
+        draw(layer, "charcoal", arc(20, 280, 135, 8), paper=sheet, tip_width=10)
+        draw(layer, "pen", flourish(30, 270, 170, 18, loops=3), paper=sheet, profile="script", tip_width=4)
+        draw(layer, "watercolor", arc(20, 280, 255, 8), paper=sheet, tip_width=40, granulation=0.7)
         out.append((layer, f"paper(stock='{stock}')"))
     return out
 
@@ -577,7 +577,7 @@ _STROKE_OPS = ["pen", "brush", "pencil", "charcoal", "pastel", "crayon", "marker
 #: a hatched square.
 _SIZES = {"pen": 12, "brush": 40, "pencil": 8, "charcoal": 25, "pastel": 25, "crayon": 18, "marker": 15,
           "highlighter": 30, "airbrush": 50, "watercolor": 40, "smudge": 40, "erase": 30}
-ARGS = {op: {"points": _WAVE, "size": _SIZES[op]} for op in _STROKE_OPS}
+ARGS = {op: {"points": _WAVE, "tip_width": _SIZES[op]} for op in _STROKE_OPS}
 ARGS.update({
     "wash": {"shape": _CANVAS},
     "hatch": {"shape": _SQUARE},
@@ -616,11 +616,11 @@ def full_wash(p, seed: int = 1):
 def border_program(p, seed: int = 1):
     """A small calligraphic frame: ruled lines, broad-nib waves and script loops."""
     r = rect(60, 60, 940, 940)
-    p.pen(np.vstack([r, r[:1]]), nib="fine", size=2)
+    p.pen(np.vstack([r, r[:1]]), nib="fine", tip_width=2)
     t = np.linspace(0, 1, 400)
     for y in (120, 880):
-        p.pen(np.stack([120 + 760 * t, y + 18 * np.sin(t * 2 * np.pi * 8)], 1), nib="broad", size=8)
-    p.pen(flourish(200, 800, 500, 120), profile="script", size=5)
+        p.pen(np.stack([120 + 760 * t, y + 18 * np.sin(t * 2 * np.pi * 8)], 1), nib="broad", tip_width=8)
+    p.pen(flourish(200, 800, 500, 120), profile="script", tip_width=5)
 
 
 PROGRAMS = {"five_hundred_strokes": five_hundred_strokes, "full_wash": full_wash, "border": border_program}

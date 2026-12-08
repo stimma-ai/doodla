@@ -7,8 +7,9 @@
   region of it, so a region shows the same branches; elsewhere pass
   ``like=<layer>`` or ``extent=(w, h)``.
 - Path arguments (``along=``, ``path=``, ``shape=``...) also accept ``Path`` objects.
-- ``as_pressure(lines)`` turns grown lines (x, y, width) into pen and brush input:
-  ``p.pen(points=pts, size=size)``.
+- Grown lines carry x, y and width per point. Stroke ops (pen, brush, pencil...)
+  take them as they are: the width column becomes pressure and the widest width
+  the ``tip_width``. ``as_pressure(lines)`` does that conversion by hand.
 - The branching generators return :class:`GrownLines`, a list that also knows the
   fully grown structure's typical tip width; ``draw_branches`` sizes leaves from it,
   so they keep one size at every growth ``progress``.
@@ -160,9 +161,10 @@ def _with_canvas(fn):
 def as_pressure(lines) -> tuple[list[np.ndarray], float]:
     """Grown lines (``(n, 3)`` arrays of x, y, width) as input for the pen and brush
     strokes: the same lines with the width column turned into pressure 0..1, and
-    the ``size`` (the widest width) to draw them at.
+    the ``tip_width`` (the widest width) to draw them at. Stroke ops do this
+    themselves when given grown lines directly.
 
-    Example: ``pts, size = dd.as_pressure(dd.tree()); p.brush(points=pts, size=size)``
+    Example: ``pts, tip = dd.as_pressure(dd.tree()); p.brush(points=pts, tip_width=tip)``
     """
     arrs = [np.asarray(a, np.float32) for a in lines]
     widest = max((float(a[:, 2].max()) for a in arrs if a.ndim == 2 and a.shape[1] >= 3 and len(a)), default=1.0)

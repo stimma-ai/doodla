@@ -20,7 +20,7 @@ def card(p, title: str = "Hello", unused: int = 3):
     blob.fill(200, 0, 0)
     blob.circle(400, 150, 60)
     p.layer("empty")
-    p.pen(dd.vector_text("café — ok ☃", 20, 250, size=20, style="script"))
+    p.pen(dd.vector_text("café — ok ☃", 20, 250, font_size=20, style="script"))
 
 
 def _has(warnings, *words):

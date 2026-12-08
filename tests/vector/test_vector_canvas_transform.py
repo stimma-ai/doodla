@@ -42,11 +42,11 @@ def _matrix(steps):
 # Each case: draw(c, at, k, turn): ``at(x, y)`` maps a point, ``k`` a length and
 # ``turn`` is added to an angle, so the same call can be made with or without a transform.
 def _pen(c, at, k, turn):
-    c.pen([at(10, 10), at(40, 14), at(50, 30)], size=2 * k, nib="fine", seed=1)
+    c.pen([at(10, 10), at(40, 14), at(50, 30)], tip_width=2 * k, nib="fine", seed=1)
 
 
 def _brush(c, at, k, turn):
-    c.brush([at(10, 10), at(45, 20)], size=5 * k, seed=1)
+    c.brush([at(10, 10), at(45, 20)], tip_width=5 * k, seed=1)
 
 
 def _wash(c, at, k, turn):
@@ -54,7 +54,7 @@ def _wash(c, at, k, turn):
 
 
 def _hatch(c, at, k, turn):
-    c.hatch([at(10, 10), at(40, 10), at(40, 30), at(10, 30)], spacing=4 * k, size=0.8 * k, angle=0.3 + turn,
+    c.hatch([at(10, 10), at(40, 10), at(40, 30), at(10, 30)], spacing=4 * k, tip_width=0.8 * k, angle=0.3 + turn,
             seed=1)
 
 
@@ -138,7 +138,7 @@ def test_pen_notes_do_not_pile_up_in_the_corner():
         c.push()
         c.translate(30 + 50 * i, 120)
         c.rotate(-0.2)
-        c.pen(dd.vector_text("note", 0, 0, size=14, style="script"), size=1.2)
+        c.pen(dd.vector_text("note", 0, 0, font_size=14, style="script"), tip_width=1.2)
         c.pop()
     box = _ink_box(c.numpy())
     assert box[0] > 25 and box[1] > 80, f"notes landed at {box}, not where the transforms put them"
@@ -156,7 +156,7 @@ def test_text_ops_follow_the_transform(tname, verb):
         elif verb == "text_on_circle":
             c.text_on_circle("ABCDEF", 30, 30, 18)
         else:
-            c.handwrite("abc", 10, 30, size=14)
+            c.handwrite("abc", 10, 30, font_size=14)
 
     plain = dd.Canvas(SIZE, SIZE, density=1, background=255)
     draw(plain)

@@ -80,13 +80,13 @@ fluid.bloom(x, y, size=None, wet=1.0, spread=5.0, time=4.0, liquid='ink', color=
 *method*. Paints a stroke with a loaded brush along a path: ridged by the bristles, thinning as the brush unloads and breaking into dry-brush streaks at the end. Thin paint then levels and pools; thick paint keeps its ridges.
 
 ```python
-fluid.brush(points, size=None, load=0.7, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
+fluid.brush(points, tip_width=None, load=0.7, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The stroke, an (N, 2) array in document units (or a list of strokes). |
-| `size` | length | `None` | 0 to 1e+07 | Brush width, document units. Default 12 mm. |
+| `tip_width` | length | `None` | 0 to 1e+07 | Brush width, document units. Default 12 mm. |
 | `load` | float | `0.7` | 0 to 1 | How much paint is on the brush: low runs dry quickly into broken streaks. |
 | `liquid` | `'ink'` \| `'watercolor'` \| `'water'` \| `'gouache'` \| `'acrylic'` \| `'enamel'` \| `'resin'` | `'acrylic'` |  | What is added: ink, watercolor, water (clear), gouache, acrylic (pouring paint), enamel or resin. Sets every property below; any property given explicitly overrides it. |
 | `color` | color | `None` |  | Color of a thick, full-strength layer; defaults to the liquid's own. |

@@ -643,7 +643,7 @@ pub const BRUSH: OpSpec = OpSpec {
     params: &[
         ParamSpec::new("points", ParamKind::Any, DefaultValue::Required)
             .doc("The stroke, an (N, 2) array in document units (or a list of strokes)."),
-        ParamSpec::new("size", ParamKind::Length, DefaultValue::None)
+        ParamSpec::new("tip_width", ParamKind::Length, DefaultValue::None)
             .range(0.0, 1e7)
             .doc("Brush width, document units. Default 12 mm."),
         ParamSpec::float("load", 0.7)
@@ -674,7 +674,7 @@ fn brush_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     adding(ctx, |sim| {
         let li = sim.liquid(&l)?;
         // Each stroke scans its path for every cell it covers.
-        let size = len_or_mm(p, "size", 12.0, sim);
+        let size = len_or_mm(p, "tip_width", 12.0, sim);
         let mut work = 0usize;
         for s in &strokes {
             let (bx0, by0, bx1, by1) = crate::add::Polyline::new(&s.pts).bounds();

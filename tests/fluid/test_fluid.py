@@ -20,7 +20,7 @@ def mixed(p, seed: int = 2):
     f = dd.fluid(absorbency=0, tilt="60deg")
     f.splatter(60, 60, size=90, energy=0.6)
     f.pour([[100, 40], [150, 60]], amount=0.4, duration=1.0, color=["#c0392b", "#2e6fb7"])
-    f.brush(np.array([[30, 160], [170, 150]], float), size=14, liquid="enamel", color="#2a9d8f")
+    f.brush(np.array([[30, 160], [170, 150]], float), tip_width=14, liquid="enamel", color="#2a9d8f")
     f.run(4)
     p.draw_fluid(f)
 

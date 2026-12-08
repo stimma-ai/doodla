@@ -33,19 +33,19 @@ def sketch(p):
     sheet = dd.paper_sheet("hot_press", seed=2, light_strength=0.3, like=p)
     # Long strokes cross the whole sheet, so a region sees them trimmed far from it.
     p.pencil(wave(-20, 280, 30, 14), paper=sheet, smooth=0.6, wobble=0.5)
-    p.charcoal(wave(-10, 270, 60, 10), size=5, paper=sheet)
+    p.charcoal(wave(-10, 270, 60, 10), tip_width=5, paper=sheet)
     p.pastel(wave(0, 256, 90, 8), color="#c0392b", paper=sheet, side=0.5)
     p.crayon(wave(5, 250, 110, 12), color="#2c5fb4", tooth=0.8)
-    p.airbrush(wave(-30, 290, 130, 20), color="#16a085", size=18)
+    p.airbrush(wave(-30, 290, 130, 20), color="#16a085", tip_width=18)
     p.pen(wave(-5, 262, 150, 18), absorbency=0.6, pressure="direction")
     p.marker(wave(10, 240, 170, 6), color="#8e44ad", absorbency=0.4)
     p.highlighter([(20, 100), (230, 112)])
-    p.brush(wave(-10, 266, 45, 25), water=0.7, absorbency=0.5, size=7)
-    p.brush(wave(0, 256, 120, -20), paint="gouache", color="#f1c40f", size=9)
+    p.brush(wave(-10, 266, 45, 25), water=0.7, absorbency=0.5, tip_width=7)
+    p.brush(wave(0, 256, 120, -20), paint="gouache", color="#f1c40f", tip_width=9)
     p.hatch([(30, 20), (120, 30), (110, 120), (20, 100)], medium="pencil", style="crosshatch", spacing=4)
     p.hatch([(140, 120), (240, 110), (230, 185), (150, 180)], medium="brush", spacing=6)
-    p.smudge([(60, 40), (90, 70), (140, 80)], size=14)
-    dd.Layer.erase(p, [(150, 10), (250, 60)], size=8)  # p.erase is the p5 verb
+    p.smudge([(60, 40), (90, 70), (140, 80)], tip_width=14)
+    dd.Layer.erase(p, [(150, 10), (250, 60)], tip_width=8)  # p.erase is the p5 verb
 
 
 @dd.program(size=(256, 192))
@@ -54,16 +54,16 @@ def wet(p):
     p.paper("cold_press", seed=3)
     sheet = dd.paper_sheet("cold_press", seed=3, like=p)
     p.watercolor(wave(-10, 266, 60, 20), color="#2e86c1", paper=sheet, water=0.6)
-    p.watercolor(wave(-10, 266, 130, 15), color="#c0392b", wet=True, size=10)
+    p.watercolor(wave(-10, 266, 130, 15), color="#c0392b", paper_wetness=1, tip_width=10)
     p.wash([(20, 20), (200, 10), (240, 180), (40, 170)], color="#f39c12", water=0.5, paper=sheet)
-    p.wash([(120, 60), (250, 80), (230, 190)], color="#27ae60", wet=True)
+    p.wash([(120, 60), (250, 80), (230, 190)], color="#27ae60", paper_wetness=1)
 
 
 @dd.program(size=(256, 192))
 def ink_on_a_sheet(p):
     p.paper("cotton_rag", seed=5)
     sheet = dd.paper_sheet("cotton_rag", seed=5, like=p)
-    p.pen(wave(-10, 266, 90, 30), paper=sheet, size=2)
+    p.pen(wave(-10, 266, 90, 30), paper=sheet, tip_width=2)
     p.brush(wave(-10, 266, 40, 20), paper=sheet, water=0.6)
 
 

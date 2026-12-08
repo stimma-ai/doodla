@@ -60,7 +60,7 @@ def drips(p, seed: int = 2):
     f = dd.fluid(absorbency=0, roughness=0.25)
     x = np.linspace(25, 275, 60)
     band = np.stack([x, 48 + 7 * np.sin(x / 19)], 1)
-    f.brush(band, size=30, load=0.72, liquid="enamel", color="#b5172b")
+    f.brush(band, tip_width=30, load=0.72, liquid="enamel", color="#b5172b")
     f.run(25, tilt="90deg")
     p.draw_fluid(f)
 
@@ -84,7 +84,7 @@ def strokes(p, seed: int = 3):
     for i, (liq, col, load, visc) in enumerate([("acrylic", "#d1495b", 0.9, 30.0), ("gouache", "#00798c", 0.7, None),
                                                 ("enamel", "#edae49", 0.8, None), ("acrylic", "#30638e", 0.4, None)]):
         y = 55 + i * 62
-        f.brush(np.stack([30 + 240 * t, y + 12 * np.sin(t * 3 + i)], 1), size=34, load=load, liquid=liq, color=col,
+        f.brush(np.stack([30 + 240 * t, y + 12 * np.sin(t * 3 + i)], 1), tip_width=34, load=load, liquid=liq, color=col,
                 viscosity=visc)
     f.run(2)
     p.draw_fluid(f)
@@ -232,7 +232,7 @@ def drip_composition(p, seed: int = 3):
     p.background(246, 244, 238)
     f = dd.fluid(absorbency=0)
     x = np.linspace(60, 940, 120)
-    f.brush(np.stack([x, 120 + 20 * np.sin(x / 70)], 1), size=90, load=0.9, liquid="enamel", color="#b5172b")
+    f.brush(np.stack([x, 120 + 20 * np.sin(x / 70)], 1), tip_width=90, load=0.9, liquid="enamel", color="#b5172b")
     f.run(20, tilt="90deg")
     p.draw_fluid(f)
 

@@ -187,15 +187,17 @@ pub const VECTOR_TEXT: OpSpec = OpSpec {
         ParamSpec::str("text", "").required().doc("The text; newlines start new lines."),
         ParamSpec::length("x", 0.0).range(-1e9, 1e9).doc("Left edge (or center or right edge, by align)."),
         ParamSpec::length("y", 0.0).range(-1e9, 1e9).doc("Baseline of the first line."),
-        ParamSpec::length("size", 40.0).range(1e-6, 1e9).sweep(10.0, 200.0).doc("Height of the capitals."),
+        ParamSpec::length("font_size", 40.0).range(1e-6, 1e9).sweep(10.0, 200.0).doc("Height of the capitals."),
         ParamSpec::choice("style", &["block", "script"], "block")
             .doc("Lettering style: 'block' angular capitals or 'script' flowing connected neon script."),
         ParamSpec::float("spacing", 0.25)
             .optional()
             .range(-1.0, 10.0)
             .sweep(0.0, 1.0)
-            .doc("Space between letters, as a fraction of size; default 0.25 for block, 0.0 for script."),
-        ParamSpec::float("leading", 1.6).range(0.0, 20.0).doc("Distance between baselines, as a multiple of the size."),
+            .doc("Space between letters, as a fraction of font_size; default 0.25 for block, 0.0 for script."),
+        ParamSpec::float("leading", 1.6)
+            .range(0.0, 20.0)
+            .doc("Distance between baselines, as a multiple of font_size."),
         ParamSpec::choice("align", &["left", "center", "right"], "left").doc("Which point of each line x marks."),
         ParamSpec::float("slant", 0.0)
             .optional()
@@ -227,9 +229,18 @@ fn vector_text(_: &mut OpCtx, p: &Params) -> Result<Value> {
         0.0
     };
     let lines = if script {
-        crate::script_font::layout(text, p.f("x"), p.f("y"), p.f("size"), spacing, p.f("leading"), p.s("align"), slant)
+        crate::script_font::layout(
+            text,
+            p.f("x"),
+            p.f("y"),
+            p.f("font_size"),
+            spacing,
+            p.f("leading"),
+            p.s("align"),
+            slant,
+        )
     } else {
-        layout(text, p.f("x"), p.f("y"), p.f("size"), spacing, p.f("leading"), p.s("align"), slant)
+        layout(text, p.f("x"), p.f("y"), p.f("font_size"), spacing, p.f("leading"), p.s("align"), slant)
     };
     Ok(Value::List(
         lines

@@ -13,7 +13,7 @@ def dark(w=200, h=120, density=1.0, level=0.02):
 
 
 def test_vector_text_returns_polylines_on_the_baseline():
-    lines = dd.vector_text("HI 7", x=10, y=100, size=60)
+    lines = dd.vector_text("HI 7", x=10, y=100, font_size=60)
     assert len(lines) >= 4
     pts = np.concatenate(lines)
     assert pts.shape[1] == 2
@@ -48,7 +48,7 @@ def test_beam_decays_over_time():
 
 
 def test_beam_is_deterministic_with_flicker_and_jitter():
-    pts = dd.vector_text("ABC", 20, 90, size=50)
+    pts = dd.vector_text("ABC", 20, 90, font_size=50)
     a, b = dark(), dark()
     for lay in (a, b):
         lay.beam(pts, jitter=1.5, flicker=0.7, t=0.37, seed=4)
@@ -127,7 +127,7 @@ def test_tube_face_adds_a_bezel_and_graticule():
 def test_preview_matches_a_downsampled_final():
     def draw(density):
         lay = dark(300, 200, density=density)
-        lay.beam(dd.vector_text("AB", 150, 140, size=90, align="center"), glow=1)
+        lay.beam(dd.vector_text("AB", 150, 140, font_size=90, align="center"), glow=1)
         lay.neon_tube(np.array([[30, 170], [270, 170]], float), width=10)
         return lay.numpy()
 
@@ -143,8 +143,8 @@ def test_glow_is_deterministic_across_threads(deterministic):
         import numpy as np, doodla as dd
         a = np.zeros((160, 240, 4), np.float32); a[..., 3] = 1
         img = dd.Layer.from_numpy(a)
-        img.beam(dd.vector_text("GLOW", 120, 90, size=50, align="center"), jitter=1, flicker=0.5, t=0.3)
-        img.neon_tube(dd.vector_text("ON", 120, 150, size=40, align="center"), connect=True, supports=40)
+        img.beam(dd.vector_text("GLOW", 120, 90, font_size=50, align="center"), jitter=1, flicker=0.5, t=0.3)
+        img.neon_tube(dd.vector_text("ON", 120, 150, font_size=40, align="center"), connect=True, supports=40)
         img.laser_beams(count=5, sheet=0.5)
         img.light_trail(np.array([[10, 10], [230, 150]], float), sparks=50)
         img.tube_face(raster="shadow_mask", graticule=6)
@@ -154,7 +154,7 @@ def test_glow_is_deterministic_across_threads(deterministic):
 
 def test_glow_scene_matches_golden(golden):
     lay = dark(160, 120, level=0.0)
-    lay.beam(dd.vector_text("V", 40, 80, size=50), color="#46ff7e")
+    lay.beam(dd.vector_text("V", 40, 80, font_size=50), color="#46ff7e")
     lay.neon_tube(np.array([[80, 40], [140, 40], [140, 90]], float), width=8, connect=False)
     lay.seven_segment("7", x=90, y=60, size=40, glow=0.5)
     lay.tube_face(reflection=0.3)
@@ -162,21 +162,21 @@ def test_glow_scene_matches_golden(golden):
 
 
 def test_vector_text_script_joins_words_and_preserves_block_default():
-    block_default = dd.vector_text("pen", x=20, y=100, size=60)
-    block_explicit = dd.vector_text("pen", x=20, y=100, size=60, style="block")
+    block_default = dd.vector_text("pen", x=20, y=100, font_size=60)
+    block_explicit = dd.vector_text("pen", x=20, y=100, font_size=60, style="block")
     assert len(block_default) == len(block_explicit)
     for a, b in zip(block_default, block_explicit, strict=True):
         assert np.allclose(a, b)
 
-    script_pen = dd.vector_text("pen", x=20, y=100, size=60, style="script")
+    script_pen = dd.vector_text("pen", x=20, y=100, font_size=60, style="script")
     assert len(script_pen) == 1, f"expected 'pen' in script to merge into 1 continuous tube, got {len(script_pen)}"
     assert len(script_pen[0]) > 40  # smooth curved polylines, not angular sticks
 
-    script_coffee = dd.vector_text("Coffee", x=20, y=100, size=60, style="script")
+    script_coffee = dd.vector_text("Coffee", x=20, y=100, font_size=60, style="script")
     assert len(script_coffee) == 2
 
     # Full alphabet + digits + punctuation parses cleanly without error.
-    full = dd.vector_text("AZ az 0123456789 .,!?-&+()/", x=10, y=100, size=40, style="script")
+    full = dd.vector_text("AZ az 0123456789 .,!?-&+()/", x=10, y=100, font_size=40, style="script")
     assert len(full) >= 10
 
 
@@ -187,7 +187,7 @@ def test_neon_tube_connect_has_no_interior_slash_on_E_and_A():
     for letter, probe in [("E", (98, 48)), ("E", (98, 92)), ("A", (90, 102))]:
         lay = dark(180, 140, level=0.5)
         lay.neon_tube(
-            dd.vector_text(letter, 90, 115, size=90, align="center"),
+            dd.vector_text(letter, 90, 115, font_size=90, align="center"),
             width=8,
             connect=True,
             glow=0,

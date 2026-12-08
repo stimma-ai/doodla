@@ -495,7 +495,7 @@ pub const BEAM: OpSpec = OpSpec {
           lettering centered on the document.\n\n\
           Examples:\n\
           p.background(0); p.beam(text=\"READY\")  # green vector-display text\n\
-          p.beam(dd.vector_text(\"HI\", 100, 300, size=120), color=\"#ffb000\")  # amber, placed\n\
+          p.beam(dd.vector_text(\"HI\", 100, 300, font_size=120), color=\"#ffb000\")  # amber, placed\n\
           p.beam([[(300, 300), (700, 300), (700, 700), (300, 700), (300, 300)], [(300, 300), (700, 700)]], \
           color=\"white\", width=2)  # a wireframe: a list of (N, 2) point lists",
     params: &[

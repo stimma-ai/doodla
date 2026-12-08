@@ -2,7 +2,7 @@
 
 # text
 
-**Handwriting and brush lettering.** `text()` sets type from fonts. For letters written with a pen, brush, marker or watercolor, use single-stroke letters: `p.handwrite('Dear Ada', 40, 120, medium='pen')` in one call, or pass `dd.vector_text(text, x, y, size=, style='script')` to `p.pen()`, `p.brush()`, `p.marker()` or `p.watercolor()`. `text_paths()` gives hollow letter outlines (good for `wash()` and `hatch()` fills), not a pen's path.
+**Handwriting and brush lettering.** `text()` sets type from fonts. For letters written with a pen, brush, marker or watercolor, use single-stroke letters: `p.handwrite('Dear Ada', 40, 120, medium='pen')` in one call, or pass `dd.vector_text(text, x, y, font_size=, style='script')` to `p.pen()`, `p.brush()`, `p.marker()` or `p.watercolor()`. `text_paths()` gives hollow letter outlines (good for `wash()` and `hatch()` fills), not a pen's path.
 
 **Outlines.** On a canvas, text is outlined only after the program calls `stroke()`: unlike p5, the untouched default stroke (black, weight 1) does not outline text, so `fill(color); text(...)` comes out exactly that color. After `stroke()` text is outlined as in p5, and `no_stroke()` turns it off. The raw op on a plain layer (`layer.text(...)`) outlines only with `stroke=`.
 

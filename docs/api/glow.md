@@ -10,7 +10,7 @@
 
 Examples:
 p.background(0); p.beam(text="READY")  # green vector-display text
-p.beam(dd.vector_text("HI", 100, 300, size=120), color="#ffb000")  # amber, placed
+p.beam(dd.vector_text("HI", 100, 300, font_size=120), color="#ffb000")  # amber, placed
 p.beam([[(300, 300), (700, 300), (700, 700), (300, 700), (300, 300)], [(300, 300), (700, 700)]], color="white", width=2)  # a wireframe: a list of (N, 2) point lists
 
 ```python
@@ -186,7 +186,7 @@ Also available as `lightTrail`.
 Examples:
 p.background(26, 14, 12); p.neon_tube(text="Open", color="hotpink")  # a sign on a dark wall
 p.neon_tube(text="BAR", font="block", color="#3ab4ff", supports=200)
-p.neon_tube(dd.vector_text("Neon", 500, 620, size=240, align="center", style="script"), connect=True)
+p.neon_tube(dd.vector_text("Neon", 500, 620, font_size=240, align="center", style="script"), connect=True)
 
 ```python
 layer.neon_tube(points=None, text='', font='script', color='#ff3b22', width=None, brightness=1.0, bend=None, connect=None, electrodes=True, supports=0.0, glass=1.0, spill=1.0, shadow=0.5, glow=1.0, glow_radius=50.0, whiten=0.3, flicker=0.0, t=None, seed=None, linear=True, *, mask=None, amount=1.0)
@@ -317,7 +317,7 @@ Also available as `tubeFace`.
 *constructor*. Lettering as single center-line strokes, the way a vector display or a neon sign draws letters. style='block' draws angular capitals (classic vector displays); style='script' draws flowing connected neon script with upper, lower, digits and punctuation. Returns a list of (N, 2) point arrays to pass to beam(), neon_tube() or light_trail(), and to the stroke ops for handwriting and brush lettering: pen(), brush(), marker(), watercolor() (or call p.handwrite('Dear Ada,', 40, 120), which does this in one step). size is the height of the capitals, about 0.7 of a text() size for the same letters. Characters it has no stroke for (accents, dashes other than '-', symbols) draw as '?'; a render lists them in its warnings.
 
 ```python
-dd.vector_text(text, x=0.0, y=0.0, size=40.0, style='block', spacing=None, leading=1.6, align='left', slant=None)
+dd.vector_text(text, x=0.0, y=0.0, font_size=40.0, style='block', spacing=None, leading=1.6, align='left', slant=None)
 ```
 
 | parameter | type | default | range | |
@@ -325,10 +325,10 @@ dd.vector_text(text, x=0.0, y=0.0, size=40.0, style='block', spacing=None, leadi
 | `text` | str | required |  | The text; newlines start new lines. |
 | `x` | length | `0.0` | -1e+09 to 1e+09 | Left edge (or center or right edge, by align). |
 | `y` | length | `0.0` | -1e+09 to 1e+09 | Baseline of the first line. |
-| `size` | length | `40.0` | 1e-06 to 1e+09 | Height of the capitals. |
+| `font_size` | length | `40.0` | 1e-06 to 1e+09 | Height of the capitals. |
 | `style` | `'block'` \| `'script'` | `'block'` |  | Lettering style: 'block' angular capitals or 'script' flowing connected neon script. |
-| `spacing` | float | `None` | -1 to 10 | Space between letters, as a fraction of size; default 0.25 for block, 0.0 for script. |
-| `leading` | float | `1.6` | 0 to 20 | Distance between baselines, as a multiple of the size. |
+| `spacing` | float | `None` | -1 to 10 | Space between letters, as a fraction of font_size; default 0.25 for block, 0.0 for script. |
+| `leading` | float | `1.6` | 0 to 20 | Distance between baselines, as a multiple of font_size. |
 | `align` | `'left'` \| `'center'` \| `'right'` | `'left'` |  | Which point of each line x marks. |
 | `slant` | float | `None` | -2 to 2 | Lean of the letters; default 0.0 for block, 0.16 for script. |
 

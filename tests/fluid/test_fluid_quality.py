@@ -13,7 +13,7 @@ def test_antialiased_fluid_edges_on_strokes_and_filled_text():
     f = dd.fluid(canvas=layer, absorbency=0, roughness=0.05)
     t = np.linspace(0.0, 1.0, 48)
     curve = np.stack([40 + 220 * t, 90 + 26 * np.sin(t * np.pi * 1.5)], 1)
-    f.brush(curve, size=28, load=0.85, liquid="enamel", color="#edae49")
+    f.brush(curve, tip_width=28, load=0.85, liquid="enamel", color="#edae49")
     word = dd.text_field(
         "O", like=layer, x=150, y=215, align="center", valign="center", size=110, font="display", weight=800
     )

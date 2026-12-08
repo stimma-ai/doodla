@@ -182,7 +182,7 @@ fn write_caption(out: &mut Layer, band: [f32; 4], text: &str, ink: Color, font: 
     let pen = vec![
         ("points".into(), paths),
         ("nib".into(), Value::Str("fine".into())),
-        ("size".into(), Value::Str(format!("{}px", 0.02 * size * d))),
+        ("tip_width".into(), Value::Str(format!("{}px", 0.02 * size * d))),
         ("color".into(), Value::Color(ink)),
         ("load".into(), Value::Float(0.8)),
         ("seed".into(), Value::Int(env.seed as i64)),

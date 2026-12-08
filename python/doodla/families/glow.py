@@ -181,8 +181,8 @@ def _wrap_vector_text(ns: dict) -> None:
             if c.isspace() or c == "?":
                 known[key] = True
             else:
-                a = orig(c, 0.0, 0.0, size=10.0, style=style)
-                q = orig("?", 0.0, 0.0, size=10.0, style=style)
+                a = orig(c, 0.0, 0.0, font_size=10.0, style=style)
+                q = orig("?", 0.0, 0.0, font_size=10.0, style=style)
                 same = len(a) == len(q) and all(
                     np.shape(u) == np.shape(v) and np.allclose(u, v) for u, v in zip(a, q))
                 known[key] = not same

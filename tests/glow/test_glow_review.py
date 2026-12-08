@@ -196,7 +196,7 @@ def _prog(draw):
 REGION_CASES = {
     "beam_wide_glow": lambda p: p.beam([(120, 125), (320, 125)], width=8, glow_radius=100, glow=4, haze=0),
     "beam_haze": lambda p: p.beam([(150, 150), (270, 150)], glow_radius=25, haze=0.5),
-    "beam_period": lambda p: p.beam(dd.vector_text("AB", 150, 300, size=120), period=1, t=0.4, jitter=1, flicker=0.5),
+    "beam_period": lambda p: p.beam(dd.vector_text("AB", 150, 300, font_size=120), period=1, t=0.4, jitter=1, flicker=0.5),
     "light_trail": lambda p: p.light_trail([(60, 300), (250, 220), (450, 320)], colors=["red", "cyan"], cycle=80,
                                            sparks=40, strobe=30, period=1, t=0.8),
     "laser_default": lambda p: p.laser_beams(count=1, haze=1, glow=0),
@@ -210,7 +210,7 @@ REGION_CASES = {
     "nixie": lambda p: p.nixie("07"),
     "flip_dot": lambda p: p.flip_dot(dd.Field(np.eye(4, dtype=np.float32), extent=(0, 0, 512, 512)), pitch=21,
                                      levels=0),
-    "neon": lambda p: p.neon_tube(dd.vector_text("Hi", 256, 300, size=160, align="center", style="script"),
+    "neon": lambda p: p.neon_tube(dd.vector_text("Hi", 256, 300, font_size=160, align="center", style="script"),
                                   connect=True, supports=120, width=14),
     "neon_wide": lambda p: p.neon_tube([(100, 200), (400, 260)], width=40, glow_radius=90),
 }
@@ -249,7 +249,7 @@ def _steps(draw, times):
 
 TIMES = [0.3 + k / 240 for k in range(10)]
 MOTION = {
-    "beam": lambda lay, t: lay.beam(dd.vector_text("AB", 20, 80, size=60), period=0.5, persistence=0.2, t=t,
+    "beam": lambda lay, t: lay.beam(dd.vector_text("AB", 20, 80, font_size=60), period=0.5, persistence=0.2, t=t,
                                     jitter=1, flicker=0.4),
     "light_trail": lambda lay, t: lay.light_trail([(10, 50), (80, 20), (150, 60)], period=1, t=t, sparks=30,
                                                   colors=["red", "yellow"], cycle=60),

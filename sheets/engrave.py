@@ -276,7 +276,7 @@ def pencil_redraw(p, seed: int = 2):
         if len(path) > 1:
             pts = path.copy()
             pts[:, 2] = np.clip(pts[:, 2] / (0.45 * spacing), 0.2, 1.0)
-            p.pencil(pts, size="0.6mm")
+            p.pencil(pts, tip_width="0.6mm")
 
 
 def form():

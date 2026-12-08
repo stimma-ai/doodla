@@ -18,7 +18,7 @@ def _ink(c):
 def test_handwrite_draws_with_each_medium(medium):
     c = dd.Canvas(240, 80, density=2, background=255)
     c.fill("#1f2a5a")
-    c.handwrite("Dear Ada,", 10, 50, size=28, medium=medium)
+    c.handwrite("Dear Ada,", 10, 50, font_size=28, medium=medium)
     ink = _ink(c) > 0.15
     ys, xs = np.nonzero(ink)
     assert xs.size > 200
@@ -29,9 +29,9 @@ def test_handwrite_draws_with_each_medium(medium):
 def test_handwrite_is_strokes_not_outlines():
     # A pen through single-stroke letters leaves far less ink than tracing outlines.
     a = dd.Canvas(240, 80, density=2, background=255)
-    a.handwrite("mmm", 10, 50, size=40, medium="pen")
+    a.handwrite("mmm", 10, 50, font_size=40, medium="pen")
     b = dd.Canvas(240, 80, density=2, background=255)
-    b.pen(dd.text_paths("mmm", 10, 50, size=40, font="Great Vibes"), size=40 * 0.055)
+    b.pen(dd.text_paths("mmm", 10, 50, size=40, font="Great Vibes"), tip_width=40 * 0.055)
     assert (_ink(a) > 0.3).sum() < 0.8 * (_ink(b) > 0.3).sum()
 
 

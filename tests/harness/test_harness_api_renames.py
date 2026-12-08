@@ -80,3 +80,15 @@ def test_effects_conventions():
     a.twirl(angle=2, radius=30, center=(20, 30))
     b.twirl(angle=2, radius=30, center=("20px", "30px"))
     assert np.array_equal(a.numpy(), b.numpy())
+
+
+def test_grown_lines_draw_as_pressure_strokes():
+    lines = dd.tree(extent=(200, 200), seed=3)
+    a = dd.Layer(200, 200)
+    b = dd.Layer(200, 200)
+    a.brush(lines, seed=1)
+    pts, tip = dd.as_pressure(lines)
+    b.brush(pts, tip_width=tip, seed=1)
+    assert np.array_equal(a.numpy(), b.numpy())
+    with pytest.raises(TypeError, match="'tip_width'"):
+        a.pencil([(0, 0), (10, 10)], size=3)

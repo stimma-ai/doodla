@@ -69,6 +69,28 @@ pub static RENAMED: &[Renamed] = &[
     r(&["paper"], "tone", "color"),
     r(&["paper", "crumple", "fold", "wrinkle", "marble_stone"], "light", "light_strength"),
     r(&["halftone", "marble"], "paper", "paper_color"),
+    // strokes
+    r(STROKES, "size", "tip_width"),
+    r(&["fluid.brush"], "size", "tip_width"),
+    r(&["wash", "watercolor"], "wet", "paper_wetness (wet=True is paper_wetness=1)"),
+    r(&["vector_text"], "size", "font_size"),
+];
+
+/// Stroke ops, whose `size` (the width of the tip) is now `tip_width`.
+const STROKES: &[&str] = &[
+    "airbrush",
+    "brush",
+    "charcoal",
+    "crayon",
+    "erase",
+    "hatch",
+    "highlighter",
+    "marker",
+    "pastel",
+    "pen",
+    "pencil",
+    "smudge",
+    "watercolor",
 ];
 
 /// Effects that take one `center=(x, y)` in place of `x=` and `y=`.
