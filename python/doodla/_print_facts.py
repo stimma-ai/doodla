@@ -21,8 +21,9 @@ from ._native import Layer
 
 #: Ink this far (document units) past the safe line still counts as inside.
 SAFE_SLACK = 0.5
-#: A stretch of edge whose bleed (mean premultiplied RGBA, 0..1) differs more than this
-#: from the art just inside the trim does not continue into the bleed.
+#: A jump in mean color (premultiplied RGBA, 0..1) between neighboring strips at or
+#: past the trim larger than this (and than the change inside the trim) is where the
+#: art stops.
 SEGMENT_CHANGE = 0.1
 
 
@@ -63,32 +64,43 @@ def stops_at_trim(out: Layer, bleed_px: int) -> dict[str, list[tuple[int, int]]]
     """Where the art stops at the trim instead of running into the bleed (paper
     showing, a box drawn to the trim, a picture placed on the trim only).
 
-    Each edge is split into stretches about as long as the bleed is deep. A stretch
-    stops when the bleed beside it differs from the art just inside the trim, so a
-    gradient or texture that carries on into the bleed does not count. Returns each
-    such edge with its stopped stretches as ``(start, end)`` pixel ranges along it."""
+    Each edge is split into stretches about as long as the bleed is deep. Walking
+    outward from just inside the trim to the edge of the bleed a few pixels at a
+    time, a stretch stops where the color jumps by much more than it changes from one
+    step to the next inside the trim, so a gradient or texture that carries on into
+    the bleed does not count, whichever way it runs. Returns each such edge with its
+    stopped stretches as ``(start, end)`` pixel ranges along it."""
     a = out.numpy(premultiplied=True)
     h, w = a.shape[:2]
     b = bleed_px
-    if b <= 0 or h <= 2 * b or w <= 2 * b:
-        return {}
     k = max(1, b // 4)
-    sides = {  # (just inside the trim, the bleed beside it, axis the edge runs along, length)
-        "top": (a[b:b + k], a[0:b], 1, w),
-        "bottom": (a[h - b - k:h - b], a[h - b:h], 1, w),
-        "left": (a[:, b:b + k], a[:, 0:b], 0, h),
-        "right": (a[:, w - b - k:w - b], a[:, w - b:w], 0, h),
+    depth = b + 2 * k
+    if b <= 0 or h <= 2 * depth or w <= 2 * depth:
+        return {}
+    # Each edge as rows from the outer edge of the bleed (row 0) inward past the trim.
+    sides = {
+        "top": a[:depth],
+        "bottom": a[h - depth:][::-1],
+        "left": a[:, :depth].transpose(1, 0, 2),
+        "right": a[:, w - depth:][:, ::-1].transpose(1, 0, 2),
     }
+    # Strips k rows deep: two just inside the trim, then outward to the bleed's edge.
+    bounds = [(b + k, b + 2 * k), (b, b + k)]
+    top = b
+    while top > 0:
+        bounds.append((max(0, top - k), top))
+        top -= k
     stopped: dict[str, list[tuple[int, int]]] = {}
-    for side, (inner, band, along, n) in sides.items():
+    for side, rows in sides.items():
+        n = rows.shape[1]
         count = max(1, round((n - 2 * b) / b))
         cuts = np.linspace(b, n - b, count + 1).round().astype(int)
         ranges = []
         for c0, c1 in zip(cuts[:-1], cuts[1:]):
-            sl = (slice(None), slice(c0, c1)) if along == 1 else (slice(c0, c1), slice(None))
-            mi = inner[sl].reshape(-1, 4).mean(axis=0)
-            mb = band[sl].reshape(-1, 4).mean(axis=0)
-            if float(np.abs(mi - mb).max()) > SEGMENT_CHANGE:
+            means = [rows[r0:r1, c0:c1].reshape(-1, 4).mean(axis=0) for r0, r1 in bounds]
+            local = float(np.abs(means[1] - means[0]).max())
+            jump = max(float(np.abs(cur - prev).max()) for prev, cur in zip(means[1:], means[2:]))
+            if jump > SEGMENT_CHANGE and jump > 2 * local + 0.02:
                 if ranges and ranges[-1][1] == c0:
                     ranges[-1] = (ranges[-1][0], int(c1))
                 else:

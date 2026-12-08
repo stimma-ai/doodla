@@ -152,11 +152,25 @@ def test_named_layers_cover_the_bleed():
     assert _u8(img)[0, 0, 0] == 200
 
 
+def test_a_gradient_toward_the_trim_is_not_a_stop():
+    @dd.program(size=("2in", "2in"))
+    def fade(p):
+        x, y, w, h = p.bleed_box
+        p.no_stroke()
+        for i in range(int(h) + 1):  # dark at the bleed's top edge, light 40 pt down
+            p.fill(min(255, int(255 * i / 40)))
+            p.rect(x, y + i, w, 1)
+
+    img = dd.render(fade, dpi=150, bleed=True)
+    assert img.facts["print"]["stops_at_trim"] == []
+    assert _u8(img)[0, 100, 0] < 10  # the authored bleed is kept
+
+
 def test_a_gradient_into_the_bleed_is_not_a_stop():
     @dd.program(size=("4in", "1in"))
     def ramp(p):
         x, y, w, h = p.bleed_box
-        for i in range(int(w)):
+        for i in range(int(w) + 1):
             p.stroke(int(255 * i / w))
             p.line(x + i, y, x + i, y + h)
 
