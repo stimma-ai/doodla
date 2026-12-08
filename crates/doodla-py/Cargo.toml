@@ -35,6 +35,7 @@ doodla-topo = { path = "../doodla-topo" }
 doodla-wear = { path = "../doodla-wear" }
 doodla-ornament = { path = "../doodla-ornament" }
 doodla-mosaic = { path = "../doodla-mosaic" }
+doodla-stitch = { path = "../doodla-stitch" }
 
 [lints]
 workspace = true

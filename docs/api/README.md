@@ -145,6 +145,7 @@ Every family uses these words the same way.
 | [print](print.md) | `halftone`, `letterpress`, `linocut`, `newsprint`, `offset_print`, `photocopy`, `riso`, `screenprint`, `separate`, `stamp`, `woodblock` |
 | [relief](relief.md) | `chrome`, `clay`, `deboss`, `emboss`, `enamel`, `foil`, `gel`, `holo_foil`, `inflate`, `plastic`, `relief`, `relief_height`, `spot_gloss`, `wax_seal` |
 | [smoke](smoke.md) | `clouds`, `fog`, `smoke`, `smoke_area`, `smoke_line`, `smoke_path`, `smoke_point`, `smoke_ring` |
+| [stitch](stitch.md) | `applique`, `cross_stitch`, `embroider`, `fabric`, `seam` |
 | [strokes](strokes.md) | `airbrush`, `brush`, `charcoal`, `crayon`, `erase`, `hatch`, `hatch_lines`, `highlighter`, `marker`, `pastel`, `pen`, `pencil`, `smudge`, `wash`, `watercolor` |
 | [text](text.md) | `font`, `font.info`, `fonts`, `register_font`, `text`, `text_field`, `text_layout`, `text_on_circle`, `text_on_path`, `text_paths` |
 | [topo](topo.md) | `contours`, `hillshade`, `hypsometric`, `terrain`, `topo_map` |

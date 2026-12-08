@@ -237,6 +237,7 @@ workspace list, the `register` call list) are wired for every crate up front.
 | `doodla-growth` | Branching growth (trees, roots, vines, lightning, cracks, frost), reaction-diffusion and fractals |
 | `doodla-engrave` | Engraving, woodcut, pen and ink, stipple, line screens and guilloche |
 | `doodla-glass` | Glass over a picture: reeded, frosted and textured panes, glass shapes and panels, magnifiers, water, wet glass, heat haze |
+| `doodla-stitch` | Stitching: cloth, embroidery, cross-stitch, applique and seams |
 | `doodla-mosaic` | Mosaic tesserae (stone, smalti, gold, ceramic, pebble) and stained glass |
 | `doodla-ornament` | Ornamental geometry: interlace, knotwork, Islamic star patterns, rosettes, borders and frames |
 | `doodla-wear` | Wear and aging on any layer: scuffs, creases, stains, fading, foxing, sun bleaching, edge wear |

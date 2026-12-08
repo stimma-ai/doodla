@@ -1,0 +1,68 @@
+{
+  "family": "stitch",
+  "ops": {
+    "applique": {
+      "kind": "material",
+      "ms": {
+        "1024": 18.34,
+        "2048": 74.76
+      },
+      "target_ms": 200.0
+    },
+    "cross_stitch": {
+      "kind": "material",
+      "ms": {
+        "1024": 152.28,
+        "2048": 530.43
+      },
+      "target_ms": 300.0
+    },
+    "embroider": {
+      "kind": "material",
+      "ms": {
+        "1024": 9.42,
+        "2048": 20.87
+      },
+      "target_ms": 150.0
+    },
+    "fabric": {
+      "kind": "material",
+      "ms": {
+        "1024": 106.5,
+        "2048": 209.37
+      },
+      "target_ms": 150.0
+    },
+    "seam": {
+      "kind": "material",
+      "ms": {
+        "1024": 5.48,
+        "2048": 16.37
+      },
+      "target_ms": 60.0
+    }
+  },
+  "programs": {
+    "cross_stitch_portrait": {
+      "kind": "program",
+      "ms": {
+        "1024": 158.05,
+        "2048": 463.19
+      },
+      "target_ms": 2000.0
+    },
+    "sampler": {
+      "kind": "program",
+      "ms": {
+        "1024": 86.36,
+        "2048": 323.74
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}

@@ -241,6 +241,7 @@ dependencies = [
  "doodla-print",
  "doodla-relief",
  "doodla-smoke",
+ "doodla-stitch",
  "doodla-strokes",
  "doodla-text",
  "doodla-topo",
@@ -262,6 +263,15 @@ name = "doodla-smoke"
 version = "0.1.2"
 dependencies = [
  "doodla-core",
+]
+
+[[package]]
+name = "doodla-stitch"
+version = "0.1.2"
+dependencies = [
+ "doodla-core",
+ "doodla-fields",
+ "doodla-vector",
 ]
 
 [[package]]
