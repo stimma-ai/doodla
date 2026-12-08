@@ -2,6 +2,16 @@
 
 # marble
 
+## Helpers
+
+### `bath.preview(width_px=512, **look)`
+
+Renders the bath onto a new transparent layer ``width_px`` pixels wide (the
+bath must have a size). Keyword arguments go to ``Layer.marble`` (``veins``,
+``variation``, ``opacity``, ...).
+
+## Ops
+
 [`bath.blow`](#bathblow) [`bath.bouquet_comb`](#bathbouquet_comb) [`bath.comb`](#bathcomb) [`bath.drop`](#bathdrop) [`bath.info`](#bathinfo) [`bath.pattern`](#bathpattern) [`bath.rings`](#bathrings) [`bath.rock`](#bathrock) [`bath.spiral`](#bathspiral) [`bath.sprinkle`](#bathsprinkle) [`bath.stir`](#bathstir) [`bath.stylus`](#bathstylus) [`bath.tine`](#bathtine) [`bath.vortex`](#bathvortex) [`marble`](#marble) [`marble_bath`](#marble_bath) [`marble_stone`](#marble_stone)
 
 ### `bath.blow`
@@ -11,6 +21,8 @@
 ```python
 bath.blow(strength=0.6, scale=None, seed=None)
 ```
+
+Returns the bath, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -25,6 +37,8 @@ bath.blow(strength=0.6, scale=None, seed=None)
 ```python
 bath.bouquet_comb(angle=0.0, spacing=None, wavelength=None, radius=None, separation=None, turns=0.75, offset=0.0)
 ```
+
+Returns the bath, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -46,6 +60,8 @@ Also available as `bath.bouquetComb`.
 bath.comb(angle=0.0, spacing=None, shift=None, width=None, offset=0.0, wave=0.0, wavelength=None, phase=0.0)
 ```
 
+Returns the bath, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `angle` | angle | `0.0` | -10000 to 10000 | Direction the comb moves (0 = right, '90deg' = down). |
@@ -65,6 +81,8 @@ bath.comb(angle=0.0, spacing=None, shift=None, width=None, offset=0.0, wave=0.0,
 bath.drop(center, radius, color=None, veins=0.0)
 ```
 
+Returns the bath, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `center` | point | required | -1e+07 to 1e+07 | Center (x, y). |
@@ -80,6 +98,8 @@ bath.drop(center, radius, color=None, veins=0.0)
 bath.info()
 ```
 
+Returns a dict: 'steps', 'drops', 'inks', 'size'.
+
 ### `bath.pattern`
 
 *method*. Adds every step of a traditional pattern, at true physical size, using the bath's palette.
@@ -87,6 +107,8 @@ bath.info()
 ```python
 bath.pattern(style='stone', scale=1.0, angle=0.0, seed=None)
 ```
+
+Returns the bath, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -102,6 +124,8 @@ bath.pattern(style='stone', scale=1.0, angle=0.0, seed=None)
 ```python
 bath.rings(center, count=16, radius=None, variation=0.4, colors=None, seed=None)
 ```
+
+Returns the bath, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -120,6 +144,8 @@ bath.rings(center, count=16, radius=None, variation=0.4, colors=None, seed=None)
 bath.rock(angle=0.7853981633974483, spacing=None, strength=0.78, undulate=None)
 ```
 
+Returns the bath, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `angle` | angle | `0.7853981633974483` | -10000 to 10000 | Direction across the bands. |
@@ -134,6 +160,8 @@ bath.rock(angle=0.7853981633974483, spacing=None, strength=0.78, undulate=None)
 ```python
 bath.spiral(center, radius, turns=3.0, width=None, carry=0.6)
 ```
+
+Returns the bath, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -150,6 +178,8 @@ bath.spiral(center, radius, turns=3.0, width=None, carry=0.6)
 ```python
 bath.sprinkle(radius=None, coverage=1.3, variation=0.35, colors=None, weights=None, order='sequence', veins=0.0, region=None, seed=None)
 ```
+
+Returns the bath, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -171,6 +201,8 @@ bath.sprinkle(radius=None, coverage=1.3, variation=0.35, colors=None, weights=No
 bath.stir(center, radius, shift=None, width=None, spacing=0.0)
 ```
 
+Returns the bath, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `center` | point | required | -1e+07 to 1e+07 | Center (x, y). |
@@ -187,6 +219,8 @@ bath.stir(center, radius, shift=None, width=None, spacing=0.0)
 bath.stylus(points, width=None, carry=0.8)
 ```
 
+Returns the bath, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | points | required |  | The path, a list of (x, y). |
@@ -200,6 +234,8 @@ bath.stylus(points, width=None, carry=0.8)
 ```python
 bath.tine(center, angle=0.0, shift=None, width=None)
 ```
+
+Returns the bath, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -216,6 +252,8 @@ bath.tine(center, angle=0.0, shift=None, width=None)
 bath.vortex(center, radius, turns=1.0)
 ```
 
+Returns the bath, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `center` | point | required | -1e+07 to 1e+07 | Center (x, y). |
@@ -229,6 +267,8 @@ bath.vortex(center, radius, turns=1.0)
 ```python
 layer.marble(bath=None, pattern='stone', colors=None, weights=None, ground=None, paper_color=None, transparent=False, scale=1.0, angle=0.0, veins=0.0, variation=0.25, opacity=0.93, tooth=1.0, absorbency=0.5, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -258,6 +298,8 @@ layer.marble(bath=None, pattern='stone', colors=None, weights=None, ground=None,
 dd.marble_bath(colors=None, weights=None, ground=None, extent=None, seed=None)
 ```
 
+Returns a bath, whose methods add ink and comb it.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `colors` | any | `None` |  | Palette: colors, each optionally paired with a weight; default indigo, verdigris, madder, ochre, cream. |
@@ -275,6 +317,8 @@ Also available as `marbleBath`.
 ```python
 layer.marble_stone(variety='calacatta_gold', finish='polished', base=None, vein=None, accent=None, scale=1.0, angle=None, vein_density=1.0, vein_contrast=1.0, grain=1.0, light_strength=0.55, light_angle=3.9269908169872414, tile=False, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

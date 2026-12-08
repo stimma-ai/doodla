@@ -2,6 +2,14 @@
 
 # filters
 
+## Helpers
+
+### `dd.read_cube(path)`
+
+The text of a ``.cube`` file, for ``Layer.lut``.
+
+## Ops
+
 [`add_noise`](#add_noise) [`alpha_from_luminance`](#alpha_from_luminance) [`black_and_white`](#black_and_white) [`blur`](#blur) [`box_blur`](#box_blur) [`brightness_contrast`](#brightness_contrast) [`channel_mixer`](#channel_mixer) [`clarity`](#clarity) [`closing`](#closing) [`color_balance`](#color_balance) [`convolve`](#convolve) [`curves`](#curves) [`defringe`](#defringe) [`denoise`](#denoise) [`dilate`](#dilate) [`duotone`](#duotone) [`dust`](#dust) [`erode`](#erode) [`exposure`](#exposure) [`feather`](#feather) [`fill_transparent`](#fill_transparent) [`gradient_map`](#gradient_map) [`grain`](#grain) [`grow`](#grow) [`high_pass`](#high_pass) [`hue_saturation`](#hue_saturation) [`invert`](#invert) [`invert_alpha`](#invert_alpha) [`lens_blur`](#lens_blur) [`levels`](#levels) [`lut`](#lut) [`match_color`](#match_color) [`median`](#median) [`motion_blur`](#motion_blur) [`opening`](#opening) [`posterize`](#posterize) [`remove_dust`](#remove_dust) [`salt_and_pepper`](#salt_and_pepper) [`selective_color`](#selective_color) [`sepia`](#sepia) [`sharpen`](#sharpen) [`shrink`](#shrink) [`smart_sharpen`](#smart_sharpen) [`spin_blur`](#spin_blur) [`surface_blur`](#surface_blur) [`temperature`](#temperature) [`threshold`](#threshold) [`threshold_alpha`](#threshold_alpha) [`tone_map`](#tone_map) [`tritone`](#tritone) [`vibrance`](#vibrance) [`zoom_blur`](#zoom_blur)
 
 ### `add_noise`
@@ -11,6 +19,8 @@
 ```python
 layer.add_noise(strength=0.02, distribution='gaussian', monochrome=True, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -31,6 +41,8 @@ Also available as `addNoise`.
 layer.alpha_from_luminance(invert=False, color=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `invert` | bool | `False` |  | Dark becomes opaque instead of light. |
@@ -47,6 +59,8 @@ Also available as `alphaFromLuminance`.
 ```python
 layer.black_and_white(reds=0.0, yellows=0.0, greens=0.0, cyans=0.0, blues=0.0, magentas=0.0, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -69,6 +83,8 @@ Also available as `blackAndWhite`.
 layer.blur(radius=4.0, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length or Field | `4.0` | 0 to 100000 | Blur radius (Gaussian standard deviation) in document units, or a Field of radii. |
@@ -84,6 +100,8 @@ layer.blur(radius=4.0, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```python
 layer.box_blur(radius=4.0, passes=1, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -104,6 +122,8 @@ Also available as `boxBlur`.
 layer.brightness_contrast(brightness=0.0, contrast=0.0, pivot=0.5, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `brightness` | float | `0.0` | -1 to 1 | -1 to 1; 0 changes nothing. |
@@ -121,6 +141,8 @@ Also available as `brightnessContrast`.
 ```python
 layer.channel_mixer(red=None, green=None, blue=None, monochrome=False, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -142,6 +164,8 @@ Also available as `channelMixer`.
 layer.clarity(strength=0.5, radius=25.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `0.5` | -1 to 3 | -1 softens, 0 does nothing, 1 is strong. |
@@ -157,6 +181,8 @@ layer.clarity(strength=0.5, radius=25.0, *, mask=None, amount=1.0)
 layer.closing(radius=2.0, shape='disc', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length | `2.0` | 0 to 500 | Radius of the neighborhood in document units. |
@@ -171,6 +197,8 @@ layer.closing(radius=2.0, shape='disc', *, mask=None, amount=1.0)
 ```python
 layer.color_balance(shadows=None, midtones=None, highlights=None, preserve_luminosity=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -191,6 +219,8 @@ Also available as `colorBalance`.
 layer.convolve(kernel, divisor=0.0, bias=0.0, alpha=False, edges='auto', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `kernel` | any | required |  | Odd-sized 2D list or array of weights, rows top to bottom (up to 63 x 63). |
@@ -209,6 +239,8 @@ layer.convolve(kernel, divisor=0.0, bias=0.0, alpha=False, edges='auto', *, mask
 layer.curves(points=None, red=None, green=None, blue=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | points | `None` |  | Main curve for all channels: (input, output) pairs in 0..1. |
@@ -226,6 +258,8 @@ layer.curves(points=None, red=None, green=None, blue=None, *, mask=None, amount=
 layer.defringe(width=1.5, matte=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `width` | length | `1.5` | 0 to 1000 | Width of the fringe to recolor, in document units. |
@@ -240,6 +274,8 @@ layer.defringe(width=1.5, matte=None, *, mask=None, amount=1.0)
 ```python
 layer.denoise(strength=0.5, color=0.5, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -256,6 +292,8 @@ layer.denoise(strength=0.5, color=0.5, *, mask=None, amount=1.0)
 layer.dilate(radius=2.0, shape='disc', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length | `2.0` | 0 to 500 | Radius of the neighborhood in document units. |
@@ -271,6 +309,8 @@ layer.dilate(radius=2.0, shape='disc', *, mask=None, amount=1.0)
 layer.duotone(dark='#1c2340', light='#f6d7a7', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `dark` | color | `'#1c2340'` |  | Color for black. |
@@ -285,6 +325,8 @@ layer.duotone(dark='#1c2340', light='#f6d7a7', *, mask=None, amount=1.0)
 ```python
 layer.dust(density=4.0, size=1.5, fibers=0.15, scratches=2, color='white', opacity=0.85, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -306,6 +348,8 @@ layer.dust(density=4.0, size=1.5, fibers=0.15, scratches=2, color='white', opaci
 layer.erode(radius=2.0, shape='disc', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length | `2.0` | 0 to 500 | Radius of the neighborhood in document units. |
@@ -320,6 +364,8 @@ layer.erode(radius=2.0, shape='disc', *, mask=None, amount=1.0)
 ```python
 layer.exposure(stops=0.0, offset=0.0, gamma=1.0, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -337,6 +383,8 @@ layer.exposure(stops=0.0, offset=0.0, gamma=1.0, *, mask=None, amount=1.0)
 layer.feather(radius=4.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length | `4.0` | 0 to 100000 | Softness of the edge (Gaussian radius), in document units. |
@@ -350,6 +398,8 @@ layer.feather(radius=4.0, *, mask=None, amount=1.0)
 ```python
 layer.fill_transparent(distance=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -366,6 +416,8 @@ Also available as `fillTransparent`.
 ```python
 layer.gradient_map(colors, positions=None, space='oklab', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -384,6 +436,8 @@ Also available as `gradientMap`.
 ```python
 layer.grain(strength=0.35, size=1.2, chroma=0.0, shadows=0.45, highlights=0.3, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -404,6 +458,8 @@ layer.grain(strength=0.35, size=1.2, chroma=0.0, shadows=0.45, highlights=0.3, s
 layer.grow(distance=4.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `distance` | length | `4.0` | 0 to 100000 | How far to grow, in document units. |
@@ -417,6 +473,8 @@ layer.grow(distance=4.0, *, mask=None, amount=1.0)
 ```python
 layer.high_pass(radius=3.0, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -433,6 +491,8 @@ Also available as `highPass`.
 ```python
 layer.hue_saturation(hue=0.0, saturation=0.0, lightness=0.0, colors='all', hue_center=None, hue_width=1.0471975511965979, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -455,6 +515,8 @@ Also available as `hueSaturation`.
 layer.invert(*, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -467,6 +529,8 @@ layer.invert(*, mask=None, amount=1.0)
 ```python
 layer.invert_alpha(color='black', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -483,6 +547,8 @@ Also available as `invertAlpha`.
 ```python
 layer.lens_blur(radius=8.0, blades=0, curvature=0.0, rotation=0.0, cats_eye=0.0, rim=0.25, highlights=1.0, threshold=0.85, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -509,6 +575,8 @@ Also available as `lensBlur`.
 layer.levels(black=0.0, white=1.0, gamma=1.0, out_black=0.0, out_white=1.0, channel='rgb', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `black` | float | `0.0` | 0 to 1 | Input value that becomes out_black. |
@@ -528,6 +596,8 @@ layer.levels(black=0.0, white=1.0, gamma=1.0, out_black=0.0, out_white=1.0, chan
 layer.lut(cube=None, look=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `cube` | str | `None` |  | Path to a .cube file, or the text of one. |
@@ -542,6 +612,8 @@ layer.lut(cube=None, look=None, *, mask=None, amount=1.0)
 ```python
 layer.match_color(reference=None, palette=None, lightness=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -561,6 +633,8 @@ Also available as `matchColor`.
 layer.median(radius=2.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length | `2.0` | 0 to 200 | Neighborhood radius in document units. |
@@ -574,6 +648,8 @@ layer.median(radius=2.0, *, mask=None, amount=1.0)
 ```python
 layer.motion_blur(distance=20.0, angle=0.0, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -594,6 +670,8 @@ Also available as `motionBlur`.
 layer.opening(radius=2.0, shape='disc', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length | `2.0` | 0 to 500 | Radius of the neighborhood in document units. |
@@ -609,6 +687,8 @@ layer.opening(radius=2.0, shape='disc', *, mask=None, amount=1.0)
 layer.posterize(levels=4, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `levels` | int | `4` | 2 to 256 | Levels per channel. |
@@ -622,6 +702,8 @@ layer.posterize(levels=4, *, mask=None, amount=1.0)
 ```python
 layer.remove_dust(radius=3.0, threshold=0.08, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -640,6 +722,8 @@ Also available as `removeDust`.
 layer.salt_and_pepper(density=0.02, salt=0.5, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `density` | float | `0.02` | 0 to 1 | Fraction of pixels hit. |
@@ -657,6 +741,8 @@ Also available as `saltAndPepper`.
 ```python
 layer.selective_color(colors='reds', cyan=0.0, magenta=0.0, yellow=0.0, black=0.0, relative=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -679,6 +765,8 @@ Also available as `selectiveColor`.
 layer.sepia(warmth=0.5, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `warmth` | float | `0.5` | 0 to 1 | 0 is a cool gray-brown, 1 a deep red-brown. |
@@ -692,6 +780,8 @@ layer.sepia(warmth=0.5, *, mask=None, amount=1.0)
 ```python
 layer.sharpen(strength=1.0, radius=1.0, threshold=0.0, luminance=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -710,6 +800,8 @@ layer.sharpen(strength=1.0, radius=1.0, threshold=0.0, luminance=True, *, mask=N
 layer.shrink(distance=2.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `distance` | length | `2.0` | 0 to 100000 | How far to shrink, in document units. |
@@ -723,6 +815,8 @@ layer.shrink(distance=2.0, *, mask=None, amount=1.0)
 ```python
 layer.smart_sharpen(radius=1.5, strength=1.0, iterations=10, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -741,6 +835,8 @@ Also available as `smartSharpen`.
 ```python
 layer.spin_blur(angle=0.2, center=None, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -761,6 +857,8 @@ Also available as `spinBlur`.
 layer.surface_blur(radius=6.0, threshold=0.1, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length | `6.0` | 0 to 10000 | How far smoothing reaches, in document units. |
@@ -778,6 +876,8 @@ Also available as `surfaceBlur`.
 layer.temperature(warmth=0.3, tint_shift=0.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `warmth` | float | `0.3` | -1 to 1 | -1 (cool) to 1 (warm). |
@@ -793,6 +893,8 @@ layer.temperature(warmth=0.3, tint_shift=0.0, *, mask=None, amount=1.0)
 layer.threshold(level=0.5, softness=0.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `level` | float | `0.5` | 0 to 1 | Brightness at the cut. |
@@ -807,6 +909,8 @@ layer.threshold(level=0.5, softness=0.0, *, mask=None, amount=1.0)
 ```python
 layer.threshold_alpha(level=0.5, softness=0.0, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -824,6 +928,8 @@ Also available as `thresholdAlpha`.
 ```python
 layer.tone_map(stops=0.0, white=4.0, method='filmic', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -843,6 +949,8 @@ Also available as `toneMap`.
 layer.tritone(dark='#16182c', mid='#b0485a', light='#fbe7c0', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `dark` | color | `'#16182c'` |  | Color for black. |
@@ -859,6 +967,8 @@ layer.tritone(dark='#16182c', mid='#b0485a', light='#fbe7c0', *, mask=None, amou
 layer.vibrance(strength=0.5, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `0.5` | -1 to 2 | -1 to 1 (up to 2 for extreme). |
@@ -872,6 +982,8 @@ layer.vibrance(strength=0.5, *, mask=None, amount=1.0)
 ```python
 layer.zoom_blur(strength=0.15, center=None, linear=True, edges='auto', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

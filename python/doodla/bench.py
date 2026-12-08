@@ -86,7 +86,7 @@ def time_op(op: str, px: int, module=None, runs: int = 5, budget: float = 4.0) -
     args, _ = sheets.working_args(op, base, module)
     if spec["kind"] in ("filter", "material"):
         return _time(lambda layer: sheets.call(op, layer, **args), base.copy, runs, budget)
-    return _time(lambda _: sheets.call(op, None, like=base, **args), lambda: None, runs, budget)
+    return _time(lambda _: sheets.call(op, None, **{"like": base, **args}), lambda: None, runs, budget)
 
 
 def time_program(program, px: int, runs: int = 3, budget: float = 6.0) -> float:

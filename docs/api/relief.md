@@ -2,6 +2,8 @@
 
 # relief
 
+**Shapes.** `shape=` takes a Layer (its alpha: what is drawn is raised), a Field (coverage 0..1 or signed distance), or paths: closed `(x, y)` polygons, a `Path`, or `text_paths()`. A black-on-white drawing on an opaque layer is all alpha, so the whole sheet would rise: pass `source='darkness'` to raise only its dark ink. The print family reads a Layer the other way, as camera-ready art whose dark pixels print.
+
 **Transforms.** A shape given as a Layer or canvas is drawn through the canvas transform first, as `image()` would draw it; a Field shape is used as it is.
 
 [`chrome`](#chrome) [`clay`](#clay) [`deboss`](#deboss) [`emboss`](#emboss) [`enamel`](#enamel) [`foil`](#foil) [`gel`](#gel) [`holo_foil`](#holo_foil) [`inflate`](#inflate) [`plastic`](#plastic) [`relief`](#relief) [`relief_height`](#relief_height) [`spot_gloss`](#spot_gloss) [`wax_seal`](#wax_seal)
@@ -13,6 +15,8 @@
 ```python
 layer.chrome(shape, metal='chrome', profile='round', bevel=None, depth=None, roughness=0.02, environment='horizon', horizon=None, sheen_angle=0.0, shadow=0.45, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -42,6 +46,8 @@ layer.chrome(shape, metal='chrome', profile='round', bevel=None, depth=None, rou
 layer.clay(shape, color='#e2603a', puff=0.8, fingerprints=0.6, texture=1.0, ridge=None, seed=None, environment='studio', shadow=0.6, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
@@ -68,6 +74,8 @@ layer.clay(shape, color='#e2603a', puff=0.8, fingerprints=0.6, texture=1.0, ridg
 ```python
 layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.46, occlusion=0.42, sheen=0.0, burnish=0.44, strength=1.0, source='auto', linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -98,6 +106,8 @@ layer.deboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=
 layer.emboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=0.46, occlusion=0.42, sheen=0.0, burnish=0.34, strength=1.0, source='auto', linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
@@ -127,6 +137,8 @@ layer.emboss(shape, depth=None, width=None, profile='flat', soften=None, shadow=
 layer.enamel(shape, metal='gold', lines=None, line_width=None, rim=None, depth=None, style='soft', gloss=0.9, environment='studio', shadow=0.5, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
@@ -154,6 +166,8 @@ layer.enamel(shape, metal='gold', lines=None, line_width=None, rim=None, depth=N
 ```python
 layer.foil(shape, metal='gold', color=None, finish='bright', texture=1.0, paper=None, height=None, deboss=None, wear=0.0, edge=0.6, environment='studio', sheen_angle=0.0, seed=None, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -186,6 +200,8 @@ layer.foil(shape, metal='gold', color=None, finish='bright', texture=1.0, paper=
 layer.gel(shape, tint_color='#ffffff', saturation=1.0, refraction=1.0, profile='dome', bevel=None, puff=0.7, frost=0.0, environment='studio', sheen_angle=0.0, shadow=0.5, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
@@ -214,6 +230,8 @@ layer.gel(shape, tint_color='#ffffff', saturation=1.0, refraction=1.0, profile='
 ```python
 layer.holo_foil(shape, style='rainbow', pattern='smooth', cell=None, strength=1.0, finish='bright', texture=0.5, paper=None, height=None, deboss=None, wear=0.0, edge=0.6, environment='studio', sheen_angle=0.0, seed=None, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -250,6 +268,8 @@ Also available as `holoFoil`.
 layer.inflate(shape, color='#ff4f9a', finish='glossy', puff=1.0, environment='studio', sheen_angle=0.0, shadow=0.6, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
@@ -274,6 +294,8 @@ layer.inflate(shape, color='#ff4f9a', finish='glossy', puff=1.0, environment='st
 ```python
 layer.plastic(shape, color='#d8262e', profile='round', bevel=None, depth=None, gloss=0.85, environment='studio', sheen_angle=0.0, shadow=0.5, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -301,6 +323,8 @@ layer.plastic(shape, color='#d8262e', profile='round', bevel=None, depth=None, g
 ```python
 layer.relief(height, strength=1.0, ambient=0.35, ambient_color='white', light_strength=1.0, specular=0.15, gloss=0.35, shadow=0.5, shadow_softness=None, occlusion=0.3, occlusion_radius=None, keep_flat=True, linear=True, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -332,6 +356,8 @@ layer.relief(height, strength=1.0, ambient=0.35, ambient_color='white', light_st
 dd.relief_height(shape, profile='flat', width=None, depth=None, soften=0.0, offset=0.0, source='auto')
 ```
 
+Returns a Field.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: a Layer (its alpha is used) or a Field of coverage 0..1 or signed distance. |
@@ -351,6 +377,8 @@ Also available as `reliefHeight`.
 ```python
 layer.spot_gloss(shape, thickness=None, edge_width=None, shine=1.0, roughness=0.04, deepen=0.8, environment='studio', sheen_angle=0.0, source='auto', light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -379,6 +407,8 @@ Also available as `spotGloss`.
 ```python
 layer.wax_seal(design=None, center=None, radius=None, color='#8c1c22', irregular=0.5, gloss=0.5, seed=None, environment='studio', shadow=0.55, light_angle=-2.356194490192345, light_elevation=0.6108652381980153, light_position=None, light_color='white', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

@@ -12,6 +12,8 @@
 layer.border(style='meander', rect=None, path=None, width=None, margin=None, repeat=None, corner='block', rules=True, strap='cord', color='#22304f', outline_color='#151515', interlace=True, paper_color='#f4eee0', seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `style` | `'meander'` \| `'rope'` \| `'braid'` \| `'knot'` \| `'beads'` \| `'dentil'` \| `'chevron'` \| `'scallop'` | `'meander'` |  | The motif (see above). |
@@ -39,6 +41,8 @@ layer.border(style='meander', rect=None, path=None, width=None, margin=None, rep
 layer.interlace(paths, width=None, strap='ribbon', color='#e8d39a', outline_color='#2b1d12', colors=None, closed=None, interlace=True, paper_color='#f4eee0', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `paths` | any | required |  | The lines: a list of (N, 2) arrays of points in document units (or one array). |
@@ -60,6 +64,8 @@ layer.interlace(paths, width=None, strap='ribbon', color='#e8d39a', outline_colo
 ```python
 layer.knotwork(pattern='knot', rect=None, cells=8, breaks=0.35, weight=0.55, strap='ribbon', color='#e2b54a', outline_color='#1c140e', colors=None, ground_color=None, interlace=True, paper_color='#f4eee0', seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -87,6 +93,8 @@ layer.knotwork(pattern='knot', rect=None, cells=8, breaks=0.35, weight=0.55, str
 layer.rosette(style='star', center=None, radius=None, count=None, skip=None, layers=3, angle=0.0, width=None, strap='ribbon', color='#e8d39a', outline_color='#2b1d12', colors=None, interlace=True, paper_color='#f4eee0', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `style` | `'star'` \| `'petal'` \| `'lotus'` \| `'compass'` | `'star'` |  | The kind of rosette (see above). |
@@ -113,6 +121,8 @@ layer.rosette(style='star', center=None, radius=None, count=None, skip=None, lay
 ```python
 layer.star_pattern(pattern='octagon', size=None, contact=None, angle=0.0, rect=None, width=None, strap='ribbon', color='#f3ead7', outline_color='#1d1b19', colors=None, ground_color=None, interlace=True, paper_color='#f4eee0', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

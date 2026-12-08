@@ -2,6 +2,21 @@
 
 # growth
 
+**Grown lines.** The branching generators return a list of `(n, 3)` arrays: x, y and the line's width there, in document units. `draw_branches()` draws them; stroke ops (`pen`, `brush`...) take them directly and read the width as pressure; beams and light trails ignore it. Growth runs from `progress=0` (nothing yet) to `progress=1` (fully grown); `t` is only ever the program's time in seconds.
+
+## Helpers
+
+### `dd.as_pressure(lines)`
+
+Grown lines (``(n, 3)`` arrays of x, y, width) as input for the pen and brush
+strokes: the same lines with the width column turned into pressure 0..1, and
+the ``tip_width`` (the widest width) to draw them at. Stroke ops do this
+themselves when given grown lines directly.
+
+Example: ``pts, tip = dd.as_pressure(dd.tree()); p.brush(points=pts, tip_width=tip)``
+
+## Ops
+
 [`aggregate`](#aggregate) [`apollonian`](#apollonian) [`colonize`](#colonize) [`cracks`](#cracks) [`dendrite`](#dendrite) [`differential_growth`](#differential_growth) [`draw_branches`](#draw_branches) [`fern`](#fern) [`fractal_curve`](#fractal_curve) [`fractal_field`](#fractal_field) [`frost`](#frost) [`garland`](#garland) [`leaf_outline`](#leaf_outline) [`lightning`](#lightning) [`lsystem`](#lsystem) [`reaction_diffusion`](#reaction_diffusion) [`rivers`](#rivers) [`roots`](#roots) [`tree`](#tree) [`veins`](#veins) [`vine`](#vine) [`wreath`](#wreath)
 
 ### `aggregate`
@@ -11,6 +26,8 @@
 ```python
 dd.aggregate(start=None, edge='none', particles=6000, radius=None, stickiness=1.0, drift_angle=1.5707963267948966, drift=0.0, inside=None, width=None, progress=1.0, smooth=2, seed=None)
 ```
+
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -34,6 +51,8 @@ dd.aggregate(start=None, edge='none', particles=6000, radius=None, stickiness=1.
 ```python
 layer.apollonian(arrangement='classic', style='jewel', center=None, radius=None, min_radius=1.4, depth=7, rotation=0.0, color='#1d3557', accent='#e0a458', stroke_color='#f7f2e8', stroke_width=1.2, progress=1.0, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -60,6 +79,8 @@ layer.apollonian(arrangement='classic', style='jewel', center=None, radius=None,
 ```python
 dd.colonize(start, toward=None, inside=None, along=None, band=30.0, spacing=20.0, direction=-1.5707963267948966, reach=5.0, pull_angle=-1.5707963267948966, pull=0.0, wander=0.2, width=6.0, tip_width=0.6, avoid=None, progress=1.0, smooth=2, seed=None)
 ```
+
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -89,6 +110,8 @@ dd.colonize(start, toward=None, inside=None, along=None, band=30.0, spacing=20.0
 dd.cracks(style='mud', inside=None, cell=None, width=None, wander=0.5, angle=0.0, impact=None, progress=1.0, seed=None)
 ```
 
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `style` | `'mud'` \| `'paint'` \| `'glaze'` \| `'shatter'` | `'mud'` |  | Kind of fracture. |
@@ -108,6 +131,8 @@ dd.cracks(style='mud', inside=None, cell=None, width=None, wander=0.5, angle=0.0
 ```python
 layer.dendrite(seed_shape='point', particles=8000, radius=None, seed_radius=None, symmetry=0, anisotropy=0.72, stickiness=0.85, rotation=0.0, color='#2b4f73', tip_color='#d8f3ff', shading='hybrid', fade=0.25, width=None, progress=1.0, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -137,6 +162,8 @@ layer.dendrite(seed_shape='point', particles=8000, radius=None, seed_radius=None
 dd.differential_growth(shape=None, closed=True, inside=None, spacing=None, steps=600, irregular=0.5, width=None, progress=1.0, max_points=20000, seed=None)
 ```
 
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | `None` |  | Starting line: (n, 2) points, a Path, or a list of them. Default: a small circle in the middle. |
@@ -159,6 +186,8 @@ Also available as `differentialGrowth`.
 ```python
 layer.draw_branches(lines, color='#2b2118', tip_color=None, thickness=1.0, width=2.0, fade=0.0, leaves=0.0, leaf_size=None, leaf_color='#4f7a3a', leaf_shape='pointed', blossoms=0.0, blossom_size=None, blossom_color='#f2b8c6', blossom_center='#e9b949', blossom_shape='wild', variety=0.35, seed=None, tip_width=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -193,6 +222,8 @@ Also available as `drawBranches`.
 layer.fern(kind='spleenwort', base=None, size=None, angle=None, curl=0.32, depth=3, color='#2d5e2e', tip_color='#9bc94d', stem_color='#1c3318', progress=1.0, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `kind` | `'spleenwort'` \| `'maidenhair'` \| `'tree_fern'` \| `'romanesco'` | `'spleenwort'` |  | Botanical fractal form: spleenwort, maidenhair, tree_fern or romanesco. |
@@ -217,6 +248,8 @@ layer.fern(kind='spleenwort', base=None, size=None, angle=None, curl=0.32, depth
 dd.fractal_curve(kind='koch', depth=None, center=None, span=None, rotation=0.0, width=None, taper=0.0, round=0.16, progress=1.0)
 ```
 
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `kind` | `'koch'` \| `'dragon'` \| `'hilbert'` \| `'gosper'` \| `'sierpinski'` \| `'levy'` \| `'minkowski'` \| `'pythagoras'` | `'koch'` |  | Fractal curve family: koch, dragon, hilbert, gosper, sierpinski, levy, minkowski or pythagoras. |
@@ -236,8 +269,10 @@ Also available as `fractalCurve`.
 *field*. Computes an anti-aliased escape-time fractal Field in 0..1 (Julia spirals, Baroque lace, Douady rabbit, frost dendrite, star lace, Mandelbrot, or Burning Ship). Supports three visual mappings: filigree (analytic distance-estimated luminous silk threads along the fractal boundary), smooth (continuous escape potential gradients), and orbit (geometric orbit-trap lace). Pair with colorize() or use directly as a mask or height map.
 
 ```python
-dd.fractal_field(pattern='julia_spiral', mode='filigree', c_re=-0.74543, c_im=0.11301, center=None, zoom=1.0, rotation=0.0, iterations=160, detail=1.0, progress=1.0, *, like=None, extent=None)
+dd.fractal_field(pattern='julia_spiral', mode='filigree', c_re=-0.74543, c_im=0.11301, center=None, zoom=1.0, rotation=0.0, iterations=160, detail=1.0, progress=1.0, *, like=None, extent=None, density=None)
 ```
+
+Returns a Field.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -262,6 +297,8 @@ Also available as `fractalField`.
 dd.frost(inside=None, scale=None, from_edges=0.7, corners=False, specks=None, feathery=0.6, branch_angle=1.0471975511965976, width=None, progress=1.0, seed=None)
 ```
 
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `inside` | any | `None` |  | The pane (a Layer, a Field or a polygon). Default: the canvas. |
@@ -282,6 +319,8 @@ dd.frost(inside=None, scale=None, from_edges=0.7, corners=False, specks=None, fe
 ```python
 dd.garland(start=None, end=None, sag=None, swags=1, strands=2, tails=0.35, spacing=None, wave=None, tendrils=0.25, shoots=0.25, width=None, progress=1.0, smooth=2, seed=None)
 ```
+
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -308,6 +347,8 @@ dd.garland(start=None, end=None, sag=None, swags=1, strands=2, tails=0.35, spaci
 dd.leaf_outline(base, tip, width=None, shape='pointed')
 ```
 
+Returns an (n, 2) polygon.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `base` | any | required |  | (x, y) where the stem meets the leaf. |
@@ -324,6 +365,8 @@ Also available as `leafOutline`.
 ```python
 dd.lightning(start=None, end=None, branches=0.5, jagged=0.5, width=None, progress=1.0, seed=None)
 ```
+
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -342,6 +385,8 @@ dd.lightning(start=None, end=None, branches=0.5, jagged=0.5, width=None, progres
 ```python
 dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base=None, height=None, heading=-1.5707963267948966, jitter=0.25, droop=0.0, width=None, progress=1.0, smooth=2, seed=None)
 ```
+
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -365,8 +410,10 @@ dd.lsystem(plant='weed', axiom='', rules=None, iterations=None, angle=None, base
 *field*. A pattern grown by two reacting, diffusing chemicals: spots, stripes, maze, coral, cells (spots that divide), fingerprint, worms or holes. Returns a Field, 1 on the pattern and 0 between, with a crisp antialiased edge at any resolution. The pattern can change across the canvas (mix toward pattern2 by a Field, or vary scale, feed and kill by Fields), follow a flow, grow out from a shape or text, stay inside a mask, and be shown part-grown with t. Example: `letters = p.text_field('RD', 500, 650, font_size=500, align='center'); p.image(dd.colorize(dd.reaction_diffusion(pattern='coral', inside=letters), ['#0d3540', '#ff8a6e']), 0, 0)` grows coral inside the letters.
 
 ```python
-dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=None, kill=None, flow=None, angle=None, anisotropy=0.9, grow_from=None, inside=None, progress=1.0, threshold=0.5, output='mask', tile=False, steps=0, seed=None, *, like=None, extent=None)
+dd.reaction_diffusion(pattern='spots', scale=20.0, pattern2=None, mix=0.0, feed=None, kill=None, flow=None, angle=None, anisotropy=0.9, grow_from=None, inside=None, progress=1.0, threshold=0.5, output='mask', tile=False, steps=0, seed=None, *, like=None, extent=None, density=None)
 ```
+
+Returns a Field.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -398,6 +445,8 @@ Also available as `reactionDiffusion`.
 dd.rivers(mouths=None, inside=None, density=1.0, meander=0.5, width=None, tip_width=None, avoid=None, progress=1.0, smooth=2, seed=None)
 ```
 
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `mouths` | any | `None` |  | (x, y) or a list of points where rivers leave the region. Default: one at the bottom center. |
@@ -418,6 +467,8 @@ dd.rivers(mouths=None, inside=None, density=1.0, meander=0.5, width=None, tip_wi
 ```python
 dd.roots(base=None, depth=None, spread=None, inside=None, branches=1.0, downward=0.2, wander=0.2, width=None, tip_width=None, avoid=None, progress=1.0, smooth=2, seed=None)
 ```
+
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -442,6 +493,8 @@ dd.roots(base=None, depth=None, spread=None, inside=None, branches=1.0, downward
 ```python
 dd.tree(base=None, height=None, spread=None, crown=None, branches=1.0, twigs=0.6, trunk=0.35, upward=0.25, wander=0.2, width=None, tip_width=None, avoid=None, progress=1.0, smooth=2, seed=None)
 ```
+
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -469,6 +522,8 @@ dd.tree(base=None, height=None, spread=None, crown=None, branches=1.0, twigs=0.6
 dd.veins(base=None, tip=None, width=None, shape=None, density=1.0, wander=0.2, vein_width=None, progress=1.0, smooth=2, seed=None)
 ```
 
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `base` | any | `None` |  | (x, y) where the stem meets the leaf. Default: near the bottom of the canvas. |
@@ -490,6 +545,8 @@ dd.veins(base=None, tip=None, width=None, shape=None, density=1.0, wander=0.2, v
 dd.vine(path=None, closed=False, spacing=None, wave=None, tendrils=0.25, shoots=0.15, width=None, progress=1.0, smooth=2, seed=None)
 ```
 
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `path` | any | `None` |  | (n, 2) points or a Path to grow along. Default: a frame just inside the canvas edge. |
@@ -510,6 +567,8 @@ dd.vine(path=None, closed=False, spacing=None, wave=None, tendrils=0.25, shoots=
 ```python
 dd.wreath(center=None, around=None, radius=None, aspect=None, strands=2, spacing=None, wave=None, tendrils=0.22, shoots=0.25, width=None, progress=1.0, smooth=2, seed=None)
 ```
+
+Returns grown lines: a list of (n, 3) arrays of x, y and width.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

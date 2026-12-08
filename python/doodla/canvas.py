@@ -410,10 +410,11 @@ class Canvas(_native.Canvas):
         return Canvas.wrap(self._get_region(px, py, pw, ph))
 
     def set(self, x: float, y: float, c: Any) -> None:
-        """Sets the pixels at ``(x, y)`` (p5 ``set``): a gray level 0..255, an
-        ``[r, g, b, a]`` list of levels 0..255 (whatever the color mode), a
-        ``color()`` value or color name, or an image placed with its top-left
-        corner there at its own size, replacing what is under it."""
+        """Sets the pixels at ``(x, y)`` (p5 ``set``): a gray level 0..255, a list of
+        levels 0..255 (whatever the color mode, as in p5): ``[gray]``,
+        ``[gray, alpha]``, ``[r, g, b]`` or ``[r, g, b, a]``, a ``color()`` value or
+        color name, or an image placed with its top-left corner there at its own
+        size, replacing what is under it."""
         if isinstance(c, Layer):
             self.push()
             try:
@@ -430,8 +431,13 @@ class Canvas(_native.Canvas):
             c = Color(c, c, c, 255)
         elif isinstance(c, (list, tuple, np.ndarray)) and not isinstance(c, Color):
             v = [float(t) for t in c]
+            if len(v) == 1:
+                v = [v[0], v[0], v[0]]
+            elif len(v) == 2:
+                v = [v[0], v[0], v[0], v[1]]
             if len(v) not in (3, 4):
-                raise ValueError(f"set() takes a pixel as [r, g, b, a] levels, got {len(v)} values")
+                raise ValueError(f"set() takes a pixel as [gray], [gray, alpha], [r, g, b] or [r, g, b, a] levels "
+                                 f"0..255, got {len(v)} values")
             c = Color(*v)
         self._set_pixel(x, y, c)
         self.__dict__.pop("_pixels", None)

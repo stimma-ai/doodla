@@ -12,6 +12,8 @@
 layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, irregularity=0.15, thickness=None, ior=1.5, dispersion=0.3, frost=None, tint_color='white', reflection=1.0, environment='softbox', edges=0.35, caustics=0.0, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, grout='#cfcac0', seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `surface` | `'clear'` \| `'frosted'` \| `'reeded'` \| `'dimpled'` \| `'hammered'` \| `'pebbled'` \| `'seeded'` \| `'blocks'` \| `'prism'` | `'reeded'` |  | The glass: 'clear', 'frosted', 'reeded', 'dimpled', 'hammered', 'pebbled', 'seeded', 'blocks' or 'prism'. |
@@ -44,6 +46,8 @@ layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, ir
 ```python
 layer.glass_panel(rect=None, radius=None, bezel=None, surface='clear', scale=None, thickness=None, ior=1.5, dispersion=0.4, frost=None, tint_color='white', reflection=1.0, environment='softbox', edges=0.25, caustics=0.0, text=None, text_color='white', font='Inter', weight=700.0, font_size=None, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -83,6 +87,8 @@ Also available as `glassPanel`.
 layer.glass_shape(shape, font='Inter', weight=900.0, profile='pillow', bevel=None, thickness=None, ior=1.5, dispersion=0.5, frost=None, tint_color='white', reflection=1.0, environment='studio', edges=0.35, caustics=0.5, shadow=0.45, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The shape: text (its letters fill the middle of the document), a Layer (its alpha), or a Field of coverage 0..1 or signed distance (text_field gives either). |
@@ -113,8 +119,10 @@ Also available as `glassShape`.
 *field*. Heights (document units) of a patterned glass surface, for glass(height=...), relief() or field math.
 
 ```python
-dd.glass_surface(surface='reeded', scale=None, angle=0.0, depth=None, irregularity=0.15, seed=None, *, like=None, extent=None)
+dd.glass_surface(surface='reeded', scale=None, angle=0.0, depth=None, irregularity=0.15, seed=None, *, like=None, extent=None, density=None)
 ```
+
+Returns a Field.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -134,6 +142,8 @@ Also available as `glassSurface`.
 ```python
 layer.heat_haze(strength=None, scale=None, rise=-1.5707963267948966, falloff=0.6, dispersion=0.0, blur=0.0, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -158,6 +168,8 @@ Also available as `heatHaze`.
 ```python
 layer.magnifier(center=None, radius=None, power=2.0, rim=None, rim_color='#2a2a2c', thickness=None, ior=1.5, dispersion=0.4, tint_color='white', reflection=1.0, environment='softbox', edges=0.3, frost=None, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -189,6 +201,8 @@ layer.magnifier(center=None, radius=None, power=2.0, rim=None, rim_color='#2a2a2
 ```python
 layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=None, ripple_height=1.0, caustics=0.85, tint_color='#cbe9e4', murk=0.08, ior=1.33, dispersion=0.1, reflection=1.0, environment='sky', glints=0.5, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -222,6 +236,8 @@ layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=N
 ```python
 layer.wet_glass(drop_radius=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=None, ior=1.33, dispersion=0.2, tint_color='white', reflection=1.4, environment='window', edges=0.25, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

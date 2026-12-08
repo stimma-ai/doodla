@@ -12,6 +12,8 @@
 layer.carve(source=None, color='#14110e', style='woodcut', spacing=None, lines='form', angle=0.35, roughness=0.5, outline=0.6, center=None, flow=None, smooth=None, gamma=1.0, contrast=0.8, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `source` | any | `None` |  | What to draw: a Layer (a picture, read by its tone) or a Field of ink coverage 0..1. Default: the layer's own picture, which the line work replaces. |
@@ -40,6 +42,8 @@ layer.carve(source=None, color='#14110e', style='woodcut', spacing=None, lines='
 ```python
 layer.engrave(source=None, color='#14110e', style='line', spacing=None, lines=None, angle=None, layers=2, cross=None, weight=1.0, dots=None, wave=0.0, wavelength=None, center=None, flow=None, smooth=None, gamma=None, contrast=None, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -74,6 +78,8 @@ layer.engrave(source=None, color='#14110e', style='line', spacing=None, lines=No
 layer.guilloche(shape='rosette', center=None, radius=None, inner=0.45, rect=None, size=None, count=24, waves=16, twist=0.35, width=None, color='#14110e', paths=False, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | `'rosette'` \| `'band'` \| `'frame'` \| `'certificate'` | `'rosette'` |  | rosette: a ring of woven waves around center; band: a straight strip across rect; frame: a strip running around rect's border; certificate: a frame with a rosette over each corner, for a certificate or bond border. |
@@ -99,6 +105,8 @@ layer.guilloche(shape='rosette', center=None, radius=None, inner=0.45, rect=None
 layer.ink_lines(paths, color='#14110e', width=1.0, spacing=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `paths` | any | required |  | One path, a list of paths, or a list of groups (lists of paths): (n, 3) arrays of x, y, width, or (n, 2) arrays of x, y (drawn at width). Paths in one group keep the darker ink where they overlap; separate groups (crossing sets of lines) layer like films of ink. |
@@ -117,6 +125,8 @@ Also available as `inkLines`.
 ```python
 layer.line_screen(source=None, color='#14110e', layout='lines', modulate='width', spacing=None, angle=0.0, center=None, weight=1.0, amplitude=1.0, wavelength=None, gamma=1.0, contrast=0.0, background='white', paths=False, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -147,6 +157,8 @@ Also available as `lineScreen`.
 layer.pen_ink(source=None, color='#14110e', style='crosshatch', spacing=None, angle=-0.7853981633974483, weight=0.3, jitter=0.5, outline=0.5, flow=None, smooth=None, gamma=1.0, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `source` | any | `None` |  | What to draw: a Layer (a picture, read by its tone) or a Field of ink coverage 0..1. Default: the layer's own picture, which the line work replaces. |
@@ -176,6 +188,8 @@ Also available as `penInk`.
 ```python
 layer.stipple(source=None, color='#14110e', spacing=None, diameter_fraction=0.8, variation=0.6, gamma=1.0, contrast=0.0, background='white', paths=False, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

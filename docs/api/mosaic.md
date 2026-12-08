@@ -12,6 +12,8 @@
 layer.stained_glass(source=None, pattern='picture', size=None, lead=None, glass='cathedral', colors=10, palette=None, backlight=1.0, paint=0.6, center=None, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `source` | layer | `None` |  | The picture to set (a Layer); default the layer's own picture, which the work replaces. |
@@ -37,6 +39,8 @@ Also available as `stainedGlass`.
 ```python
 layer.tesserae(source=None, size=None, layout='outline', material='stone', colors=None, gold=0.0, grout=None, grout_color=None, jitter=0.5, outline_rows=3, angle=0.0, center=None, light_angle=-2.356194490192345, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

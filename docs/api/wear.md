@@ -12,6 +12,8 @@
 layer.creases(pattern='crumple', count=4, width=None, strength=0.8, light_angle=-2.356194490192345, paper_color='#f2ecdf', erase=False, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `pattern` | `'crumple'` \| `'half'` \| `'thirds'` \| `'quarters'` \| `'eighths'` | `'crumple'` |  | crumple (random creases fading out at their ends) or fold lines across the whole piece. |
@@ -32,6 +34,8 @@ layer.creases(pattern='crumple', count=4, width=None, strength=0.8, light_angle=
 ```python
 layer.edge_wear(width=None, strength=0.8, rounding=None, chips=0.4, soil=0.3, soil_color='#6a5a48', paper_color='#f2ecdf', erase=False, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -57,6 +61,8 @@ Also available as `edgeWear`.
 layer.fade(strength=0.5, yellowing=0.5, uneven=0.25, scale=None, paper_color='#efe2c6', seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | number or Field | `0.5` | 0 to 2 | How strong the wear is, 0..1 (a number or a Field, to wear some parts more). |
@@ -76,6 +82,8 @@ layer.fade(strength=0.5, yellowing=0.5, uneven=0.25, scale=None, paper_color='#e
 layer.foxing(density=0.5, size=None, clusters=0.6, strength=0.8, color='#9c5f36', seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `density` | float | `0.5` | 0 to 1 | How heavily foxed, 0..1. |
@@ -94,6 +102,8 @@ layer.foxing(density=0.5, size=None, clusters=0.6, strength=0.8, color='#9c5f36'
 ```python
 layer.scuffs(kind='abrasion', count=6, size=None, angle=None, strength=0.7, color='#2b2825', paper_color='#f2ecdf', erase=False, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -117,6 +127,8 @@ layer.scuffs(kind='abrasion', count=6, size=None, angle=None, strength=0.7, colo
 layer.stains(kind='coffee', count=None, diameter=None, center=None, strength=0.8, color=None, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `kind` | `'coffee'` \| `'tea'` \| `'wine'` \| `'water'` \| `'grease'` | `'coffee'` |  | What spilled. |
@@ -136,6 +148,8 @@ layer.stains(kind='coffee', count=None, diameter=None, center=None, strength=0.8
 ```python
 layer.sun_bleach(strength=0.8, light_angle=0.0, falloff=0.7, exposed=None, covered=None, edge=None, yellowing=0.6, paper_color='#ecdcbb', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -159,6 +173,8 @@ Also available as `sunBleach`.
 ```python
 layer.wear(style='handled', age=0.6, light_angle=0.0, paper_color='#efe4cb', erase=False, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

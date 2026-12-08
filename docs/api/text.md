@@ -6,7 +6,7 @@
 
 **Outlines.** On a canvas, text is outlined only after the program calls `stroke()`: unlike p5, the untouched default stroke (black, weight 1) does not outline text, so `fill(color); text(...)` comes out exactly that color. After `stroke()` text is outlined as in p5, and `no_stroke()` turns it off. The raw op on a plain layer (`layer.text(...)`) outlines only with `stroke=`.
 
-**Measuring.** `text_layout()` returns a dict: `bounds`, `ink`, `size`, `leading`, `ascent`, `descent`, `overflow`, `lines` and `glyphs`. `leading` takes a length or a proportion of the size (`'1.1em'`, `'110%'`), which keeps working when `fit=` chooses the size. With `width=` the box starts at `x` whatever `align` says: right-aligned text in a box ends at `x + width`.
+**Measuring.** `text_layout()` returns a dict: `bounds`, `ink`, `font_size`, `leading`, `ascent`, `descent`, `overflow`, `lines` and `glyphs`. `leading` takes a length or a proportion of the size (`'1.1em'`, `'110%'`), which keeps working when `fit=` chooses the size. With `width=` the box starts at `x` whatever `align` says: right-aligned text in a box ends at `x + width`.
 
 [`font`](#font) [`font.info`](#fontinfo) [`fonts`](#fonts) [`register_font`](#register_font) [`text`](#text) [`text_field`](#text_field) [`text_layout`](#text_layout) [`text_on_circle`](#text_on_circle) [`text_on_path`](#text_on_path) [`text_paths`](#text_paths)
 
@@ -17,6 +17,8 @@
 ```python
 dd.font(family='sans', weight=400.0, style='normal', axes=None)
 ```
+
+Returns a Font.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -33,6 +35,8 @@ dd.font(family='sans', weight=400.0, style='normal', axes=None)
 font.info()
 ```
 
+Returns a dict describing the font.
+
 ### `fonts`
 
 *constructor*. Every font face available, bundled first, as a list of dicts: 'family', 'style', 'italic', 'weight_range', 'axes', 'bundled', 'serif' and 'metrics'.
@@ -41,6 +45,8 @@ font.info()
 dd.fonts()
 ```
 
+Returns a list of dicts, one per loaded font.
+
 ### `register_font`
 
 *constructor*. Adds a font (TrueType, OpenType or a collection) from its bytes as a uint8 array, and returns a Font per face. load_font(path) is the usual way in.
@@ -48,6 +54,8 @@ dd.fonts()
 ```python
 dd.register_font(data)
 ```
+
+Returns a list of Fonts.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -62,6 +70,8 @@ Also available as `registerFont`.
 ```python
 layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -101,8 +111,10 @@ layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='ba
 *field*. Text as a Field on the canvas grid, to emboss, foil, print, ink or mask with: 'coverage' (0..1 ink), 'distance' (signed distance in document units, negative inside the letters), 'bevel' (0 at the edge rising to 1 at spread inside) or 'halo' (1 at the edge falling to 0 at spread outside). Called without y, the text starts at the top of the grid (valign='top'); with y it sits on that baseline.
 
 ```python
-dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, extent=None)
+dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, extent=None, density=None)
 ```
+
+Returns a Field.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -141,6 +153,8 @@ Also available as `textField`.
 dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', glyphs=True)
 ```
 
+Returns a dict of measurements (see above).
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | The text; line feeds start new lines. |
@@ -175,6 +189,8 @@ Also available as `textLayout`.
 ```python
 layer.text_on_circle(text, center=None, radius=100.0, angle=-1.5707963267948966, direction='clockwise', stretch=False, shift=0.0, warp=False, leading=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -215,6 +231,8 @@ Also available as `textOnCircle`.
 layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.0, warp=False, leading=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | The text; line feeds start further lines below the path. |
@@ -253,6 +271,8 @@ Also available as `textOnPath`.
 ```python
 dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', tolerance=0.05, spacing=None)
 ```
+
+Returns a dict: 'outlines', 'glyphs', 'bounds', 'font_size'.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

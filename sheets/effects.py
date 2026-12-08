@@ -39,6 +39,7 @@ INPUTS = {**{n: "shapes" for n in _STYLES}, **{n: "pearl-earring" for n in _STYL
 
 #: Arguments for sweeps and benchmarks.
 ARGS = {
+    "offset": {"dx": 120, "dy": 80},
     "liquify": {"flow": _flow_field(), "distance": 40},
     "gradient_overlay": {"colors": ["#ffe08a", "#f08a24", "#a8321a"]},
     "dither": {"palette": None},

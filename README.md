@@ -44,7 +44,11 @@ print(img.facts["warnings"])          # off-canvas ink, missing letters, unused 
 dd.look(img, grid=True).save("look.png")   # the picture with a coordinate grid
 ```
 
-From the command line:
+Installed with `pip install doodla`, the `doodla` command is on your path. In a
+checkout, build once first (`./dev build`, see Building below), which installs
+the package into the project's environment; then run the command line through it
+(`uv run --no-sync doodla ...`) or activate the environment once
+(`source .venv/bin/activate`):
 
 ```bash
 doodla render invite.py -p names="Ada & Lin" --long-edge 1024 -o invite.png --facts facts.json

@@ -154,3 +154,34 @@ def test_flip_dot_uses_standard_angle_units():
     a = dd.Layer(64, 64, background="black").flip_dot(f, pitch=16, angle="45deg", seed=1)
     b = dd.Layer(64, 64, background="black").flip_dot(f, pitch=16, angle=np.pi / 4, seed=1)
     np.testing.assert_array_equal(a.numpy(), b.numpy())
+
+
+def test_every_generated_signature_parses_as_python():
+    import ast
+
+    for spec in _ops.ops():
+        call = docs._call(spec)
+        args = call[call.index("(") + 1:call.rindex(")")]
+        try:
+            ast.parse(f"def f({args}): pass")
+        except SyntaxError as e:  # pragma: no cover - the message is the point
+            raise AssertionError(f"{spec['name']}: {call}: {e}") from e
+    for page in docs.pages().values():
+        for line in page.splitlines():
+            if line.startswith("| `") and "(" in line.split("`")[1]:
+                sig = line.split("`")[1]
+                name, _, rest = sig.partition("(")
+                if rest.endswith(")") and rest != "...)":  # (...): a native verb without a signature
+                    ast.parse(f"def f({rest[:-1]}): pass")
+
+
+def test_every_op_says_what_it_returns():
+    for spec in _ops.ops():
+        assert docs.returns(spec), spec["name"]
+        assert f"Returns {docs.returns(spec)}." in docs.op_markdown(spec)
+
+
+def test_p5_page_lists_the_canvas_forms_of_op_names():
+    page = docs.p5_markdown()
+    for verb in ("erase", "noise", "text"):
+        assert f"| `{verb}(" in page, verb

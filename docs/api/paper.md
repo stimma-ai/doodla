@@ -2,6 +2,8 @@
 
 # paper
 
+**Sheets.** `paper()` paints a sheet and returns the layer. Ops that meet the paper (strokes, print, fluid, foil) take `paper=` as the stock name (`paper='cotton_rag'`) or as the dict `paper_sheet()` returns for the same arguments: `relative_height` (0..1 relief, not a length), `tooth` and `absorbency`. A flat backing color is `paper_color=`.
+
 [`age`](#age) [`crumple`](#crumple) [`curl`](#curl) [`fold`](#fold) [`paper`](#paper) [`paper_edge`](#paper_edge) [`paper_sheet`](#paper_sheet) [`perforate`](#perforate) [`punch`](#punch) [`ruling`](#ruling) [`watermark`](#watermark) [`wrinkle`](#wrinkle)
 
 ### `age`
@@ -11,6 +13,8 @@
 ```python
 layer.age(strength=0.5, yellowing=1.0, foxing=1.0, stains=1.0, fade=1.0, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -31,6 +35,8 @@ layer.age(strength=0.5, yellowing=1.0, foxing=1.0, stains=1.0, fade=1.0, seed=No
 layer.crumple(strength=1.0, scale=None, light_strength=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `1.0` | 0 to 5 | How hard the sheet was crumpled. |
@@ -50,6 +56,8 @@ layer.crumple(strength=1.0, scale=None, light_strength=1.0, light_angle=3.926990
 layer.curl(side='bottom_right', size=None, strength=1.0, light_angle=3.9269908169872414, linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `side` | `'bottom_right'` \| `'bottom_left'` \| `'top_right'` \| `'top_left'` \| `'bottom'` \| `'top'` \| `'left'` \| `'right'` | `'bottom_right'` |  | The corner or side that lifts. |
@@ -67,6 +75,8 @@ layer.curl(side='bottom_right', size=None, strength=1.0, light_angle=3.926990816
 ```python
 layer.fold(pattern='letter', strength=1.0, sharpness=1.0, points=None, light_strength=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -98,6 +108,8 @@ Which stock for what:
 layer.paper(stock='cold_press', color=None, scale=1.0, tooth=1.0, fibers=1.0, flecks=1.0, mottle=1.0, light_strength=0.6, light_angle=3.9269908169872414, tile=False, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `stock` | `'cold_press'` \| `'rough'` \| `'hot_press'` \| `'laid'` \| `'cotton_rag'` \| `'handmade'` \| `'kraft'` \| `'newsprint'` \| `'recycled'` \| `'cardstock'` \| `'vellum'` \| `'parchment'` \| `'washi'` \| `'construction'` \| `'linen'` \| `'chipboard'` | `'cold_press'` |  | The paper: cold_press, rough, hot_press (watercolor), laid, cotton_rag, handmade, kraft, newsprint, recycled, cardstock, vellum (translucent), parchment, washi (translucent, long fibers), construction, linen (embossed weave), chipboard. |
@@ -122,6 +134,8 @@ layer.paper(stock='cold_press', color=None, scale=1.0, tooth=1.0, fibers=1.0, fl
 layer.paper_edge(style='deckle', sides='all', margin=0.0, radius=0.0, roughness=1.0, fringe=1.0, light_angle=3.9269908169872414, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `style` | `'deckle'` \| `'torn'` \| `'cut'` | `'deckle'` |  | Kind of edge. |
@@ -142,8 +156,10 @@ Also available as `paperEdge`.
 *field*. The surface of a sheet of paper, without painting it: a dict of Fields on the canvas grid that strokes, print, fluid and foil ops take as paper=. 'relative_height' (surface relief, 0 valleys to 1 peaks, not a length), 'tooth' (how readily dry media catch, 0..1, low in valleys of rough stocks, near 1 everywhere on smooth ones) and 'absorbency' (how readily wet media soak in and spread, 0..1). Takes the same arguments as paper(), so sheet = dd.paper_sheet(stock='kraft', scale=2) matches p.paper(stock='kraft', scale=2).
 
 ```python
-dd.paper_sheet(stock='cold_press', color=None, scale=1.0, tooth=1.0, fibers=1.0, flecks=1.0, mottle=1.0, light_strength=0.6, light_angle=3.9269908169872414, tile=False, seed=None, *, like=None, extent=None)
+dd.paper_sheet(stock='cold_press', color=None, scale=1.0, tooth=1.0, fibers=1.0, flecks=1.0, mottle=1.0, light_strength=0.6, light_angle=3.9269908169872414, tile=False, seed=None, *, like=None, extent=None, density=None)
 ```
+
+Returns a dict: 'relative_height', 'tooth', 'absorbency' (Fields on the canvas grid).
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -169,6 +185,8 @@ Also available as `paperSheet`.
 layer.perforate(points, pitch=None, size=None, shape='round', light_angle=3.9269908169872414, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | points | required |  | The path the holes follow: two or more (x, y) points in document units. |
@@ -187,6 +205,8 @@ layer.perforate(points, pitch=None, size=None, shape='round', light_angle=3.9269
 layer.punch(points, size=None, light_angle=3.9269908169872414, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | points | required |  | Hole centers, (x, y) in document units. |
@@ -202,6 +222,8 @@ layer.punch(points, size=None, light_angle=3.9269908169872414, *, mask=None, amo
 ```python
 layer.ruling(style='ruled', spacing=None, color=None, weight=None, margin=None, top=None, major=5, opacity=1.0, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -225,6 +247,8 @@ layer.ruling(style='ruled', spacing=None, color=None, weight=None, margin=None, 
 layer.watermark(shape, style='dark', strength=0.5, softness=None, light_angle=3.9269908169872414, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | Where the mark is: a Field (0..1) or a Layer, whose alpha is used. |
@@ -242,6 +266,8 @@ layer.watermark(shape, style='dark', strength=0.5, softness=None, light_angle=3.
 ```python
 layer.wrinkle(strength=1.0, scale=None, angle=1.2, light_strength=1.0, light_angle=3.9269908169872414, linear=True, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

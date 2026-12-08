@@ -499,11 +499,11 @@ _SRC = [(500.0, 950.0)]
 ARGS = {
     "smoke": {"sources": _SRC},
     "smoke_point": {"center": (500, 900)},
-    "smoke_line": {"x1": 300, "y1": 900, "x2": 700, "y2": 900},
+    "smoke_line": {"points": [(300, 900), (700, 900)]},
     "smoke_ring": {"center": (500, 800), "radius": 100},
     "smoke_path": {"points": [(300, 900), (500, 850), (700, 900)]},
     "smoke_area": {"field": dd.Field(np.ones((8, 8), np.float32), extent=(400.0, 850.0, 200.0, 100.0))},
-    "fog": {"light_x": 800, "light_y": -100, "dust": 0.4},
+    "fog": {"light_position": (800, -100), "dust": 0.4},
 }
 
 #: Source constructors draw nothing on their own.

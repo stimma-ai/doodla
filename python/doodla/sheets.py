@@ -320,6 +320,12 @@ def _standard_value(p: dict, like: Layer, op_kind: str = "") -> Any:
         return "#1b1b3a"
     if kind == "seed":
         return 1
+    if kind == "point":
+        x, y, w, h = like.extent
+        return (x + w / 2, y + h / 2)
+    if kind == "rect":
+        x, y, w, h = like.extent
+        return (x + w * 0.1, y + h * 0.1, w * 0.8, h * 0.8)
     if kind == "field":
         w, h = like.extent[2], like.extent[3]
         return _native.call_op("noise", None, scale=w / 5, _like=like) if _has("noise") else None
@@ -364,6 +370,8 @@ def call(op: str, target: Layer | None = None, /, *, seed: int = 1, inch: float 
     env = {"_seed": seed, "_inch": inch}
     if s["kind"] in ("filter", "material", "method"):
         return _native.call_op(op, target, **kwargs, **env)
+    if like is not None and any(p["name"] == "like" for p in s["params"]):
+        kwargs.setdefault("like", like)  # an op whose own like= takes the layer (fluid)
     return _native.call_op(op, None, **kwargs, _like=like or target, **env)
 
 
@@ -428,7 +436,7 @@ def _run(s: dict, op: str, base: Layer, kw: dict, seed: int) -> Any:
         out = base.copy()
         call(op, out, seed=seed, **kw)
         return out
-    return call(op, None, like=base, seed=seed, **kw)
+    return call(op, None, seed=seed, **{"like": base, **kw})
 
 
 def sweep_range(p: dict) -> tuple[float, float] | None:

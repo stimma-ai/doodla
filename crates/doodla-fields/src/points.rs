@@ -439,7 +439,7 @@ pub const PACK_CIRCLES: OpSpec = OpSpec {
     name: "pack_circles",
     family: "fields",
     kind: OpKind::Field,
-    doc: "Packs non-overlapping circles into the canvas, largest first, as an (n, 3) array of x, y, r. A size Field picks each circle's target radius (0 smallest, 1 largest); a mask keeps circles inside a shape.",
+    doc: "Packs non-overlapping circles into the canvas, largest first, as an (n, 3) array of x, y, r. A radius_field picks each circle's target radius (0 smallest, 1 largest); a mask keeps circles inside a shape.",
     params: &[
         ParamSpec::length("min_radius", 3.0)
             .range(1e-6, 1e9)

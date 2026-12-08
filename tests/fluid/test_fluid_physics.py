@@ -92,7 +92,7 @@ def test_long_runs_and_pours_do_not_panic():
     layer = dd.Layer(80, 80, density=1)
     f = dd.fluid(like=layer, cell=2)
     f.drop((40, 40), diameter=20)
-    assert f.run(101) == pytest.approx(101)
+    assert f.run(101) is f  # methods return the sheet
     f.pour([[40, 40]], duration=101, volume_ml=1)
     f.run(1)
     assert np.isfinite(np.asarray(f.field("thickness_mm").numpy())).all()

@@ -130,8 +130,9 @@ fn process_spec(process: Process) -> &'static OpSpec {
 macro_rules! ink_doc {
     ($auto:literal) => {
         concat!(
-            "Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, ",
-            "white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': ",
+            "A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, ",
+            "brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an ",
+            "exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': ",
             $auto
         )
     };
@@ -647,8 +648,8 @@ pub const HALFTONE: OpSpec = OpSpec {
         ParamSpec::choice("mode", &["mono", "cmyk"], "mono")
             .doc("One ink from the layer's tones, or four process inks."),
         ParamSpec::new("ink", ParamKind::Any, DefaultValue::Str("black"))
-            .doc("Ink for mono (an ink name or any color)."),
-        ParamSpec::new("paper_color", ParamKind::Any, DefaultValue::Str("white")).doc(
+            .doc("Ink for mono: a preset ink name (as 'blue', a printing ink) or an exact '#hex' or dd.Color."),
+        ParamSpec::color("paper_color", "white").doc(
             "Paper color under the dots, white by default; 'transparent' leaves clear screen dots for compositing.",
         ),
         ParamSpec::length("grain", 0.0)
@@ -668,7 +669,7 @@ fn halftone_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let cell_px = px_per_inch / p.f("lpi");
     let mm = px_per_inch / 25.4;
     let ink = inks::color(p.get("ink"))?;
-    let paper = if p.is_set("paper_color") { inks::color(p.get("paper_color"))? } else { Color::WHITE };
+    let paper = p.color("paper_color");
     let cmyk = p.s("mode") == "cmyk";
     let seed = ctx.seed;
     let canvas_hint = if ctx.canvas.w > 0.0 && ctx.canvas.h > 0.0 { ctx.canvas } else { ctx.extent };

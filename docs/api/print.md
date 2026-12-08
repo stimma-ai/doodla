@@ -12,6 +12,8 @@
 layer.halftone(lpi=25.0, angle=0.7853981633974483, dot='round', screen='halftone', mode='mono', ink='black', paper_color='white', grain=None, gain=0.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `lpi` | float | `25.0` | 1 to 1000 | Screen ruling in lines per inch. |
@@ -19,8 +21,8 @@ layer.halftone(lpi=25.0, angle=0.7853981633974483, dot='round', screen='halftone
 | `dot` | `'round'` \| `'ellipse'` \| `'square'` \| `'diamond'` \| `'line'` | `'round'` |  | Dot shape. |
 | `screen` | `'halftone'` \| `'lines'` \| `'stochastic'` | `'halftone'` |  | Dots, lines, or stochastic grain. |
 | `mode` | `'mono'` \| `'cmyk'` | `'mono'` |  | One ink from the layer's tones, or four process inks. |
-| `ink` | any | `'black'` |  | Ink for mono (an ink name or any color). |
-| `paper_color` | any | `'white'` |  | Paper color under the dots, white by default; 'transparent' leaves clear screen dots for compositing. |
+| `ink` | any | `'black'` |  | Ink for mono: a preset ink name (as 'blue', a printing ink) or an exact '#hex' or dd.Color. |
+| `paper_color` | color | `'white'` |  | Paper color under the dots, white by default; 'transparent' leaves clear screen dots for compositing. |
 | `grain` | length | `None` | 0 to 1e+09 | Grain size for the stochastic screen (default a third of a halftone cell). |
 | `gain` | float | `0.0` | -0.5 to 0.5 | Dot gain: how much a 50% screen tone darkens on press. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -34,10 +36,12 @@ layer.halftone(lpi=25.0, angle=0.7853981633974483, dot='round', screen='halftone
 layer.letterpress(art, ink='auto', screen='auto', lpi=100.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.14, mottle=0.25, streaks=0.0, banding=0.0, pressure=0.62, tooth=0.6, absorbency=0.25, paper=None, opacity=0.1, strength=1.0, seed=None, squash=0.5, deboss=None, light_angle=-2.356194490192345, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
-| `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
+| `ink` | any | `'auto'` |  | A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
 | `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art: every pixel either takes full ink or none, so a tint or translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or continuous. For a tint on a spot plate use halftone. 'auto': solid for line art, halftone for a photograph or tints. |
 | `lpi` | float | `100.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
 | `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
@@ -72,10 +76,12 @@ layer.letterpress(art, ink='auto', screen='auto', lpi=100.0, angle=None, dot='ro
 layer.linocut(art, ink='auto', screen='auto', lpi=40.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.3, streaks=0.0, banding=0.0, pressure=0.62, tooth=0.5, absorbency=0.25, paper=None, opacity=0.25, strength=1.05, seed=None, chatter=0.4, burnish=0.4, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
-| `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
+| `ink` | any | `'auto'` |  | A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
 | `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art: every pixel either takes full ink or none, so a tint or translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or continuous. For a tint on a spot plate use halftone. 'auto': solid for line art, a line screen for a photograph or tints. |
 | `lpi` | float | `40.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
 | `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
@@ -109,10 +115,12 @@ layer.linocut(art, ink='auto', screen='auto', lpi=40.0, angle=None, dot='round',
 layer.newsprint(art, ink='auto', screen='auto', lpi=75.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.22, mottle=0.2, streaks=0.12, banding=0.06, pressure=0.82, tooth=0.45, absorbency=0.6, paper=None, opacity=0.0, strength=0.85, seed=None, show_through=0.15, back=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
-| `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': process black; a color image prints in CMYK. |
+| `ink` | any | `'auto'` |  | A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': process black; a color image prints in CMYK. |
 | `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art: every pixel either takes full ink or none, so a tint or translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or continuous. For a tint on a spot plate use halftone. 'auto': halftone. |
 | `lpi` | float | `75.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
 | `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
@@ -146,10 +154,12 @@ layer.newsprint(art, ink='auto', screen='auto', lpi=75.0, angle=None, dot='round
 layer.offset_print(art, ink='auto', screen='auto', lpi=150.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.12, mottle=0.06, streaks=0.03, banding=0.02, pressure=0.95, tooth=0.25, absorbency=0.1, paper=None, opacity=0.0, strength=1.0, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
-| `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': process black; a color image prints in CMYK. |
+| `ink` | any | `'auto'` |  | A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': process black; a color image prints in CMYK. |
 | `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art: every pixel either takes full ink or none, so a tint or translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or continuous. For a tint on a spot plate use halftone. 'auto': halftone. |
 | `lpi` | float | `150.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
 | `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
@@ -183,10 +193,12 @@ Also available as `offsetPrint`.
 layer.photocopy(art, ink='auto', screen='auto', lpi=85.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.0, mottle=0.2, streaks=0.25, banding=0.45, pressure=0.82, tooth=0.3, absorbency=0.0, paper=None, opacity=0.6, strength=1.0, seed=None, contrast=0.7, toner=0.4, burn=None, hollow=0.4, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
-| `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
+| `ink` | any | `'auto'` |  | A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
 | `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art: every pixel either takes full ink or none, so a tint or translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or continuous. For a tint on a spot plate use halftone. 'auto': stochastic grain. |
 | `lpi` | float | `85.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
 | `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
@@ -222,10 +234,12 @@ layer.photocopy(art, ink='auto', screen='auto', lpi=85.0, angle=None, dot='round
 layer.riso(art, ink='auto', screen='auto', lpi=60.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.45, streaks=0.4, banding=0.25, pressure=0.72, tooth=0.5, absorbency=0.2, paper=None, opacity=0.04, strength=1.0, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
-| `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': blue; a color image is split into the two inks that suit it best. |
+| `ink` | any | `'auto'` |  | A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': blue; a color image is split into the two inks that suit it best. |
 | `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art: every pixel either takes full ink or none, so a tint or translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or continuous. For a tint on a spot plate use halftone. 'auto': stochastic grain. |
 | `lpi` | float | `60.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
 | `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
@@ -257,10 +271,12 @@ layer.riso(art, ink='auto', screen='auto', lpi=60.0, angle=None, dot='round', gr
 layer.screenprint(art, ink='auto', screen='auto', lpi=45.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.12, streaks=0.1, banding=0.0, pressure=0.85, tooth=0.3, absorbency=0.05, paper=None, opacity=0.9, strength=1.1, seed=None, mesh=200.0, pinholes=0.3, ridge=0.5, light_angle=-2.356194490192345, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
-| `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black; a color image is split into three spot inks. |
+| `ink` | any | `'auto'` |  | A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black; a color image is split into three spot inks. |
 | `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art: every pixel either takes full ink or none, so a tint or translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or continuous. For a tint on a spot plate use halftone. 'auto': solid for line art, halftone for a photograph or tints. |
 | `lpi` | float | `45.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
 | `angle` | angle | `None` |  | Screen angle (default 22.5deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
@@ -296,6 +312,8 @@ layer.screenprint(art, ink='auto', screen='auto', lpi=45.0, angle=None, dot='rou
 dd.separate(image, inks=None, count=2, black=1.0)
 ```
 
+Returns a list of {'ink', 'coverage'} dicts in printing order.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `image` | layer | required |  | The image to separate. |
@@ -311,10 +329,12 @@ dd.separate(image, inks=None, count=2, black=1.0)
 layer.stamp(art, ink='auto', screen='auto', lpi=60.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.55, streaks=0.0, banding=0.0, pressure=0.52, tooth=0.6, absorbency=0.35, paper=None, opacity=0.08, strength=1.0, seed=None, squash=0.4, rock=0.55, double=0.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
-| `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': red. |
+| `ink` | any | `'auto'` |  | A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': red. |
 | `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art: every pixel either takes full ink or none, so a tint or translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or continuous. For a tint on a spot plate use halftone. 'auto': solid for line art, halftone for a photograph or tints. |
 | `lpi` | float | `60.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
 | `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |
@@ -349,10 +369,12 @@ layer.stamp(art, ink='auto', screen='auto', lpi=60.0, angle=None, dot='round', g
 layer.woodblock(art, ink='auto', screen='auto', lpi=40.0, angle=None, dot='round', grain=None, misregister=None, shift_x=0.0, shift_y=0.0, rotate=0.0, gain=0.1, mottle=0.35, streaks=0.0, banding=0.0, pressure=0.6, tooth=0.55, absorbency=0.35, paper=None, opacity=0.15, strength=1.0, seed=None, wood=0.85, wood_angle=0.0, chatter=0.5, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `art` | any | required |  | What to print, where it lies on the page: a Field of ink coverage (0..1) such as text_field() returns, or a Layer read as camera-ready art (dark is ink, white or clear is none), such as a create_graphics() surface drawn in black or with a photograph placed on it. |
-| `ink` | any | `'auto'` |  | Ink name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta) or any color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
+| `ink` | any | `'auto'` |  | A printing ink: a preset name (black, blue, navy, teal, aqua, green, yellow, orange, red, pink, purple, brown, gold, gray, white, cyan, magenta; real ink colors, so 'blue' is a riso blue, not CSS blue), or an exact color as '#hex' or dd.Color. A list of inks, or 'cmyk', separates a color Layer into plates. 'auto': black. |
 | `screen` | `'auto'` \| `'solid'` \| `'halftone'` \| `'lines'` \| `'stochastic'` \| `'continuous'` | `'auto'` |  | How tones print: solid (line art: every pixel either takes full ink or none, so a tint or translucent fill prints as solid ink), halftone (dots), lines, stochastic (grain) or continuous. For a tint on a spot plate use halftone. 'auto': solid for line art, a line screen for a photograph or tints. |
 | `lpi` | float | `40.0` | 1 to 1000 | Halftone and line screen ruling, in lines per inch. |
 | `angle` | angle | `None` |  | Screen angle (default 45deg; other inks get their own angle, as on press, so plates printed one after another do not sit dot on dot). |

@@ -12,6 +12,8 @@
 layer.contours(height, interval=None, index_every=5, levels=None, color='#9b6534', width=None, index_width=None, labels=True, label_size=None, label_spacing=None, font='sans', seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `height` | field | required |  | The elevation as a Field, in any unit (meters, feet or plain 0..1): terrain(), noise(), a distance field or field_from_layer(photo). |
@@ -37,6 +39,8 @@ layer.contours(height, interval=None, index_every=5, levels=None, color='#9b6534
 layer.hillshade(height, style='multiply', strength=0.8, light_angle=-2.356194490192345, light_elevation=0.7853981633974483, exaggeration=1.0, z_scale=None, shadow_color=None, highlight_color=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `height` | field | required |  | The elevation as a Field, in any unit (meters, feet or plain 0..1): terrain(), noise(), a distance field or field_from_layer(photo). |
@@ -59,6 +63,8 @@ layer.hillshade(height, style='multiply', strength=0.8, light_angle=-2.356194490
 layer.hypsometric(height, palette='atlas', colors=None, sea_level=0.0, water=True, low=None, high=None, interval=0.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `height` | field | required |  | The elevation as a Field, in any unit (meters, feet or plain 0..1): terrain(), noise(), a distance field or field_from_layer(photo). |
@@ -77,8 +83,10 @@ layer.hypsometric(height, palette='atlas', colors=None, sea_level=0.0, water=Tru
 *field*. An elevation Field that reads like real land: mountain chains and rolling uplands carved by running water into branching valleys, from 0 at sea level (or the lowest ground) to `peak`, and below 0 under the sea. Feed it to contours(), hypsometric(), hillshade() or topo_map(). Example: `dd.terrain(like=p, peak=2400, sea=0.3)` is an island coast up to 2400 m.
 
 ```python
-dd.terrain(scale=None, peak=1000.0, sea=0.0, ridges=0.45, erosion=0.8, roughness=0.5, warp=0.25, seed=None, *, like=None, extent=None)
+dd.terrain(scale=None, peak=1000.0, sea=0.0, ridges=0.45, erosion=0.8, roughness=0.5, warp=0.25, seed=None, *, like=None, extent=None, density=None)
 ```
+
+Returns a Field.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -98,6 +106,8 @@ dd.terrain(scale=None, peak=1000.0, sea=0.0, ridges=0.45, erosion=0.8, roughness
 ```python
 layer.topo_map(height, style='survey', interval=None, index_every=5, labels=True, sea_level=0.0, paper_color=None, contour_color=None, water_color=None, woods=None, strength=None, light_angle=-2.356194490192345, light_elevation=0.7853981633974483, exaggeration=1.0, font='sans', seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

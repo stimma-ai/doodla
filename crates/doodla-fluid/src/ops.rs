@@ -820,7 +820,7 @@ fn run_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             sim.direction = p.angle("direction");
         }
         sim.advance(p.f("duration"));
-        Ok(Value::Float(sim.time))
+        Ok(Value::None)
     })
 }
 
@@ -1026,7 +1026,7 @@ fn drip_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         sim.tilt = if p.is_set("tilt") { p.angle("tilt") } else { FRAC_PI_2 };
         sim.direction = if p.is_set("direction") { p.angle("direction") } else { FRAC_PI_2 };
         sim.advance(p.f("duration"));
-        Ok(Value::Float(sim.time))
+        Ok(Value::None)
     })
 }
 
@@ -1109,7 +1109,7 @@ fn cover_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             sim.direction = dir_deg.to_radians();
             sim.advance(secs);
         }
-        Ok(Value::Float(sim.time))
+        Ok(Value::None)
     })
 }
 
@@ -1156,6 +1156,6 @@ fn bloom_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let li = sim.liquid(&l)?;
         sim.drop_at(x, y, size, li);
         sim.advance(p.f("duration"));
-        Ok(Value::Float(sim.time))
+        Ok(Value::None)
     })
 }

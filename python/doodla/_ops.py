@@ -185,6 +185,22 @@ def _bind_into(name: str, names: tuple[str, ...], args: tuple, kwargs: dict) -> 
             seen[key] = k
 
 
+def _check_color_mode(name: str, surface: Any, colors: tuple, kwargs: dict) -> None:
+    """Warns when a canvas whose color_mode() is not the default 0..255 RGB passes an
+    op a color as plain numbers: op colors are always 0..255 RGB(A) levels."""
+    mode = getattr(surface, "_color_mode", None)
+    if mode is None or WARNINGS.get() is None:
+        return
+    for k in colors:
+        v = kwargs.get(k)
+        if isinstance(v, (list, tuple)) and v and all(isinstance(c, (int, float)) for c in v):
+            m = mode()
+            if tuple(m) != ("rgb", 255.0, 255.0, 255.0, 255.0):
+                warn(f"{name}(): {k}={tuple(v)} is read as 0..255 RGB levels; color_mode() applies only to p5 "
+                     f"drawing calls, so pass p.color(...) or a hex string to use the current mode")
+            return
+
+
 def _wrap(value: Any) -> Any:
     if isinstance(value, _native.Object):
         cls = _CLASSES.get(value.type_name)
@@ -201,6 +217,7 @@ def _layer_method(spec: dict):
     matrix_of = _transform.matrix_of
     timed = "t" in names
     time_get = TIME.get
+    colors = tuple(p["name"] for p in spec["params"] if p["kind"] == "color")
 
     def method(self, *args, **kwargs):
         _bind_into(name, names, args, kwargs)
@@ -208,6 +225,8 @@ def _layer_method(spec: dict):
             t = time_get()
             if t is not None:
                 kwargs["t"] = t
+        if colors:
+            _check_color_mode(name, self, colors, kwargs)
         e = env_get()
         if roles is not None:
             # Drawn through the canvas transform, as every p5 verb is.
@@ -334,8 +353,11 @@ def _object_method(spec: dict):
         if timer is not None:
             into = _surface_in(kwargs)
             if into is not None:
-                return _wrap(timer(into, lambda: call_op(name, self._handle, **kwargs)))
-        return _wrap(call_op(name, self._handle, **kwargs))
+                out = timer(into, lambda: call_op(name, self._handle, **kwargs))
+                return self if out is None else _wrap(out)
+        out = call_op(name, self._handle, **kwargs)
+        # A method that changes its object returns the object, so calls chain.
+        return self if out is None else _wrap(out)
 
     method.__signature__ = inspect.Signature([_P("self", _P.POSITIONAL_OR_KEYWORD)] + _sig_params(spec))
     method.__doc__ = _docstring(spec)

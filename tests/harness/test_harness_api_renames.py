@@ -171,3 +171,22 @@ def test_relief_shapes_take_paths_and_dark_ink():
     whole = sheet.copy().emboss(drawing)  # alpha: the whole opaque sheet
     ink = sheet.copy().emboss(drawing, source="darkness")  # only the dark ink
     assert not np.array_equal(whole.numpy(), ink.numpy())
+
+
+def test_color_conventions():
+    # Ink presets live in ink=; color parameters are plain colors.
+    c = dd.Canvas(8, 8)
+    c.set(1, 1, [200, 128])  # gray and alpha, as p5 accepts
+    px = c.numpy()[1, 1]
+    assert abs(px[3] - 128 / 255) < 0.01
+    ht = dd.Layer(40, 40, background="white").halftone(paper_color="transparent")
+    assert ht.numpy()[..., 3].min() < 1.0
+
+    @dd.program(size=(32, 32))
+    def prog(p):
+        p.color_mode(p.RGB, 1)
+        p.background(1, 0, 0)
+        p.color_overlay(color=(1, 0, 0))
+
+    img = dd.render(prog, width=32)
+    assert any("color_mode() applies only to p5" in w for w in img.facts["warnings"])

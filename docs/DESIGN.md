@@ -27,7 +27,9 @@ Not goals: an interactive paint program, a GPU renderer, 3D, a UI.
    the canvas, options as keywords.
 2. **Programs are pure.** Props, input images, a seed and a time go in; pixels
    come out. No network, no clock, no global state, no hidden randomness.
-   Same inputs, same pixels, on every machine and every thread count.
+   Same inputs, same pixels, on every machine and every thread count. Files a
+   program names (a `.cube` table given to `lut()` by path, a font loaded from
+   disk) are inputs too: change the file and the pixels change.
 3. **Resolution independent.** All lengths are in document units. The renderer
    multiplies by a density (pixels per unit). A 512 px preview and a 4000 px
    final come from the same program and look the same, only sharper. Never
@@ -183,10 +185,12 @@ print(img.facts)
   dpi=None, density=None, seed=None, t=None, region=None, only=None)` returns
   an `Image` with `.save()`, `.numpy()`, `.facts`, `.layers`.
 - `dd.Canvas(w, h, density=1)` for direct imperative use without a program.
-- Layers: `g = p.layer("border")` (also `create_graphics`) returns a surface
-  with the full drawing API. Named layers composite in creation order with
-  `blend=` and `opacity=`; `p.image(g, x, y)` draws one explicitly. Filters
-  and materials are methods on any layer and on `p`.
+- Layers: `g = p.layer("border", blend=, opacity=)` returns a named surface the
+  size of the canvas with the full drawing API; named layers composite over the
+  canvas in creation order, visible as soon as they exist. `g =
+  p.create_graphics(w, h)` is an offscreen surface of its own size that appears
+  only where `p.image(g, x, y)` draws it. Filters and materials are methods on
+  any layer and on `p`, and return it.
 - Command line: `doodla render program.py -p names="Ada & Lin" --width 1024
   -o out.png --facts facts.json`, `doodla props program.py`, `doodla help
   blur`, `doodla sheet <family>`, `doodla bench [family]`, `doodla look
@@ -194,11 +198,13 @@ print(img.facts)
 
 ### Looking and measuring
 
-- `img.facts`: per named layer, the ink bounding box, coverage, mean and
-  dominant colors, whether ink touches or leaves the canvas, and the largest
-  clear rectangle; for the canvas, contrast of text against what is behind
-  it, seam error when rendered in tile mode, timings per layer, and warnings
-  (a stroke entirely off canvas, an unused prop).
+- `img.facts`: the canvas and per named layer, the ink bounding box,
+  coverage, margins, mean and dominant colors, whether ink touches or leaves
+  the canvas, and the largest clear rectangle; each text run with where it
+  landed and its contrast; timings; and warnings (an unused prop, an empty
+  layer or program, missing letters, text outlined by a thick stroke). Other
+  measurements are explicit calls: `dd.contrast(layer, behind=...)` and
+  `dd.seam_error(tile)`.
 - `dd.look(img, grid=True, region=..., only="border")` produces the inspection
   views: coordinate grid overlay in document units, a full-density crop, one
   layer alone on a checkerboard, and `dd.compare(a, b)` side by side.
@@ -220,11 +226,17 @@ workspace list, the `register` call list) are wired for every crate up front.
 | `doodla-filters` | Blur, sharpen, noise, color and tone, alpha, convolution |
 | `doodla-effects` | Distort, stylize, light, layer styles |
 | `doodla-paper` | Paper stock, fibers, deckled edges, folds and creases |
-| `doodla-relief` | Emboss, deboss, foil, and later shaded materials |
+| `doodla-relief` | Emboss, deboss, foil, holo foil, wax seals, and shaded materials (chrome, plastic, enamel, clay, gel, inflate, spot gloss) |
 | `doodla-strokes` | Ink, dry media and wash strokes |
 | `doodla-print` | Letterpress, riso, halftone, screenprint |
 | `doodla-imagekit` | Sticker outline, torn edge, shadows, palette from image, duotone |
-| `doodla-smoke`, `doodla-fluid`, `doodla-glow`, `doodla-marble`, `doodla-growth`, `doodla-engrave`, `doodla-glass` | Later engines, stubbed now |
+| `doodla-smoke` | Smoke, steam and billows from sources, clouds, and fog with light shafts, at any time t |
+| `doodla-fluid` | A liquid sheet: drops, splatters, pours, brushes and fills that flow, soak in and dry with stain and rings |
+| `doodla-glow` | Emitted light: beams, laser beams, light trails, neon tubes, nixie tubes, seven-segment, LED matrix and flip-dot displays, single-stroke lettering |
+| `doodla-marble` | Paper marbling on a bath of floating inks with combing, and marble stone |
+| `doodla-growth` | Branching growth (trees, roots, vines, lightning, cracks, frost), reaction-diffusion and fractals |
+| `doodla-engrave` | Engraving, woodcut, pen and ink, stipple, line screens and guilloche |
+| `doodla-glass` | Glass over a picture: reeded, frosted and textured panes, glass shapes and panels, magnifiers, water, wet glass, heat haze |
 | `doodla-mosaic` | Mosaic tesserae (stone, smalti, gold, ceramic, pebble) and stained glass |
 | `doodla-ornament` | Ornamental geometry: interlace, knotwork, Islamic star patterns, rosettes, borders and frames |
 | `doodla-wear` | Wear and aging on any layer: scuffs, creases, stains, fading, foxing, sun bleaching, edge wear |

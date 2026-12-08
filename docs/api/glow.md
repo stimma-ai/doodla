@@ -2,6 +2,16 @@
 
 # glow
 
+**Which glow.** `glow` and `bloom` (effects) light up the bright pixels of an image; `outer_glow` lights a shape's edge (its alpha); `neon` (effects) turns a shape's outline into a lit tube; `neon_tube` here bends glass tube along your own paths or text; `beam` traces paths with a moving spot. A third column in `beam` and `light_trail` points is brightness.
+
+## Helpers
+
+### `dd.path_lines(path, tolerance=0.25)`
+
+A ``Path`` or SVG path string as a list of ``(N, 2)`` polylines, one per subpath.
+
+## Ops
+
 [`beam`](#beam) [`flip_dot`](#flip_dot) [`laser_beams`](#laser_beams) [`led_matrix`](#led_matrix) [`light_trail`](#light_trail) [`neon_tube`](#neon_tube) [`nixie`](#nixie) [`seven_segment`](#seven_segment) [`tube_face`](#tube_face) [`vector_text`](#vector_text)
 
 ### `beam`
@@ -16,6 +26,8 @@ p.beam([[(300, 300), (700, 300), (700, 700), (300, 700), (300, 300)], [(300, 300
 ```python
 layer.beam(points=None, text='', color='#46ff7e', afterglow=None, width=2.5, brightness=1.0, focus=1.0, dwell=1.0, pacing='even', jitter=0.0, flicker=0.0, period=0.0, persistence=0.3, repeat=True, t=None, glow=1.0, glow_radius=40.0, haze=0.2, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -55,6 +67,8 @@ p.flip_dot(photo, pitch=20, levels=0)  # a picture's colors on the faces, discs 
 layer.flip_dot(source, pitch=18.0, color='#d8ff2a', back_color='#1a1c20', board='#0b0c0e', diameter_fraction=0.8, levels=2, angle=0.7853981633974483, jitter=0.25, seed=None, region=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `source` | any | required |  | What to show: a Field of 0..1 flip state, or a Layer of colors. |
@@ -80,6 +94,8 @@ Also available as `flipDot`.
 ```python
 layer.laser_beams(center=None, targets=None, count=9, angle=-1.5707963267948966, spread=1.0, length=None, color='#28ff4a', width=1.5, divergence=0.004, brightness=1.0, haze=0.6, haze_scale=150.0, sheet=0.0, hit=1.0, flicker=0.0, t=None, glow=1.0, glow_radius=25.0, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -122,6 +138,8 @@ p.led_matrix(dd.text_field("LED", 500, 600, font_size=400, align="center"), pitc
 layer.led_matrix(source=None, text='', scroll=0.0, t=None, pitch=None, color='#ff3a1c', diameter_fraction=0.7, shape='round', levels=0, brightness=1.0, unlit=0.05, board='#0b0b0c', region=None, glow=1.0, glow_radius=25.0, whiten=0.6, linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `source` | any | `None` |  | What to show: a Field of brightness 0..1, or a Layer of colors (or text= instead). |
@@ -153,6 +171,8 @@ Also available as `ledMatrix`.
 ```python
 layer.light_trail(points, colors='#ffb347', cycle=300.0, width=6.0, brightness=1.0, strobe=0.0, duty=0.5, wobble=0.0, sparks=0, spark_color='#ffa040', period=0.0, t=None, glow=1.0, glow_radius=40.0, whiten=0.6, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -190,6 +210,8 @@ p.neon_tube(dd.vector_text("Neon", 500, 620, font_size=240, align="center", styl
 ```python
 layer.neon_tube(points=None, text='', font='script', color='#ff3b22', diameter=None, brightness=1.0, bend=None, connect=None, electrodes=True, supports=0.0, glass=1.0, spill=1.0, shadow=0.5, glow=1.0, glow_radius=50.0, whiten=0.3, flicker=0.0, t=None, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -230,6 +252,8 @@ p.nixie("042", x=500, y=200, height=300, align="center")
 layer.nixie(text, x=None, y=None, height=None, align='left', spacing=0.12, color='#ff5a14', brightness=1.35, mesh=0.5, ghosts=0.55, glass=0.85, glow=1.0, glow_radius=34.0, whiten=0.6, linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | Characters to display: 0-9, ':', '.', '-', and spaces. |
@@ -262,6 +286,8 @@ p.seven_segment("88.8", x=40, y=300, height=200, color="#3cff6a")
 layer.seven_segment(text, x=None, y=None, height=None, color='#ff2d1a', thickness=0.13, slant=0.1, spacing=0.22, brightness=1.0, unlit=0.06, glow=1.0, glow_radius=30.0, whiten=0.6, linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | What to show; '.' lights the previous digit's point. |
@@ -291,6 +317,8 @@ Also available as `sevenSegment`.
 layer.tube_face(region=None, bezel=0.0, bezel_color='#161616', corner=None, curvature=0.5, phosphor='#0c1611', reflection=0.25, raster='none', pitch=4.0, raster_strength=0.6, graticule=0, graticule_color='#8fc9ab', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `region` | any | `None` |  | (x, y, width, height) of the tube, bezel included; default the whole document. |
@@ -318,6 +346,8 @@ Also available as `tubeFace`.
 ```python
 dd.vector_text(text, x=0.0, y=0.0, font_size=40.0, style='block', spacing=None, leading=1.6, align='left', slant=None)
 ```
+
+Returns a list of (n, 2) centerlines.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

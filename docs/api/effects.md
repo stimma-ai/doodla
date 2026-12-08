@@ -12,6 +12,8 @@
 layer.anamorphic_streaks(threshold=0.8, length=300.0, strength=0.8, angle=0.0, color='#5c9dff', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `threshold` | float | `0.8` | 0 to 10 | Brightness (0..1, as displayed) above which lights streak. |
@@ -32,6 +34,8 @@ Also available as `anamorphicStreaks`.
 ```python
 layer.bevel(size=8.0, depth=1.0, style='smooth', side='inside', direction='up', light_angle=-2.356, light_elevation=0.6, gloss=0.0, soften=0.0, highlight_color='white', highlight_opacity=0.75, shadow_color='black', shadow_opacity=0.6, effect_only=False, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -60,6 +64,8 @@ layer.bevel(size=8.0, depth=1.0, style='smooth', side='inside', direction='up', 
 layer.bloom(threshold=0.75, knee=0.5, strength=0.7, radius=30.0, color='white', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `threshold` | float | `0.75` | 0 to 10 | Brightness (0..1, as displayed) above which pixels shed light. |
@@ -79,6 +85,8 @@ layer.bloom(threshold=0.75, knee=0.5, strength=0.7, radius=30.0, color='white', 
 layer.bulge(strength=0.5, radius=None, center=None, edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `0.5` | 0 to 1 | How strong, 0 (none) to 1. |
@@ -96,6 +104,8 @@ layer.bulge(strength=0.5, radius=None, center=None, edges='extend', linear=True,
 ```python
 layer.cartoon(levels=5, smooth=4.0, line=1.5, line_strength=1.0, saturation=1.2, ink_color='#1a1614', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -115,6 +125,8 @@ layer.cartoon(levels=5, smooth=4.0, line=1.5, line_strength=1.0, saturation=1.2,
 ```python
 layer.chromatic_aberration(strength=6.0, mode='radial', angle=0.0, center=None, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -136,6 +148,8 @@ Also available as `chromaticAberration`.
 layer.color_overlay(color='#e8473b', opacity=1.0, blend='normal', effect_only=False, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `color` | color | `'#e8473b'` |  | Overlay color. |
@@ -154,6 +168,8 @@ Also available as `colorOverlay`.
 ```python
 layer.crt(curvature=0.12, pitch=5.0, scanlines=0.7, phosphor=0.35, glow=0.2, vignette=0.35, noise=0.03, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -176,6 +192,8 @@ layer.crt(curvature=0.12, pitch=5.0, scanlines=0.7, phosphor=0.35, glow=0.2, vig
 layer.crystallize(size=24.0, jitter=1.0, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `size` | length | `24.0` | 1e-06 to 1e+09 | Typical cell size, in document units. |
@@ -191,6 +209,8 @@ layer.crystallize(size=24.0, jitter=1.0, seed=None, *, mask=None, amount=1.0)
 ```python
 layer.displace(field, distance=20.0, field_y=None, angle=0.0, mode='shift', edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -212,6 +232,8 @@ layer.displace(field, distance=20.0, field_y=None, angle=0.0, mode='shift', edge
 layer.dither(method='blue_noise', levels=2, palette=None, monochrome=False, size=0.0, linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `method` | `'ordered'` \| `'blue_noise'` \| `'floyd_steinberg'` \| `'atkinson'` | `'blue_noise'` |  | How the levels are mixed. |
@@ -230,6 +252,8 @@ layer.dither(method='blue_noise', levels=2, palette=None, monochrome=False, size
 ```python
 layer.drop_shadow(shadow_offset=None, blur=8.0, spread=0.0, color='black', opacity=0.6, effect_only=False, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -252,6 +276,8 @@ Also available as `dropShadow`.
 layer.find_edges(width=1.0, strength=1.0, background='white', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `width` | length | `1.0` | 0 to 1e+06 | Scale of the edges found, in document units: larger ignores fine texture. |
@@ -269,6 +295,8 @@ Also available as `findEdges`.
 ```python
 layer.glitch(strength=1.0, shift=8.0, blocks=0.5, tear=0.5, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -288,6 +316,8 @@ layer.glitch(strength=1.0, shift=8.0, blocks=0.5, tear=0.5, seed=None, *, mask=N
 layer.glow(strength=0.4, radius=20.0, color='white', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `0.4` | 0 to 20 | How much light is added. |
@@ -304,6 +334,8 @@ layer.glow(strength=0.4, radius=20.0, color='white', linear=True, *, mask=None, 
 ```python
 layer.gradient_overlay(colors=None, angle=1.5707963267948966, kind='linear', fit='shape', space='oklab', opacity=1.0, blend='normal', effect_only=False, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -328,6 +360,8 @@ Also available as `gradientOverlay`.
 layer.gray_emboss(light_angle=-2.356, height=3.0, distance=1.5, monochrome=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `light_angle` | angle | `-2.356` |  | Direction the light comes from, in radians (default: top left). |
@@ -347,6 +381,8 @@ Also available as `grayEmboss`.
 layer.halation(threshold=0.6, strength=0.7, radius=10.0, color='#ff4a14', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `threshold` | float | `0.6` | 0 to 10 | Brightness (0..1, as displayed) above which highlights halate. |
@@ -364,6 +400,8 @@ layer.halation(threshold=0.6, strength=0.7, radius=10.0, color='#ff4a14', linear
 ```python
 layer.inner_glow(radius=20.0, choke=0.0, source='edge', color='#fff3c4', opacity=0.9, blend='screen', effect_only=False, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -387,6 +425,8 @@ Also available as `innerGlow`.
 layer.inner_shadow(shadow_offset=None, blur=6.0, choke=0.0, color='black', opacity=0.7, blend='multiply', effect_only=False, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shadow_offset` | point | `None` |  | (dx, dy): where the light pushes the shadow, right and down, in document units; default (4, 5). |
@@ -409,6 +449,8 @@ Also available as `innerShadow`.
 layer.kaleidoscope(segments=8, angle=0.0, source_angle=0.0, zoom=1.0, center=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `segments` | int | `8` | 2 to 64 | Number of wedges around the circle (even numbers look most natural). |
@@ -429,6 +471,8 @@ layer.kaleidoscope(segments=8, angle=0.0, source_angle=0.0, zoom=1.0, center=Non
 layer.layer_style(look='sticker', color=None, size=6.0, shadow_angle=0.7853981633974483, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `look` | `'sticker'` \| `'badge'` \| `'neon_sign'` \| `'long_shadow'` \| `'embossed'` \| `'glow_title'` | `'sticker'` |  | sticker: layer_style('sticker'); badge: layer_style('badge', color='#5a3a00'); neon_sign: layer_style('neon_sign', color='#2fe6ff'); long_shadow: layer_style('long_shadow', shadow_angle='45deg'); embossed: layer_style('embossed', color='#f3efe6'); glow_title: layer_style('glow_title', color='#ffcf5a'). |
@@ -447,6 +491,8 @@ Also available as `layerStyle`.
 ```python
 layer.lens_distortion(strength=0.5, fit=True, center=None, edges='transparent', linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -467,6 +513,8 @@ Also available as `lensDistortion`.
 ```python
 layer.lens_flare(center=None, strength=1.0, ghosts=1.0, blades=6, color='#ffd9a8', seed=None, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -490,6 +538,8 @@ Also available as `lensFlare`.
 layer.light_leak(angle=0.0, size=450.0, strength=0.8, color='#ff7a1a', color2='#c81d0c', seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `angle` | angle | `0.0` |  | Which edge the light comes from, as a direction from the center in radians (0: right, 1.57: bottom). |
@@ -511,6 +561,8 @@ Also available as `lightLeak`.
 ```python
 layer.light_rays(center=None, length=0.65, strength=1.0, threshold=0.6, decay=1.0, color='#fff2d8', linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -534,6 +586,8 @@ Also available as `lightRays`.
 layer.liquify(flow=None, path=None, distance=30.0, radius=40.0, edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `flow` | field | `None` |  | Directions as a Field: 0 points right, 0.25 down, 0.5 left, 0.75 up, 1 right again. |
@@ -552,6 +606,8 @@ layer.liquify(flow=None, path=None, distance=30.0, radius=40.0, edges='extend', 
 ```python
 layer.long_shadow(shadow_angle=0.785, length=200.0, color='#00000066', fade=0.0, effect_only=False, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -572,6 +628,8 @@ Also available as `longShadow`.
 ```python
 layer.mesh_warp(points=None, cols=3, rows=3, jitter=40.0, seed=None, edges='transparent', linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -595,6 +653,8 @@ Also available as `meshWarp`.
 layer.mirror(axis='vertical', flip=False, center=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `axis` | `'vertical'` \| `'horizontal'` \| `'both'` | `'vertical'` |  | The mirror line: vertical, horizontal, or both. |
@@ -612,6 +672,8 @@ layer.mirror(axis='vertical', flip=False, center=None, edges='mirror', linear=Tr
 ```python
 layer.mosaic(size=20.0, grout=2.0, grout_color='#d9d3c7', jitter=0.35, variation=0.06, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -631,6 +693,8 @@ layer.mosaic(size=20.0, grout=2.0, grout_color='#d9d3c7', jitter=0.35, variation
 ```python
 layer.neon(color='#ff2fd0', width=4.0, glow=24.0, strength=1.0, tube=True, fill=0.0, effect_only=False, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -652,6 +716,8 @@ layer.neon(color='#ff2fd0', width=4.0, glow=24.0, strength=1.0, tube=True, fill=
 layer.offset(dx=None, dy=None, edges='wrap', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `dx` | length | `None` | -1e+09 to 1e+09 | Shift to the right, in document units (0 when only dy is given). |
@@ -668,6 +734,8 @@ layer.offset(dx=None, dy=None, edges='wrap', linear=True, *, mask=None, amount=1
 ```python
 layer.oil_paint(brush=6.0, sharpness=8.0, relief=0.35, stroke_length=3.0, light_angle=-2.356, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -690,6 +758,8 @@ Also available as `oilPaint`.
 layer.outer_glow(radius=14.0, spread=0.0, color='#ffd76a', opacity=0.9, effect_only=False, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length | `14.0` | 0 to 1e+06 | How far the glow reaches, in document units. |
@@ -710,6 +780,8 @@ Also available as `outerGlow`.
 layer.outline(width=4.0, color='black', position='outside', corners='round', opacity=1.0, effect_only=False, miter_limit=6.0, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `width` | length | `4.0` | 0 to 1e+06 | Outline width, in document units. |
@@ -729,6 +801,8 @@ layer.outline(width=4.0, color='black', position='outside', corners='round', opa
 ```python
 layer.pattern_overlay(pattern='stripes', tile=None, size=None, angle=0.785, color='black', opacity=0.35, blend='normal', effect_only=False, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -754,6 +828,8 @@ Also available as `patternOverlay`.
 layer.perspective(corners, edges='transparent', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `corners` | points | required |  | Where the top-left, top-right, bottom-right and bottom-left corners go, as four (x, y) points in document units. |
@@ -769,6 +845,8 @@ layer.perspective(corners, edges='transparent', linear=True, *, mask=None, amoun
 ```python
 layer.pinch(strength=0.5, radius=None, center=None, edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -788,6 +866,8 @@ layer.pinch(strength=0.5, radius=None, center=None, edges='extend', linear=True,
 layer.pixelate(size=16.0, shape='square', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `size` | length | `16.0` | 1e-06 to 1e+09 | Block size, in document units. |
@@ -802,6 +882,8 @@ layer.pixelate(size=16.0, shape='square', *, mask=None, amount=1.0)
 ```python
 layer.pointillize(size=10.0, background=None, variation=0.08, density=1.6, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -821,6 +903,8 @@ layer.pointillize(size=10.0, background=None, variation=0.08, density=1.6, seed=
 layer.polar(mode='to_polar', radius=None, center=None, edges='transparent', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `mode` | `'to_polar'` \| `'to_rect'` | `'to_polar'` |  | to_polar or to_rect (the inverse). |
@@ -838,6 +922,8 @@ layer.polar(mode='to_polar', radius=None, center=None, edges='transparent', line
 ```python
 layer.ripple(amplitude=6.0, wavelength=50.0, decay=None, phase=0.0, center=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -859,6 +945,8 @@ layer.ripple(amplitude=6.0, wavelength=50.0, decay=None, phase=0.0, center=None,
 layer.soft_focus(radius=14.0, strength=0.5, linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `radius` | length | `14.0` | 0 to 1e+06 | Spread of the halo, in document units. |
@@ -877,6 +965,8 @@ Also available as `softFocus`.
 layer.solarize(threshold=0.5, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `threshold` | float | `0.5` | 0 to 1 | Brightness (0..1) above which tones reverse. |
@@ -890,6 +980,8 @@ layer.solarize(threshold=0.5, *, mask=None, amount=1.0)
 ```python
 layer.spherize(strength=1.0, radius=None, center=None, shape='sphere', edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -909,6 +1001,8 @@ layer.spherize(strength=1.0, radius=None, center=None, shape='sphere', edges='ex
 ```python
 layer.turbulent_displace(distance=20.0, scale=150.0, octaves=4, roughness=0.5, kind='noise', phase=0.0, seed=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -934,6 +1028,8 @@ Also available as `turbulentDisplace`.
 layer.twirl(angle=1.5, radius=None, center=None, edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `angle` | angle | `1.5` | -1000 to 1000 | Rotation at the center, in radians ('180deg' works too). |
@@ -952,6 +1048,8 @@ layer.twirl(angle=1.5, radius=None, center=None, edges='extend', linear=True, *,
 layer.vhs(bleed=1.0, noise=0.4, tracking=0.5, jitter=0.5, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `bleed` | float | `1.0` | 0 to 5 | How far color smears sideways. |
@@ -969,6 +1067,8 @@ layer.vhs(bleed=1.0, noise=0.4, tracking=0.5, jitter=0.5, seed=None, *, mask=Non
 ```python
 layer.vignette(strength=0.6, size=0.55, feather=0.8, shape='ellipse', color='black', center=None, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -989,6 +1089,8 @@ layer.vignette(strength=0.6, size=0.55, feather=0.8, shape='ellipse', color='bla
 ```python
 layer.wave(amplitude=10.0, wavelength=120.0, angle=0.0, phase=0.0, shape='sine', edges='mirror', linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

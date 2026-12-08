@@ -2,6 +2,8 @@
 
 # fluid
 
+**Time.** Every way of adding liquid lands on the sheet as it is now; `run(duration=)`, and the `duration=` of `drip` and `bloom`, let it flow for that many seconds of simulation. `t` stays the program's time. Methods return the sheet, so calls chain. `draw_fluid()` returns the layer; `fluid_film()` gives the drawn film's height and coverage.
+
 [`draw_fluid`](#draw_fluid) [`fluid`](#fluid) [`fluid.bloom`](#fluidbloom) [`fluid.brush`](#fluidbrush) [`fluid.cover`](#fluidcover) [`fluid.drip`](#fluiddrip) [`fluid.drop`](#fluiddrop) [`fluid.field`](#fluidfield) [`fluid.fill`](#fluidfill) [`fluid.pour`](#fluidpour) [`fluid.run`](#fluidrun) [`fluid.splatter`](#fluidsplatter) [`fluid_film`](#fluid_film)
 
 ### `draw_fluid`
@@ -11,6 +13,8 @@
 ```python
 layer.draw_fluid(fluid, finish='dry', ring=1.0, relief=1.0, gloss=None, light_angle=-2.356194490192345, light_elevation=0.6, environment='studio', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -35,6 +39,8 @@ Also available as `drawFluid`.
 dd.fluid(like=None, paper=None, absorbency=None, roughness=None, paper_wetness=0.0, tilt=0.0, direction=1.5707963267948966, cell=None, seed=None)
 ```
 
+Returns a fluid sheet, whose methods add liquid and run it.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `like` | layer | `None` |  | The layer to cover, when not inside a program (which covers its canvas). |
@@ -54,6 +60,8 @@ dd.fluid(like=None, paper=None, absorbency=None, roughness=None, paper_wetness=0
 ```python
 fluid.bloom(center, diameter=None, paper_wetness=1.0, spread=5.0, duration=4.0, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)
 ```
+
+Returns the fluid, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -82,6 +90,8 @@ fluid.bloom(center, diameter=None, paper_wetness=1.0, spread=5.0, duration=4.0, 
 fluid.brush(points, tip_width=None, load=0.7, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
 
+Returns the fluid, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The stroke, an (N, 2) array in document units (or a list of strokes). |
@@ -108,6 +118,8 @@ fluid.brush(points, tip_width=None, load=0.7, liquid='acrylic', color=None, visc
 fluid.cover(color=None, volume_ml=None, cycles=6, tilt=0.45, liquid='acrylic', viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
 
+Returns the fluid, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `color` | any | `None` |  | The colors poured in turns (a list); default navy, gold, coral, green and cream. |
@@ -133,6 +145,8 @@ fluid.cover(color=None, volume_ml=None, cycles=6, tilt=0.45, liquid='acrylic', v
 ```python
 fluid.drip(points, width=None, load=0.8, duration=15.0, tilt=None, direction=None, liquid='enamel', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
+
+Returns the fluid, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -163,6 +177,8 @@ fluid.drip(points, width=None, load=0.8, duration=15.0, tilt=None, direction=Non
 fluid.drop(center, diameter=None, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)
 ```
 
+Returns the fluid, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `center` | any | required |  | Where, in document units: (x, y), or a list of (x, y) for many drops. |
@@ -187,6 +203,8 @@ fluid.drop(center, diameter=None, liquid='ink', color=None, viscosity=None, tens
 fluid.field(quantity='height')
 ```
 
+Returns a Field on the simulation grid.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `quantity` | `'height'` \| `'thickness_mm'` \| `'paper_wetness'` \| `'stain'` \| `'pigment'` | `'height'` |  | Which quantity. |
@@ -198,6 +216,8 @@ fluid.field(quantity='height')
 ```python
 fluid.fill(shape, depth=None, liquid='watercolor', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)
 ```
+
+Returns the fluid, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -222,6 +242,8 @@ fluid.fill(shape, depth=None, liquid='watercolor', color=None, viscosity=None, t
 ```python
 fluid.pour(points, volume_ml=5.0, duration=3.0, width=None, cycles=3, wait=True, liquid='acrylic', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
+
+Returns the fluid, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -252,6 +274,8 @@ fluid.pour(points, volume_ml=5.0, duration=3.0, width=None, cycles=3, wait=True,
 fluid.run(duration=2.0, tilt=None, direction=None)
 ```
 
+Returns the fluid, changed, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `duration` | float | `2.0` | 0 to 3600 | Seconds. Watery liquids settle within a second or two; thick paint keeps moving for tens of seconds. |
@@ -265,6 +289,8 @@ fluid.run(duration=2.0, tilt=None, direction=None)
 ```python
 fluid.splatter(center, diameter=None, energy=0.5, angle=None, spread=0.5, load=1.0, liquid='ink', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None, seed=None)
 ```
+
+Returns the fluid, changed, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -292,8 +318,10 @@ fluid.splatter(center, diameter=None, energy=0.5, angle=None, spread=0.5, load=1
 *field*. The film draw_fluid() would lay, as Fields on the canvas grid, without drawing it: {'height': film thickness in document units (for relief lighting), 'coverage': where liquid or stain is, 0..1}.
 
 ```python
-dd.fluid_film(fluid, finish='dry', *, like=None, extent=None)
+dd.fluid_film(fluid, finish='dry', *, like=None, extent=None, density=None)
 ```
+
+Returns a dict: 'height' (document units) and 'coverage' (0..1), Fields on the canvas grid.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

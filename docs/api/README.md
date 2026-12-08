@@ -100,6 +100,31 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 - `numpy(premultiplied=False)`: Float32 RGBA pixels, shape ``(h, w, 4)``, sRGB, straight alpha unless ``premultiplied``.
 - `look(**kwargs)`: Inspection view; see ``doodla.look``.
 
+## Conventions
+
+Every family uses these words the same way.
+
+| word | means |
+|---|---|
+| `center=(x, y)` | Where a radial thing sits: a twirl, a lens, a drop, a vortex, a ramp, a pin. Lengths in document units (or `'5mm'`). |
+| `rect=(x, y, w, h)` | Where a rectangular thing sits: a glass panel, photo corners. `region=` is the area an op fills; `extent=` the area a builder covers. |
+| `like=` / `extent=` / `density=` | The grid of a Field or the area of a builder: a layer to copy, or `(width, height)` / `(x, y, width, height)` with pixels per unit. Inside a program the canvas is the default. |
+| `t` | The program's time in seconds. Animated ops (smoke, clouds, fog, glow, water, wet_glass) read it without being passed `t=`. |
+| `progress` | How far a growth has grown, 0 to 1. |
+| `duration` | Seconds a simulation runs (fluid). |
+| `paper=` | The sheet media meet: a stock name such as `'cotton_rag'`, or the dict `paper_sheet()` returns. A flat backing color is `paper_color=`. |
+| `color=` | The main color. Secondary colors are named for their role: `ink_color`, `tint_color`, `paper_color`, `shadow_color`. `ink=` in the print family is a printing-ink preset ('blue' is a riso blue); a hex string or `dd.Color` is always that exact color. |
+| colors as numbers | Ops read `(r, g, b)` and `(r, g, b, a)` as 0..255 levels whatever `color_mode()` says. |
+| angles | Radians, clockwise from +x (y points down), or strings such as `'45deg'`. Signed turns are positive clockwise. `angle_mode()` affects only the p5 verbs. |
+| `light_angle=`, `light_elevation=` | Where the light comes from. `shadow_angle=` and `shadow_offset=(dx, dy)` say where a shadow falls. |
+| `amount=` | Only ever the mix of an op's result with the original, 0..1. Gain is `strength=`, alpha is `opacity=`, measured inputs say their unit (`volume_ml=`, `emission=`). |
+| `tip_width=`, `diameter=`, `radius=`, `font_size=` | Lengths named by what they measure; ratios end in `_fraction`. |
+| `monochrome=True` | Turn the result gray. |
+| `seed=` | A whole number. Left out, it is the program's seed (a bath's methods draw the next stream from the bath). |
+| results | Filters and materials change the layer and return it, so calls chain; object methods that change their object return it. Queries return data: `paper_sheet()`, `fluid_film()`, `facts()`. |
+| points | `(n, 2)` arrays or lists of `(x, y)`. A third column means pressure for strokes, width for grown lines and brightness for beams; stroke ops convert grown lines themselves. |
+
+
 ## Families
 
 | family | ops |

@@ -2,9 +2,31 @@
 
 # strokes
 
-**Lettering.** For handwriting and brush lettering use single-stroke letters: `p.handwrite(text, x, y, medium='pen' | 'brush' | 'marker' | 'watercolor' | 'pencil')`, or pass `dd.vector_text(text, x, y, size=, style='script')` as `points`. `dd.text_paths()` outlines suit `wash()` and `hatch()`.
+**Lettering.** For handwriting and brush lettering use single-stroke letters: `p.handwrite(text, x, y, medium='pen' | 'brush' | 'marker' | 'watercolor' | 'pencil')`, or pass `dd.vector_text(text, x, y, font_size=, style='script')` as `points`. `dd.text_paths()` outlines suit `wash()` and `hatch()`.
+
+**Points and their third column.** A stroke takes `(n, 2)` points or `(n, 3)` with pressure 0..1 in the third column. Grown lines from the growth family carry width there instead; pass them as they are and the width becomes pressure and the widest width the `tip_width` (`dd.as_pressure()` does the same by hand). `hatch_lines()` returns pressure already.
 
 **Transforms.** Every stroke op called on a canvas follows its transform (`translate`, `rotate`, `scale`, `push`/`pop`), as p5 shapes do: points move, nib and hatch angles turn, sizes scale.
+
+## Helpers
+
+### `p.handwrite(text, x=0.0, y=0.0, font_size=None, medium='pen', style='script', color=None, align='left', **options)`
+
+Writes ``text`` by hand: single-stroke letters (``vector_text``) drawn with a
+real medium, ``'pen'`` (pointed dip pen), ``'fineliner'``, ``'brush'``,
+``'brush_pen'``, ``'marker'``, ``'watercolor'``, ``'pencil'``, ``'crayon'`` or
+``'chalk'``. ``(x, y)`` is the first baseline's left end (center or right end
+with ``align``); ``font_size`` is measured like ``text_size`` (default the canvas's
+text size); ``style`` is ``'script'`` (joined handwriting) or ``'block'``
+(printed capitals). ``color`` defaults to the canvas fill; ``tip_width`` sets the
+stroke width (default in proportion to the font size). Other keywords go to the
+medium's op, such as ``paper="cotton_rag"``. Follows the canvas transform. Characters the letters
+lack are swapped for the nearest (an accented letter for the plain one) or drawn
+as a question mark, and listed in the render's warnings.
+
+Example: ``p.handwrite("Dear Ada,", 60, 140, font_size=28, medium="pen")``.
+
+## Ops
 
 [`airbrush`](#airbrush) [`brush`](#brush) [`charcoal`](#charcoal) [`crayon`](#crayon) [`erase`](#erase) [`hatch`](#hatch) [`hatch_lines`](#hatch_lines) [`highlighter`](#highlighter) [`marker`](#marker) [`pastel`](#pastel) [`pen`](#pen) [`pencil`](#pencil) [`smudge`](#smudge) [`wash`](#wash) [`watercolor`](#watercolor)
 
@@ -15,6 +37,8 @@
 ```python
 layer.airbrush(points, color='#1c1c22', tip_width=None, flow=0.5, spray=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -41,6 +65,8 @@ layer.airbrush(points, color='#1c1c22', tip_width=None, flow=0.5, spray=0.0, pre
 ```python
 layer.brush(points, color='#121214', tip_width=None, paint='ink', bristles=48, load=0.75, water=0.3, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -71,6 +97,8 @@ layer.brush(points, color='#121214', tip_width=None, paint='ink', bristles=48, l
 layer.charcoal(points, color='#141414', tip_width=None, softness=0.6, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
@@ -98,6 +126,8 @@ layer.charcoal(points, color='#141414', tip_width=None, softness=0.6, side=0.0, 
 layer.crayon(points, color='#2c5fb4', tip_width=None, softness=0.4, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
@@ -124,6 +154,8 @@ layer.crayon(points, color='#2c5fb4', tip_width=None, softness=0.4, side=0.0, pr
 layer.erase(points, tip_width=None, strength=0.9, ground=None, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
@@ -146,6 +178,8 @@ layer.erase(points, tip_width=None, strength=0.9, ground=None, pressure=0.7, pro
 ```python
 layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.7853981633974483, jitter=0.5, color=None, tip_width=None, pressure=0.7, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -172,6 +206,8 @@ layer.hatch(shape, medium='pencil', style='hatch', spacing=None, angle=-0.785398
 dd.hatch_lines(shape, style='hatch', spacing=None, angle=-0.7853981633974483, jitter=0.5, seed=None)
 ```
 
+Returns a list of (n, 3) arrays of x, y and pressure.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `shape` | any | required |  | The area to fill: an (N, 2) array of polygon points in document units, a Path object, an SVG path string, a list of polygons (holes by the even-odd rule), or letter outlines from text_paths(). |
@@ -190,6 +226,8 @@ Also available as `hatchLines`.
 ```python
 layer.highlighter(points, color='#fff13a', tip_width=None, angle=-1.35, load=1.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -216,6 +254,8 @@ layer.highlighter(points, color='#fff13a', tip_width=None, angle=-1.35, load=1.0
 ```python
 layer.marker(points, color='#2a6fdb', tip_width=None, tip='bullet', angle=-0.7, load=0.9, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -245,6 +285,8 @@ layer.marker(points, color='#2a6fdb', tip_width=None, tip='bullet', angle=-0.7, 
 layer.pastel(points, color='#f3efe4', tip_width=None, softness=0.5, side=0.0, dust=0.5, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
@@ -271,6 +313,8 @@ layer.pastel(points, color='#f3efe4', tip_width=None, softness=0.5, side=0.0, du
 ```python
 layer.pen(points, color='#16161d', tip_width=None, nib='pointed', flex=0.8, angle=-0.7, load=0.85, pool=0.5, absorbency=0.3, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -302,6 +346,8 @@ layer.pen(points, color='#16161d', tip_width=None, nib='pointed', flex=0.8, angl
 layer.pencil(points, color='#2b2b30', tip_width=None, softness=0.5, side=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
@@ -328,6 +374,8 @@ layer.pencil(points, color='#2b2b30', tip_width=None, softness=0.5, side=0.0, pr
 layer.smudge(points, tip_width=None, strength=0.6, pressure=0.7, profile='natural', smooth=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | The path in document units: an (N, 2) array of x, y (extra columns add pressure 0..1, tilt 0..1, speed 0..1), a Path object, an SVG path string, or a list of any of those. For handwriting and brush lettering pass single-stroke letters from vector_text(text, style='script'), or call p.handwrite('Dear Ada,', 40, 120); text_paths() gives hollow letter outlines (they suit wash and hatch fills). |
@@ -349,6 +397,8 @@ layer.smudge(points, tip_width=None, strength=0.6, pressure=0.7, profile='natura
 ```python
 layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948966, water=0.5, granulation=0.4, edge=0.5, paper_wetness=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -374,6 +424,8 @@ layer.wash(shape, color='#2f6aa3', pigment=0.6, grade=0.0, angle=1.5707963267948
 ```python
 layer.watercolor(points, color='#2f6aa3', tip_width=None, pigment=0.6, water=0.5, granulation=0.4, edge=0.5, paper_wetness=0.0, pressure=0.7, profile='natural', speed=0.5, smooth=0.0, wobble=0.0, tooth=0.5, paper=None, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

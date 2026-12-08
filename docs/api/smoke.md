@@ -17,6 +17,8 @@ p.clouds(light_angle=-0.15, light_color="#ffb070", shade="#5a4a78", coverage=0.5
 layer.clouds(kind='cumulus', t=None, coverage=0.5, scale=None, top=None, bottom=None, wind=None, light_angle=-0.8, color='#ffffff', shade='#8794aa', light_color='#fff3e2', softness=0.5, opacity=1.0, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `kind` | `'cumulus'` \| `'stratus'` \| `'cirrus'` | `'cumulus'` |  | cumulus (puffy heaps), stratus (flat gray layers), or cirrus (high thin streaks). |
@@ -49,6 +51,8 @@ p.fog(kind="mist", patchiness=0.8, density=0.6, t=t)  # patchy mist everywhere
 ```python
 layer.fog(kind='ground', t=None, density=1.0, top=None, height=None, scale=None, patchiness=0.6, wind=None, color='#dde1e6', light_position=None, shafts=1.0, light_color='#fff0d2', occluder=None, dust=0.0, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -86,6 +90,8 @@ To animate a sequence, render the program in a loop with advancing t= (e.g. t=i 
 ```python
 layer.smoke(sources, kind='wisps', t=None, rise=None, wind=0.0, turbulence=None, scale=None, detail=None, laminar=None, spread=None, life=None, size=None, puff=None, texture=None, color=None, opacity=None, light_angle=-2.3, light_color='#fff4e4', ambient='#7a828f', shadow=None, backlight=0.0, backlight_position=None, backlight_color='#ffd59a', obstacle=None, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -126,6 +132,8 @@ layer.smoke(sources, kind='wisps', t=None, rise=None, wind=0.0, turbulence=None,
 dd.smoke_area(field, emission=1.0, temperature=1.0, size=None, start=None, stop=None)
 ```
 
+Returns a smoke source, for smoke(sources=...).
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `field` | any | required |  | A Field (0..1) or a Layer. |
@@ -145,6 +153,8 @@ Also available as `smokeArea`.
 dd.smoke_line(points, emission=1.0, temperature=1.0, size=None, start=None, stop=None)
 ```
 
+Returns a smoke source, for smoke(sources=...).
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | points | required |  | The two ends, [(x1, y1), (x2, y2)], in document units. |
@@ -163,6 +173,8 @@ Also available as `smokeLine`.
 ```python
 dd.smoke_path(points, closed=False, emission=1.0, temperature=1.0, size=None, start=None, stop=None)
 ```
+
+Returns a smoke source, for smoke(sources=...).
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -184,6 +196,8 @@ Also available as `smokePath`.
 dd.smoke_point(center, emission=1.0, temperature=1.0, size=None, start=None, stop=None, roll=0.0)
 ```
 
+Returns a smoke source, for smoke(sources=...).
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `center` | point | required |  | Where, (x, y) in document units. |
@@ -203,6 +217,8 @@ Also available as `smokePoint`.
 ```python
 dd.smoke_ring(center, radius=50.0, radius_y=None, emission=1.0, temperature=1.0, size=None, start=None, stop=None, roll=0.0)
 ```
+
+Returns a smoke source, for smoke(sources=...).
 
 | parameter | type | default | range | |
 |---|---|---|---|---|

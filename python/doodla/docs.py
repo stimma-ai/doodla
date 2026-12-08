@@ -55,7 +55,7 @@ def _call(spec: dict) -> str:
         obj, _, meth = spec["name"].partition(".")
         return f"{obj}.{meth}({head})"
     own = {p["name"] for p in spec["params"]}
-    grid = [g for g, _, _ in _GRID_PARAMS if g not in own and g not in ("size", "density")]
+    grid = [g for g, _, _ in _GRID_PARAMS if g not in own]
     if spec["kind"] == "field" and grid:
         tail = ", ".join(f"{g}=None" for g in grid)
         return f"dd.{spec['name']}({head + ', ' if head else ''}*, {tail})"
@@ -139,7 +139,7 @@ FAMILY_NOTES = {
         "untouched default stroke (black, weight 1) does not outline text, so `fill(color); text(...)` comes out "
         "exactly that color. After `stroke()` text is outlined as in p5, and `no_stroke()` turns it off. The raw "
         "op on a plain layer (`layer.text(...)`) outlines only with `stroke=`.\n\n"
-        "**Measuring.** `text_layout()` returns a dict: `bounds`, `ink`, `size`, `leading`, `ascent`, `descent`, "
+        "**Measuring.** `text_layout()` returns a dict: `bounds`, `ink`, `font_size`, `leading`, `ascent`, `descent`, "
         "`overflow`, `lines` and `glyphs`. `leading` takes a length or a proportion of the size (`'1.1em'`, "
         "`'110%'`), which keeps working when `fit=` chooses the size. With `width=` the box starts at `x` "
         "whatever `align` says: right-aligned text in a box ends at `x + width`."
@@ -147,13 +147,47 @@ FAMILY_NOTES = {
     "strokes": (
         "**Lettering.** For handwriting and brush lettering use single-stroke letters: `p.handwrite(text, x, "
         "y, medium='pen' | 'brush' | 'marker' | 'watercolor' | 'pencil')`, or pass `dd.vector_text(text, x, y, "
-        "size=, style='script')` as `points`. `dd.text_paths()` outlines suit `wash()` and `hatch()`.\n\n"
+        "font_size=, style='script')` as `points`. `dd.text_paths()` outlines suit `wash()` and `hatch()`.\n\n"
+        "**Points and their third column.** A stroke takes `(n, 2)` points or `(n, 3)` with pressure 0..1 in the "
+        "third column. Grown lines from the growth family carry width there instead; pass them as they are and "
+        "the width becomes pressure and the widest width the `tip_width` (`dd.as_pressure()` does the same by "
+        "hand). `hatch_lines()` returns pressure already.\n\n"
         "**Transforms.** Every stroke op called on a canvas follows its transform (`translate`, `rotate`, "
         "`scale`, `push`/`pop`), as p5 shapes do: points move, nib and hatch angles turn, sizes scale."
     ),
     "relief": (
+        "**Shapes.** `shape=` takes a Layer (its alpha: what is drawn is raised), a Field (coverage 0..1 or "
+        "signed distance), or paths: closed `(x, y)` polygons, a `Path`, or `text_paths()`. A black-on-white "
+        "drawing on an opaque layer is all alpha, so the whole sheet would rise: pass `source='darkness'` to "
+        "raise only its dark ink. The print family reads a Layer the other way, as camera-ready art whose dark "
+        "pixels print.\n\n"
         "**Transforms.** A shape given as a Layer or canvas is drawn through the canvas transform first, as "
         "`image()` would draw it; a Field shape is used as it is."
+    ),
+    "growth": (
+        "**Grown lines.** The branching generators return a list of `(n, 3)` arrays: x, y and the line's width "
+        "there, in document units. `draw_branches()` draws them; stroke ops (`pen`, `brush`...) take them "
+        "directly and read the width as pressure; beams and light trails ignore it. Growth runs from "
+        "`progress=0` (nothing yet) to `progress=1` (fully grown); `t` is only ever the program's time in "
+        "seconds."
+    ),
+    "glow": (
+        "**Which glow.** `glow` and `bloom` (effects) light up the bright pixels of an image; `outer_glow` "
+        "lights a shape's edge (its alpha); `neon` (effects) turns a shape's outline into a lit tube; "
+        "`neon_tube` here bends glass tube along your own paths or text; `beam` traces paths with a moving "
+        "spot. A third column in `beam` and `light_trail` points is brightness."
+    ),
+    "fluid": (
+        "**Time.** Every way of adding liquid lands on the sheet as it is now; `run(duration=)`, and the "
+        "`duration=` of `drip` and `bloom`, let it flow for that many seconds of simulation. `t` stays the "
+        "program's time. Methods return the sheet, so calls chain. `draw_fluid()` returns the layer; "
+        "`fluid_film()` gives the drawn film's height and coverage."
+    ),
+    "paper": (
+        "**Sheets.** `paper()` paints a sheet and returns the layer. Ops that meet the paper (strokes, print, "
+        "fluid, foil) take `paper=` as the stock name (`paper='cotton_rag'`) or as the dict `paper_sheet()` "
+        "returns for the same arguments: `relative_height` (0..1 relief, not a length), `tooth` and "
+        "`absorbency`. A flat backing color is `paper_color=`."
     ),
 }
 
@@ -176,9 +210,77 @@ def transforms_note() -> str:
               "does not turn, and `guilloche(rect=)` is not transformed.\n")
 
 
+#: What ops return, where it is not what their kind says (see ``returns``).
+GROWN = "grown lines: a list of (n, 3) arrays of x, y and width"
+RETURNS = {
+    "along_path": "a dict: 'transforms' (n, 6) along the sides, with 'corners', 'even' and 'odd'",
+    "bath.info": "a dict: 'steps', 'drops', 'inks', 'size'",
+    "collage": "a new Layer",
+    "colorize": "a new Layer",
+    "contrast": "a dict: 'ratio', 'worst', 'color', 'behind', 'passes'",
+    "curl_flow": "a Flow",
+    "delaunay": "a list of triangles, each a (3, 2) array",
+    "direction_flow": "a Flow",
+    "facts": "a dict of measurements (see above)",
+    "field_contours": "a list of {'level', 'lines'} dicts",
+    "field_gradient": "a Flow",
+    "flow.add": "a new Flow",
+    "flow.angle": "a Field",
+    "flow.fields": "[x, y]: two Fields",
+    "flow.magnitude": "a Field",
+    "flow.normalize": "a new Flow",
+    "flow.rotate": "a new Flow",
+    "flow.scale": "a new Flow",
+    "flow.streamlines": "a list of (n, 2) polylines",
+    "flow.trace": "a list of (n, 2) polylines",
+    "flow_from_fields": "a Flow",
+    "fluid": "a fluid sheet, whose methods add liquid and run it",
+    "fluid.field": "a Field on the simulation grid",
+    "fluid_film": "a dict: 'height' (document units) and 'coverage' (0..1), Fields on the canvas grid",
+    "font": "a Font",
+    "font.info": "a dict describing the font",
+    "fonts": "a list of dicts, one per loaded font",
+    "hatch_lines": "a list of (n, 3) arrays of x, y and pressure",
+    "leaf_outline": "an (n, 2) polygon",
+    "marble_bath": "a bath, whose methods add ink and comb it",
+    "pack_circles": "an (n, 3) array of x, y and radius",
+    "palette": "a dict: 'colors', 'weights', 'lightest', 'darkest', 'accent'",
+    "paper_sheet": "a dict: 'relative_height', 'tooth', 'absorbency' (Fields on the canvas grid)",
+    "place": "a list of (n, 2) polylines",
+    "register_font": "a list of Fonts",
+    "scatter": "an (n, 3) array of x, y and r (half the local spacing)",
+    "seam_error": "a number",
+    "separate": "a list of {'ink', 'coverage'} dicts in printing order",
+    "symmetry": "a dict: 'transforms' (n, 6), for place()",
+    "text_layout": "a dict of measurements (see above)",
+    "text_paths": "a dict: 'outlines', 'glyphs', 'bounds', 'font_size'",
+    "vector_text": "a list of (n, 2) centerlines",
+    **{n: GROWN for n in ("aggregate", "colonize", "cracks", "differential_growth", "fractal_curve", "frost",
+                          "garland", "lightning", "lsystem", "rivers", "roots", "tree", "veins", "vine", "wreath")},
+    **{n: "a smoke source, for smoke(sources=...)"
+       for n in ("smoke_area", "smoke_line", "smoke_path", "smoke_point", "smoke_ring")},
+}
+
+
+def returns(spec: dict) -> str:
+    """What the op returns, in a few words."""
+    name, kind = spec["name"], spec["kind"]
+    if name in RETURNS:
+        return RETURNS[name]
+    if kind in ("filter", "material"):
+        return "the layer, changed in place, so calls chain"
+    if kind == "field" or name.startswith("field_") or name.endswith("_height"):
+        return "a Field"
+    if kind == "method":
+        obj = name.partition(".")[0]
+        return f"the {obj}, changed, so calls chain"
+    return "see the description"
+
+
 def op_markdown(spec: dict) -> str:
     """One op's reference section."""
-    lines = [f"### `{spec['name']}`", "", f"*{spec['kind']}*. {spec['doc']}", "", "```python", _call(spec), "```", ""]
+    lines = [f"### `{spec['name']}`", "", f"*{spec['kind']}*. {spec['doc']}", "", "```python", _call(spec), "```",
+             "", f"Returns {returns(spec)}.", ""]
     params = list(spec["params"])
     if spec["kind"] in ("filter", "material"):
         params += _MIX_PARAMS
@@ -200,12 +302,35 @@ def op_markdown(spec: dict) -> str:
     return "\n".join(lines)
 
 
+#: Hand-written public helpers, shown on their family's page: (call as written, object).
+def _helpers() -> dict[str, list[tuple[str, object]]]:
+    import doodla as dd
+
+    out: dict[str, list[tuple[str, object]]] = {
+        "growth": [("dd.as_pressure", dd.as_pressure)],
+        "fields": [("dd.field_from_function", dd.field_from_function)],
+        "filters": [("dd.read_cube", dd.read_cube)],
+        "glow": [("dd.path_lines", dd.path_lines)],
+        "strokes": [("p.handwrite", dd.Canvas.handwrite)],
+    }
+    bath = getattr(dd, "Bath", None)
+    if bath is not None and hasattr(bath, "preview"):
+        out["marble"] = [("bath.preview", bath.preview)]
+    return out
+
+
 def family_markdown(family: str, specs: list[dict]) -> str:
     """The reference page for one family."""
     lines = [HEADER + f"# {family}", ""]
     note = FAMILY_NOTES.get(family)
     if note:
         lines += [note, ""]
+    helpers = _helpers().get(family, [])
+    if helpers:
+        lines += ["## Helpers", ""]
+        for call, fn in helpers:
+            lines += [f"### `{call}{_sig(fn)}`", "", inspect.cleandoc(fn.__doc__ or ""), ""]
+        lines += ["## Ops", ""]
     kinds = {}
     for s in specs:
         kinds.setdefault(s["kind"], []).append(s)
@@ -253,8 +378,13 @@ def p5_markdown() -> str:
     for s in _native.ops():
         op_names |= {s["name"], camel(s["name"])}
     base = set(dir(_native.Layer))
-    names = sorted(n for n in dir(Canvas) if not n.startswith("_") and n not in op_names
-                   and (n not in base or n in vars(Canvas)))
+    def overrides(n: str) -> bool:
+        """Canvas has its own form of op ``n`` (p5's erase, noise, text...)."""
+        return inspect.getattr_static(Canvas, n, None) is not inspect.getattr_static(_native.Layer, n, None)
+
+    names = sorted(n for n in dir(Canvas) if not n.startswith("_")
+                   and ((n not in op_names and (n not in base or n in vars(Canvas)))
+                        or (n in op_names and overrides(n))))
     lines = [HEADER + "# p5 drawing verbs", "",
              "The canvas `p` a program receives (and `dd.Canvas`) speaks p5: the same verbs, the same style state, "
              "top-left origin with y down, radians, 0 to 255 color. Every name works in `snake_case` and "
@@ -271,10 +401,14 @@ def p5_markdown() -> str:
         if key in seen:
             continue
         seen.add(key)
+        also = ""
+        if n in op_names:
+            fam = next(s["family"] for s in _native.ops() if n in (s["name"], camel(s["name"])))
+            also = f" The canvas form; the `{n}` op on a plain layer is in [{fam}]({fam}.md)."
         if isinstance(attr, property):
             rows.append(f"| `{n}` | {_cell(_first_para(attr.__doc__))} |")
         elif callable(getattr(Canvas, n)):
-            rows.append(f"| `{n}{_sig(getattr(Canvas, n))}` | {_cell(_first_para(getattr(Canvas, n).__doc__))} |")
+            rows.append(f"| `{n}{_sig(getattr(Canvas, n))}` | {_cell(_first_para(getattr(Canvas, n).__doc__) + also)} |")
         else:
             rows.append(f"| `{n}` | |")
     if rows:
@@ -291,14 +425,53 @@ def p5_markdown() -> str:
               "After an explicit `stroke()`, `text`, `text_on_path` and `text_on_circle` are outlined as in p5; "
               "`no_stroke()` turns it off.", ""]
     lines += [transforms_note()]
+    lines += ["", "## Angles, colors and pixels", "",
+              "`angle_mode(DEGREES)` changes how the p5 verbs (`rotate`, `arc`, `sin`...) read numbers. Op "
+              "parameters always read numbers as radians and take explicit strings such as `'45deg'`, whatever "
+              "the angle mode.", "",
+              "`color_mode()` sets how the p5 drawing calls (`fill`, `stroke`, `background`, `color`) read numbers. "
+              "A color given to an op as plain numbers is always 0..255 RGB(A) levels, as is a pixel written with "
+              "`set()`; pass `p.color(...)`, a name or a hex string to an op to use the current mode. A render "
+              "warns when a canvas with another color mode hands an op plain numbers.", "",
+              "`filter(DILATE)` and `filter(ERODE)` grow or shrink by one render pixel per call, as in p5, so "
+              "they look different at another density. The `dilate` and `erode` ops take a `radius` in document "
+              "units instead and keep the same look at any size.", ""]
     lines += ["", "## Program extras", "",
               "| | |", "|---|---|",
               "| `p.layer(name, blend='normal', opacity=1.0)` | A named layer, composited over the canvas in "
-              "creation order. |",
-              "| `p.create_graphics(w, h)` | An offscreen surface, drawn with `p.image(g, x, y)`. |",
+              "creation order and drawn with every verb. Visible as soon as it is made. |",
+              "| `p.create_graphics(w, h)` | An offscreen surface of its own size; it appears only where it is "
+              "drawn with `p.image(g, x, y)`. |",
               "| `p.width`, `p.height` | Canvas size in document units. |",
               "| `p.seed`, `p.t`, `p.inch` | The render seed, time, and document units per inch. |", ""]
     return "\n".join(lines)
+
+
+#: The words every family uses the same way.
+CONVENTIONS = """## Conventions
+
+Every family uses these words the same way.
+
+| word | means |
+|---|---|
+| `center=(x, y)` | Where a radial thing sits: a twirl, a lens, a drop, a vortex, a ramp, a pin. Lengths in document units (or `'5mm'`). |
+| `rect=(x, y, w, h)` | Where a rectangular thing sits: a glass panel, photo corners. `region=` is the area an op fills; `extent=` the area a builder covers. |
+| `like=` / `extent=` / `density=` | The grid of a Field or the area of a builder: a layer to copy, or `(width, height)` / `(x, y, width, height)` with pixels per unit. Inside a program the canvas is the default. |
+| `t` | The program's time in seconds. Animated ops (smoke, clouds, fog, glow, water, wet_glass) read it without being passed `t=`. |
+| `progress` | How far a growth has grown, 0 to 1. |
+| `duration` | Seconds a simulation runs (fluid). |
+| `paper=` | The sheet media meet: a stock name such as `'cotton_rag'`, or the dict `paper_sheet()` returns. A flat backing color is `paper_color=`. |
+| `color=` | The main color. Secondary colors are named for their role: `ink_color`, `tint_color`, `paper_color`, `shadow_color`. `ink=` in the print family is a printing-ink preset ('blue' is a riso blue); a hex string or `dd.Color` is always that exact color. |
+| colors as numbers | Ops read `(r, g, b)` and `(r, g, b, a)` as 0..255 levels whatever `color_mode()` says. |
+| angles | Radians, clockwise from +x (y points down), or strings such as `'45deg'`. Signed turns are positive clockwise. `angle_mode()` affects only the p5 verbs. |
+| `light_angle=`, `light_elevation=` | Where the light comes from. `shadow_angle=` and `shadow_offset=(dx, dy)` say where a shadow falls. |
+| `amount=` | Only ever the mix of an op's result with the original, 0..1. Gain is `strength=`, alpha is `opacity=`, measured inputs say their unit (`volume_ml=`, `emission=`). |
+| `tip_width=`, `diameter=`, `radius=`, `font_size=` | Lengths named by what they measure; ratios end in `_fraction`. |
+| `monochrome=True` | Turn the result gray. |
+| `seed=` | A whole number. Left out, it is the program's seed (a bath's methods draw the next stream from the bath). |
+| results | Filters and materials change the layer and return it, so calls chain; object methods that change their object return it. Queries return data: `paper_sheet()`, `fluid_film()`, `facts()`. |
+| points | `(n, 2)` arrays or lists of `(x, y)`. A third column means pressure for strokes, width for grown lines and brightness for beams; stroke ops convert grown lines themselves. |
+"""
 
 
 def index_markdown(families: dict[str, list[dict]]) -> str:
@@ -315,6 +488,7 @@ def index_markdown(families: dict[str, list[dict]]) -> str:
     for n in ("save", "numpy", "look"):
         m = getattr(dd.Image, n)
         lines += [f"- `{n}{_sig(m)}`: {_first_para(m.__doc__)}"]
+    lines += ["", CONVENTIONS]
     lines += ["", "## Families", "", "| family | ops |", "|---|---|"]
     for fam, specs in families.items():
         lines.append(f"| [{fam}]({fam}.md) | {', '.join(f'`{s['name']}`' for s in specs)} |")

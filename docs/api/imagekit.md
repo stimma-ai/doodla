@@ -12,6 +12,8 @@
 dd.collage(images, layout='scatter', size=None, gap=None, columns=0, rotation=None, jitter=0.3, overlap=0.25, shadow='auto', background='transparent', like=None, linear=True, seed=None)
 ```
 
+Returns a new Layer.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `images` | any | required |  | A list of Layers, drawn in order (the last on top). |
@@ -36,6 +38,8 @@ dd.collage(images, layout='scatter', size=None, gap=None, columns=0, rotation=No
 layer.frame(style='instant', size=None, color=None, age=None, caption='', caption_color='#2b3d8f', caption_font='script', seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `style` | `'instant'` \| `'print'` \| `'film'` \| `'slide'` \| `'stamp'` \| `'mat'` | `'instant'` |  | instant, print, film, slide, stamp or mat. |
@@ -57,6 +61,8 @@ layer.frame(style='instant', size=None, color=None, age=None, caption='', captio
 dd.palette(image, n=5)
 ```
 
+Returns a dict: 'colors', 'weights', 'lightest', 'darkest', 'accent'.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `image` | layer | required |  | The picture to read colors from. |
@@ -69,6 +75,8 @@ dd.palette(image, n=5)
 ```python
 layer.paper_clip(center, angle=0.0, size=None, color='#c9ccd2', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -88,6 +96,8 @@ Also available as `paperClip`.
 ```python
 layer.paste(image, center=None, width=None, scale=1.0, angle=0.0, shadow='none', shadow_color='black', linear=True, blend='normal', opacity=1.0, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -112,6 +122,8 @@ layer.paste(image, center=None, width=None, scale=1.0, angle=0.0, shadow='none',
 layer.photo_corners(rect, angle=0.0, size=None, color='#1d1b1a', style='paper', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `rect` | rect | required |  | The photo's (x, y, width, height) in document units, before rotation (match what you passed to paste()). |
@@ -131,6 +143,8 @@ Also available as `photoCorners`.
 ```python
 layer.place_photo(image, center=None, width=None, angle=None, shadow='auto', fix='none', linear=True, seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -155,6 +169,8 @@ Also available as `placePhoto`.
 layer.push_pin(center, size=None, color='#d62828', *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `center` | point | required |  | Where the pin goes in, (x, y) in document units. |
@@ -172,6 +188,8 @@ Also available as `pushPin`.
 ```python
 layer.shadow(style='drop', shadow_angle=None, distance=None, blur=None, opacity=None, color='black', *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -191,6 +209,8 @@ layer.shadow(style='drop', shadow_angle=None, distance=None, blur=None, opacity=
 ```python
 layer.sticker(border=None, color='white', smooth=None, shadow=0.6, gloss=0.0, peel=0.0, corner='bottom_right', seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
@@ -213,6 +233,8 @@ layer.sticker(border=None, color='white', smooth=None, shadow=0.6, gloss=0.0, pe
 layer.tape(center, length=None, width=None, angle=0.0, style='masking', color=None, pattern='plain', seed=None, *, mask=None, amount=1.0)
 ```
 
+Returns the layer, changed in place, so calls chain.
+
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `center` | point | required |  | Center (x, y) in document units. |
@@ -233,6 +255,8 @@ layer.tape(center, length=None, width=None, angle=0.0, style='masking', color=No
 ```python
 layer.trim(style='torn', size=None, sides='all', core='#fbfaf6', seed=None, *, mask=None, amount=1.0)
 ```
+
+Returns the layer, changed in place, so calls chain.
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
