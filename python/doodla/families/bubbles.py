@@ -213,9 +213,19 @@ def _tail(kind: str, body: Path, x: float, y: float, w: float, h: float, to: tup
         s = gap
         pieces = []
         rng = random.Random(seed * 31 + 5)
-        for r in radii:
+        clear = max(0.3 * gap, 0.01 * m)
+        for i, r in enumerate(radii):
             s += r
             cx, cy = ex + ux * s, ey + uy * s
+            if i == 0:
+                # The edge was found along the center line; a puff is wider than
+                # that line, so slide it out until it clears the body all round.
+                ring = [(math.cos(a), math.sin(a)) for a in np.linspace(0, 2 * math.pi, 24, endpoint=False)]
+                for _ in range(40):
+                    if not any(body.contains(cx + (r + clear) * c, cy + (r + clear) * d) for c, d in ring):
+                        break
+                    s += 0.1 * r
+                    cx, cy = ex + ux * s, ey + uy * s
             squash = 0.82 + 0.1 * rng.random()
             # A slightly flattened puff, long across the trail.
             a = Path.ellipse(0, 0, r, r * squash)
@@ -244,9 +254,12 @@ def _tail(kind: str, body: Path, x: float, y: float, w: float, h: float, to: tup
         left, right = [], []
         for i in range(segs):
             t = i / segs
-            amp = 0.0 if i == 0 else (0.16 * m) * (1 if i % 2 else -1) * (0.8 + 0.4 * rng.random())
-            cx = bx + (tx - bx) * t + px * amp
-            cy = by + (ty - by) * t + py * amp
+            amp = (0.16 * m) * (1 if i % 2 else -1) * (0.8 + 0.4 * rng.random())
+            cx = bx + (tx - bx) * t
+            cy = by + (ty - by) * t
+            if i > 0 and not body.contains(cx, cy):
+                # Kink only once the bolt has left the body, so it cannot dip back in.
+                cx, cy = cx + px * amp, cy + py * amp
             hw = tw / 2 * (1 - t) ** 0.8
             left.append((cx + px * hw, cy + py * hw))
             right.append((cx - px * hw, cy - py * hw))
@@ -255,9 +268,11 @@ def _tail(kind: str, body: Path, x: float, y: float, w: float, h: float, to: tup
 
     b = {"straight": 0.0, "chat": bend * 2.6}.get(kind, bend)
     off = b * length
-    m1 = ((l1[0] + tx) / 2 + px * off, (l1[1] + ty) / 2 + py * off)
-    m2 = ((r1[0] + tx) / 2 + px * off * (0.4 if kind == "chat" else 1.0),
-          (r1[1] + ty) / 2 + py * off * (0.4 if kind == "chat" else 1.0))
+    # A chat swoosh bows its outer side more than its inner side; which side is
+    # outer follows the sign of the bend, so the two sides never cross.
+    fl, fr = (1.0, 0.4 if kind == "chat" else 1.0) if b >= 0 else (0.4 if kind == "chat" else 1.0, 1.0)
+    m1 = ((l1[0] + tx) / 2 + px * off * fl, (l1[1] + ty) / 2 + py * off * fl)
+    m2 = ((r1[0] + tx) / 2 + px * off * fr, (r1[1] + ty) / 2 + py * off * fr)
     p = Path().move_to(*l1).quad_to(*m1, tx, ty).quad_to(*m2, *r1).close()
     return p, []
 
@@ -318,7 +333,7 @@ def bubble_path(x: float, y: float, w: float, h: float | None = None, to: Any = 
     shape = _check("shape", shape, SHAPES)
     kind = _check("tail", tail if tail is not None else _DEFAULT_TAIL.get(shape, "speech"), TAILS)
     body = _body(shape, x, y, w, h, radius=radius, bumps=bumps, depth=float(depth), jitter=float(jitter), seed=seed)
-    whole = body
+    whole = body.copy()
     tails: list[Path] = []
     extra: list[Path] = []
     for i, target in enumerate(_targets(to)):
@@ -373,7 +388,8 @@ def _bubble_method(self, x: float, y: float, w: float | None = None, h: float | 
     ``text`` is set inside with the current text settings (font, size, weight,
     leading), centered, in ``text_fill`` (default: the stroke color, else black),
     shrunk if it would not fit. Leave out ``w`` and ``h`` to size the bubble to the
-    text: lines wrap at ``max_width`` (default 14 em) and ``padding`` (default
+    text: it is sized for lines ``max_width`` wide (default 14 em; text flowing
+    in a rounded body may use more of its middle) and ``padding`` (default
     0.6 em) keeps them off the edge. ``shadow=(dx, dy)`` draws a solid offset
     shadow behind it in ``shadow_fill`` (default black at 85%).
 
@@ -412,6 +428,8 @@ def _bubble_method(self, x: float, y: float, w: float | None = None, h: float | 
         ink = text_fill if text_fill is not None else (paint.get("stroke") or (0, 0, 0, 255))
         self.push()
         self.no_stroke()
+        if text_fill is None:
+            self.color_mode("rgb")  # the stroke color is stored as 0..255 RGBA
         self.fill(ink)
         if b.text_shape == "ellipse":
             # Lines flow inside the safe ellipse, long in the middle and short at

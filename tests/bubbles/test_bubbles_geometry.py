@@ -76,3 +76,40 @@ def test_text_centered_in_ellipse():
     p.bubble(200, 150, 300, 180, text="straight wedge", text_fill=0)
     rows = np.where(p.numpy()[..., 0].min(1) < 0.5)[0]
     assert abs((rows.min() + rows.max()) / 2 - 150) < 6
+
+
+def test_negative_chat_bend_keeps_one_outline():
+    b = dd.bubble_path(0, 0, 180, 100, to=(0, 200), tail="chat", bend=-0.12)
+    assert len(b.subpaths()) == 1
+
+
+def test_first_puff_clears_the_body():
+    b = dd.bubble_path(0, 0, 180, 100, to=(-90, -76), shape="cloud", parts=True)
+    body = b.body
+    for puff in b.tails[0].subpaths():
+        assert body.intersect(puff).area() == pytest.approx(0, abs=1e-3)
+
+
+def test_puffs_leave_the_body_alone():
+    b = dd.bubble_path(0, 0, 180, 100, to=(150, 150), shape="cloud", puffs=3, parts=True)
+    assert len(b.body.subpaths()) == 1
+    assert len(b.path.subpaths()) == 4
+
+
+def test_zigzag_root_stays_one_outline():
+    b = dd.bubble_path(0, 0, 180, 100, to=(10, 70), tail="zigzag")
+    assert len(b.subpaths()) == 1
+
+
+def test_text_color_follows_stroke_in_hsb():
+    p = dd.Canvas(300, 200)
+    p.background(255)
+    p.color_mode(dd.HSB)
+    p.stroke(0, 100, 100)  # red
+    p.fill(0, 0, 100)
+    p.text_size(30)
+    p.bubble(150, 100, 260, 160, text="RED")
+    a = p.numpy()
+    inner = a[70:130, 90:210]
+    reds = (inner[..., 0] > 0.7) & (inner[..., 1] < 0.3) & (inner[..., 2] < 0.3)
+    assert reds.mean() > 0.01

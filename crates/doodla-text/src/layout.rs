@@ -258,6 +258,7 @@ pub fn layout_in(shaped: &Shaped, opts: &LayoutOpts, inside: Option<&[[f64; 2]]>
     let min_w = 1.5 * s;
     let mut shift = 0.0;
     let mut best: Option<(Vec<RawLine>, bool)> = None;
+    let mut best_err = f64::INFINITY;
     let mut step = 0.0;
     for _ in 0..6 {
         let slots = shape_slots(poly, top + shift, bottom, ascent, descent, leading, min_w);
@@ -273,18 +274,33 @@ pub fn layout_in(shaped: &Shaped, opts: &LayoutOpts, inside: Option<&[[f64; 2]]>
             }
             continue;
         }
-        best = Some((raw, overflow));
-        let (Some(first), Some(last)) = (first, last) else { break };
+        let (Some(first), Some(last)) = (first, last) else {
+            best = Some((raw, overflow));
+            break;
+        };
         let delta = match opts.valign {
             VAlign::Center => ((top + bottom) - (first + last)) / 2.0,
             VAlign::Bottom => bottom - last,
-            _ => break,
+            _ => {
+                best = Some((raw, overflow));
+                break;
+            }
         };
+        // Keep the best aligned layout seen; a move can rewrap lines and land worse.
+        if best.is_none() || delta.abs() < best_err {
+            best_err = delta.abs();
+            best = Some((raw, overflow));
+        } else {
+            break;
+        }
         if overflow || delta.abs() < 0.05 * leading {
             break;
         }
-        step = delta;
-        shift += delta;
+        // Start the slot grid where the first line should go: lines take the first
+        // slot wide enough, so moving the grid does not move them by the same amount.
+        let next = first + delta - top;
+        step = next - shift;
+        shift = next;
     }
     let (raw, overflow) = best.unwrap_or_default();
     position(shaped, opts, raw, overflow, ascent, descent, leading)
