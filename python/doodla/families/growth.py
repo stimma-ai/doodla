@@ -32,6 +32,7 @@ _CANVAS_OPS = ("tree", "roots", "veins", "rivers", "colonize", "vine", "wreath",
 _GRID = [
     ("like", "A Layer whose extent the growth fills (default: the program's canvas)."),
     ("extent", "(width, height) or (x, y, width, height) in document units, when there is no layer or program."),
+    ("density", "Pixels per document unit of the grid, with extent=."),
 ]
 
 
@@ -127,20 +128,25 @@ def _wrap_draw_branches() -> None:
 
 
 def _with_canvas(fn):
+    own_density = "density" in inspect.signature(fn).parameters  # rivers, veins: branch density
+
     @functools.wraps(fn)
     def wrapper(*args, like=None, extent=None, **kwargs):
+        density = None if own_density else kwargs.pop("density", None)
         if "size" in kwargs:
             raise renamed_error(fn.__name__, "size", "extent")
         kwargs = {k: _path_points(v) for k, v in kwargs.items()}
-        if like is None and extent is None:
+        if like is None and extent is None and density is None:
             return fn(*args, **kwargs)
         env = dict(ENV.get())
+        if density is not None:
+            env["_density"] = density
         if like is not None:
             env["_like"] = like
             if "_state" not in getattr(like, "__dict__", ()):
                 # A layer of its own, not the program's canvas: grow over that layer.
                 env.pop("_canvas", None)
-        else:
+        elif extent is not None:
             env.pop("_like", None)
             env.pop("_canvas", None)
             env["_size"] = tuple(extent)
@@ -152,9 +158,10 @@ def _with_canvas(fn):
 
     sig = inspect.signature(fn)
     params = list(sig.parameters.values()) + [inspect.Parameter(n, inspect.Parameter.KEYWORD_ONLY, default=None)
-                                              for n, _ in _GRID]
+                                              for n, _ in _GRID if n not in sig.parameters]
     wrapper.__signature__ = sig.replace(parameters=params)
-    wrapper.__doc__ = (fn.__doc__ or "") + "".join(f"\n    {n} (keyword): {d}" for n, d in _GRID)
+    wrapper.__doc__ = (fn.__doc__ or "") + "".join(f"\n    {n} (keyword): {d}" for n, d in _GRID
+                                                   if n not in sig.parameters)
     return wrapper
 
 

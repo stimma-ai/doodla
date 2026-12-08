@@ -29,10 +29,12 @@ def _stock_fields(layer, name: str, kwargs: dict) -> dict:
     the layer is clear."""
     from .paper import sheet_for
 
-    seed = kwargs.get("seed")
+    extra = {k: v for k, v in kwargs.items() if k in ("_inch", "_seed", "_density")}
+    if kwargs.get("seed") is not None:
+        extra["seed"] = kwargs["seed"]
     if float(layer.numpy()[..., 3].max(initial=0.0)) <= 0.0:
-        _Layer.paper(layer, name, **({"seed": seed} if seed is not None else {}))
-    return sheet_for(name, layer, seed)
+        _Layer.paper(layer, name, **extra)
+    return sheet_for(name, layer, **extra)
 
 
 def _wrap(name: str) -> None:

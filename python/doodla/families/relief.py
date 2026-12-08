@@ -62,14 +62,29 @@ def shape_field(shape, like):
     return dd.distance(source=polys, signed=True, closed=True, like=like)
 
 
+def _placed(shape, surface):
+    """``shape`` (paths) mapped through ``surface``'s canvas transform, as every other
+    shape drawn on a canvas is."""
+    from .. import _transform
+
+    m = _transform.matrix_of(surface)
+    if m is None:
+        return shape
+    if isinstance(shape, _native.Path):
+        return shape.transform(*m)
+    if isinstance(shape, dict):
+        return [_transform.geometry(np.asarray(p), m) for p in _polygons(shape)]
+    return _transform.geometry(shape, m)
+
+
 def _wrap(op):
     @functools.wraps(op)
     def method(self, *args, **kwargs):
         if args and _is_paths(args[0]) and not isinstance(args[0], str):
-            args = (shape_field(args[0], self),) + args[1:]
+            args = (shape_field(_placed(args[0], self), self),) + args[1:]
             kwargs.setdefault("source", "distance")
         elif "shape" in kwargs and _is_paths(kwargs["shape"]) and not isinstance(kwargs["shape"], str):
-            kwargs["shape"] = shape_field(kwargs["shape"], self)
+            kwargs["shape"] = shape_field(_placed(kwargs["shape"], self), self)
             kwargs.setdefault("source", "distance")
         return op(self, *args, **kwargs)
 

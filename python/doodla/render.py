@@ -640,9 +640,11 @@ def _run(prog: Program, values: dict, d: float, pad: tuple[int, int, int, int] |
            "_canvas": (0.0, 0.0, float(prog.width), float(prog.height))}
     if region:
         env["_track"] = state["reach"]
+    t = values["t"]
+    t = None if t is None else float(t)
     token = _ops.ENV.set(env)
     timer = _ops.TIMER.set(time_into)
-    time_token = _ops.TIME.set(float(values["t"]))
+    time_token = _ops.TIME.set(t)
     warn_token = _ops.WARNINGS.set(state["warnings"])
     t0 = time.perf_counter()
     try:

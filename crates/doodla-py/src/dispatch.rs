@@ -30,6 +30,8 @@ pub fn call_op(
     let spec = reg.get(name).map_err(to_pyerr)?;
     let mut env = Env::default();
     let mut size: Option<Rect> = None;
+    // An explicit density wins over the one a `_like` layer brings, whatever the order.
+    let mut density: Option<f64> = None;
     let mut track: Option<Bound<'_, PyList>> = None;
     let mut args = match kwargs {
         Some(kw) => Vec::with_capacity(kw.len()),
@@ -76,7 +78,7 @@ pub fn call_op(
                 }
                 "_density" => {
                     if !v.is_none() {
-                        env.density = v.extract()?;
+                        density = Some(v.extract()?);
                     }
                 }
                 "_inch" => {
@@ -106,6 +108,9 @@ pub fn call_op(
     }
     if let Some(r) = size {
         env.extent = r;
+    }
+    if let Some(d) = density {
+        env.density = d;
     }
     let needs_grid = matches!(spec.kind, OpKind::Field);
     if needs_grid && (env.extent.w <= 0.0 || env.extent.h <= 0.0) {

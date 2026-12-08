@@ -42,7 +42,7 @@ def _normalize_geom(val: Any) -> Any:
     return val
 
 
-def _grown_to_pressure(val: Any, kwargs: dict) -> Any:
+def _grown_to_pressure(val: Any, kwargs: dict, tip_given: bool = False) -> Any:
     """Grown lines (``GrownLines``: x, y and width per point) as stroke input: the
     width column becomes pressure, and the widest width becomes ``tip_width`` unless
     the call sets one. Other input passes through."""
@@ -51,14 +51,18 @@ def _grown_to_pressure(val: Any, kwargs: dict) -> Any:
     if not isinstance(val, GrownLines):
         return val
     pts, widest = as_pressure(val)
-    kwargs.setdefault("tip_width", widest)
+    if not tip_given and "tip_width" not in kwargs and "tipWidth" not in kwargs:
+        kwargs["tip_width"] = widest
     return pts
 
 
 def _wrap_method(op, param: str):
+    names = list(op.__signature__.parameters)[1:]
+    tip_at = names.index("tip_width") if "tip_width" in names else len(names)
+
     def wrapped(self, *args, **kwargs):
         if args:
-            args = (_grown_to_pressure(_normalize_geom(args[0]), kwargs),) + args[1:]
+            args = (_grown_to_pressure(_normalize_geom(args[0]), kwargs, len(args) > tip_at),) + args[1:]
         elif param in kwargs:
             kwargs[param] = _grown_to_pressure(_normalize_geom(kwargs[param]), kwargs)
         return op(self, *args, **kwargs)

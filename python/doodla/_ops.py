@@ -191,12 +191,17 @@ def _check_color_mode(name: str, surface: Any, colors: tuple, kwargs: dict) -> N
     mode = getattr(surface, "_color_mode", None)
     if mode is None or WARNINGS.get() is None:
         return
+    from .families.vector import Color
+
     for k in colors:
         v = kwargs.get(k)
-        if isinstance(v, (list, tuple)) and v and all(isinstance(c, (int, float)) for c in v):
+        numeric = (isinstance(v, (int, float)) and not isinstance(v, bool)) or (
+            isinstance(v, (list, tuple)) and not isinstance(v, Color) and v
+            and all(isinstance(c, (int, float)) for c in v))
+        if numeric:
             m = mode()
             if tuple(m) != ("rgb", 255.0, 255.0, 255.0, 255.0):
-                warn(f"{name}(): {k}={tuple(v)} is read as 0..255 RGB levels; color_mode() applies only to p5 "
+                warn(f"{name}(): {k}={v!r} is read as 0..255 levels; color_mode() applies only to p5 "
                      f"drawing calls, so pass p.color(...) or a hex string to use the current mode")
             return
 
@@ -259,7 +264,9 @@ def _function(spec: dict):
     own = set(names)
     grid_params = [g for g in _GRID_PARAMS if g[0] not in own] if grid else []
     grid_keys = tuple((g, ug) for g, ug, _ in grid_params)
-    old_grid = {k: v for k, v in _OLD_GRID.items() if k not in own} if grid else {}
+    # An op-specific rename (text_field size= is font_size=) explains itself in the core.
+    own_renames = {old for ops, old, _ in _native.renamed() if name in ops}
+    old_grid = {k: v for k, v in _OLD_GRID.items() if k not in own and k not in own_renames} if grid else {}
     call_op = _native.call_op
     env_get = ENV.get
     timer_get = TIMER.get

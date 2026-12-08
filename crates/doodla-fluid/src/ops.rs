@@ -949,7 +949,7 @@ fn fluid_film_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let opts = DrawOpts {
         dry: p.s("finish") == "dry",
         ring: 1.0,
-        relief: 0.0,
+        relief: 1.0, // as draw_fluid draws it: the dome and meniscus shape the height
         gloss: None,
         light: Light::directional(-0.75 * std::f64::consts::PI, 0.6),
         env: doodla_relief::surface::STUDIO,

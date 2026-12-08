@@ -190,3 +190,36 @@ def test_color_conventions():
 
     img = dd.render(prog, width=32)
     assert any("color_mode() applies only to p5" in w for w in img.facts["warnings"])
+
+
+def test_review_fixes_for_grids_renames_and_strokes():
+    @dd.program(size=(100, 100))
+    def prog(p):
+        n = dd.noise(extent=(64, 64), density=2)
+        assert (n.width, n.height) == (128, 128)  # explicit density wins over the canvas
+        lines = dd.tree(extent=(100, 100), density=2, seed=1)
+        assert len(lines) > 0
+        p.background(255)
+
+    dd.render(prog, width=50)
+    with pytest.raises(TypeError, match="'font_size'"):
+        dd.text_field("A", extent=(64, 64), size=12)
+    with pytest.raises(TypeError, match="'radius_field'"):
+        dd.pack_circles(extent=(64, 64), size=dd.noise(extent=(64, 64)))
+    lines = dd.tree(extent=(120, 120), seed=2)
+    a, b = dd.Layer(120, 120), dd.Layer(120, 120)
+    a.pencil(lines, "#222", 3, seed=1)
+    b.pencil(lines, color="#222", tip_width=3, seed=1)
+    assert np.array_equal(a.numpy(), b.numpy())
+
+
+def test_rect_given_as_size_follows_the_transform():
+    a, b = dd.Canvas(200, 200), dd.Canvas(200, 200)
+    for c in (a, b):
+        c.background(240)
+        c.fill(30)
+        c.rect(20, 20, 60, 60)
+        c.translate(40, 40)
+    a.glass_panel(rect=(100, 100), reflection=0)
+    b.glass_panel(rect=(0, 0, 100, 100), reflection=0)
+    assert np.array_equal(a.numpy(), b.numpy())
