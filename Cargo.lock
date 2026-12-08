@@ -226,6 +226,7 @@ dependencies = [
  "doodla-text",
  "doodla-topo",
  "doodla-vector",
+ "doodla-wear",
  "numpy",
  "pyo3",
 ]
@@ -284,6 +285,13 @@ dependencies = [
  "doodla-core",
  "i_overlay",
  "kurbo",
+]
+
+[[package]]
+name = "doodla-wear"
+version = "0.1.2"
+dependencies = [
+ "doodla-core",
 ]
 
 [[package]]

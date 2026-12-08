@@ -121,3 +121,4 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 | [strokes](strokes.md) | `airbrush`, `brush`, `charcoal`, `crayon`, `erase`, `hatch`, `hatch_lines`, `highlighter`, `marker`, `pastel`, `pen`, `pencil`, `smudge`, `wash`, `watercolor` |
 | [text](text.md) | `font`, `font.info`, `fonts`, `register_font`, `text`, `text_field`, `text_layout`, `text_on_circle`, `text_on_path`, `text_paths` |
 | [topo](topo.md) | `contours`, `hillshade`, `hypsometric`, `terrain`, `topo_map` |
+| [wear](wear.md) | `creases`, `edge_wear`, `fade`, `foxing`, `scuffs`, `stains`, `sun_bleach`, `wear` |

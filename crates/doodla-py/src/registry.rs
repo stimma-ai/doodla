@@ -26,6 +26,7 @@ pub fn registry() -> &'static Registry {
         doodla_engrave::register(&mut reg);
         doodla_glass::register(&mut reg);
         doodla_topo::register(&mut reg);
+        doodla_wear::register(&mut reg);
         reg
     })
 }

@@ -1,0 +1,92 @@
+{
+  "family": "wear",
+  "ops": {
+    "creases": {
+      "kind": "filter",
+      "ms": {
+        "1024": 16.81,
+        "2048": 72.07
+      },
+      "target_ms": 60.0
+    },
+    "edge_wear": {
+      "kind": "filter",
+      "ms": {
+        "1024": 16.86,
+        "2048": 54.17
+      },
+      "target_ms": 100.0
+    },
+    "fade": {
+      "kind": "filter",
+      "ms": {
+        "1024": 25.37,
+        "2048": 88.36
+      },
+      "target_ms": 30.0
+    },
+    "foxing": {
+      "kind": "filter",
+      "ms": {
+        "1024": 4.39,
+        "2048": 14.9
+      },
+      "target_ms": 60.0
+    },
+    "scuffs": {
+      "kind": "filter",
+      "ms": {
+        "1024": 5.23,
+        "2048": 24.41
+      },
+      "target_ms": 60.0
+    },
+    "stains": {
+      "kind": "filter",
+      "ms": {
+        "1024": 16.2,
+        "2048": 62.53
+      },
+      "target_ms": 60.0
+    },
+    "sun_bleach": {
+      "kind": "filter",
+      "ms": {
+        "1024": 9.02,
+        "2048": 33.3
+      },
+      "target_ms": 30.0
+    },
+    "wear": {
+      "kind": "filter",
+      "ms": {
+        "1024": 51.09,
+        "2048": 238.09
+      },
+      "target_ms": 300.0
+    }
+  },
+  "programs": {
+    "attic_photo": {
+      "kind": "program",
+      "ms": {
+        "1024": 148.94,
+        "2048": 620.13
+      },
+      "target_ms": 2000.0
+    },
+    "pocket_card": {
+      "kind": "program",
+      "ms": {
+        "1024": 155.27,
+        "2048": 691.31
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}
