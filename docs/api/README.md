@@ -114,6 +114,7 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 | [growth](growth.md) | `aggregate`, `apollonian`, `colonize`, `cracks`, `dendrite`, `differential_growth`, `draw_branches`, `fern`, `fractal_curve`, `fractal_field`, `frost`, `garland`, `leaf_outline`, `lightning`, `lsystem`, `reaction_diffusion`, `rivers`, `roots`, `tree`, `veins`, `vine`, `wreath` |
 | [imagekit](imagekit.md) | `collage`, `frame`, `palette`, `paper_clip`, `paste`, `photo_corners`, `place_photo`, `push_pin`, `shadow`, `sticker`, `tape`, `trim` |
 | [marble](marble.md) | `bath.blow`, `bath.bouquet_comb`, `bath.comb`, `bath.drop`, `bath.info`, `bath.pattern`, `bath.rings`, `bath.rock`, `bath.spiral`, `bath.sprinkle`, `bath.stir`, `bath.stylus`, `bath.tine`, `bath.vortex`, `marble`, `marble_bath`, `marble_stone` |
+| [mosaic](mosaic.md) | `stained_glass`, `tesserae` |
 | [ornament](ornament.md) | `border`, `interlace`, `knotwork`, `rosette`, `star_pattern` |
 | [paper](paper.md) | `age`, `crumple`, `curl`, `fold`, `paper`, `paper_edge`, `paper_sheet`, `perforate`, `punch`, `ruling`, `watermark`, `wrinkle` |
 | [print](print.md) | `halftone`, `letterpress`, `linocut`, `newsprint`, `offset_print`, `photocopy`, `riso`, `screenprint`, `separate`, `stamp`, `woodblock` |

@@ -188,6 +188,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "doodla-mosaic"
+version = "0.1.2"
+dependencies = [
+ "doodla-core",
+ "doodla-fields",
+]
+
+[[package]]
 name = "doodla-ornament"
 version = "0.1.2"
 dependencies = [
@@ -227,6 +235,7 @@ dependencies = [
  "doodla-growth",
  "doodla-imagekit",
  "doodla-marble",
+ "doodla-mosaic",
  "doodla-ornament",
  "doodla-paper",
  "doodla-print",

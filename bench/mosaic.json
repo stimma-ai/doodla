@@ -1,0 +1,44 @@
+{
+  "family": "mosaic",
+  "ops": {
+    "stained_glass": {
+      "kind": "material",
+      "ms": {
+        "1024": 180.47,
+        "2048": 717.01
+      },
+      "target_ms": 300.0
+    },
+    "tesserae": {
+      "kind": "material",
+      "ms": {
+        "1024": 136.67,
+        "2048": 442.89
+      },
+      "target_ms": 300.0
+    }
+  },
+  "programs": {
+    "glass_scene": {
+      "kind": "program",
+      "ms": {
+        "1024": 191.37,
+        "2048": 789.51
+      },
+      "target_ms": 2000.0
+    },
+    "stone_portrait": {
+      "kind": "program",
+      "ms": {
+        "1024": 122.33,
+        "2048": 559.35
+      },
+      "target_ms": 2000.0
+    }
+  },
+  "sizes": [
+    1024,
+    2048
+  ],
+  "threads": 4
+}
