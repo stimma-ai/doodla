@@ -27,7 +27,7 @@ dd.font(family='sans', weight=400.0, style='normal', axes=None)
 
 ### `font.info`
 
-*method*. The font as a dict: 'family', 'style', 'italic', 'weight', 'weight_range', 'axes', 'features' (OpenType), 'bundled' and 'metrics' (per em).
+*method*. The font as a dict: 'family', 'style', 'italic', 'weight', 'weight_range', 'axes', 'features' (OpenType), 'bundled', 'serif' and 'metrics' (per em).
 
 ```python
 font.info()
@@ -35,7 +35,7 @@ font.info()
 
 ### `fonts`
 
-*constructor*. Every font face available, bundled first, as a list of dicts: 'family', 'style', 'italic', 'weight_range', 'axes', 'bundled' and 'metrics'.
+*constructor*. Every font face available, bundled first, as a list of dicts: 'family', 'style', 'italic', 'weight_range', 'axes', 'bundled', 'serif' and 'metrics'.
 
 ```python
 dd.fonts()
@@ -60,7 +60,7 @@ Also available as `registerFont`.
 *filter*. Draws text with real shaping (kerning, ligatures, any script, right to left). With width (and height) the text wraps in a box, with inside= it flows inside a shape; align, valign, leading, tracking and fit control the block.
 
 ```python
-layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
+layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -84,7 +84,7 @@ layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='ba
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |
 | `axes` | any | `None` |  | Variable font axis values, e.g. {'wght': 650, 'opsz': 32, 'wdth': 90}. |
 | `tracking` | float | `0.0` | -500 to 5000 | Extra space between letters in thousandths of an em (100 = 0.1 em). |
-| `language` | str | `''` |  | Language tag such as 'en', 'tr', 'ar'; picks language-specific forms. |
+| `lang` | str | `''` |  | Language tag such as 'en', 'tr', 'ar', 'ja', 'ko', 'zh-Hans', 'zh-Hant'; picks language-specific forms, and the regional forms of Chinese characters (default: Japanese with kana, Korean with Hangul, else Simplified Chinese). |
 | `direction` | `'auto'` \| `'ltr'` \| `'rtl'` | `'auto'` |  | Paragraph direction; 'auto' follows the first strong letter. |
 | `fill` | color | `'black'` |  | Letter color; None for outlines only. On a canvas (p.text) the default is the canvas fill(). |
 | `stroke` | color | `None` |  | Outline color; None for no outline. On a plain layer the default is no outline. On a canvas (p.text) the default is the canvas stroke, but only once the program has called stroke(): unlike p5, the untouched default stroke does not outline text. |
@@ -101,7 +101,7 @@ layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='ba
 *field*. Text as a Field on the canvas grid, to emboss, foil, print, ink or mask with: 'coverage' (0..1 ink), 'distance' (signed distance in document units, negative inside the letters), 'bevel' (0 at the edge rising to 1 at spread inside) or 'halo' (1 at the edge falling to 0 at spread outside).
 
 ```python
-dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, grid_size=None, grid_density=None)
+dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, grid_size=None, grid_density=None)
 ```
 
 | parameter | type | default | range | |
@@ -125,7 +125,7 @@ dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign=
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |
 | `axes` | any | `None` |  | Variable font axis values, e.g. {'wght': 650, 'opsz': 32, 'wdth': 90}. |
 | `tracking` | float | `0.0` | -500 to 5000 | Extra space between letters in thousandths of an em (100 = 0.1 em). |
-| `language` | str | `''` |  | Language tag such as 'en', 'tr', 'ar'; picks language-specific forms. |
+| `lang` | str | `''` |  | Language tag such as 'en', 'tr', 'ar', 'ja', 'ko', 'zh-Hans', 'zh-Hant'; picks language-specific forms, and the regional forms of Chinese characters (default: Japanese with kana, Korean with Hangul, else Simplified Chinese). |
 | `direction` | `'auto'` \| `'ltr'` \| `'rtl'` | `'auto'` |  | Paragraph direction; 'auto' follows the first strong letter. |
 | `kind` | `'coverage'` \| `'distance'` \| `'bevel'` \| `'halo'` | `'coverage'` |  | What the field holds. |
 | `spread` | length | `4.0` | 0 to 1e+06 | Width of the bevel or halo ramp. |
@@ -138,7 +138,7 @@ Also available as `textField`.
 *constructor*. Lays out text without drawing and returns its measurements as a dict: 'bounds' [x, y, w, h] of the block (line widths by ascent to descent), 'ink' [x, y, w, h] of the letters' actual ink (None for blank text), 'size' (the size used, after fit=), 'leading', 'ascent', 'descent', 'overflow' (True when text did not fit the box), 'lines' (each a dict: text, x, baseline, width, top, bottom, hyphenated) and, unless glyphs=False, 'glyphs' (each: text, index, x, y, advance, line, font, and missing, True when no loaded font has the character). Example: `r = dd.text_layout('Hello', 10, 40, size=24); r['ink']`.
 
 ```python
-dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', glyphs=True)
+dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', glyphs=True)
 ```
 
 | parameter | type | default | range | |
@@ -162,7 +162,7 @@ dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |
 | `axes` | any | `None` |  | Variable font axis values, e.g. {'wght': 650, 'opsz': 32, 'wdth': 90}. |
 | `tracking` | float | `0.0` | -500 to 5000 | Extra space between letters in thousandths of an em (100 = 0.1 em). |
-| `language` | str | `''` |  | Language tag such as 'en', 'tr', 'ar'; picks language-specific forms. |
+| `lang` | str | `''` |  | Language tag such as 'en', 'tr', 'ar', 'ja', 'ko', 'zh-Hans', 'zh-Hant'; picks language-specific forms, and the regional forms of Chinese characters (default: Japanese with kana, Korean with Hangul, else Simplified Chinese). |
 | `direction` | `'auto'` \| `'ltr'` \| `'rtl'` | `'auto'` |  | Paragraph direction; 'auto' follows the first strong letter. |
 | `glyphs` | bool | `True` |  | Include per-glyph positions. |
 
@@ -173,7 +173,7 @@ Also available as `textLayout`.
 *filter*. Draws text around a circle, centered at an angle. Clockwise text reads over the top with letters pointing out; counterclockwise reads along the bottom with letters pointing in. Further lines (after a line feed) sit on rings one leading below.
 
 ```python
-layer.text_on_circle(text, cx=0.0, cy=0.0, radius=100.0, angle=-1.5707963267948966, direction='clockwise', stretch=False, shift=0.0, warp=False, leading=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
+layer.text_on_circle(text, cx=0.0, cy=0.0, radius=100.0, angle=-1.5707963267948966, direction='clockwise', stretch=False, shift=0.0, warp=False, leading=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -195,7 +195,7 @@ layer.text_on_circle(text, cx=0.0, cy=0.0, radius=100.0, angle=-1.57079632679489
 | `features` | str | `''` |  | OpenType features, as for text(). |
 | `axes` | any | `None` |  | Variable font axis values. |
 | `tracking` | float | `0.0` | -500 to 5000 | Letter spacing in 1/1000 em. |
-| `language` | str | `''` |  | Language tag. |
+| `lang` | str | `''` |  | Language tag such as 'en', 'ja', 'zh-Hant' (see text). |
 | `fill` | color | `'black'` |  | Letter color; None for outlines only. On a canvas (p.text) the default is the canvas fill(). |
 | `stroke` | color | `None` |  | Outline color; None for no outline. On a plain layer the default is no outline. On a canvas (p.text) the default is the canvas stroke, but only once the program has called stroke(): unlike p5, the untouched default stroke does not outline text. |
 | `stroke_weight` | length | `1.0` | 0 to 1e+06 | Outline width in document units. |
@@ -213,7 +213,7 @@ Also available as `textOnCircle`.
 *filter*. Draws text along a path given as points. Letters stand on the path, upright toward the left of the direction of travel; each further line (after a line feed) follows the parallel curve one leading below.
 
 ```python
-layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.0, warp=False, leading=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
+layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.0, warp=False, leading=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -233,7 +233,7 @@ layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |
 | `axes` | any | `None` |  | Variable font axis values, e.g. {'wght': 650, 'opsz': 32, 'wdth': 90}. |
 | `tracking` | float | `0.0` | -500 to 5000 | Extra space between letters in thousandths of an em (100 = 0.1 em). |
-| `language` | str | `''` |  | Language tag such as 'en', 'tr', 'ar'; picks language-specific forms. |
+| `lang` | str | `''` |  | Language tag such as 'en', 'tr', 'ar', 'ja', 'ko', 'zh-Hans', 'zh-Hant'; picks language-specific forms, and the regional forms of Chinese characters (default: Japanese with kana, Korean with Hangul, else Simplified Chinese). |
 | `direction` | `'auto'` \| `'ltr'` \| `'rtl'` | `'auto'` |  | Paragraph direction; 'auto' follows the first strong letter. |
 | `fill` | color | `'black'` |  | Letter color; None for outlines only. On a canvas (p.text) the default is the canvas fill(). |
 | `stroke` | color | `None` |  | Outline color; None for no outline. On a plain layer the default is no outline. On a canvas (p.text) the default is the canvas stroke, but only once the program has called stroke(): unlike p5, the untouched default stroke does not outline text. |
@@ -252,7 +252,7 @@ Also available as `textOnPath`.
 *constructor*. Returns the letter outlines as a dict: 'glyphs' (a list, one per glyph, of {'text', 'x', 'y', 'contours'} where each contour is an (n, 2) array), 'bounds' [x, y, w, h] of the block and 'size'. Pass the whole dict to wash(), hatch(), emboss and the stroke ops; loop over r['glyphs'] for single letters. These are hollow outlines: for handwriting or brush lettering use single-stroke vector_text() instead. With spacing, points are evenly spaced along the outlines (for dots, particles and stitching). Example: `r = dd.text_paths('Hi', 10, 40, size=30); len(r['glyphs'][0]['contours'])`.
 
 ```python
-dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, language='', direction='auto', tolerance=0.05, spacing=None)
+dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', tolerance=0.05, spacing=None)
 ```
 
 | parameter | type | default | range | |
@@ -276,7 +276,7 @@ dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign=
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |
 | `axes` | any | `None` |  | Variable font axis values, e.g. {'wght': 650, 'opsz': 32, 'wdth': 90}. |
 | `tracking` | float | `0.0` | -500 to 5000 | Extra space between letters in thousandths of an em (100 = 0.1 em). |
-| `language` | str | `''` |  | Language tag such as 'en', 'tr', 'ar'; picks language-specific forms. |
+| `lang` | str | `''` |  | Language tag such as 'en', 'tr', 'ar', 'ja', 'ko', 'zh-Hans', 'zh-Hant'; picks language-specific forms, and the regional forms of Chinese characters (default: Japanese with kana, Korean with Hangul, else Simplified Chinese). |
 | `direction` | `'auto'` \| `'ltr'` \| `'rtl'` | `'auto'` |  | Paragraph direction; 'auto' follows the first strong letter. |
 | `tolerance` | length | `0.05` | 1e-06 to 1e+06 | Largest distance from the true curve. |
 | `spacing` | length | `None` | 0 to 1e+06 | Distance between evenly spaced points. |
