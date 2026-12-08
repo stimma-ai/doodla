@@ -3,7 +3,7 @@
 //! serves every size (fitting text to a box re-runs only the line breaking).
 
 use crate::features::parse_features;
-use crate::fonts::{Face, book};
+use crate::fonts::{CjkRegion, Face, book, canonical_lang};
 use doodla_core::Result;
 use harfrust::font::Font as HrFont;
 use harfrust::{Buffer, Direction, Feature, Language, Script, ShapeOptions, ShaperFont};
@@ -38,7 +38,8 @@ pub struct ShapeStyle {
     pub axes: Vec<(String, f32)>,
     /// OpenType features in HarfBuzz syntax or friendly names.
     pub features: String,
-    /// BCP 47 language tag, e.g. `"en"`, `"tr"`, `"ar"`.
+    /// BCP 47 language tag, e.g. `"en"`, `"tr"`, `"ar"`, `"ja"`, `"zh-Hant"`. For
+    /// Chinese characters it also picks the regional glyph forms.
     pub language: String,
     /// Base direction.
     pub direction: BaseDirection,
@@ -256,7 +257,8 @@ fn effective_features(
 /// the requested face lacks.
 pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
     let features: Vec<Feature> = parse_features(&style.features)?;
-    let language = (!style.language.is_empty()).then(|| Language::from_str(&style.language).ok()).flatten();
+    let lang_tag = canonical_lang(&style.language);
+    let language = (!lang_tag.is_empty()).then(|| Language::from_str(&lang_tag).ok()).flatten();
     let mut out = Shaped {
         text: text.to_string(),
         insts: Vec::new(),
@@ -264,14 +266,19 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
         runs: Vec::new(),
         paragraphs: Vec::new(),
         primary: 0,
-        language_tag: style.language.clone(),
+        language_tag: lang_tag.clone(),
         language: language.clone(),
         features: features.clone(),
         suppress_ligatures: style.suppress_ligatures,
         char_starts: text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())).collect(),
     };
     let bk = book();
-    let fallbacks = bk.fallbacks(style.italic);
+    // Han characters take the region the language asks for, else the one the
+    // paragraph's kana or Hangul imply, else the one the whole text implies.
+    let lang_region = CjkRegion::from_lang(&style.language);
+    let text_region = CjkRegion::from_text(text);
+    let serif = style.face.is_serif();
+    let mut fallback_sets: Vec<(CjkRegion, Vec<Arc<Face>>)> = Vec::new();
     // Instance 0 is the requested face.
     out.insts.push(make_inst(&style.face, style, true));
     let para_ranges = paragraph_ranges(text);
@@ -280,6 +287,15 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
 
     for pr in para_ranges {
         let ptext = &text[pr.clone()];
+        let region = lang_region.or_else(|| CjkRegion::from_text(ptext)).or(text_region).unwrap_or(CjkRegion::DEFAULT);
+        let set = match fallback_sets.iter().position(|(r, _)| *r == region) {
+            Some(i) => i,
+            None => {
+                fallback_sets.push((region, bk.fallbacks_for(style.italic, serif, region)));
+                fallback_sets.len() - 1
+            }
+        };
+        let fallbacks = &fallback_sets[set].1;
         let base = match style.direction {
             BaseDirection::Auto => None,
             BaseDirection::Ltr => Some(Level::ltr()),

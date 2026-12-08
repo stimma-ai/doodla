@@ -170,6 +170,9 @@ struct RawLine {
     glyphs: Vec<SGlyph>,
     width: f64,
     spaces: usize,
+    /// Gaps after Chinese, Japanese and Korean characters, which justification
+    /// widens when a line has no spaces to stretch.
+    cjk_gaps: usize,
     last_of_paragraph: bool,
     rtl: bool,
     hyphenated: bool,
@@ -219,6 +222,25 @@ struct LineBreak {
 const MAX_SHRINK_FRAC: f64 = 0.25;
 /// Comfortable stretch fraction per justified word space (adjustment ratio = 1.0).
 const STRETCH_FRAC: f64 = 0.50;
+/// Comfortable stretch per gap between CJK characters, in ems (adjustment ratio = 1.0).
+const CJK_STRETCH_EM: f64 = 0.10;
+
+/// Characters set on a square body (Chinese characters, kana, Bopomofo, CJK and
+/// fullwidth punctuation): justification may open the gap after each one.
+fn is_cjk_body(c: char) -> bool {
+    let o = c as u32;
+    o >= 0x2E80
+        && matches!(o,
+            0x2E80..=0x2FDF | 0x3001..=0x303F | 0x3040..=0x30FF | 0x3100..=0x312F | 0x3190..=0x31FF
+            | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFF)
+}
+
+/// Stretchable CJK gaps in `text`: one after each square-body character but the last.
+fn cjk_gaps_in(text: &str) -> usize {
+    let n = text.chars().filter(|c| is_cjk_body(*c)).count();
+    n.saturating_sub(usize::from(text.chars().next_back().is_some_and(is_cjk_body)))
+}
 
 /// A line slot inside a shape: where one line may sit and how wide it may be.
 #[derive(Clone, Copy, Debug)]
@@ -412,6 +434,7 @@ fn break_lines(shaped: &Shaped, opts: &LayoutOpts, slots: Option<&[Slot]>) -> (V
         let mut prefix = vec![0.0f64; n + 1];
         let mut space_prefix = vec![0usize; n + 1];
         let mut space_w_prefix = vec![0.0f64; n + 1];
+        let cjk = CjkGaps::new(ptext);
         for i in 0..n {
             prefix[i + 1] = prefix[i] + adv[i];
             let is_sp =
@@ -459,6 +482,7 @@ fn break_lines(shaped: &Shaped, opts: &LayoutOpts, slots: Option<&[Slot]>) -> (V
                     &width_of,
                     &space_prefix,
                     &space_w_prefix,
+                    &cjk,
                     &lig_widths,
                 );
                 if !complete {
@@ -488,6 +512,7 @@ fn break_lines(shaped: &Shaped, opts: &LayoutOpts, slots: Option<&[Slot]>) -> (V
                     &width_of,
                     &space_prefix,
                     &space_w_prefix,
+                    &cjk,
                     &lig_widths,
                 );
                 // Handle Wrap::Char for any single unbreakable word that still overflows `w`.
@@ -505,6 +530,7 @@ fn break_lines(shaped: &Shaped, opts: &LayoutOpts, slots: Option<&[Slot]>) -> (V
             let width = measure_glyphs(&glyphs, s, track);
             let (a, b) = (p0 + lb.start, p0 + lb.vis_end);
             let spaces = shaped.text[a..b].chars().filter(|c| *c == ' ' || *c == '\u{3000}').count();
+            let cjk_gaps = cjk_gaps_in(&shaped.text[a..b]);
             let space_w_total = space_w_prefix[lb.vis_end] - space_w_prefix[lb.start];
             let last_of_paragraph = li + 1 == count;
             let slot = para_slots.get(li).copied();
@@ -528,6 +554,7 @@ fn break_lines(shaped: &Shaped, opts: &LayoutOpts, slots: Option<&[Slot]>) -> (V
                 glyphs,
                 width,
                 spaces,
+                cjk_gaps,
                 last_of_paragraph,
                 rtl: para.rtl,
                 hyphenated: lb.ends_with_hyphen.is_some(),
@@ -593,7 +620,10 @@ fn position(
             Some(sl) => (sl.x, Some(sl.w)),
             None => (opts.x, opts.width),
         };
-        let justify = opts.align == HAlign::Justify && !rl.last_of_paragraph && rl.spaces > 0 && box_w.is_some();
+        let justify = opts.align == HAlign::Justify
+            && !rl.last_of_paragraph
+            && rl.spaces + rl.cjk_gaps > 0
+            && box_w.is_some();
         let lw = if justify { box_w.unwrap_or(rl.width) } else { rl.width };
         let start_side_right = rl.rtl;
         let lx = match (box_w, opts.align) {
@@ -611,7 +641,10 @@ fn position(
             (None, HAlign::Center) => box_x - lw / 2.0,
             (None, HAlign::Right) => box_x - lw,
         };
-        let stretch = if justify { (lw - rl.width) / rl.spaces as f64 } else { 0.0 };
+        // Extra room goes to word spaces and CJK gaps alike; only spaces shrink.
+        let cjk_stretch = justify && lw >= rl.width && rl.cjk_gaps > 0;
+        let units = rl.spaces + if cjk_stretch { rl.cjk_gaps } else { 0 };
+        let stretch = if justify && units > 0 { (lw - rl.width) / units as f64 } else { 0.0 };
         let g0 = out.glyphs.len();
         let mut pen = lx;
         let n = rl.glyphs.len();
@@ -625,6 +658,8 @@ fn position(
                 let ch = shaped.text[g.cluster as usize..].chars().next().unwrap_or('x');
                 if (ch == ' ' || ch == '\u{3000}') && last_of_cluster {
                     a = (a + stretch).max(a * 0.4);
+                } else if cjk_stretch && last_of_cluster && i + 1 < n && is_cjk_body(ch) {
+                    a += stretch;
                 }
             }
             out.glyphs.push(Placed {
@@ -675,6 +710,7 @@ fn slot_break(
     width_of: &impl Fn(usize, usize) -> f64,
     space_prefix: &[usize],
     space_w_prefix: &[f64],
+    cjk: &CjkGaps,
     lig_widths: &HashMap<usize, (f64, f64)>,
 ) -> (Vec<(LineBreak, usize)>, bool) {
     let m = bps.len();
@@ -715,6 +751,7 @@ fn slot_break(
                 let space_w = (space_w_prefix[end] - space_w_prefix[start]).max(0.0);
                 let is_last = bps[j].kind == BreakKind::End;
                 let forced = j == i + 1;
+                let gaps = cjk.between(start, end);
                 let shrink = if justify && !is_last { MAX_SHRINK_FRAC * space_w } else { 0.0 };
                 let too_wide = raw_w > w + shrink + 1e-6;
                 if too_wide && !forced {
@@ -728,7 +765,7 @@ fn slot_break(
                     let diff = w - raw_w;
                     let r = if justify {
                         if diff >= 0.0 {
-                            diff / (STRETCH_FRAC * space_w).max(0.15 * s)
+                            diff / (STRETCH_FRAC * space_w + CJK_STRETCH_EM * s * gaps as f64).max(0.15 * s)
                         } else {
                             -diff / shrink.max(1e-9)
                         }
@@ -736,7 +773,7 @@ fn slot_break(
                         (diff / w.max(1e-6)).max(0.0) * 3.0
                     };
                     let badness =
-                        if justify && spaces == 0 && diff > 1e-6 { 1e5 } else { (100.0 * r * r * r.max(1.0)).min(1e5) };
+                        if justify && spaces + gaps == 0 && diff > 1e-6 { 1e5 } else { (100.0 * r * r * r.max(1.0)).min(1e5) };
                     let penalty = match bps[j].kind {
                         BreakKind::SoftHyphen => 50.0,
                         BreakKind::ExplicitHyphen => 15.0,
@@ -802,6 +839,48 @@ fn slot_break(
     }
     lines.reverse();
     (lines, complete)
+}
+
+/// Where a paragraph's square-body CJK characters are, to count the gaps
+/// justification may open on a line.
+struct CjkGaps {
+    /// Square-body characters before each byte.
+    prefix: Vec<usize>,
+    /// Whether the character ending at each byte is square-body.
+    ends: Vec<bool>,
+}
+
+impl CjkGaps {
+    fn new(ptext: &str) -> Self {
+        let n = ptext.len();
+        let mut prefix = vec![0usize; n + 1];
+        let mut ends = vec![false; n + 1];
+        let mut count = 0;
+        let mut last = 0;
+        for (i, c) in ptext.char_indices() {
+            for p in &mut prefix[last + 1..=i] {
+                *p = count;
+            }
+            let sq = is_cjk_body(c);
+            count += usize::from(sq);
+            let e = i + c.len_utf8();
+            for p in &mut prefix[i + 1..=e] {
+                *p = count;
+            }
+            ends[e] = sq;
+            last = e;
+        }
+        CjkGaps { prefix, ends }
+    }
+
+    /// Gaps on the line from byte `start` to `end`: one after each square-body
+    /// character but the line's last.
+    fn between(&self, start: usize, end: usize) -> usize {
+        if end <= start {
+            return 0;
+        }
+        (self.prefix[end] - self.prefix[start]).saturating_sub(usize::from(self.ends[end]))
+    }
 }
 
 /// Builds the sorted list of candidate breakpoints (Unicode linebreaks + hyphenation points).
@@ -956,6 +1035,7 @@ fn optimal_break(
     width_of: &impl Fn(usize, usize) -> f64,
     space_prefix: &[usize],
     space_w_prefix: &[f64],
+    cjk: &CjkGaps,
     lig_widths: &HashMap<usize, (f64, f64)>,
 ) -> Vec<LineBreak> {
     let m = bps.len();
@@ -987,6 +1067,7 @@ fn optimal_break(
             let raw_w = (width_of(start, end) + bps[j].hyphen_w + pre_delta + post_delta).max(0.0);
             let spaces = space_prefix[end].saturating_sub(space_prefix[start]);
             let space_w = (space_w_prefix[end] - space_w_prefix[start]).max(0.0);
+            let gaps = cjk.between(start, end);
             let is_last = bps[j].kind == BreakKind::End;
             let forced = j == i + 1;
 
@@ -1004,14 +1085,14 @@ fn optimal_break(
                     }
                 } else {
                     let diff = w - raw_w;
-                    let stretch_cap = (STRETCH_FRAC * space_w).max(0.15 * s);
+                    let stretch_cap = (STRETCH_FRAC * space_w + CJK_STRETCH_EM * s * gaps as f64).max(0.15 * s);
                     let shrink_cap = MAX_SHRINK_FRAC * space_w;
                     if diff < -shrink_cap - 1e-6 {
                         if !forced {
                             break;
                         }
                         (1e12, 0usize, true)
-                    } else if spaces == 0 && diff > 1e-6 {
+                    } else if spaces + gaps == 0 && diff > 1e-6 {
                         // A single word on a non-last justified line cannot be justified by word
                         // spacing; penalize it above any multi-word line so it is only chosen when
                         // no multi-word break exists.

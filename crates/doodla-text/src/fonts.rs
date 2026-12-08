@@ -158,6 +158,25 @@ impl Face {
         }
     }
 
+    /// Whether the face has serifs: the bundled serif families, a family named as a
+    /// serif, or a font that declares a serif class. Picks serif or sans CJK fallbacks.
+    pub fn is_serif(&self) -> bool {
+        let fam = self.family.to_ascii_lowercase();
+        if fam.contains("sans") || fam.contains("mono") || fam.contains("gothic") {
+            return false;
+        }
+        if BUNDLED_SERIF.iter().any(|f| f.eq_ignore_ascii_case(&self.family))
+            || fam.contains("serif")
+            || fam.contains("mincho")
+            || fam.contains("myeongjo")
+        {
+            return true;
+        }
+        // OS/2 family classes 1 to 5 and 7 are the serif classes.
+        let class = self.font.tables().os2().map(|t| t.s_family_class() >> 8).unwrap_or(0);
+        matches!(class, 1..=5 | 7)
+    }
+
     /// Whether the face maps `c` to a glyph.
     pub fn has_char(&self, c: char) -> bool {
         self.font.charmap().map_unicode(c as u32).is_some()
@@ -282,6 +301,124 @@ pub const GENERIC_FAMILIES: &[(&str, &str)] = &[
 /// The default family.
 pub const DEFAULT_FAMILY: &str = "Inter";
 
+/// Bundled families with serifs (their CJK fallback is the serif CJK face).
+const BUNDLED_SERIF: &[&str] = &["EB Garamond", "Playfair Display"];
+
+/// A regional standard for Chinese characters. Han unification gives Chinese,
+/// Japanese and Korean the same code points, drawn a little differently in each
+/// region, so the fallback face is picked by region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CjkRegion {
+    /// Simplified Chinese (mainland China, Singapore).
+    Sc,
+    /// Traditional Chinese (Taiwan).
+    Tc,
+    /// Traditional Chinese (Hong Kong).
+    Hk,
+    /// Japanese.
+    Jp,
+    /// Korean.
+    Kr,
+}
+
+impl CjkRegion {
+    /// The region used when neither a language nor the text says otherwise.
+    pub const DEFAULT: CjkRegion = CjkRegion::Sc;
+
+    /// The suffix of the Noto CJK family for this region, e.g. `"JP"`.
+    pub fn code(self) -> &'static str {
+        match self {
+            CjkRegion::Sc => "SC",
+            CjkRegion::Tc => "TC",
+            CjkRegion::Hk => "HK",
+            CjkRegion::Jp => "JP",
+            CjkRegion::Kr => "KR",
+        }
+    }
+
+    /// Regions to try after this one, closest forms first.
+    fn order(self) -> [CjkRegion; 5] {
+        use CjkRegion::*;
+        match self {
+            Sc => [Sc, Tc, Hk, Jp, Kr],
+            Tc => [Tc, Hk, Sc, Jp, Kr],
+            Hk => [Hk, Tc, Sc, Jp, Kr],
+            Jp => [Jp, Tc, Kr, Sc, Hk],
+            Kr => [Kr, Tc, Jp, Hk, Sc],
+        }
+    }
+
+    /// The region a BCP 47 language tag asks for: `ja` Japanese, `ko` Korean, `zh`
+    /// Simplified Chinese unless the script (`Hant`) or region (`TW`, `HK`, `MO`) says
+    /// Traditional. `jp` is taken for `ja`. Other languages give `None`.
+    pub fn from_lang(tag: &str) -> Option<CjkRegion> {
+        let low = tag.trim().to_ascii_lowercase().replace('_', "-");
+        let mut parts = low.split('-');
+        let primary = parts.next().unwrap_or("");
+        let rest: Vec<&str> = parts.collect();
+        let has = |s: &str| rest.contains(&s);
+        match primary {
+            "ja" | "jp" | "jpn" => Some(CjkRegion::Jp),
+            "ko" | "kor" => Some(CjkRegion::Kr),
+            "zh" | "zho" | "chi" | "cmn" | "yue" | "nan" | "hak" | "wuu" => Some(if has("hk") || has("mo") {
+                CjkRegion::Hk
+            } else if has("tw") {
+                CjkRegion::Tc
+            } else if has("hant") {
+                if primary == "yue" { CjkRegion::Hk } else { CjkRegion::Tc }
+            } else if has("hans") || has("cn") || has("sg") || has("my") {
+                CjkRegion::Sc
+            } else if primary == "yue" {
+                CjkRegion::Hk
+            } else {
+                CjkRegion::Sc
+            }),
+            _ => None,
+        }
+    }
+
+    /// The region the characters of `text` imply: kana mean Japanese and Hangul
+    /// Korean, whichever comes first. Chinese characters alone imply nothing.
+    pub fn from_text(text: &str) -> Option<CjkRegion> {
+        for c in text.chars() {
+            let o = c as u32;
+            if o < 0x1100 {
+                continue;
+            }
+            if is_kana(o) {
+                return Some(CjkRegion::Jp);
+            }
+            if is_hangul(o) {
+                return Some(CjkRegion::Kr);
+            }
+        }
+        None
+    }
+}
+
+fn is_kana(o: u32) -> bool {
+    matches!(o, 0x3041..=0x309F | 0x30A0..=0x30FA | 0x30FD..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9D | 0x1B000..=0x1B16F)
+}
+
+fn is_hangul(o: u32) -> bool {
+    matches!(o, 0x1100..=0x11FF | 0x3131..=0x318E | 0xA960..=0xA97F | 0xAC00..=0xD7AF | 0xD7B0..=0xD7FF | 0xFFA0..=0xFFDC)
+}
+
+/// The Noto CJK family for a region, sans or serif (`"Noto Serif CJK JP"`).
+pub fn cjk_family(region: CjkRegion, serif: bool) -> String {
+    format!("Noto {} CJK {}", if serif { "Serif" } else { "Sans" }, region.code())
+}
+
+/// A language tag as HarfRust reads it: `jp` becomes `ja`; anything else is kept.
+pub fn canonical_lang(tag: &str) -> String {
+    let t = tag.trim();
+    let low = t.to_ascii_lowercase();
+    if low == "jp" || low.starts_with("jp-") || low.starts_with("jp_") {
+        return format!("ja{}", &t[2..]);
+    }
+    t.to_string()
+}
+
 /// Every face this process knows: the bundled set first, then registered fonts.
 pub struct FontBook {
     faces: RwLock<Vec<Arc<Face>>>,
@@ -398,28 +535,7 @@ impl FontBook {
                 names.join(", ")
             )));
         }
-        let score = |f: &Face| -> f32 {
-            let (lo, hi) = f.weight_range();
-            let wd = if weight < lo {
-                lo - weight
-            } else if weight > hi {
-                weight - hi
-            } else {
-                0.0
-            };
-            let style = if f.italic == italic { 0.0 } else { 10_000.0 };
-            // A bundled face wins a tie, so registering a font with a bundled family's
-            // name only adds the weights and styles the bundled family lacks.
-            let registered = if f.bundled { 0.0 } else { 0.5 };
-            style + wd + registered
-        };
-        let best = cands
-            .iter()
-            .min_by(|a, b| score(a).partial_cmp(&score(b)).unwrap_or(std::cmp::Ordering::Equal))
-            .copied()
-            .cloned()
-            .ok_or_else(|| Error::lookup("no font"))?;
-        Ok(best)
+        best_match(&cands, weight, italic).ok_or_else(|| Error::lookup("no font"))
     }
 
     /// The default face (Inter, upright).
@@ -427,18 +543,52 @@ impl FontBook {
         self.find(DEFAULT_FAMILY, 400.0, false).unwrap_or_else(|_| self.faces()[0].clone())
     }
 
-    /// Faces to try, in order, for characters the requested face lacks.
+    /// Faces to try, in order, for characters the requested face lacks, with the
+    /// default CJK region and sans CJK faces.
     pub fn fallbacks(&self, italic: bool) -> Vec<Arc<Face>> {
+        self.fallbacks_for(italic, false, CjkRegion::DEFAULT)
+    }
+
+    /// Faces to try, in order, for characters the requested face lacks. CJK faces
+    /// (when registered) come in `region`'s order, the `serif` or sans design first.
+    pub fn fallbacks_for(&self, italic: bool, serif: bool, region: CjkRegion) -> Vec<Arc<Face>> {
+        let faces = self.faces();
+        let mut names: Vec<String> =
+            ["Inter", "Noto Naskh Arabic", "Noto Sans Hebrew", "Noto Sans Devanagari"].map(String::from).to_vec();
+        for s in [serif, !serif] {
+            names.extend(region.order().iter().map(|r| cjk_family(*r, s)));
+        }
+        names.extend(["EB Garamond", "JetBrains Mono"].map(String::from));
         let mut out: Vec<Arc<Face>> = Vec::new();
-        let order =
-            ["Inter", "Noto Naskh Arabic", "Noto Sans Hebrew", "Noto Sans Devanagari", "EB Garamond", "JetBrains Mono"];
-        for fam in order {
-            if let Ok(f) = self.find(fam, 400.0, italic) {
+        for fam in names {
+            let want = norm(&fam);
+            let cands: Vec<&Arc<Face>> = faces.iter().rev().filter(|f| norm(&f.family) == want).collect();
+            if let Some(f) = best_match(&cands, 400.0, italic) {
                 out.push(f);
             }
         }
         out
     }
+}
+
+/// The face among `cands` closest to `weight` and `italic`.
+fn best_match(cands: &[&Arc<Face>], weight: f32, italic: bool) -> Option<Arc<Face>> {
+    let score = |f: &Face| -> f32 {
+        let (lo, hi) = f.weight_range();
+        let wd = if weight < lo {
+            lo - weight
+        } else if weight > hi {
+            weight - hi
+        } else {
+            0.0
+        };
+        let style = if f.italic == italic { 0.0 } else { 10_000.0 };
+        // A bundled face wins a tie, so registering a font with a bundled family's
+        // name only adds the weights and styles the bundled family lacks.
+        let registered = if f.bundled { 0.0 } else { 0.5 };
+        style + wd + registered
+    };
+    cands.iter().min_by(|a, b| score(a).partial_cmp(&score(b)).unwrap_or(std::cmp::Ordering::Equal)).map(|f| (*f).clone())
 }
 
 /// `" Did you mean 'x'?"` for the closest of `choices`, or an empty string.
@@ -473,25 +623,46 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// Registers the optional Noto fallback script fonts from `assets/fonts/` during
-/// unit tests when built without the `fallback-fonts` feature.
+/// unit tests when built without the `fallback-fonts` feature, and the CJK fonts of
+/// the optional data package when they have been fetched.
 #[cfg(test)]
 pub(crate) fn ensure_test_fallback_fonts() {
-    #[cfg(not(feature = "fallback-fonts"))]
-    {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
-            for rel in [
-                "notonaskharabic/NotoNaskhArabic[wght].ttf",
-                "notosanshebrew/NotoSansHebrew[wdth,wght].ttf",
-                "notosansdevanagari/NotoSansDevanagari[wdth,wght].ttf",
-            ] {
-                if let Ok(bytes) = std::fs::read(root.join(rel)) {
-                    let _ = book().register(bytes);
-                }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files: Vec<&str> = Vec::new();
+        #[cfg(not(feature = "fallback-fonts"))]
+        files.extend([
+            "assets/fonts/notonaskharabic/NotoNaskhArabic[wght].ttf",
+            "assets/fonts/notosanshebrew/NotoSansHebrew[wdth,wght].ttf",
+            "assets/fonts/notosansdevanagari/NotoSansDevanagari[wdth,wght].ttf",
+        ]);
+        files.extend(CJK_TEST_FONTS);
+        for rel in files {
+            if let Ok(bytes) = std::fs::read(root.join(rel)) {
+                let _ = book().register(bytes);
             }
-        });
+        }
+    });
+}
+
+/// Where the optional CJK data package keeps its fonts in a checkout.
+#[cfg(test)]
+const CJK_TEST_FONTS: [&str; 2] = [
+    "packages/doodla-fonts-cjk/src/doodla_fonts_cjk/fonts/NotoSansCJK-VF.otf.ttc",
+    "packages/doodla-fonts-cjk/src/doodla_fonts_cjk/fonts/NotoSerifCJK-VF.otf.ttc",
+];
+
+/// Whether the CJK fonts are registered for tests (they are fetched, not committed).
+#[cfg(test)]
+pub(crate) fn test_cjk_fonts() -> bool {
+    ensure_test_fallback_fonts();
+    let fams = book().families();
+    let ok = fams.iter().any(|f| f == "Noto Sans CJK JP") && fams.iter().any(|f| f == "Noto Serif CJK JP");
+    if !ok {
+        eprintln!("CJK fonts not fetched; skipping (run packages/doodla-fonts-cjk/fetch_fonts.py)");
     }
+    ok
 }
 
 #[cfg(test)]
@@ -519,6 +690,59 @@ mod tests {
         assert!(b.find("Helvetca Neue", 400.0, false).is_err());
         let e = b.find("Intr", 400.0, false).unwrap_err();
         assert!(e.message.contains("Inter"), "{}", e.message);
+    }
+
+    #[test]
+    fn cjk_regions_from_lang_and_text() {
+        use CjkRegion::*;
+        for (tag, want) in [
+            ("ja", Some(Jp)),
+            ("ja-JP", Some(Jp)),
+            ("jp", Some(Jp)),
+            ("ko-KR", Some(Kr)),
+            ("zh", Some(Sc)),
+            ("zh-CN", Some(Sc)),
+            ("zh-Hans", Some(Sc)),
+            ("zh-Hant", Some(Tc)),
+            ("zh_TW", Some(Tc)),
+            ("zh-HK", Some(Hk)),
+            ("zh-Hant-HK", Some(Hk)),
+            ("yue", Some(Hk)),
+            ("en", None),
+            ("", None),
+        ] {
+            assert_eq!(CjkRegion::from_lang(tag), want, "{tag}");
+        }
+        assert_eq!(CjkRegion::from_text("東京へようこそ"), Some(Jp));
+        assert_eq!(CjkRegion::from_text("서울 漢字"), Some(Kr));
+        assert_eq!(CjkRegion::from_text("新年快乐"), None);
+        assert_eq!(CjkRegion::from_text("plain"), None);
+        assert_eq!(canonical_lang("jp"), "ja");
+        assert_eq!(canonical_lang("zh-Hant"), "zh-Hant");
+    }
+
+    #[test]
+    fn serif_faces_are_recognized() {
+        let b = book();
+        assert!(b.find("serif", 400.0, false).unwrap().is_serif());
+        assert!(b.find("display", 400.0, false).unwrap().is_serif());
+        assert!(!b.find("sans", 400.0, false).unwrap().is_serif());
+        assert!(!b.find("mono", 400.0, false).unwrap().is_serif());
+    }
+
+    #[test]
+    fn cjk_fallbacks_follow_region_and_design() {
+        if !test_cjk_fonts() {
+            return;
+        }
+        let b = book();
+        let first_cjk = |serif, region| {
+            b.fallbacks_for(false, serif, region).into_iter().find(|f| f.family.contains("CJK")).unwrap().family.clone()
+        };
+        assert_eq!(first_cjk(false, CjkRegion::Jp), "Noto Sans CJK JP");
+        assert_eq!(first_cjk(true, CjkRegion::Kr), "Noto Serif CJK KR");
+        assert_eq!(first_cjk(false, CjkRegion::Tc), "Noto Sans CJK TC");
+        assert_eq!(first_cjk(true, CjkRegion::Sc), "Noto Serif CJK SC");
     }
 
     #[test]

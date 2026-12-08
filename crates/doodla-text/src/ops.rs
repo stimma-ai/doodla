@@ -75,7 +75,11 @@ const STYLE: [ParamSpec; 9] = [
         .range(-500.0, 5000.0)
         .sweep(-50.0, 300.0)
         .doc("Extra space between letters in thousandths of an em (100 = 0.1 em)."),
-    ParamSpec::str("language", "").doc("Language tag such as 'en', 'tr', 'ar'; picks language-specific forms."),
+    ParamSpec::str("lang", "").doc(
+        "Language tag such as 'en', 'tr', 'ar', 'ja', 'ko', 'zh-Hans', 'zh-Hant'; picks language-specific forms, and \
+         the regional forms of Chinese characters (default: Japanese with kana, Korean with Hangul, else Simplified \
+         Chinese).",
+    ),
     ParamSpec::choice("direction", &["auto", "ltr", "rtl"], "auto")
         .doc("Paragraph direction; 'auto' follows the first strong letter."),
 ];
@@ -283,7 +287,7 @@ fn read_style(p: &Params, ctx: &OpCtx, size: f64) -> Result<ShapeStyle> {
     st.italic = f.italic;
     st.axes = f.axes;
     st.features = text_arg(p, "features", "").to_string();
-    st.language = text_arg(p, "language", "").to_string();
+    st.language = text_arg(p, "lang", "").to_string();
     st.direction = match text_arg(p, "direction", "auto") {
         "ltr" => BaseDirection::Ltr,
         "rtl" => BaseDirection::Rtl,
@@ -742,7 +746,7 @@ const CIRCLE_HEAD: [ParamSpec; 18] = [
     ParamSpec::new("axes", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::None)
         .doc("Variable font axis values."),
     ParamSpec::float("tracking", 0.0).range(-500.0, 5000.0).sweep(0.0, 400.0).doc("Letter spacing in 1/1000 em."),
-    ParamSpec::str("language", "").doc("Language tag."),
+    ParamSpec::str("lang", "").doc("Language tag such as 'en', 'ja', 'zh-Hant' (see text)."),
 ];
 const CIRCLE_ALL: [ParamSpec; 25] = join(&[&CIRCLE_HEAD, &PAINT]);
 
@@ -787,7 +791,7 @@ fn read_style_partial(p: &Params, ctx: &OpCtx, size: f64) -> Result<ShapeStyle> 
     st.italic = f.italic;
     st.axes = f.axes;
     st.features = text_arg(p, "features", "").to_string();
-    st.language = text_arg(p, "language", "").to_string();
+    st.language = text_arg(p, "lang", "").to_string();
     st.suppress_ligatures = should_suppress_ligatures(num(p, "tracking", 0.0), &st.features);
     let inch = if ctx.inch > 0.0 { ctx.inch } else { 96.0 };
     st.optical_size = Some((size * 72.0 / inch) as f32);
@@ -1204,7 +1208,7 @@ pub const FONT_INFO: OpSpec = OpSpec {
     name: "font.info",
     family: "text",
     kind: OpKind::Method,
-    doc: "The font as a dict: 'family', 'style', 'italic', 'weight', 'weight_range', 'axes', 'features' (OpenType), 'bundled' and 'metrics' (per em).",
+    doc: "The font as a dict: 'family', 'style', 'italic', 'weight', 'weight_range', 'axes', 'features' (OpenType), 'bundled', 'serif' and 'metrics' (per em).",
     params: &[],
     run: run_font_info,
 };
@@ -1236,6 +1240,7 @@ fn face_dict(f: &Face) -> Vec<(String, Value)> {
             ),
         ),
         ("bundled".into(), Value::Bool(f.bundled)),
+        ("serif".into(), Value::Bool(f.is_serif())),
     ]
     .into_iter()
     .chain([(
@@ -1292,7 +1297,7 @@ pub const FONTS: OpSpec = OpSpec {
     name: "fonts",
     family: "text",
     kind: OpKind::Constructor,
-    doc: "Every font face available, bundled first, as a list of dicts: 'family', 'style', 'italic', 'weight_range', 'axes', 'bundled' and 'metrics'.",
+    doc: "Every font face available, bundled first, as a list of dicts: 'family', 'style', 'italic', 'weight_range', 'axes', 'bundled', 'serif' and 'metrics'.",
     params: &[],
     run: run_fonts,
 };

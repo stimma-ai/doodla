@@ -3,7 +3,7 @@
 - ``load_font(path_or_bytes)`` and ``register_fonts(directory)`` read font files
   (the engine never touches the disk) and add them to the font book.
 - The p5 text verbs on the canvas: ``text``, ``text_size``, ``text_font``,
-  ``text_align``, ``text_leading``, ``text_style``, ``text_weight``, ``text_wrap``,
+  ``text_align``, ``text_lang``, ``text_leading``, ``text_style``, ``text_weight``, ``text_wrap``,
   ``text_width``, ``text_ascent``, ``text_descent``, ``text_bounds``, plus
   ``text_tracking``, ``text_features``, ``text_axes``, ``text_layout``,
   ``text_paths``, ``text_to_points``, ``text_field``, ``text_on_path`` and
@@ -42,6 +42,47 @@ _FALLBACK_SCRIPTS: dict[str, tuple[str, str]] = {
     "devanagari": ("Noto Sans Devanagari", "notosansdevanagari/NotoSansDevanagari[wdth,wght].ttf"),
 }
 _FALLBACK_CHECKED: set[str] = set()
+
+#: The optional data package with the Chinese, Japanese and Korean fonts.
+CJK_PACKAGE = "doodla-fonts-cjk"
+_CJK_FILES = {"sans": "NotoSansCJK-VF.otf.ttc", "serif": "NotoSerifCJK-VF.otf.ttc"}
+#: Generic names and bundled families whose CJK fallback is the serif design.
+_SERIF_NAMES = {"serif", "text", "display", "ebgaramond", "playfairdisplay"}
+_CJK_MISSING_WARNING = (
+    "text has Chinese, Japanese or Korean characters but the CJK fonts are not installed, so they draw as "
+    f"empty boxes; install them with: pip install {CJK_PACKAGE}")
+#: CJK designs already loaded ("sans", "serif") and whether the package is missing.
+_CJK_LOADED: set[str] = set()
+_CJK_STATE: dict[str, bool] = {"missing": False, "warned": False}
+
+
+def _is_cjk(o: int) -> bool:
+    """Whether a code point needs a CJK font: Chinese characters, kana, Hangul,
+    Bopomofo, and CJK and fullwidth punctuation."""
+    return (0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF or 0xFE30 <= o <= 0xFE4F
+            or 0xFF01 <= o <= 0xFF60 or 0xFFE0 <= o <= 0xFFE6 or 0x1100 <= o <= 0x11FF or 0xA960 <= o <= 0xA97F
+            or 0xD7B0 <= o <= 0xD7FF or 0x1B000 <= o <= 0x1B16F or 0x20000 <= o <= 0x3FFFF)
+
+
+def _has_cjk(text: Any) -> bool:
+    if not isinstance(text, str) or text.isascii():
+        return False
+    return any(_is_cjk(ord(ch)) for ch in text if ord(ch) >= 0x1100)
+
+
+def _cjk_font_files() -> dict[str, Path] | None:
+    """The CJK font files from the data package (or ``DOODLA_FONT_DIR``), or None."""
+    env_dir = os.environ.get("DOODLA_FONT_DIR")
+    if env_dir:
+        d = Path(env_dir).expanduser()
+        found = {k: d / f for k, f in _CJK_FILES.items() if (d / f).is_file()}
+        if found:
+            return found
+    try:
+        import doodla_fonts_cjk  # noqa: PLC0415 - optional, imported on first use
+    except ImportError:
+        return None
+    return {k: Path(v) for k, v in doodla_fonts_cjk.font_paths().items() if Path(v).is_file()} or None
 
 
 def _fallback_font_roots() -> list[Path]:
@@ -111,7 +152,7 @@ class TextState:
     tracking: float = 0.0
     features: str = ""
     axes: dict = field(default_factory=dict)
-    language: str = ""
+    lang: str = ""
 
     weight: float | None = None
 
@@ -119,7 +160,7 @@ class TextState:
         """The state as keyword arguments for the text ops."""
         weight = self.weight if self.weight is not None else (700.0 if self.style in ("bold", "bolditalic") else None)
         kw = dict(font=self.font, size=self.size, align=self.align, valign=self.valign, wrap=self.wrap,
-                  hyphenate=self.hyphenate, tracking=self.tracking, features=self.features, language=self.language)
+                  hyphenate=self.hyphenate, tracking=self.tracking, features=self.features, lang=self.lang)
         if self.style is not None:
             kw["style"] = "italic" if self.style in ("italic", "bolditalic") else "normal"
         if weight is not None:
@@ -184,7 +225,61 @@ def _install(ns: dict) -> None:
     register_font = ns["register_font"]
     fonts_op = ns["fonts"]
 
+    def _wants_serif(font: Any) -> bool:
+        if isinstance(font, str):
+            key = "".join(ch for ch in font.lower() if ch.isalnum())
+            if key in _SERIF_NAMES:
+                return True
+            try:
+                return bool(ns["font"](font).info().get("serif"))
+            except (LookupError, ValueError, TypeError, AttributeError):
+                return False
+        info = getattr(font, "info", None)
+        if callable(info):
+            try:
+                return bool(info().get("serif"))
+            except Exception:  # noqa: BLE001 - an unreadable font gets the sans design
+                return False
+        return False
+
+    def _ensure_cjk(text: Any, font: Any) -> None:
+        if not _has_cjk(text):
+            return
+        if _CJK_STATE["missing"]:
+            _warn_cjk_missing()
+            return
+        designs = ["sans"]
+        if "serif" not in _CJK_LOADED and _wants_serif(font):
+            designs.append("serif")
+        designs = [d for d in designs if d not in _CJK_LOADED]
+        if not designs:
+            return
+        files = _cjk_font_files()
+        if not files:
+            _CJK_STATE["missing"] = True
+            _warn_cjk_missing()
+            return
+        for d in designs:
+            _CJK_LOADED.add(d)
+            path = files.get(d) or files.get("sans")
+            try:
+                register_font(np.frombuffer(path.read_bytes(), np.uint8))
+            except (ValueError, OSError):
+                pass
+
+    def _warn_cjk_missing() -> None:
+        from .._ops import WARNINGS, warn
+
+        if WARNINGS.get() is not None:
+            warn(_CJK_MISSING_WARNING)
+        elif not _CJK_STATE["warned"]:
+            _CJK_STATE["warned"] = True
+            import warnings
+
+            warnings.warn(_CJK_MISSING_WARNING, stacklevel=4)
+
     def _ensure_fallbacks(text: Any = None, font: Any = None) -> None:
+        _ensure_cjk(text, font)
         needed = _needed_fallback_scripts(text, font)
         if not needed:
             return
@@ -328,15 +423,31 @@ def _install(ns: dict) -> None:
         st.size = float(size)
         return self
 
-    def text_font(self, font=None, size: float | None = None):
+    def text_font(self, font=None, size: float | None = None, lang: str | None = None):
         """Sets the font (a family name, a generic name such as 'serif', or a Font),
-        and optionally the size. Without arguments, returns the current font."""
+        and optionally the size and language (see ``text_lang``). Without arguments,
+        returns the current font."""
         st = _state(self)
-        if font is None:
+        if font is None and size is None and lang is None:
             return st.font
-        st.font = font
+        if font is not None:
+            st.font = font
         if size is not None:
             st.size = float(size)
+        if lang is not None:
+            st.lang = str(lang)
+        return self
+
+    def text_lang(self, lang: str | None = None):
+        """Sets the language of the text as a tag ('en', 'tr', 'ja', 'ko', 'zh-Hans',
+        'zh-Hant', 'zh-HK'), or returns it. It picks language-specific letter forms,
+        hyphenation, and the regional forms of Chinese characters, which Chinese,
+        Japanese and Korean draw differently. Without it, kana mean Japanese, Hangul
+        Korean, and other Chinese characters Simplified Chinese."""
+        st = _state(self)
+        if lang is None:
+            return st.lang
+        st.lang = str(lang)
         return self
 
     def text_align(self, horizontal: str | None = None, vertical: str | None = None):
@@ -540,6 +651,7 @@ def _install(ns: dict) -> None:
         "text": text,
         "text_size": text_size,
         "text_font": text_font,
+        "text_lang": text_lang,
         "text_align": text_align,
         "text_leading": text_leading,
         "text_style": text_style,

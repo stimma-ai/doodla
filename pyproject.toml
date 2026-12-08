@@ -27,6 +27,10 @@ classifiers = [
     "Topic :: Multimedia :: Graphics",
 ]
 
+[project.optional-dependencies]
+# Chinese, Japanese and Korean fonts (a 50 MB data package, loaded only when used).
+cjk = ["doodla-fonts-cjk>=1.0"]
+
 [project.urls]
 Homepage = "https://github.com/stimma-ai/doodla"
 Repository = "https://github.com/stimma-ai/doodla"
@@ -36,7 +40,7 @@ Issues = "https://github.com/stimma-ai/doodla/issues"
 doodla = "doodla.cli:main"
 
 [dependency-groups]
-dev = ["maturin>=1.16,<2", "pytest>=8", "pillow>=11"]
+dev = ["maturin>=1.16,<2", "pytest>=8", "pillow>=11", "doodla-fonts-cjk"]
 
 [tool.maturin]
 manifest-path = "crates/doodla-py/Cargo.toml"
@@ -50,6 +54,10 @@ include = [
 # The extension is built by `./dev build` (maturin, release); `uv sync` installs only
 # the dependencies.
 package = false
+
+[tool.uv.sources]
+# Its fonts are fetched by packages/doodla-fonts-cjk/fetch_fonts.py.
+doodla-fonts-cjk = { path = "packages/doodla-fonts-cjk", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
