@@ -220,7 +220,7 @@ def wreath_olive():
 def wreath_title():
     """A wreath around a title, in one call: around= takes the text's own field."""
     layer = page("#f4efe4", stock="cotton_rag")
-    title = dd.text_field("Juniper", x=250, y=270, size=92, align="center", font="Great Vibes", like=layer)
+    title = dd.text_field("Juniper", x=250, y=270, font_size=92, align="center", font="Great Vibes", like=layer)
     layer.draw_branches(dd.wreath(around=title, like=layer, seed=4), color="#4a3b23", leaves=0.9,
                         leaf_shape="eucalyptus", leaf_color="#6f8f7a", blossoms=0.12, blossom_shape="berry",
                         blossom_color="#8a2f45", seed=4)
@@ -487,7 +487,7 @@ def botanical_border(p, seed: int = 7, t: float = 1.0):
 
 @dd.program(size=(1000, 1000))
 def coral_letters(p, seed: int = 3, t: float = 1.0):
-    letters = dd.text_field("grow", x=500, y=600, size=380, align="center", weight=900)
+    letters = dd.text_field("grow", x=500, y=600, font_size=380, align="center", weight=900)
     f = dd.reaction_diffusion(pattern="coral", scale=16, grow_from=letters, progress=0.3 + 0.7 * t, seed=seed)
     p.image(dd.colorize(f, ["#0d3540", "#ff8a6e"]), 0, 0)
 

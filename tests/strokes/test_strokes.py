@@ -135,7 +135,7 @@ def test_errors_are_helpful():
 
 def test_letter_outlines_as_paths_and_shapes():
     c = dd.Canvas(200, 100)
-    outlines = c.text_paths("Ab", 20, 80, size=70)
+    outlines = c.text_paths("Ab", 20, 80, font_size=70)
     layer = paper(200, 100)
     layer.pen(outlines, nib="broad", tip_width=3)
     assert darkness(layer) > 200

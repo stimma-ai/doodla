@@ -34,7 +34,7 @@ def test_beam_accepts_paths_and_outlines():
     lay.beam(path, glow=0)
     assert lay.numpy()[80, 150, 1] > 0.3
     lay2 = dark(300, 160)
-    lay2.beam(dd.text_paths("O", 150, 120, size=100, align="center"), glow=0)
+    lay2.beam(dd.text_paths("O", 150, 120, font_size=100, align="center"), glow=0)
     assert lay2.numpy()[..., 1].max() > 0.5
 
 
@@ -86,7 +86,7 @@ def test_neon_tube_with_brightness_zero_is_unlit_glass():
 
 def test_led_matrix_shows_a_field_and_a_layer():
     lay = dark(200, 100)
-    f = dd.text_field("HI", x=100, y=80, size=80, align="center", font="sans", weight=800, like=lay)
+    f = dd.text_field("HI", x=100, y=80, font_size=80, align="center", font="sans", weight=800, like=lay)
     lay.led_matrix(f, pitch=6, color="#ff3020", glow=0)
     px = lay.numpy()
     assert px[..., 0].max() > 0.8
@@ -268,7 +268,7 @@ def test_nixie_renders_warm_tubes_and_is_deterministic():
 
 def test_flip_dot_renders_field_layer_and_mid_flip():
     lay = dark(200, 120, level=0.01)
-    f = dd.text_field("HI", x=100, y=95, size=85, align="center", font="sans", weight=800, like=lay)
+    f = dd.text_field("HI", x=100, y=95, font_size=85, align="center", font="sans", weight=800, like=lay)
     lay.flip_dot(f, pitch=12, seed=4)
     px = lay.numpy()
     assert px[..., 1].max() > 0.7  # yellow-green flipped front discs

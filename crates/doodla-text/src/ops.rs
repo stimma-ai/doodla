@@ -56,7 +56,7 @@ const STYLE: [ParamSpec; 9] = [
         "Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a \
              generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font().",
     ),
-    ParamSpec::length("size", 12.0).range(0.0, 1e6).sweep(6.0, 120.0).doc("Font size (the em) in document units."),
+    ParamSpec::length("font_size", 12.0).range(0.0, 1e6).sweep(6.0, 120.0).doc("Font size (the em) in document units."),
     ParamSpec::float("weight", 400.0)
         .optional()
         .range(1.0, 1000.0)
@@ -338,7 +338,7 @@ fn read_leading(p: &Params, size: f64) -> Result<Option<f64>> {
 }
 
 fn read_layout(p: &Params) -> Result<(LayoutOpts, Fit)> {
-    let size = num(p, "size", 12.0);
+    let size = num(p, "font_size", 12.0);
     let opts = LayoutOpts {
         size,
         x: num(p, "x", 0.0),
@@ -721,10 +721,9 @@ pub const TEXT_ON_PATH: OpSpec = OpSpec {
     run: run_text_on_path,
 };
 
-const CIRCLE_HEAD: [ParamSpec; 18] = [
+const CIRCLE_HEAD: [ParamSpec; 17] = [
     ParamSpec::str("text", "").required().doc("The text; line feeds start further rings below the first."),
-    ParamSpec::length("cx", 0.0).doc("Circle center x."),
-    ParamSpec::length("cy", 0.0).doc("Circle center y."),
+    ParamSpec::point("center").geo(doodla_core::op::Geo::None).doc("Circle center (x, y); default (0, 0)."),
     ParamSpec::length("radius", 100.0).range(0.0, 1e9).sweep(20.0, 400.0).doc("Radius of the baseline."),
     ParamSpec::angle("angle", -PI / 2.0)
         .doc("Where the text is centered: radians or '90deg', 0 at the right, -90deg at the top, 90deg at the bottom."),
@@ -739,7 +738,7 @@ const CIRCLE_HEAD: [ParamSpec; 18] = [
     // Shaping parameters (direction here is the circle's, so text direction is fixed to auto).
     ParamSpec::new("font", doodla_core::op::ParamKind::Any, doodla_core::op::DefaultValue::Str("sans"))
         .doc("Font family name, generic name, or a Font."),
-    ParamSpec::length("size", 12.0).range(0.0, 1e6).sweep(6.0, 120.0).doc("Font size in document units."),
+    ParamSpec::length("font_size", 12.0).range(0.0, 1e6).sweep(6.0, 120.0).doc("Font size in document units."),
     ParamSpec::float("weight", 400.0).optional().range(1.0, 1000.0).doc("Weight 100..900."),
     ParamSpec::choice("style", &["normal", "italic"], "normal").optional().doc("'italic' for the italic."),
     ParamSpec::str("features", "").doc("OpenType features, as for text()."),
@@ -748,7 +747,7 @@ const CIRCLE_HEAD: [ParamSpec; 18] = [
     ParamSpec::float("tracking", 0.0).range(-500.0, 5000.0).sweep(0.0, 400.0).doc("Letter spacing in 1/1000 em."),
     ParamSpec::str("lang", "").doc("Language tag such as 'en', 'ja', 'zh-Hant' (see text)."),
 ];
-const CIRCLE_ALL: [ParamSpec; 25] = join(&[&CIRCLE_HEAD, &PAINT]);
+const CIRCLE_ALL: [ParamSpec; 24] = join(&[&CIRCLE_HEAD, &PAINT]);
 
 /// Draws text around a circle.
 pub const TEXT_ON_CIRCLE: OpSpec = OpSpec {
@@ -764,7 +763,7 @@ pub const TEXT_ON_CIRCLE: OpSpec = OpSpec {
 
 /// Shapes the text of an on-path op and lays it out unwrapped, one line per line feed.
 fn path_lines(ctx: &OpCtx, p: &Params, text_dir: &str) -> Result<(Shaped, Layout)> {
-    let size = num(p, "size", 12.0);
+    let size = num(p, "font_size", 12.0);
     let mut style = read_style_partial(p, ctx, size)?;
     style.direction = match text_dir {
         "rtl" => BaseDirection::Rtl,
@@ -845,7 +844,8 @@ fn run_text_on_path(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 
 fn run_text_on_circle(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (shaped, lay) = path_lines(ctx, p, "auto")?;
-    let (cx, cy, r, a) = (num(p, "cx", 0.0), num(p, "cy", 0.0), num(p, "radius", 100.0), num(p, "angle", -PI / 2.0));
+    let [cx, cy] = p.point_doc("center").unwrap_or([0.0, 0.0]);
+    let (r, a) = (num(p, "radius", 100.0), num(p, "angle", -PI / 2.0));
     let cw = text_arg(p, "direction", "clockwise") != "counterclockwise";
     // Start opposite the center angle so the middle of the loop is at `angle`.
     let start = if cw { a - PI } else { a + PI };
@@ -875,11 +875,11 @@ pub const TEXT_LAYOUT: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "Lays out text without drawing and returns its measurements as a dict: 'bounds' [x, y, w, h] of the \
           block (line widths by ascent to descent), 'ink' [x, y, w, h] of the letters' actual ink (None for \
-          blank text), 'size' (the size used, after fit=), 'leading', 'ascent', 'descent', 'overflow' (True \
+          blank text), 'font_size' (the size used, after fit=), 'leading', 'ascent', 'descent', 'overflow' (True \
           when text did not fit the box), 'lines' (each a dict: text, x, baseline, width, top, bottom, \
           hyphenated) and, unless glyphs=False, 'glyphs' (each: text, index, x, y, advance, line, font, and \
           missing, True when no loaded font has the character). Example: \
-          `r = dd.text_layout('Hello', 10, 40, size=24); r['ink']`.",
+          `r = dd.text_layout('Hello', 10, 40, font_size=24); r['ink']`.",
     params: &LAYOUT_ALL,
     run: run_text_layout,
 };
@@ -926,7 +926,7 @@ fn layout_dict(shaped: &Shaped, lay: &Layout, glyphs: bool, ink: Option<(f64, f6
         })
         .collect();
     let mut d = vec![
-        ("size".into(), Value::Float(lay.size)),
+        ("font_size".into(), Value::Float(lay.size)),
         ("leading".into(), Value::Float(lay.leading)),
         ("ascent".into(), Value::Float(lay.ascent)),
         ("descent".into(), Value::Float(lay.descent)),
@@ -980,12 +980,13 @@ pub const TEXT_PATHS: OpSpec = OpSpec {
     name: "text_paths",
     family: "text",
     kind: OpKind::Constructor,
-    doc: "Returns the letter outlines as a dict: 'glyphs' (a list, one per glyph, of {'text', 'x', 'y', \
-          'contours'} where each contour is an (n, 2) array), 'bounds' [x, y, w, h] of the block and 'size'. \
+    doc: "Returns the letter outlines as a dict: 'outlines' (every contour, each an (n, 2) array), 'glyphs' (the \
+          same contours grouped by letter: {'text', 'x', 'y', 'contours'}), 'bounds' [x, y, w, h] of the block \
+          and 'font_size'. \
           Pass the whole dict to wash(), hatch(), emboss and the stroke ops; loop over r['glyphs'] for single \
           letters. These are hollow outlines: for handwriting or brush lettering use single-stroke \
           vector_text() instead. With spacing, points are evenly spaced along the outlines (for dots, \
-          particles and stitching). Example: `r = dd.text_paths('Hi', 10, 40, size=30); \
+          particles and stitching). Example: `r = dd.text_paths('Hi', 10, 40, font_size=30); \
           len(r['glyphs'][0]['contours'])`.",
     params: &PATHS_ALL,
     run: run_text_paths,
@@ -1070,10 +1071,24 @@ fn run_text_paths(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             ])
         })
         .collect();
+    // Every contour in one list (the outlines to draw or follow), with the same contours
+    // grouped by letter under 'glyphs'.
+    let outlines: Vec<Value> = glyphs
+        .iter()
+        .filter_map(|g| match g {
+            Value::Dict(items) => items.iter().find(|(k, _)| k == "contours").map(|(_, v)| v.clone()),
+            _ => None,
+        })
+        .flat_map(|v| match v {
+            Value::List(cs) => cs,
+            _ => Vec::new(),
+        })
+        .collect();
     Ok(Value::Dict(vec![
+        ("outlines".into(), Value::List(outlines)),
         ("glyphs".into(), Value::List(glyphs)),
         ("bounds".into(), rect(lay.bounds)),
-        ("size".into(), Value::Float(lay.size)),
+        ("font_size".into(), Value::Float(lay.size)),
     ]))
 }
 
@@ -1095,7 +1110,8 @@ pub const TEXT_FIELD: OpSpec = OpSpec {
     kind: OpKind::Field,
     doc: "Text as a Field on the canvas grid, to emboss, foil, print, ink or mask with: 'coverage' (0..1 ink), \
           'distance' (signed distance in document units, negative inside the letters), 'bevel' (0 at the \
-          edge rising to 1 at spread inside) or 'halo' (1 at the edge falling to 0 at spread outside).",
+          edge rising to 1 at spread inside) or 'halo' (1 at the edge falling to 0 at spread outside). Called \
+          without y, the text starts at the top of the grid (valign='top'); with y it sits on that baseline.",
     params: &FIELD_ALL,
     run: run_text_field,
 };

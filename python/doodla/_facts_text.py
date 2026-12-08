@@ -84,7 +84,7 @@ def note(canvas: Any, runs: list, s: str, kw: dict, options: dict, draw_mask: An
     # A stroke set for shapes outlines later text too (as in p5); thick enough, it
     # bloats the letters.
     if "stroke" not in options and getattr(canvas, "_text_stroke", lambda: False)():
-        size = float(kw.get("size") or 12.0)
+        size = float(kw.get("font_size") or 12.0)
         weight = float(canvas._paint_state().get("stroke_weight") or 0.0)
         if size > 0 and weight >= 0.05 * size:
             _ops.warn(f"text {_short(s)} is outlined by the canvas stroke (weight {weight:g} at size {size:g}), "

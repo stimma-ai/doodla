@@ -23,7 +23,7 @@ def test_script_fallbacks_load_from_the_library_without_files():
             ("שלום", "Noto Sans Hebrew"),
             ("नमस्ते", "Noto Sans Devanagari"),
         ]:
-            glyphs = dd.text_layout(sample, size=24)["glyphs"]
+            glyphs = dd.text_layout(sample, font_size=24)["glyphs"]
             assert family in families(), family
             assert {g["font"] for g in glyphs} == {family}, glyphs
             assert not any(g["missing"] for g in glyphs), glyphs

@@ -16,7 +16,7 @@ TITLE = "relief"
 # Benchmark and sweep inputs: type over the standard 1000-unit document.
 
 _DOC = dd.Layer(1000.0, 1000.0, density=1.024)
-_WORD = dd.text_field("Relief", x=500, y=600, size=300, align="center", font="display", like=_DOC)
+_WORD = dd.text_field("Relief", x=500, y=600, font_size=300, align="center", font="display", like=_DOC)
 _HEIGHT = call("relief_height", None, like=_DOC, shape=_WORD, profile="round")
 
 ARGS = {
@@ -32,7 +32,7 @@ ARGS = {
     "inflate": {"shape": _WORD},
     "gel": {"shape": _WORD},
     "holo_foil": {"shape": _WORD},
-    "wax_seal": {"design": dd.text_field("R", x=500, y=500, size=420, align="center", valign="center", like=_DOC)},
+    "wax_seal": {"design": dd.text_field("R", x=500, y=500, font_size=420, align="center", valign="center", like=_DOC)},
     "clay": {"shape": _WORD},
 }
 TARGETS = {
@@ -59,9 +59,9 @@ def card(p, name: str = "Ada Lin", metal: str = "gold"):
     p.paper("cotton_rag", color="#f3efe6")
     sheet = dd.paper_sheet("cotton_rag", color="#f3efe6", like=p)
     w, h = p.width, p.height
-    name_f = p.text_field(name, w / 2, h * 0.52, size=h * 0.2, align="center", font="serif")
+    name_f = p.text_field(name, w / 2, h * 0.52, font_size=h * 0.2, align="center", font="serif")
     p.foil(name_f, metal=metal, paper=sheet)
-    seal = p.text_field("A", w / 2, h * 0.3, size=h * 0.2, align="center", font="display", weight=800)
+    seal = p.text_field("A", w / 2, h * 0.3, font_size=h * 0.2, align="center", font="display", weight=800)
     p.emboss(seal)
 
 
@@ -108,7 +108,7 @@ def words(lay: dd.Layer, text: str, size_in: float, font: str = "serif", dy: flo
     """Coverage of centered type on the layer's grid; size in inches."""
     x0, y0, w, h = lay.extent
     return dd.text_field(
-        text, x=x0 + w / 2, y=y0 + h / 2 + dy * INCH, size=size_in * INCH, align="center", valign="center",
+        text, x=x0 + w / 2, y=y0 + h / 2 + dy * INCH, font_size=size_in * INCH, align="center", valign="center",
         font=font, like=lay, **kw,
     )
 
@@ -177,7 +177,7 @@ def seal(lay: dd.Layer, letter: str = "M", font: str = "display") -> dd.Field:
     a = _supersample(ring, lay).numpy()
     x0, y0, w, h = lay.extent
     t = dd.text_field(
-        letter, x=x0 + w / 2, y=y0 + h / 2, size=min(w, h) * 0.62, align="center", valign="center", font=font,
+        letter, x=x0 + w / 2, y=y0 + h / 2, font_size=min(w, h) * 0.62, align="center", valign="center", font=font,
         like=lay,
     ).numpy()
     return dd.Field(np.maximum(a, t), extent=lay.extent)
@@ -373,15 +373,15 @@ def blind(px):
     ).numpy()
     x0, y0, w, h = lay.extent
     mono = dd.text_field(
-        "M", x=x0 + w * 0.325, y=y0 + h * 0.50, size=h * 0.44, align="center", valign="center", font="display",
+        "M", x=x0 + w * 0.325, y=y0 + h * 0.50, font_size=h * 0.44, align="center", valign="center", font="display",
         like=lay,
     ).numpy()
     title = dd.text_field(
-        "ATELIER", x=x0 + w * 0.72, y=y0 + h * 0.45, size=h * 0.16, align="center", valign="center", font="serif",
+        "ATELIER", x=x0 + w * 0.72, y=y0 + h * 0.45, font_size=h * 0.16, align="center", valign="center", font="serif",
         weight=600, like=lay,
     ).numpy()
     sub = dd.text_field(
-        "Est. 1894", x=x0 + w * 0.72, y=y0 + h * 0.63, size=h * 0.11, align="center", valign="center", font="serif",
+        "Est. 1894", x=x0 + w * 0.72, y=y0 + h * 0.63, font_size=h * 0.11, align="center", valign="center", font="serif",
         like=lay,
     ).numpy()
     call("emboss", lay, shape=dd.Field(np.maximum.reduce([emblem, mono, title, sub]), extent=lay.extent), inch=INCH)
@@ -393,7 +393,7 @@ def blind(px):
     wreath = laurel(lay, scale=0.86).numpy()
     x0, y0, w, h = lay.extent
     crest_m = dd.text_field(
-        "V", x=x0 + w * 0.50, y=y0 + h * 0.48, size=h * 0.44, align="center", valign="center", font="serif",
+        "V", x=x0 + w * 0.50, y=y0 + h * 0.48, font_size=h * 0.44, align="center", valign="center", font="serif",
         weight=600, like=lay,
     ).numpy()
     call("deboss", lay, shape=dd.Field(np.maximum(wreath, crest_m), extent=lay.extent), depth="0.42mm", inch=INCH)
@@ -420,11 +420,11 @@ def blind(px):
         lay,
     ).numpy()
     right_word = dd.text_field(
-        "Noir", x=x0 + w * 0.72, y=y0 + h * 0.46, size=h * 0.27, align="center", valign="center", font="serif",
+        "Noir", x=x0 + w * 0.72, y=y0 + h * 0.46, font_size=h * 0.27, align="center", valign="center", font="serif",
         weight=600, like=lay,
     ).numpy()
     right_sub = dd.text_field(
-        "PRESS", x=x0 + w * 0.72, y=y0 + h * 0.66, size=h * 0.11, align="center", valign="center", font="serif",
+        "PRESS", x=x0 + w * 0.72, y=y0 + h * 0.66, font_size=h * 0.11, align="center", valign="center", font="serif",
         like=lay,
     ).numpy()
     call("emboss", lay, shape=dd.Field(np.maximum(rule, left_rose), extent=lay.extent), inch=INCH)
@@ -559,7 +559,7 @@ def badge(lay: dd.Layer, letter: str = "A") -> dd.Field:
 
     disc = _supersample(fn, lay).numpy()
     x0, y0, w, h = lay.extent
-    t = dd.text_field(letter, x=x0 + w / 2, y=y0 + h / 2, size=min(w, h) * 0.5, align="center", valign="center",
+    t = dd.text_field(letter, x=x0 + w / 2, y=y0 + h / 2, font_size=min(w, h) * 0.5, align="center", valign="center",
                       font="display", weight=800, like=lay).numpy()
     return dd.Field(np.clip(disc - t, 0, 1), extent=lay.extent)
 

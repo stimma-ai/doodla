@@ -75,7 +75,7 @@ def frame(layer, x, y, w, h, color="#c9c2b6"):
 
 def fitted(size: float, text: str, width: float, **kw) -> float:
     """`size`, or smaller so one line of `text` fits `width`."""
-    lines = dd.text_layout(text, size=size, wrap="none", glyphs=False, **kw)["lines"]
+    lines = dd.text_layout(text, font_size=size, wrap="none", glyphs=False, **kw)["lines"]
     w = max(ln["width"] for ln in lines)
     return min(size, size * width / w) if w > 0 else size
 
@@ -84,23 +84,23 @@ def specimen(family: str, role: str, note: str, sample: str, size: float = 64, i
              features: str = "", weights: bool = True) -> dd.Layer:
     L = card()
     f = dict(font=family, features=features)
-    L.text(family, 40, 92, size=fitted(size, family, 560, **f), fill=INK, **f)
-    L.text(f"{role}  ·  {note}", 42, 136, size=13, font="Inter", weight=500, fill=MUTED, tracking=40)
+    L.text(family, 40, 92, font_size=fitted(size, family, 560, **f), fill=INK, **f)
+    L.text(f"{role}  ·  {note}", 42, 136, font_size=13, font="Inter", weight=500, fill=MUTED, tracking=40)
     L = hline(L, 40, 600, 154, 1, "#d8d1c4")
     y = 196
     for line in ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789 &?!@#%(€$£)"):
-        L.text(line, 40, y, size=fitted(26, line, 560, **f), fill=INK, **f)
+        L.text(line, 40, y, font_size=fitted(26, line, 560, **f), fill=INK, **f)
         y += 38
     y += 40
     for s_ in (40, 24, 15, 10):
-        L.text(sample, 40, y, size=fitted(s_, sample, 560, **f), fill=INK, **f)
+        L.text(sample, 40, y, font_size=fitted(s_, sample, 560, **f), fill=INK, **f)
         y += s_ * 1.3 + 12
     if italic:
-        L.text(sample, 40, y + 22, size=fitted(24, sample, 560, style="italic", **f), style="italic", fill=INK, **f)
+        L.text(sample, 40, y + 22, font_size=fitted(24, sample, 560, style="italic", **f), style="italic", fill=INK, **f)
     if weights:
         for x, (name, w) in zip((40, 180, 320, 460), (("Light", 300), ("Regular", 400), ("Bold", 700),
                                                          ("Black", 900))):
-            L.text(name, x, 600, size=18, weight=w, fill=MUTED, **f)
+            L.text(name, x, 600, font_size=18, weight=w, fill=MUTED, **f)
     return L
 
 
@@ -126,25 +126,25 @@ def specimens():
 
 def variable_axes():
     L = card()
-    L.text("Variable weight", 40, 64, size=30, font="Inter", weight=700, fill=INK)
-    L.text("one Inter file, any weight from 100 to 900", 40, 92, size=14, font="Inter", fill=MUTED)
+    L.text("Variable weight", 40, 64, font_size=30, font="Inter", weight=700, fill=INK)
+    L.text("one Inter file, any weight from 100 to 900", 40, 92, font_size=14, font="Inter", fill=MUTED)
     y = 150
     for w in range(100, 1000, 100):
-        L.text("Hamburgefonstiv", 40, y, size=40, font="Inter", weight=w, fill=INK)
-        L.text(str(w), 560, y, size=14, font="JetBrains Mono", fill=MUTED, align="right")
+        L.text("Hamburgefonstiv", 40, y, font_size=40, font="Inter", weight=w, fill=INK)
+        L.text(str(w), 560, y, font_size=14, font="JetBrains Mono", fill=MUTED, align="right")
         y += 52
     return L
 
 
 def justified():
     L = card()
-    L.text("On the Page", 60, 68, size=34, font="EB Garamond", weight=500, fill=INK)
-    L.text("justified optimal-fit breaking and hyphenation, EB Garamond, oldstyle figures", 60, 94, size=13.5,
+    L.text("On the Page", 60, 68, font_size=34, font="EB Garamond", weight=500, fill=INK)
+    L.text("justified optimal-fit breaking and hyphenation, EB Garamond, oldstyle figures", 60, 94, font_size=13.5,
            font="EB Garamond", style="italic", fill=MUTED)
     L = hline(L, 60, 580, 114, 0.8, "#cfc6b8")
     body = WORDS + "In 1923 the shop set 2,450 pages by hand."
-    L.text(body, 60, 132, 520, 145, size=16.5, font="EB Garamond", leading=23, align="justify", features="onum")
-    lay = dd.text_layout(body, 60, 132, 520, 145, size=16.5, font="EB Garamond", leading=23, align="justify",
+    L.text(body, 60, 132, 520, 145, font_size=16.5, font="EB Garamond", leading=23, align="justify", features="onum")
+    lay = dd.text_layout(body, 60, 132, 520, 145, font_size=16.5, font="EB Garamond", leading=23, align="justify",
                          features="onum", glyphs=False)
     for x in (60, 580):
         L = paint(L, _vline_cov(L, x, 126, lay["bounds"][1] + lay["bounds"][3] + 2), "#d06a4e")
@@ -161,9 +161,9 @@ def justified():
         "reads quietly at any measure, from a wide folio to a pocket two-column edition."
     )
     for cx, txt in ((60, col1), (336, col2)):
-        L.text(txt, cx, y_col, 244, 300, size=15.5, font="EB Garamond", leading=21.5, align="justify",
+        L.text(txt, cx, y_col, 244, 300, font_size=15.5, font="EB Garamond", leading=21.5, align="justify",
                features="onum")
-        cl = dd.text_layout(txt, cx, y_col, 244, 300, size=15.5, font="EB Garamond", leading=21.5, align="justify",
+        cl = dd.text_layout(txt, cx, y_col, 244, 300, font_size=15.5, font="EB Garamond", leading=21.5, align="justify",
                             features="onum", glyphs=False)
         for x in (cx, cx + 244):
             L = paint(L, _vline_cov(L, x, y_col - 4, cl["bounds"][1] + cl["bounds"][3] + 2), "#d06a4e")
@@ -178,9 +178,9 @@ def _vline_cov(L, x, y0, y1, w=0.6):
 
 def features():
     L = card()
-    L.text("OpenType features", 40, 60, size=30, font="Inter", weight=700, fill=INK)
-    L.text("off", 230, 100, size=13, font="Inter", weight=600, fill=MUTED, tracking=80)
-    L.text("on", 440, 100, size=13, font="Inter", weight=600, fill=MUTED, tracking=80)
+    L.text("OpenType features", 40, 60, font_size=30, font="Inter", weight=700, fill=INK)
+    L.text("off", 230, 100, font_size=13, font="Inter", weight=600, fill=MUTED, tracking=80)
+    L.text("on", 440, 100, font_size=13, font="Inter", weight=600, fill=MUTED, tracking=80)
     rows = [
         ("small_caps", "Small Capitals", "EB Garamond", "normal", "smcp"),
         ("oldstyle", "1984 · 2025", "EB Garamond", "normal", "onum"),
@@ -195,9 +195,9 @@ def features():
     ]
     y = 150
     for label, sample, font, style, feat in rows:
-        L.text(label, 40, y, size=12, font="JetBrains Mono", fill=MUTED)
-        L.text(sample, 230, y, size=26, font=font, style=style, fill=INK)
-        L.text(sample, 440, y, size=26, font=font, style=style, features=feat, fill="#8a2b1c")
+        L.text(label, 40, y, font_size=12, font="JetBrains Mono", fill=MUTED)
+        L.text(sample, 230, y, font_size=26, font=font, style=style, fill=INK)
+        L.text(sample, 440, y, font_size=26, font=font, style=style, features=feat, fill="#8a2b1c")
         L = hline(L, 40, 600, y + 14, 0.5, "#e2dccf")
         y += 47
     return L
@@ -205,32 +205,32 @@ def features():
 
 def complex_scripts():
     L = card()
-    L.text("Scripts and directions", 40, 60, size=30, font="Inter", weight=700, fill=INK)
-    L.text("shaping with fallback fonts; right to left by the bidi algorithm", 40, 86, size=13, font="Inter",
+    L.text("Scripts and directions", 40, 60, font_size=30, font="Inter", weight=700, fill=INK)
+    L.text("shaping with fallback fonts; right to left by the bidi algorithm", 40, 86, font_size=13, font="Inter",
            fill=MUTED)
-    L.text("مرحبا بالعالم", 600, 160, size=44, align="right", fill=INK)
-    L.text("שלום עולם", 600, 230, size=40, align="right", fill=INK)
-    L.text("नमस्ते दुनिया", 40, 230, size=36, fill=INK)
-    L.text("Καλημέρα κόσμε · Привет, мир", 40, 290, size=28, fill=INK)
-    L.text("Tiếng Việt có dấu · Ærøskøbing · Łódź", 40, 336, size=26, font="EB Garamond", fill=INK)
-    L.text("The price is 120 ש״ח (about 32 €) today.", 40, 386, size=22, fill=INK)
+    L.text("مرحبا بالعالم", 600, 160, font_size=44, align="right", fill=INK)
+    L.text("שלום עולם", 600, 230, font_size=40, align="right", fill=INK)
+    L.text("नमस्ते दुनिया", 40, 230, font_size=36, fill=INK)
+    L.text("Καλημέρα κόσμε · Привет, мир", 40, 290, font_size=28, fill=INK)
+    L.text("Tiếng Việt có dấu · Ærøskøbing · Łódź", 40, 336, font_size=26, font="EB Garamond", fill=INK)
+    L.text("The price is 120 ש״ח (about 32 €) today.", 40, 386, font_size=22, fill=INK)
     para = ("اللغة العربية من أكثر اللغات انتشارا في العالم، وتكتب من اليمين إلى اليسار بحروف متصلة "
             "تتغير أشكالها بحسب موقعها في الكلمة.")
-    L.text(para, 40, 420, 560, size=24, leading=40, align="right", direction="rtl", fill=INK)
+    L.text(para, 40, 420, 560, font_size=24, leading=40, align="right", direction="rtl", fill=INK)
     return L
 
 
 def fit_boxes():
     L = card()
-    L.text("Fit to a box", 40, 60, size=30, font="Inter", weight=700, fill=INK)
-    L.text("fit='box' picks the largest size that wraps into each frame", 40, 86, size=13, font="Inter",
+    L.text("Fit to a box", 40, 60, font_size=30, font="Inter", weight=700, fill=INK)
+    L.text("fit='box' picks the largest size that wraps into each frame", 40, 86, font_size=13, font="Inter",
            fill=MUTED)
     boxes = [(40, 120, 560, 120), (40, 270, 260, 330), (330, 270, 270, 150), (330, 450, 270, 150)]
     msg = "Set this sentence as large as the frame allows"
     for i, (x, y, w, h) in enumerate(boxes):
         L = frame(L, x, y, w, h)
         font = ["Playfair Display", "Inter", "EB Garamond", "JetBrains Mono"][i]
-        L.text(msg, x + 8, y + 8, w - 16, h - 16, size=200, font=font, fit="box", align="center",
+        L.text(msg, x + 8, y + 8, w - 16, h - 16, font_size=200, font=font, fit="box", align="center",
                valign="center", weight=700 if i == 1 else 400, fill=INK)
     return L
 
@@ -241,31 +241,31 @@ def fit_boxes():
 
 def wedding():
     L = card("#fbf8f1")
-    L.text("together with their families", 320, 120, size=15, font="EB Garamond", features="all_small_caps",
+    L.text("together with their families", 320, 120, font_size=15, font="EB Garamond", features="all_small_caps",
            tracking=180, align="center", fill=MUTED)
-    L.text("Ada", 300, 245, size=104, font="Great Vibes", align="right", fill=INK)
-    L.text("&", 320, 290, size=70, font="Playfair Display", style="italic", align="center", fill=GOLD)
-    L.text("Lin", 330, 345, size=104, font="Great Vibes", align="left", fill=INK)
-    L.text("request the pleasure of your company", 320, 410, size=20, font="EB Garamond", style="italic",
+    L.text("Ada", 300, 245, font_size=104, font="Great Vibes", align="right", fill=INK)
+    L.text("&", 320, 290, font_size=70, font="Playfair Display", style="italic", align="center", fill=GOLD)
+    L.text("Lin", 330, 345, font_size=104, font="Great Vibes", align="left", fill=INK)
+    L.text("request the pleasure of your company", 320, 410, font_size=20, font="EB Garamond", style="italic",
            align="center", fill=INK)
     L = hline(L, 250, 390, 438, 0.8, GOLD)
-    L.text("Saturday, the fourteenth of June 2025", 320, 476, size=18, font="EB Garamond",
+    L.text("Saturday, the fourteenth of June 2025", 320, 476, font_size=18, font="EB Garamond",
            features="onum", align="center", fill=INK)
-    L.text("at four o’clock in the afternoon", 320, 502, size=18, font="EB Garamond", align="center", fill=INK)
-    L.text("Villa Aurora · Fiesole · Florence", 320, 560, size=14, font="EB Garamond",
+    L.text("at four o’clock in the afternoon", 320, 502, font_size=18, font="EB Garamond", align="center", fill=INK)
+    L.text("Villa Aurora · Fiesole · Florence", 320, 560, font_size=14, font="EB Garamond",
            features="all_small_caps", tracking=160, align="center", fill=MUTED)
     return L
 
 
 def poster():
     L = card("#14213d")
-    L.text("NIGHT", 36, 36, 568, size=100, font="Inter", weight=900, fit="width", tracking=-25,
+    L.text("NIGHT", 36, 36, 568, font_size=100, font="Inter", weight=900, fit="width", tracking=-25,
            valign="top", fill=None, stroke="#fca311", stroke_weight=2.5)
-    L.text("NIGHT", 36, 214, 568, size=100, font="Inter", weight=900, fit="width", tracking=-25,
+    L.text("NIGHT", 36, 214, 568, font_size=100, font="Inter", weight=900, fit="width", tracking=-25,
            valign="top", fill="#fca311")
-    L.text("MARKET", 36, 392, 568, size=100, font="Inter", weight=900, fit="width", tracking=-25,
+    L.text("MARKET", 36, 392, 568, font_size=100, font="Inter", weight=900, fit="width", tracking=-25,
            valign="top", fill="#e5e5e5", stroke="#fca311", stroke_weight=6, stroke_behind=True)
-    L.text("FRIDAYS · 8 PM TILL LATE · PIER 9", 320, 604, size=18, font="Inter", weight=600, tracking=260,
+    L.text("FRIDAYS · 8 PM TILL LATE · PIER 9", 320, 604, font_size=18, font="Inter", weight=600, tracking=260,
            align="center", fill="#fca311")
     return L
 
@@ -274,17 +274,17 @@ def label():
     L = card("#efe7d6")
     L = frame(L, 70, 70, 500, 500, "#7b2d26")
     L = frame(L, 80, 80, 480, 480, "#7b2d26")
-    L.text("Domaine des Collines", 320, 210, size=46, font="Playfair Display", style="italic",
+    L.text("Domaine des Collines", 320, 210, font_size=46, font="Playfair Display", style="italic",
            align="center", fill="#7b2d26")
     L = hline(L, 200, 440, 250, 0.8, "#7b2d26")
-    L.text("Grand Réserve", 320, 300, size=26, font="EB Garamond", features="all_small_caps", tracking=320,
+    L.text("Grand Réserve", 320, 300, font_size=26, font="EB Garamond", features="all_small_caps", tracking=320,
            align="center", fill=INK)
-    L.text("Pinot Noir", 320, 350, size=22, font="EB Garamond", features="small_caps", tracking=120,
+    L.text("Pinot Noir", 320, 350, font_size=22, font="EB Garamond", features="small_caps", tracking=120,
            align="center", fill=INK)
-    L.text("Vallée de la Loire · 2019", 320, 390, size=20, font="EB Garamond", features="small_caps onum",
+    L.text("Vallée de la Loire · 2019", 320, 390, font_size=20, font="EB Garamond", features="small_caps onum",
            tracking=100, align="center", fill=INK)
     L = hline(L, 260, 380, 430, 0.8, "#7b2d26")
-    L.text("mis en bouteille au domaine", 320, 490, size=15, font="EB Garamond", style="italic",
+    L.text("mis en bouteille au domaine", 320, 490, font_size=15, font="EB Garamond", style="italic",
            align="center", fill=MUTED)
     return L
 
@@ -294,19 +294,19 @@ def badge():
     cx = cy = 320
     for r, w in ((290, 3), (282, 1), (190, 1), (182, 3)):
         L = ring(L, cx, cy, r, w, "#23395d")
-    L.text_on_circle("HANDSET IN THE STUDIO", cx, cy, 214, size=36, font="Inter", weight=800, tracking=160,
+    L.text_on_circle("HANDSET IN THE STUDIO", (cx, cy), 214, font_size=36, font="Inter", weight=800, tracking=160,
                      fill="#23395d")
-    L.text_on_circle("EST. MMXXV · DOODLA TYPE", cx, cy, 252, angle="90deg", direction="counterclockwise",
-                     size=30, font="Inter", weight=600, tracking=180, fill="#23395d")
-    L.text("D", cx, cy, size=210, font="Playfair Display", weight=900, align="center", valign="center",
+    L.text_on_circle("EST. MMXXV · DOODLA TYPE", (cx, cy), 252, angle="90deg", direction="counterclockwise",
+                     font_size=30, font="Inter", weight=600, tracking=180, fill="#23395d")
+    L.text("D", cx, cy, font_size=210, font="Playfair Display", weight=900, align="center", valign="center",
            fill="#b5452b")
     return L
 
 
 def wavy():
     L = card()
-    L.text("Type on a path", 40, 60, size=30, font="Inter", weight=700, fill=INK)
-    L.text("rigid letters above; bent letters (warp=True) below", 40, 86, size=13, font="Inter", fill=MUTED)
+    L.text("Type on a path", 40, 60, font_size=30, font="Inter", weight=700, fill=INK)
+    L.text("rigid letters above; bent letters (warp=True) below", 40, 86, font_size=13, font="Inter", fill=MUTED)
     xs = np.linspace(20, 620, 400)
     for k, (y0, warp, font, size) in enumerate(((240, False, "EB Garamond", 40), (450, True, "Playfair Display", 56))):
         pts = [(float(x), y0 + 55 * math.sin((x - 20) / 95.0)) for x in xs]
@@ -316,14 +316,14 @@ def wavy():
             cov[iy - 1:iy + 2, ix - 1:ix + 2] = 0.6
         L = paint(L, cov, "#d06a4e")
         L.text_on_path("along a wave the letters follow the curve" if not warp else "bending letters flow",
-                       pts, size=size, font=font, align="center", warp=warp, fill=INK,
+                       pts, font_size=size, font=font, align="center", warp=warp, fill=INK,
                        style="italic" if warp else "normal", shift=6)
     return L
 
 
 def distance_field():
     like = card()
-    sd = dd.text_field("Ag", 60, 470, size=420, font="Playfair Display", weight=900, like=like,
+    sd = dd.text_field("Ag", 60, 470, font_size=420, font="Playfair Display", weight=900, like=like,
                        kind="distance").numpy()
     band = 6.0
     t = np.clip(-sd / 60, 0, 1)
@@ -338,13 +338,13 @@ def distance_field():
     rgb = rgb * (1 - edge[..., None]) + 0.1 * edge[..., None]
     a = np.concatenate([rgb, np.ones_like(sd)[..., None]], -1).astype(np.float32)
     L = dd.Layer.from_numpy(a)
-    L.text("signed distance, isolines every 6 units", 40, 610, size=14, font="Inter", fill=INK)
+    L.text("signed distance, isolines every 6 units", 40, 610, font_size=14, font="Inter", fill=INK)
     return L
 
 
 def emboss():
     like = card()
-    h = dd.text_field("Relief", 50, 200, 520, size=200, font="Playfair Display", weight=700, style="italic",
+    h = dd.text_field("Relief", 50, 200, 520, font_size=200, font="Playfair Display", weight=700, style="italic",
                       like=like, kind="bevel", spread=7, fit="width").numpy()
     h = np.sin(h * math.pi / 2) ** 0.7
     gy, gx = np.gradient(h * 9.0)
@@ -358,13 +358,13 @@ def emboss():
     rgb = base[None, None, :] * (0.78 + 0.32 * (shade / flat))[..., None]
     a = np.concatenate([np.clip(rgb, 0, 1), np.ones_like(h)[..., None]], -1).astype(np.float32)
     L = dd.Layer.from_numpy(a)
-    L.text("text_field(kind='bevel') lit as a height", 40, 610, size=14, font="Inter", fill=MUTED)
+    L.text("text_field(kind='bevel') lit as a height", 40, 610, font_size=14, font="Inter", fill=MUTED)
     return L
 
 
 def mask():
     like = card("#101014")
-    cov = dd.text_field("BLOOM", 30, 70, 580, size=200, font="Playfair Display", weight=900, like=like,
+    cov = dd.text_field("BLOOM", 30, 70, 580, font_size=200, font="Playfair Display", weight=900, like=like,
                         fit="width", valign="top").numpy()
     yy, xx = np.mgrid[0:W, 0:W] / W
     n = dd.noise(scale=90, octaves=4, like=like).numpy()
@@ -374,7 +374,7 @@ def mask():
     bg = np.array([0.063, 0.063, 0.078])
     out = bg + (rgb - bg) * cov[..., None]
     L = dd.Layer.from_numpy(np.concatenate([out, np.ones((W, W, 1))], -1).astype(np.float32))
-    L.text("text_field() as a mask over color and noise", 40, 330, size=15, font="Inter", fill="#9a98a6")
+    L.text("text_field() as a mask over color and noise", 40, 330, font_size=15, font="Inter", fill="#9a98a6")
     cnv = dd.Canvas(W, W)
     cnv.text_size(150)
     cnv.text_font("Inter")
@@ -392,12 +392,12 @@ def mask():
 
 def strokes():
     L = card()
-    L.text("Outline", 40, 130, size=96, font="Playfair Display", weight=900, fill=None, stroke=INK,
+    L.text("Outline", 40, 130, font_size=96, font="Playfair Display", weight=900, fill=None, stroke=INK,
            stroke_weight=1.6)
-    L.text("Inline", 40, 260, size=96, font="Inter", weight=900, fill="#2a6f97", stroke=PAPER, stroke_weight=1.8)
-    L.text("Shadow", 46, 396, size=96, font="Inter", weight=900, fill="#d6cfc2")
-    L.text("Shadow", 40, 390, size=96, font="Inter", weight=900, fill="#b5452b")
-    L.text("Sticker", 40, 530, size=96, font="Great Vibes", fill="#1d1b22", stroke="white", stroke_weight=14,
+    L.text("Inline", 40, 260, font_size=96, font="Inter", weight=900, fill="#2a6f97", stroke=PAPER, stroke_weight=1.8)
+    L.text("Shadow", 46, 396, font_size=96, font="Inter", weight=900, fill="#d6cfc2")
+    L.text("Shadow", 40, 390, font_size=96, font="Inter", weight=900, fill="#b5452b")
+    L.text("Sticker", 40, 530, font_size=96, font="Great Vibes", fill="#1d1b22", stroke="white", stroke_weight=14,
            stroke_behind=True)
     return L
 
@@ -407,15 +407,15 @@ def canvas_paint():
     p = dd.Canvas(W, W, background=PAPER)
     p.no_stroke()
     p.fill(INK)
-    p.text("Canvas paint", 40, 60, size=30, font="Inter", weight=700)
+    p.text("Canvas paint", 40, 60, font_size=30, font="Inter", weight=700)
     p.fill(MUTED)
-    p.text("gradient fill, gradient stroke, rotation, multiply", 40, 86, size=13, font="Inter")
+    p.text("gradient fill, gradient stroke, rotation, multiply", 40, 86, font_size=13, font="Inter")
     p.fill(p.linear_gradient(40, 0, 600, 0, ["#e4572e", "#f3a712", "#29335c"]))
-    p.text("SUNSET", 40, 230, size=150, font="Inter", weight=900, tracking=-20)
+    p.text("SUNSET", 40, 230, font_size=150, font="Inter", weight=900, tracking=-20)
     p.no_fill()
     p.stroke(p.linear_gradient(0, 260, 0, 400, ["#29335c", "#a8822f"]))
     p.stroke_weight(2.5)
-    p.text("Outline", 40, 390, size=130, font="Playfair Display", weight=900)
+    p.text("Outline", 40, 390, font_size=130, font="Playfair Display", weight=900)
     p.push()
     p.translate(330, 560)
     p.rotate(-0.1)
@@ -423,7 +423,7 @@ def canvas_paint():
     p.blend_mode("multiply")
     for i, c in enumerate(("#f3a712", "#4cb5ae", "#e4572e")):
         p.fill(c)
-        p.text("overprint", 9 * i - 3, 8 * i - 8, size=96, font="EB Garamond", style="italic", weight=700,
+        p.text("overprint", 9 * i - 3, 8 * i - 8, font_size=96, font="EB Garamond", style="italic", weight=700,
                align="center")
     p.pop()
     return p
@@ -431,32 +431,32 @@ def canvas_paint():
 
 def synthetic():
     L = card()
-    L.text("Synthetic bold and oblique", 40, 60, size=30, font="Inter", weight=700, fill=INK)
-    L.text("Great Vibes has one face; the rest is drawn from it", 40, 86, size=13, font="Inter", fill=MUTED)
+    L.text("Synthetic bold and oblique", 40, 60, font_size=30, font="Inter", weight=700, fill=INK)
+    L.text("Great Vibes has one face; the rest is drawn from it", 40, 86, font_size=13, font="Inter", fill=MUTED)
     rows = (("regular", {}), ("bold (synthetic)", {"weight": 700}), ("oblique (synthetic)", {"style": "italic"}),
             ("bold oblique", {"weight": 800, "style": "italic"}))
     y = 190
     for label, kw in rows:
-        L.text(label, 40, y - 62, size=12, font="JetBrains Mono", fill=MUTED)
-        L.text("Evening Garden", 40, y, size=64, font="Great Vibes", fill=INK, **kw)
+        L.text(label, 40, y - 62, font_size=12, font="JetBrains Mono", fill=MUTED)
+        L.text("Evening Garden", 40, y, font_size=64, font="Great Vibes", fill=INK, **kw)
         y += 118
     return L
 
 
 def multiline_paths():
     L = card()
-    L.text("Lines along paths", 40, 60, size=30, font="Inter", weight=700, fill=INK)
-    L.text("each further line follows the parallel curve", 40, 86, size=13, font="Inter", fill=MUTED)
+    L.text("Lines along paths", 40, 60, font_size=30, font="Inter", weight=700, fill=INK)
+    L.text("each further line follows the parallel curve", 40, 86, font_size=13, font="Inter", fill=MUTED)
     xs = np.linspace(30, 610, 300)
     pts = [(float(x), 190 + 40 * math.sin((x - 30) / 90.0)) for x in xs]
     L.text_on_path("The river runs along its banks\nand the meadow follows it down\nto the sea at evening",
-                   pts, size=22, leading=30, font="EB Garamond", align="center", fill=INK)
+                   pts, font_size=22, leading=30, font="EB Garamond", align="center", fill=INK)
     L = ring(L, 320, 470, 150, 1.2, "#c9c2b6")
-    L.text_on_circle("SEASIDE ROWING CLUB\nFOUNDED IN THE SPRING", 320, 470, 128, size=22, leading=30,
+    L.text_on_circle("SEASIDE ROWING CLUB\nFOUNDED IN THE SPRING", (320, 470), 128, font_size=22, leading=30,
                      font="Inter", weight=700, tracking=120, fill="#23395d")
-    L.text_on_circle("EST. MMXXV", 320, 470, 150, angle="90deg", direction="counterclockwise", size=18,
+    L.text_on_circle("EST. MMXXV", (320, 470), 150, angle="90deg", direction="counterclockwise", font_size=18,
                      font="Inter", weight=600, tracking=200, shift=-18, fill="#23395d")
-    L.text("1925", 320, 470, size=44, font="Playfair Display", weight=900, align="center", valign="center",
+    L.text("1925", 320, 470, font_size=44, font="Playfair Display", weight=900, align="center", valign="center",
            fill="#b5452b")
     return L
 
@@ -472,8 +472,8 @@ def _hexagon(cx, cy, r):
 
 def in_shapes():
     L = card()
-    L.text("Text inside shapes", 40, 60, size=30, font="Inter", weight=700, fill=INK)
-    L.text("each line as wide as the shape at its height", 40, 86, size=13, font="Inter", fill=MUTED)
+    L.text("Text inside shapes", 40, 60, font_size=30, font="Inter", weight=700, fill=INK)
+    L.text("each line as wide as the shape at its height", 40, 86, font_size=13, font="Inter", fill=MUTED)
     circ = _poly_circle(180, 330, 150)
     hexa = _hexagon(470, 330, 150)
     cov = np.zeros((W, W), np.float32)
@@ -486,10 +486,10 @@ def in_shapes():
                 cov[int(y), int(x)] = 0.5
     L = paint(L, cov, "#d06a4e")
     words = WORDS.strip()
-    L.text(words, size=12.5, font="EB Garamond", inside=circ, align="justify", valign="center", fill=INK)
-    L.text(words, size=40, font="Inter", inside=hexa, fit="box", align="center", valign="center", fill="#23395d")
+    L.text(words, font_size=12.5, font="EB Garamond", inside=circ, align="justify", valign="center", fill=INK)
+    L.text(words, font_size=40, font="Inter", inside=hexa, fit="box", align="center", valign="center", fill="#23395d")
     tri = [(320, 500), (600, 620), (40, 620)]
-    L.text("a pyramid of words widening toward its base, set with no hyphens", size=40, font="Playfair Display",
+    L.text("a pyramid of words widening toward its base, set with no hyphens", font_size=40, font="Playfair Display",
            inside=tri, fit="box", align="center", hyphenate="off", fill="#b5452b")
     return L
 
@@ -501,7 +501,7 @@ def tiny():
     y = 12.0
     for font in ("Inter", "EB Garamond", "Playfair Display"):
         for pt in (6, 7, 8, 9):
-            L.text(f"{pt} pt  Hamburgefonstiv 0123", 8, y, size=pt, font=font, fill="black", _inch=72)
+            L.text(f"{pt} pt  Hamburgefonstiv 0123", 8, y, font_size=pt, font=font, fill="black", _inch=72)
             y += pt * 1.3
         y += 5
     return L
@@ -561,17 +561,17 @@ def headline_field(p, seed: int = 1):
     """A headline as a signed distance field on the canvas grid."""
     p.text_font("Playfair Display")
     p.text_weight(900)
-    p.text_field("Doodla", 60, 700, size=300, kind="distance")
+    p.text_field("Doodla", 60, 700, font_size=300, kind="distance")
 
 
 # Sweeps and op benchmarks share these arguments: readable on the standard input.
 ARGS = {
-    "text": {"text": WORDS, "x": 60, "y": 60, "width": 880, "size": 34, "font": "serif", "fill": "white"},
-    "text_layout": {"text": _WORDS500, "x": 40, "y": 40, "width": 920, "size": 14},
-    "text_paths": {"text": "Outline", "x": 60, "y": 600, "size": 240},
-    "text_field": {"text": "Doodla", "x": 60, "y": 700, "size": 300, "kind": "distance"},
-    "text_on_path": {"text": "along a curving path the letters ride", "size": 40, "fill": "white"},
-    "text_on_circle": {"text": "AROUND THE WHOLE CIRCLE OF TYPE", "cx": 500, "cy": 500, "radius": 300, "size": 48,
+    "text": {"text": WORDS, "x": 60, "y": 60, "width": 880, "font_size": 34, "font": "serif", "fill": "white"},
+    "text_layout": {"text": _WORDS500, "x": 40, "y": 40, "width": 920, "font_size": 14},
+    "text_paths": {"text": "Outline", "x": 60, "y": 600, "font_size": 240},
+    "text_field": {"text": "Doodla", "x": 60, "y": 700, "font_size": 300, "kind": "distance"},
+    "text_on_path": {"text": "along a curving path the letters ride", "font_size": 40, "fill": "white"},
+    "text_on_circle": {"text": "AROUND THE WHOLE CIRCLE OF TYPE", "cx": 500, "cy": 500, "radius": 300, "font_size": 48,
                        "fill": "white", "weight": 700},
     "register_font": {"data": np.frombuffer(
         (Path(__file__).resolve().parents[1] / "assets/fonts/greatvibes/GreatVibes-Regular.ttf").read_bytes(), np.uint8)},

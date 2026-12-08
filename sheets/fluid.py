@@ -106,7 +106,7 @@ def washes(p, seed: int = 3):
 @cell
 def resin_word(p, seed: int = 3):
     p.background(30, 34, 40)
-    word = dd.text_field("pour", x=150, y=150, align="center", valign="center", size=120, font="display", weight=800)
+    word = dd.text_field("pour", x=150, y=150, align="center", valign="center", font_size=120, font="display", weight=800)
     f = dd.fluid(absorbency=0, roughness=0.05)
     f.fill(word, depth="1.2mm", liquid="resin", color="#d99a1e", opacity=0.7, pigment=0.6)
     f.run(1)

@@ -106,7 +106,7 @@ def two_color(p, seed: int = 3):
     a.fill(0)
     a.circle(p.width * 0.4, p.height * 0.5, p.height * 0.7)
     p.riso(a, ink="pink", paper=fields)
-    t = p.text_field("Aa", p.width * 0.35, p.height * 0.8, size=p.height * 0.6, font="serif", weight=700)
+    t = p.text_field("Aa", p.width * 0.35, p.height * 0.8, font_size=p.height * 0.6, font="serif", weight=700)
     p.letterpress(t, ink="navy", paper=fields)
 
 
@@ -139,7 +139,7 @@ def preview_card(p, process: str = "riso", seed: int = 5):
     g = p.create_graphics(p.width, p.height)
     g.image(inputs.photo("pearl-earring", 256), 0, 0, p.width, p.width)
     getattr(p, process)(g, paper=fields)
-    t = p.text_field("Ag", p.width * 0.55, p.height * 0.8, size=p.height * 0.5, font="serif", weight=700)
+    t = p.text_field("Ag", p.width * 0.55, p.height * 0.8, font_size=p.height * 0.5, font="serif", weight=700)
     getattr(p, process)(t, ink="red", paper=fields)
 
 
@@ -319,7 +319,7 @@ def _fidelity_card(process, stock=None, **kw):
             p.background(255)
         do = getattr(p, process)
         do(tints, **kw)
-        do(p.text_field("Ag type", 120, 76, size=28, font="serif", weight=700), **kw)
+        do(p.text_field("Ag type", 120, 76, font_size=28, font="serif", weight=700), **kw)
         g = p.create_graphics(p.width, p.height)
         g.image(inputs.photo("pearl-earring", 256), 10, 88, 220, 64, fit="cover")
         do(g, **kw)
@@ -532,7 +532,7 @@ def test_region_render_matches_for_every_process(process):
         photo.image(inputs.photo("pearl-earring", 256), p.width * 0.45, p.height * 0.45, p.width * 0.5,
                     p.height * 0.5)
         getattr(p, process)(photo, ink="black", paper=fields, **kw)
-        t = p.text_field("Ag", p.width * 0.1, p.height * 0.9, size=p.height * 0.4, font="serif", weight=700)
+        t = p.text_field("Ag", p.width * 0.1, p.height * 0.9, font_size=p.height * 0.4, font="serif", weight=700)
         getattr(p, process)(t, ink="navy", paper=fields, **kw)
 
     _region_matches(card, (60.0, 40.0, 50.0, 40.0))

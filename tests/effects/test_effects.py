@@ -171,7 +171,7 @@ def test_drop_shadow_on_edge_text_in_program_stays_aligned_and_unclipped():
         g.no_stroke()
         g.fill("#1f6feb")
         g.rect(0, 0, 60, 40)
-        g.text("Hi", 185, 70, size=36, align="center", valign="center", fill="#1f6feb")
+        g.text("Hi", 185, 70, font_size=36, align="center", valign="center", fill="#1f6feb")
         g.drop_shadow(shadow_offset=(14, 12), blur=8, opacity=0.85, color="#000000")
         grown.append(g.extent)
 

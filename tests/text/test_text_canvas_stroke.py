@@ -22,7 +22,7 @@ def _draw(verb, c, **kw):
     elif verb == "text_on_path":
         c.text_on_path("Hello", [(10, 60), (190, 60)], **kw)
     elif verb == "text_on_circle":
-        c.text_on_circle("GO OUTSIDE", 100, 100, 70, **kw)
+        c.text_on_circle("GO OUTSIDE", (100, 100), 70, **kw)
     else:  # text flowed inside a shape
         c.text("Hello there", 0, 0, inside=[(20, 20), (180, 20), (180, 180), (20, 180)], **kw)
 

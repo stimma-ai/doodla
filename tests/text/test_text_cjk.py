@@ -24,7 +24,7 @@ if not _fonts_available():
 
 
 def fonts_of(text, **kw):
-    r = dd.text_layout(text, size=kw.pop("size", 20), **kw)
+    r = dd.text_layout(text, font_size=kw.pop("size", 20), **kw)
     return {g["text"]: g["font"] for g in r["glyphs"]}, r
 
 
@@ -68,7 +68,7 @@ def test_kana_and_hangul_imply_japanese_and_korean():
     assert fonts["東"] == "Noto Sans CJK SC"
     # Each paragraph is read on its own.
     fonts, _ = fonts_of("海です\n海입니다")
-    r = dd.text_layout("海です\n海입니다", size=20)
+    r = dd.text_layout("海です\n海입니다", font_size=20)
     seas = [g["font"] for g in r["glyphs"] if g["text"] == "海"]
     assert seas == ["Noto Sans CJK JP", "Noto Sans CJK KR"]
 
@@ -112,8 +112,8 @@ def test_canvas_lang_state_and_weights():
     c.pop()
     assert c.text_lang() == "ja"
     # Variable weights reach the CJK faces.
-    thin = dd.text_paths("永", size=40, weight=100)
-    black = dd.text_paths("永", size=40, weight=900)
+    thin = dd.text_paths("永", font_size=40, weight=100)
+    black = dd.text_paths("永", font_size=40, weight=900)
 
     def area(r):
         tot = 0.0
@@ -143,7 +143,7 @@ ZH = ("春节是中国最重要的传统节日。人们在除夕夜团聚，吃�
 @pytest.mark.parametrize("width", [77, 100, 131, 160, 203])
 @pytest.mark.parametrize("align", ["left", "justify"])
 def test_wraps_without_spaces_and_keeps_kinsoku(text, width, align):
-    r = dd.text_layout(text, width=width, size=12, align=align)
+    r = dd.text_layout(text, width=width, font_size=12, align=align)
     lines = [ln["text"] for ln in r["lines"]]
     assert len(lines) > 3
     assert "".join(lines) == text
@@ -164,7 +164,7 @@ def test_wraps_without_spaces_and_keeps_kinsoku(text, width, align):
 
 def test_mixed_latin_and_cjk_wraps_at_words_and_characters():
     text = "doodla 把 p5 的绘图方式带到 Python 里，program 可以 render 出 print-ready 的 PNG。"
-    r = dd.text_layout(text, width=120, size=12)
+    r = dd.text_layout(text, width=120, font_size=12)
     assert "".join(ln["text"] for ln in r["lines"]).replace(" ", "") == text.replace(" ", "")
     lines = [ln["text"] for ln in r["lines"]]
     assert len(lines) > 3
@@ -179,7 +179,7 @@ def test_mixed_latin_and_cjk_wraps_at_words_and_characters():
 
 def test_korean_breaks_and_measures():
     text = "서울에서 열리는 봄 축제에 여러분을 초대합니다. 음악과 음식, 그리고 불꽃놀이가 기다립니다."
-    r = dd.text_layout(text, width=150, size=14)
+    r = dd.text_layout(text, width=150, font_size=14)
     assert len(r["lines"]) >= 3
     assert all(ln["width"] <= 150 + 1e-6 for ln in r["lines"])
     assert {g["font"] for g in r["glyphs"] if g["text"].strip() and not g["text"].isascii()} == {"Noto Sans CJK KR"}
@@ -195,26 +195,26 @@ def test_metrics_are_square_ems():
     assert c.text_width("一二三四五") == pytest.approx(100.0, rel=1e-3)
     b = c.text_bounds("一二三四五", 10, 50)
     assert b["w"] == pytest.approx(100.0, rel=1e-3)
-    r = dd.text_layout("春", size=100)
+    r = dd.text_layout("春", font_size=100)
     x0, y0, w, h = r["ink"]
     # A Chinese character fills most of its em box.
     assert 70 < w <= 100 and 70 < h <= 100
 
 
 def test_fit_box_and_width_with_cjk():
-    r = dd.text_layout("新年快乐，万事如意，恭喜发财", width=200, height=90, fit="box", size=500)
+    r = dd.text_layout("新年快乐，万事如意，恭喜发财", width=200, height=90, fit="box", font_size=500)
     assert not r["overflow"]
-    assert r["size"] > 20
+    assert r["font_size"] > 20
     assert all(ln["width"] <= 200 + 1e-6 for ln in r["lines"])
     assert r["bounds"][3] <= 90 + 1e-6
-    r = dd.text_layout("新年快乐", width=300, fit="width", size=10)
+    r = dd.text_layout("新年快乐", width=300, fit="width", font_size=10)
     assert r["lines"][0]["width"] == pytest.approx(300, rel=1e-3)
-    assert r["size"] == pytest.approx(75, rel=1e-3)
+    assert r["font_size"] == pytest.approx(75, rel=1e-3)
 
 
 def test_flows_inside_a_circle():
     circle = [(100 + 90 * math.cos(t), 100 + 90 * math.sin(t)) for t in np.linspace(0, 2 * math.pi, 96)]
-    r = dd.text_layout(JA, inside=circle, size=11, align="center", fit="box")
+    r = dd.text_layout(JA, inside=circle, font_size=11, align="center", fit="box")
     assert not r["overflow"]
     assert len(r["lines"]) > 5
     for g in r["glyphs"]:
@@ -245,8 +245,8 @@ def test_missing_package_warns_in_facts(no_cjk_package):
     def card(p):
         p.background(255)
         p.fill(0)
-        p.text("新年快乐", 10, 50, size=24)
-        p.text("新年快乐", 10, 90, size=24)
+        p.text("新年快乐", 10, 50, font_size=24)
+        p.text("新年快乐", 10, 90, font_size=24)
 
     img = dd.render(card, width=200)
     warns = [w for w in img.facts["warnings"] if "doodla-fonts-cjk" in w]
@@ -268,7 +268,7 @@ def test_no_warning_and_nothing_missing_with_the_package():
     def card(p):
         p.background(255)
         p.fill(0)
-        p.text("新年快乐 こんにちは 안녕하세요", 10, 50, size=16)
+        p.text("新年快乐 こんにちは 안녕하세요", 10, 50, font_size=16)
 
     img = dd.render(card, width=300)
     assert not any("doodla-fonts-cjk" in w for w in img.facts["warnings"])
@@ -290,7 +290,7 @@ def test_latin_only_programs_do_not_load_cjk(monkeypatch):
 
 def test_ragged_cjk_lines_fill_the_measure():
     width = 12 * 15
-    r = dd.text_layout(JA, width=width, size=12)
+    r = dd.text_layout(JA, width=width, font_size=12)
     for ln in r["lines"][:-1]:
         # Short of the measure by at most a character and a kinsoku pull-back.
         assert ln["width"] >= width - 2 * 12 - 1e-6, ln

@@ -154,7 +154,7 @@ def test_text_ops_follow_the_transform(tname, verb):
         if verb == "text":
             c.text("Abc", 10, 30)
         elif verb == "text_on_circle":
-            c.text_on_circle("ABCDEF", 30, 30, 18)
+            c.text_on_circle("ABCDEF", (30, 30), 18)
         else:
             c.handwrite("abc", 10, 30, font_size=14)
 

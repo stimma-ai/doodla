@@ -79,7 +79,7 @@ def rd_prog(p):
 
 @dd.program(size=(320, 320))
 def rd_inside_prog(p):
-    mask = dd.text_field("go", x=160, y=230, size=220, align="center", weight=900)
+    mask = dd.text_field("go", x=160, y=230, font_size=220, align="center", weight=900)
     f = dd.reaction_diffusion(pattern="coral", scale=10, grow_from=mask, inside=mask, progress=0.6, seed=3)
     p.image(dd.colorize(f, ["black", "white"]), *p.extent[:2])
 

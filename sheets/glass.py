@@ -16,7 +16,7 @@ TITLE = "glass"
 # Benchmark and sweep inputs: the standard 1000-unit document (10 inches).
 
 _DOC = dd.Layer(1000.0, 1000.0, density=1.024)
-_WORD = dd.text_field("Glass", x=500, y=620, size=340, align="center", font="display", like=_DOC)
+_WORD = dd.text_field("Glass", x=500, y=620, font_size=340, align="center", font="display", like=_DOC)
 
 INPUTS = {
     "glass": "pearl-earring",
@@ -46,7 +46,7 @@ TARGETS = {
 def frosted_sign(p, word: str = "OPEN"):
     """A sign seen through frosted glass."""
     p.background("#f4efe4")
-    p.text(word, 500, 520, size=300, font="Inter", weight=900, align="center", valign="center", fill="#d2382b")
+    p.text(word, 500, 520, font_size=300, font="Inter", weight=900, align="center", valign="center", fill="#d2382b")
     p.glass(surface="frosted")
 
 
@@ -86,8 +86,8 @@ def _rgb(h: str) -> np.ndarray:
 def type_card(px: int, words=("OPEN", "late"), ground="#f4efe4") -> dd.Layer:
     """A card of bold colored type and rules: the thing seen behind the glass."""
     lay = dd.Layer(1000.0, 1000.0, density=px / 1000.0, background=ground)
-    lay.text(words[0], 500, 400, size=300, font="Inter", weight=900, align="center", valign="center", fill="#d2382b")
-    lay.text(words[1], 500, 690, size=230, font="Playfair Display", style="italic", weight=700, align="center",
+    lay.text(words[0], 500, 400, font_size=300, font="Inter", weight=900, align="center", valign="center", fill="#d2382b")
+    lay.text(words[1], 500, 690, font_size=230, font="Playfair Display", style="italic", weight=700, align="center",
              valign="center", fill="#1f3a6b")
     a = lay.numpy()
     n = a.shape[0]
@@ -115,8 +115,8 @@ def busy(px: int) -> dd.Layer:
         col = pal[rng.integers(len(pal))] * 0.6 + 0.4
         img = img * (1.0 - cov) + col * cov
     lay = _straight(img, px)
-    lay.text("glass", 500, 520, size=330, font="Inter", weight=900, align="center", valign="center", fill="#ffffff")
-    lay.text("over everything", 500, 760, size=80, font="Inter", weight=700, align="center", valign="center",
+    lay.text("glass", 500, 520, font_size=330, font="Inter", weight=900, align="center", valign="center", fill="#ffffff")
+    lay.text("over everything", 500, 760, font_size=80, font="Inter", weight=700, align="center", valign="center",
              fill="#1b1b2a")
     return lay
 
@@ -157,7 +157,7 @@ def stripes(px: int) -> dd.Layer:
 
 def words(lay: dd.Layer, text: str, size: float, font: str = "display", dy: float = 0.0, **kw) -> dd.Field:
     """Coverage of centered type on the layer's grid; size in document units."""
-    return dd.text_field(text, x=500, y=500 + dy, size=size, align="center", valign="center", font=font, like=lay,
+    return dd.text_field(text, x=500, y=500 + dy, font_size=size, align="center", valign="center", font=font, like=lay,
                          **kw)
 
 
@@ -410,7 +410,7 @@ def any_field(px):
     cells.append(lay)
     labels.append("prisms across, strong dispersion")
     lay = dd.Layer(1000.0, 1000.0, density=px / 1000.0, background="#f4efe4")
-    lay.text(FINE_PRINT + " " + FINE_PRINT, 60, 70, 880, 880, size=40, font="EB Garamond", leading=50,
+    lay.text(FINE_PRINT + " " + FINE_PRINT, 60, 70, 880, 880, font_size=40, font="EB Garamond", leading=50,
              fill="#2a2622")
     glass(lay, "magnifier", center=(560, 330), radius=210, power=3.0, rim="14", rim_color="#3b2f22")
     cells.append(lay)

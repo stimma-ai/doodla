@@ -157,7 +157,7 @@ fn write_caption(out: &mut Layer, band: [f32; 4], text: &str, ink: Color, font: 
             ("x".into(), Value::Str(format!("{}px", cx * d))),
             ("y".into(), Value::Str(format!("{}px", cy * d))),
             ("font".into(), font.clone()),
-            ("size".into(), Value::Str(format!("{}px", size * d))),
+            ("font_size".into(), Value::Str(format!("{}px", size * d))),
             ("align".into(), Value::Str("center".into())),
             ("valign".into(), Value::Str("center".into())),
         ]

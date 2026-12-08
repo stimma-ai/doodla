@@ -173,7 +173,7 @@ def type_layer(text: str = "Ag", px: int = CELL, size: float = 0.5, font: str = 
     """White type centered on a clear layer, set with doodla's own text."""
     layer = dd.Layer(DOC, DOC, density=px / DOC)
     kw = {"style": style} if style else {}
-    layer.text(text, DOC / 2, DOC / 2, size=DOC * size, font=font, weight=weight, align="center", valign="center",
+    layer.text(text, DOC / 2, DOC / 2, font_size=DOC * size, font=font, weight=weight, align="center", valign="center",
                fill="white", **kw)
     return layer
 

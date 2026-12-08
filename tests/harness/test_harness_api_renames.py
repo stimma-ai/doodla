@@ -117,3 +117,20 @@ def test_smoke_sources_take_center_and_emission():
     layer = dd.Layer(96, 96)
     layer.smoke(sources=[p, line, dd.smoke_ring((48, 60), 8)], t=1.0)
     assert layer.numpy()[..., 3].max() > 0
+
+
+def test_text_field_without_y_starts_at_the_top():
+    layer = dd.Layer(128, 96)
+    top = dd.text_field("Default", like=layer, font_size=20)
+    assert float(top.numpy().max()) > 0.9  # whole letters, not clipped descenders
+    on_baseline = dd.text_field("Default", 0, 0, like=layer, font_size=20)
+    assert float(on_baseline.numpy().max()) < 0.5
+    c = dd.Canvas(128, 96)
+    assert float(c.text_field("Default", font_size=20).numpy().max()) > 0.9
+
+
+def test_text_paths_has_flat_outlines_and_grouped_glyphs():
+    r = dd.text_paths("Hi", 10, 40, font_size=30)
+    assert len(r["outlines"]) == sum(len(g["contours"]) for g in r["glyphs"])
+    with pytest.raises(TypeError, match="'font_size'"):
+        dd.text_paths("Hi", 10, 40, size=30)

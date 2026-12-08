@@ -286,8 +286,8 @@ def _letterpress(depth, light, ink, word="Impress", stock="cotton_rag", **kw):
     def prog(p, seed: int = 4):
         p.paper(stock, light_angle=light, light_strength=0.8)
         fields = dd.paper_sheet(stock, light_angle=light, light_strength=0.8, like=p)
-        big = p.text_field(word, p.width * 0.06, p.height * 0.62, size=p.height * 0.5, font="serif", weight=700)
-        small = p.text_field("PRESSED INTO SOFT COTTON", p.width * 0.065, p.height * 0.86, size=p.height * 0.085,
+        big = p.text_field(word, p.width * 0.06, p.height * 0.62, font_size=p.height * 0.5, font="serif", weight=700)
+        small = p.text_field("PRESSED INTO SOFT COTTON", p.width * 0.065, p.height * 0.86, font_size=p.height * 0.085,
                              font="sans", weight=600, tracking=0.12)
         for art in (big, small):
             p.letterpress(art, ink=ink, deboss=depth, light=light, paper=fields, **kw)
@@ -382,7 +382,7 @@ def riso_poster(p, seed: int = 1):
     g = p.create_graphics(w, h)
     g.image(_photo("blue-marble"), w * 0.14, h * 0.06, w * 0.72, w * 0.72)
     p.riso(g, paper=fields)
-    t = p.text_field("THE BLUE MARBLE", w / 2, h * 0.93, size=h * 0.085, font="sans", weight=900, align="center")
+    t = p.text_field("THE BLUE MARBLE", w / 2, h * 0.93, font_size=h * 0.085, font="sans", weight=900, align="center")
     p.riso(t, ink="orange", paper=fields)
 
 

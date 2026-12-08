@@ -60,7 +60,7 @@ Also available as `registerFont`.
 *filter*. Draws text with real shaping (kerning, ligatures, any script, right to left). With width (and height) the text wraps in a box, with inside= it flows inside a shape; align, valign, leading, tracking and fit control the block.
 
 ```python
-layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
+layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -78,7 +78,7 @@ layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='ba
 | `hyphenate` | `'auto'` \| `'on'` \| `'off'` | `'auto'` |  | Word hyphenation in wrapped boxes: 'auto' hyphenates justified text, 'on' always, 'off' never. |
 | `inside` | points | `None` |  | A closed outline (points (x, y)) the lines flow inside, such as a circle or a polygon: each line takes the widest span of the shape across its height. Replaces the box; valign 'center' centers the text in the shape, fit 'box' sizes it to fill the shape. |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
-| `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
+| `font_size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
 | `style` | `'normal'` \| `'italic'` | `None` |  | 'italic' uses the family's italic, or slants the letters if it has none. |
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |
@@ -98,10 +98,10 @@ layer.text(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='ba
 
 ### `text_field`
 
-*field*. Text as a Field on the canvas grid, to emboss, foil, print, ink or mask with: 'coverage' (0..1 ink), 'distance' (signed distance in document units, negative inside the letters), 'bevel' (0 at the edge rising to 1 at spread inside) or 'halo' (1 at the edge falling to 0 at spread outside).
+*field*. Text as a Field on the canvas grid, to emboss, foil, print, ink or mask with: 'coverage' (0..1 ink), 'distance' (signed distance in document units, negative inside the letters), 'bevel' (0 at the edge rising to 1 at spread inside) or 'halo' (1 at the edge falling to 0 at spread outside). Called without y, the text starts at the top of the grid (valign='top'); with y it sits on that baseline.
 
 ```python
-dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, extent=None)
+dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', kind='coverage', spread=4.0, transform=None, *, like=None, extent=None)
 ```
 
 | parameter | type | default | range | |
@@ -119,7 +119,7 @@ dd.text_field(text, x=0.0, y=0.0, width=None, height=None, align='left', valign=
 | `hyphenate` | `'auto'` \| `'on'` \| `'off'` | `'auto'` |  | Word hyphenation in wrapped boxes: 'auto' hyphenates justified text, 'on' always, 'off' never. |
 | `inside` | points | `None` |  | A closed outline (points (x, y)) the lines flow inside, such as a circle or a polygon: each line takes the widest span of the shape across its height. Replaces the box; valign 'center' centers the text in the shape, fit 'box' sizes it to fill the shape. |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
-| `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
+| `font_size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
 | `style` | `'normal'` \| `'italic'` | `None` |  | 'italic' uses the family's italic, or slants the letters if it has none. |
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |
@@ -135,10 +135,10 @@ Also available as `textField`.
 
 ### `text_layout`
 
-*constructor*. Lays out text without drawing and returns its measurements as a dict: 'bounds' [x, y, w, h] of the block (line widths by ascent to descent), 'ink' [x, y, w, h] of the letters' actual ink (None for blank text), 'size' (the size used, after fit=), 'leading', 'ascent', 'descent', 'overflow' (True when text did not fit the box), 'lines' (each a dict: text, x, baseline, width, top, bottom, hyphenated) and, unless glyphs=False, 'glyphs' (each: text, index, x, y, advance, line, font, and missing, True when no loaded font has the character). Example: `r = dd.text_layout('Hello', 10, 40, size=24); r['ink']`.
+*constructor*. Lays out text without drawing and returns its measurements as a dict: 'bounds' [x, y, w, h] of the block (line widths by ascent to descent), 'ink' [x, y, w, h] of the letters' actual ink (None for blank text), 'font_size' (the size used, after fit=), 'leading', 'ascent', 'descent', 'overflow' (True when text did not fit the box), 'lines' (each a dict: text, x, baseline, width, top, bottom, hyphenated) and, unless glyphs=False, 'glyphs' (each: text, index, x, y, advance, line, font, and missing, True when no loaded font has the character). Example: `r = dd.text_layout('Hello', 10, 40, font_size=24); r['ink']`.
 
 ```python
-dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', glyphs=True)
+dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', glyphs=True)
 ```
 
 | parameter | type | default | range | |
@@ -156,7 +156,7 @@ dd.text_layout(text, x=0.0, y=0.0, width=None, height=None, align='left', valign
 | `hyphenate` | `'auto'` \| `'on'` \| `'off'` | `'auto'` |  | Word hyphenation in wrapped boxes: 'auto' hyphenates justified text, 'on' always, 'off' never. |
 | `inside` | points | `None` |  | A closed outline (points (x, y)) the lines flow inside, such as a circle or a polygon: each line takes the widest span of the shape across its height. Replaces the box; valign 'center' centers the text in the shape, fit 'box' sizes it to fill the shape. |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
-| `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
+| `font_size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
 | `style` | `'normal'` \| `'italic'` | `None` |  | 'italic' uses the family's italic, or slants the letters if it has none. |
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |
@@ -173,14 +173,13 @@ Also available as `textLayout`.
 *filter*. Draws text around a circle, centered at an angle. Clockwise text reads over the top with letters pointing out; counterclockwise reads along the bottom with letters pointing in. Further lines (after a line feed) sit on rings one leading below.
 
 ```python
-layer.text_on_circle(text, cx=0.0, cy=0.0, radius=100.0, angle=-1.5707963267948966, direction='clockwise', stretch=False, shift=0.0, warp=False, leading=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
+layer.text_on_circle(text, center=None, radius=100.0, angle=-1.5707963267948966, direction='clockwise', stretch=False, shift=0.0, warp=False, leading=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `text` | str | required |  | The text; line feeds start further rings below the first. |
-| `cx` | length | `0.0` |  | Circle center x. |
-| `cy` | length | `0.0` |  | Circle center y. |
+| `center` | point | `None` |  | Circle center (x, y); default (0, 0). |
 | `radius` | length | `100.0` | 0 to 1e+09 | Radius of the baseline. |
 | `angle` | angle | `-1.5707963267948966` |  | Where the text is centered: radians or '90deg', 0 at the right, -90deg at the top, 90deg at the bottom. |
 | `direction` | `'clockwise'` \| `'counterclockwise'` | `'clockwise'` |  | Which way the text runs around the circle. |
@@ -189,7 +188,7 @@ layer.text_on_circle(text, cx=0.0, cy=0.0, radius=100.0, angle=-1.57079632679489
 | `warp` | bool | `False` |  | Bend each letter along the circle instead of turning it rigidly. |
 | `leading` | any | `None` |  | Distance between the rings of further lines: a length, or '1.1em' / '110%' of the size (default 1.25 x size). |
 | `font` | any | `'sans'` |  | Font family name, generic name, or a Font. |
-| `size` | length | `12.0` | 0 to 1e+06 | Font size in document units. |
+| `font_size` | length | `12.0` | 0 to 1e+06 | Font size in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight 100..900. |
 | `style` | `'normal'` \| `'italic'` | `None` |  | 'italic' for the italic. |
 | `features` | str | `''` |  | OpenType features, as for text(). |
@@ -213,7 +212,7 @@ Also available as `textOnCircle`.
 *filter*. Draws text along a path given as points. Letters stand on the path, upright toward the left of the direction of travel; each further line (after a line feed) follows the parallel curve one leading below.
 
 ```python
-layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.0, warp=False, leading=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
+layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.0, warp=False, leading=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', fill='black', stroke=None, stroke_weight=1.0, stroke_join='round', stroke_behind=False, transform=None, svg=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -227,7 +226,7 @@ layer.text_on_path(text, path, closed=False, align='start', offset=0.0, shift=0.
 | `warp` | bool | `False` |  | Bend each letter along the curve instead of turning it as a rigid piece. |
 | `leading` | any | `None` |  | Distance between the parallel curves of further lines: a length, or '1.1em' / '110%' of the size (default 1.25 x size). |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
-| `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
+| `font_size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
 | `style` | `'normal'` \| `'italic'` | `None` |  | 'italic' uses the family's italic, or slants the letters if it has none. |
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |
@@ -249,10 +248,10 @@ Also available as `textOnPath`.
 
 ### `text_paths`
 
-*constructor*. Returns the letter outlines as a dict: 'glyphs' (a list, one per glyph, of {'text', 'x', 'y', 'contours'} where each contour is an (n, 2) array), 'bounds' [x, y, w, h] of the block and 'size'. Pass the whole dict to wash(), hatch(), emboss and the stroke ops; loop over r['glyphs'] for single letters. These are hollow outlines: for handwriting or brush lettering use single-stroke vector_text() instead. With spacing, points are evenly spaced along the outlines (for dots, particles and stitching). Example: `r = dd.text_paths('Hi', 10, 40, size=30); len(r['glyphs'][0]['contours'])`.
+*constructor*. Returns the letter outlines as a dict: 'outlines' (every contour, each an (n, 2) array), 'glyphs' (the same contours grouped by letter: {'text', 'x', 'y', 'contours'}), 'bounds' [x, y, w, h] of the block and 'font_size'. Pass the whole dict to wash(), hatch(), emboss and the stroke ops; loop over r['glyphs'] for single letters. These are hollow outlines: for handwriting or brush lettering use single-stroke vector_text() instead. With spacing, points are evenly spaced along the outlines (for dots, particles and stitching). Example: `r = dd.text_paths('Hi', 10, 40, font_size=30); len(r['glyphs'][0]['contours'])`.
 
 ```python
-dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', tolerance=0.05, spacing=None)
+dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign='baseline', leading=None, wrap='word', fit='none', hyphenate='auto', inside=None, font='sans', font_size=12.0, weight=None, style=None, features='', axes=None, tracking=0.0, lang='', direction='auto', tolerance=0.05, spacing=None)
 ```
 
 | parameter | type | default | range | |
@@ -270,7 +269,7 @@ dd.text_paths(text, x=0.0, y=0.0, width=None, height=None, align='left', valign=
 | `hyphenate` | `'auto'` \| `'on'` \| `'off'` | `'auto'` |  | Word hyphenation in wrapped boxes: 'auto' hyphenates justified text, 'on' always, 'off' never. |
 | `inside` | points | `None` |  | A closed outline (points (x, y)) the lines flow inside, such as a circle or a polygon: each line takes the widest span of the shape across its height. Replaces the box; valign 'center' centers the text in the shape, fit 'box' sizes it to fill the shape. |
 | `font` | any | `'sans'` |  | Font family name ('Inter', 'EB Garamond', 'Playfair Display', 'Great Vibes', 'JetBrains Mono'), a generic name ('sans', 'serif', 'display', 'script', 'mono'), or a Font from font() or load_font(). |
-| `size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
+| `font_size` | length | `12.0` | 0 to 1e+06 | Font size (the em) in document units. |
 | `weight` | float | `None` | 1 to 1000 | Weight from 100 (thin) to 900 (black); 400 is regular, 700 bold. Variable fonts take any value. |
 | `style` | `'normal'` \| `'italic'` | `None` |  | 'italic' uses the family's italic, or slants the letters if it has none. |
 | `features` | str | `''` |  | OpenType features: tags like 'smcp onum swsh ss01 -liga' or names like 'small_caps', 'oldstyle_figures', 'swash', 'tabular_figures', 'no_ligatures', 'stylistic_set_2'. |

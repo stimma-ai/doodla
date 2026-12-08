@@ -25,7 +25,7 @@ def label(p, s, x, y, size=13, align="center", color=MUTED):
     p.push()
     p.no_stroke()
     p.fill(color)
-    p.text(s, x, y, size=size, align=align)
+    p.text(s, x, y, font_size=size, align=align)
     p.pop()
 
 

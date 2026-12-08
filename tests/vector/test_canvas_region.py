@@ -65,7 +65,7 @@ def copies(p):
     # A Field mask on a named layer is sampled where each pixel is.
     g = p.layer("veil")
     g.background(0, 120, 90)
-    g.mask(dd.text_field("veil", x=20, y=100, size=60))
+    g.mask(dd.text_field("veil", x=20, y=100, font_size=60))
 
 
 @pytest.mark.parametrize("region", REGIONS)

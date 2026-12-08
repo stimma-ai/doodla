@@ -137,7 +137,7 @@ def test_inherited_thick_stroke_on_text_is_flagged():
         g.circle(100, 100, 150)
         g.fill("#f7e8c8")
         g.text_size(14)
-        g.text_on_circle("GO OUTSIDE", 100, 100, 60)
+        g.text_on_circle("GO OUTSIDE", (100, 100), 60)
 
     w = dd.render(sticker, width=200).facts["warnings"]
     assert _has(w, "'GO OUTSIDE'", "outlined by the canvas stroke", "no_stroke()")

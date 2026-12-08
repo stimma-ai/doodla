@@ -33,20 +33,20 @@ def card(p):
     p.text_size(14)
     p.text("a long line of type that runs past the right edge of the card", 10, 186)
     pts = [(20 + 2 * i, 140 - 30 * math.sin(i / 12)) for i in range(110)]
-    p.text_on_path("along a curve", pts, size=16)
-    p.text_on_circle("round and round we go", 200, 60, 50, size=12)
-    box = p.text_layout("measured", x=10, y=100, size=20)
+    p.text_on_path("along a curve", pts, font_size=16)
+    p.text_on_circle("round and round we go", (200, 60), 50, font_size=12)
+    box = p.text_layout("measured", x=10, y=100, font_size=20)
     assert box
-    p.text_paths("outlined", x=120, y=120, size=30)
+    p.text_paths("outlined", x=120, y=120, font_size=30)
     p.fill(40, 120, 90)
-    p.text("big", 150, 190, size=120)
+    p.text("big", 150, 190, font_size=120)
     # Fields drawn through layer masks: a halo, and a bevel from the exact distance.
     for i, kind in enumerate(["halo", "bevel", "coverage"]):
         g = p.layer(kind)
         g.background(200, 60 * i, 90)
-        g.mask(p.text_field("field", x=10 + 80 * i, y=170, size=40, kind=kind, spread=6))
+        g.mask(p.text_field("field", x=10 + 80 * i, y=170, font_size=40, kind=kind, spread=6))
     p.fill(0, 0, 255, 120)
-    p.text("font", 120, 40, font=dd.font("serif"), size=30)
+    p.text("font", 120, 40, font=dd.font("serif"), font_size=30)
 
 
 @pytest.mark.parametrize("region", REGIONS)

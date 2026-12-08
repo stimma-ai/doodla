@@ -35,8 +35,8 @@ def test_glass_shape_on_tilted_stripes_is_smooth_and_crisp():
     """Refracting slightly-angled high-contrast stripes through curved glass type avoids jaggies."""
     l1 = _tilted_stripes(256.0, density=1.0)
     l2 = _tilted_stripes(256.0, density=2.0)
-    s1 = dd.text_field("O", x=128, y=128, size=200, align="center", valign="center", like=l1)
-    s2 = dd.text_field("O", x=128, y=128, size=200, align="center", valign="center", like=l2)
+    s1 = dd.text_field("O", x=128, y=128, font_size=200, align="center", valign="center", like=l1)
+    s2 = dd.text_field("O", x=128, y=128, font_size=200, align="center", valign="center", like=l2)
     l1.glass_shape(s1, reflection=0, caustics=0, dispersion=0)
     l2.glass_shape(s2, reflection=0, caustics=0, dispersion=0)
 

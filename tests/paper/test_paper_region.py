@@ -32,7 +32,7 @@ def stationery(p):
     mark.no_stroke()
     mark.circle(128, 96, 70)
     p.watermark(mark, softness=4, style="shaded")
-    p.watermark(dd.text_field("ab", x=60, y=120, size=90), strength=1.0)
+    p.watermark(dd.text_field("ab", x=60, y=120, font_size=90), strength=1.0)
 
 
 @dd.program(size=(256, 192))

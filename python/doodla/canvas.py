@@ -846,10 +846,10 @@ def _after_install() -> None:
 
     if orig_on_circle is not None:
 
-        def text_on_circle(self: Canvas, text_val: Any, cx: float, cy: float, radius: float, **options: Any):
+        def text_on_circle(self: Canvas, text_val: Any, center: Any, radius: float, **options: Any):
             s = str(text_val)
             if not _needs_rich(self, options):
-                out = orig_on_circle(self, text_val, cx, cy, radius, **options)
+                out = orig_on_circle(self, text_val, center, radius, **options)
             else:
                 kw, paint = _base_kw(self, options, one_line=True)
                 out = _paint_passes(
@@ -857,9 +857,9 @@ def _after_install() -> None:
                     options,
                     paint,
                     kw,
-                    lambda m, **p: Layer.text_on_circle(m, s, cx, cy, radius, **kw, **p),
+                    lambda m, **p: Layer.text_on_circle(m, s, center, radius, **kw, **p),
                 )
-            _note(self, s, options, True, lambda m, kw, **p: Layer.text_on_circle(m, s, cx, cy, radius, **kw, **p),
+            _note(self, s, options, True, lambda m, kw, **p: Layer.text_on_circle(m, s, center, radius, **kw, **p),
                   None)
             return out
 

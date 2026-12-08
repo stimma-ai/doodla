@@ -668,7 +668,7 @@ def test_camelcase_aliases_for_new_and_wrapped_verbs():
     p.roundedPolygon([(4, 4), (60, 4), (60, 60), (4, 60)], 10)
     p.textSize(16)
     p.textOnPath("HI", [(8, 40), (56, 40)])
-    p.textOnCircle("O", 32, 32, 16)
+    p.textOnCircle("O", (32, 32), 16)
     rp = dd.Path.roundedPolygon([(0, 0), (20, 0), (20, 20), (0, 20)], 4)
     assert len(rp) > 0
 

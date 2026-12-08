@@ -40,7 +40,7 @@ OPS = [
 def test_every_op_changes_the_layer_and_stays_finite(op, kw):
     layer = ground()
     if "shape" in kw:
-        kw = {"shape": dd.text_field("A", x=48, y=70, size=80, align="center", like=layer)}
+        kw = {"shape": dd.text_field("A", x=48, y=70, font_size=80, align="center", like=layer)}
     before = layer.numpy()
     out = getattr(layer, op)(**kw)
     assert out is layer
@@ -123,8 +123,8 @@ def test_glass_surface_is_a_height_field_in_document_units():
 
 def test_glass_shape_takes_coverage_or_distance():
     layer = ground()
-    cov = dd.text_field("O", x=48, y=72, size=90, align="center", like=layer)
-    dist = dd.text_field("O", x=48, y=72, size=90, align="center", like=layer, kind="distance")
+    cov = dd.text_field("O", x=48, y=72, font_size=90, align="center", like=layer)
+    dist = dd.text_field("O", x=48, y=72, font_size=90, align="center", like=layer, kind="distance")
     a = ground().glass_shape(cov, caustics=0).numpy()
     b = ground().glass_shape(dist, caustics=0).numpy()
     assert np.abs(a - b).mean() < 0.02
@@ -140,11 +140,11 @@ def test_deterministic_across_thread_counts():
         """
         import numpy as np, doodla as dd
         img = dd.Layer(240.0, 240.0, density=1.0, background="#5a7fb0")
-        img.text("Wet", 120, 140, size=110, align="center", fill="#f3c04a")
+        img.text("Wet", 120, 140, font_size=110, align="center", fill="#f3c04a")
         img.wet_glass(drop_radius=8, trails=0.8)
         img.water(points=[(60, 60)])
         img.glass(surface="hammered", caustics=0.5)
-        img.glass_shape(dd.text_field("A", x=120, y=170, size=150, align="center", like=img))
+        img.glass_shape(dd.text_field("A", x=120, y=170, font_size=150, align="center", like=img))
         """
     )
 
@@ -196,7 +196,7 @@ def test_clear_glass_shape_reads_over_dark_background():
     a = np.full((n, n, 4), 0.08, np.float32)
     a[..., 3] = 1.0
     layer = dd.Layer.from_numpy(a)
-    shape = dd.text_field("G", x=80, y=120, size=130, align="center", like=layer)
+    shape = dd.text_field("G", x=80, y=120, font_size=130, align="center", like=layer)
     layer.glass_shape(shape, caustics=0)
     rgb = layer.numpy()[..., :3]
     lum = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
@@ -245,7 +245,7 @@ def test_wet_glass_fog_and_trails_behave_physically():
 def _picture(px):
     """The same 400-unit picture at any pixel size."""
     lay = dd.Layer(400.0, 400.0, density=px / 400.0, background="#e9e2d0")
-    lay.text("Ab", 200, 250, size=230, align="center", font="Inter", weight=900, fill="#c23b2a")
+    lay.text("Ab", 200, 250, font_size=230, align="center", font="Inter", weight=900, fill="#c23b2a")
     return lay
 
 

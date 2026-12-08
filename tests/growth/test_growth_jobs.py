@@ -22,7 +22,7 @@ def test_vine_border_around_the_page():
 
 
 def test_wreath_around_text():
-    title = dd.text_field("Hello", x=200, y=170, size=60, align="center", weight=800, like=dd.Layer(W, H))
+    title = dd.text_field("Hello", x=200, y=170, font_size=60, align="center", weight=800, like=dd.Layer(W, H))
     a = title.numpy()
     ys, xs = np.nonzero(a > 0.5)
     x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
@@ -55,7 +55,7 @@ def test_tree_here():
 
 
 def test_coral_inside_letters():
-    letters = dd.text_field("OK", x=200, y=230, size=200, align="center", weight=900, like=dd.Layer(W, H))
+    letters = dd.text_field("OK", x=200, y=230, font_size=200, align="center", weight=900, like=dd.Layer(W, H))
     f = dd.reaction_diffusion(pattern="coral", inside=letters, scale=8, like=dd.Layer(W, H)).numpy()
     m = letters.numpy()
     assert f[m < 0.01].max() == 0

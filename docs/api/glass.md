@@ -6,7 +6,7 @@
 
 ### `glass`
 
-*filter*. Shows the layer as seen through a sheet of glass: frosted, reeded, dimpled, hammered, pebbled, seeded (bubbles), glass blocks or prisms, or any height Field. The glass bends the view by its slopes, splits color at steep places, frosts, tints, and reflects highlights. Examples: `layer.glass(surface="frosted")` puts the picture behind frosted glass; `layer.glass()` is reeded glass over it; `layer.glass(surface="clear", frost=dd.text_field("Cafe", x=500, y=500, size=200, align="center", like=layer) * 12)` etches letters into a clear pane.
+*filter*. Shows the layer as seen through a sheet of glass: frosted, reeded, dimpled, hammered, pebbled, seeded (bubbles), glass blocks or prisms, or any height Field. The glass bends the view by its slopes, splits color at steep places, frosts, tints, and reflects highlights. Examples: `layer.glass(surface="frosted")` puts the picture behind frosted glass; `layer.glass()` is reeded glass over it; `layer.glass(surface="clear", frost=dd.text_field("Cafe", x=500, y=500, font_size=200, align="center", like=layer) * 12)` etches letters into a clear pane.
 
 ```python
 layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, irregularity=0.15, thickness=None, ior=1.5, dispersion=0.3, frost=None, tint_color='white', reflection=1.0, environment='softbox', edges=0.35, caustics=0.0, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, grout='#cfcac0', seed=None, *, mask=None, amount=1.0)
@@ -77,7 +77,7 @@ Also available as `glassPanel`.
 
 ### `glass_shape`
 
-*filter*. Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape. Examples: `layer.glass_shape("Glass")` makes the word glass letters in the middle of the page; `layer.glass_shape(dd.text_field("A", x=500, y=700, size=600, align="center", like=layer))` places the letter yourself.
+*filter*. Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape. Examples: `layer.glass_shape("Glass")` makes the word glass letters in the middle of the page; `layer.glass_shape(dd.text_field("A", x=500, y=700, font_size=600, align="center", like=layer))` places the letter yourself.
 
 ```python
 layer.glass_shape(shape, font='Inter', weight=900.0, profile='pillow', bevel=None, thickness=None, ior=1.5, dispersion=0.5, frost=None, tint_color='white', reflection=1.0, environment='studio', edges=0.35, caustics=0.5, shadow=0.45, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)

@@ -43,18 +43,18 @@ def test_generated_docs_match_the_registry():
     assert not stale, f"docs/api is out of date for {stale}; run ./dev docs"
 
 
-def test_field_signature_has_one_size():
+def test_field_signature_has_one_font_size():
     import inspect
 
     params = list(inspect.signature(dd.text_field).parameters)
-    assert params.count("size") == 1
+    assert params.count("font_size") == 1 and "size" not in params
     assert "extent" in params and "like" in params and "density" in params
     md = docs.op_markdown(next(s for s in _ops.ops() if s["name"] == "text_field"))
     assert md.count("extent=") == 1
 
 
 def test_grid_keywords_work_and_old_spellings_name_the_new_one():
-    f = dd.text_field("A", 10, 40, size=30, extent=(64, 48), density=2)
+    f = dd.text_field("A", 10, 40, font_size=30, extent=(64, 48), density=2)
     assert (f.width, f.height) == (128, 96)
     n = dd.noise(extent=(32, 16))
     assert (n.width, n.height) == (32, 16)
@@ -66,15 +66,15 @@ def test_grid_keywords_work_and_old_spellings_name_the_new_one():
 
 
 def test_text_paths_returns_what_its_doc_says():
-    r = dd.text_paths("Hi", 10, 40, size=30)
-    assert set(r) >= {"glyphs", "bounds", "size"}
+    r = dd.text_paths("Hi", 10, 40, font_size=30)
+    assert set(r) >= {"outlines", "glyphs", "bounds", "font_size"}
     assert {"text", "x", "y", "contours"} <= set(r["glyphs"][0])
     spec = next(s for s in _ops.ops() if s["name"] == "text_paths")
     assert "'glyphs'" in spec["doc"]
 
 
 def test_text_layout_doc_names_its_keys():
-    r = dd.text_layout("Hello", size=20)
+    r = dd.text_layout("Hello", font_size=20)
     spec = next(s for s in _ops.ops() if s["name"] == "text_layout")
     for key in r:
         assert f"'{key}'" in spec["doc"], key
@@ -83,14 +83,14 @@ def test_text_layout_doc_names_its_keys():
 @pytest.mark.parametrize("leading", ["0.85em", "85%"])
 def test_relative_leading_works_with_fit(leading):
     r = dd.text_layout("ONE\nTWO", 0, 0, width=300, fit="width", leading=leading)
-    assert r["leading"] == pytest.approx(0.85 * r["size"], rel=1e-3)
-    assert r["lines"][1]["baseline"] - r["lines"][0]["baseline"] == pytest.approx(0.85 * r["size"], rel=1e-3)
+    assert r["leading"] == pytest.approx(0.85 * r["font_size"], rel=1e-3)
+    assert r["lines"][1]["baseline"] - r["lines"][0]["baseline"] == pytest.approx(0.85 * r["font_size"], rel=1e-3)
 
 
 def test_absolute_leading_still_works():
-    r = dd.text_layout("a\nb", size=20, leading=30)
+    r = dd.text_layout("a\nb", font_size=20, leading=30)
     assert r["leading"] == pytest.approx(30)
-    r = dd.text_layout("a\nb", size=20, leading="5mm", _inch=72)
+    r = dd.text_layout("a\nb", font_size=20, leading="5mm", _inch=72)
     assert r["leading"] == pytest.approx(72 * 5 / 25.4)
 
 
@@ -126,8 +126,8 @@ def _dict_results():
         "fonts": dd.fonts()[0],
         "font.info": dd.font("Inter").info(),
         "bath.info": dd.marble_bath(width=100, height=100).info(),
-        "text_layout": dd.text_layout("Hi", size=20),
-        "text_paths": dd.text_paths("Hi", size=20),
+        "text_layout": dd.text_layout("Hi", font_size=20),
+        "text_paths": dd.text_paths("Hi", font_size=20),
         "guilloche": dd.Layer(300, 200).guilloche(shape="certificate", size=20, _inch=100),
     }
 

@@ -42,7 +42,7 @@ def _sphere(cx=500.0, cy=500.0, r=330.0, lat=9, lon=16, n=24, tilt=0.45, spin=0.
 
 _DOC = dd.Layer(DOC, DOC, density=1.024)
 _GLOBE = _sphere()
-_WORD = dd.text_field("LED", x=500, y=620, size=420, align="center", font="sans", weight=800, like=_DOC)
+_WORD = dd.text_field("LED", x=500, y=620, font_size=420, align="center", font="sans", weight=800, like=_DOC)
 
 ARGS = {
     "beam": {"points": _GLOBE},
@@ -370,7 +370,7 @@ def neon_closeup():
 
 def led_text():
     lay = ground((0.02, 0.02, 0.02))
-    f = dd.text_field("NEXT\n4 MIN", x=500, y=430, size=230, align="center", font="sans", weight=800, like=lay)
+    f = dd.text_field("NEXT\n4 MIN", x=500, y=430, font_size=230, align="center", font="sans", weight=800, like=lay)
     lay.led_matrix(f, pitch=14, color="#ffae1a", levels=2)
     return lay
 
@@ -411,7 +411,7 @@ def nixie_digits():
 
 def flip_dot_departures():
     lay = ground((0.01, 0.01, 0.012))
-    f = dd.text_field("GATE 4\n09:42", x=500, y=420, size=240, align="center", font="sans", weight=800, like=lay)
+    f = dd.text_field("GATE 4\n09:42", x=500, y=420, font_size=240, align="center", font="sans", weight=800, like=lay)
     lay.flip_dot(f, pitch=19, seed=3)
     return lay
 

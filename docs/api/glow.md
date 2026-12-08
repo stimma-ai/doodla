@@ -48,7 +48,7 @@ layer.beam(points=None, text='', color='#46ff7e', afterglow=None, width=2.5, bri
 *material*. An electromagnetic flip-dot display board: matte two-sided circular discs pivoting on diagonal hinges inside recessed pockets. A Field flips discs between back_color and color; a Layer shows its colors on the flipped faces. Use levels=0 for smooth mid-flip motion.
 
 Examples:
-p.background(0); p.flip_dot(dd.text_field("DEPARTURES", 500, 560, size=160, align="center"), pitch=16)
+p.background(0); p.flip_dot(dd.text_field("DEPARTURES", 500, 560, font_size=160, align="center"), pitch=16)
 p.flip_dot(photo, pitch=20, levels=0)  # a picture's colors on the faces, discs part-way through flips
 
 ```python
@@ -116,7 +116,7 @@ Also available as `laserBeams`.
 Examples:
 p.background(0); p.led_matrix(text="OPEN 24 HOURS", region=(0, 400, 1000, 160))
 p.led_matrix(text="NEXT TRAIN 4 MIN", region=(0, 400, 1000, 120), scroll=12, t=t, color="#ffb000")
-p.led_matrix(dd.text_field("LED", 500, 600, size=400, align="center"), pitch=12)
+p.led_matrix(dd.text_field("LED", 500, 600, font_size=400, align="center"), pitch=12)
 
 ```python
 layer.led_matrix(source=None, text='', scroll=0.0, t=None, pitch=None, color='#ff3a1c', diameter_fraction=0.7, shape='round', levels=0, brightness=1.0, unlit=0.05, board='#0b0b0c', region=None, glow=1.0, glow_radius=25.0, whiten=0.6, linear=True, *, mask=None, amount=1.0)

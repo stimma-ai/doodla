@@ -49,11 +49,11 @@ def lunar_new_year():
         gold.vertex(cx + (r - 8) * math.cos(a), cy + (r - 8) * math.sin(a))
     gold.end_contour()
     gold.end_shape("close")
-    gold.text("福", cx, cy + 62, size=170, font="serif", weight=800, align="center", fill="white")
-    gold.text("新年快乐", 320, 470, size=84, font="serif", weight=800, align="center", fill="white")
-    gold.text("恭喜发财 · 万事如意 · 岁岁平安", 320, 530, size=26, font="serif", weight=500, align="center",
+    gold.text("福", cx, cy + 62, font_size=170, font="serif", weight=800, align="center", fill="white")
+    gold.text("新年快乐", 320, 470, font_size=84, font="serif", weight=800, align="center", fill="white")
+    gold.text("恭喜发财 · 万事如意 · 岁岁平安", 320, 530, font_size=26, font="serif", weight=500, align="center",
               tracking=80, fill="white")
-    gold.text("二〇二六 丙午马年", 320, 590, size=20, font="serif", weight=600, align="center", tracking=300,
+    gold.text("二〇二六 丙午马年", 320, 590, font_size=20, font="serif", weight=600, align="center", tracking=300,
               fill="white")
     c.foil(gold, metal="gold", seed=5)
     return c
@@ -65,9 +65,9 @@ def japanese_menu():
     c.paper(stock="washi", color="#f4ede0", seed=2)
     c.fill(INK)
     c.text_font("serif", lang="ja")
-    c.text("お品書き", 320, 96, size=56, weight=700, align="center", tracking=200)
+    c.text("お品書き", 320, 96, font_size=56, weight=700, align="center", tracking=200)
     c.fill("#8a2b1f")
-    c.text("季節の料理と地酒", 320, 136, size=18, weight=500, align="center", tracking=300)
+    c.text("季節の料理と地酒", 320, 136, font_size=18, weight=500, align="center", tracking=300)
     c.fill("#8a2b1f")
     c.rect(150, 160, 340, 1.2)
     items = [
@@ -82,11 +82,11 @@ def japanese_menu():
     y = 214
     for kind, dish, price in items:
         c.fill("#8a2b1f")
-        c.text(kind, 70, y, size=17, weight=700)
+        c.text(kind, 70, y, font_size=17, weight=700)
         c.fill(INK)
-        c.text(dish, 150, y, size=22, weight=500)
-        w = c.text_width(dish, size=22, weight=500)
-        pw = c.text_width(price, size=20, weight=600)
+        c.text(dish, 150, y, font_size=22, weight=500)
+        w = c.text_width(dish, font_size=22, weight=500)
+        pw = c.text_width(price, font_size=20, weight=600)
         x0, x1 = 150 + w + 12, 570 - pw - 12
         c.fill("#9b9188")
         x = x0
@@ -94,15 +94,15 @@ def japanese_menu():
             c.circle(x, y - 6, 2.2)
             x += 9
         c.fill(INK)
-        c.text(price, 570, y, size=20, weight=600, align="right")
+        c.text(price, 570, y, font_size=20, weight=600, align="right")
         y += 52
     c.fill("#6b625a")
-    c.text("※ 価格はすべて税込です。食材の都合により内容が変わることがございます。", 70, 590, 420, size=13)
+    c.text("※ 価格はすべて税込です。食材の都合により内容が変わることがございます。", 70, 590, 420, font_size=13)
     # A seal in the corner.
     c.fill("#b3261e")
     c.rect(512, 548, 64, 64, 6)
     c.fill("#f4ede0")
-    c.text("旬", 544, 598, size=46, weight=800, align="center")
+    c.text("旬", 544, 598, font_size=46, weight=800, align="center")
     return c
 
 
@@ -115,16 +115,16 @@ def korean_poster():
     c.circle(610, 640, 220)
     c.fill("#f8f5f0")
     c.text_font("sans", lang="ko")
-    c.text("서울", 34, 40, size=150, weight=900, valign="top", tracking=-40)
-    c.text("봄 축제", 34, 205, size=128, weight=900, valign="top", tracking=-40)
+    c.text("서울", 34, 40, font_size=150, weight=900, valign="top", tracking=-40)
+    c.text("봄 축제", 34, 205, font_size=128, weight=900, valign="top", tracking=-40)
     c.fill("#f5a623")
     c.rect(40, 392, 300, 6)
     c.fill("#f8f5f0")
-    c.text("2026. 4. 18 – 4. 20", 40, 446, size=30, weight=700)
-    c.text("한강공원 · 무료 입장", 40, 486, size=22, weight=500)
+    c.text("2026. 4. 18 – 4. 20", 40, 446, font_size=30, weight=700)
+    c.text("한강공원 · 무료 입장", 40, 486, font_size=22, weight=500)
     c.fill("#c8cbe0")
     c.text("음악과 음식, 그리고 밤하늘을 수놓는 불꽃놀이가 여러분을 기다립니다. 가족, 친구와 함께 "
-           "봄밤의 강변을 걸어 보세요.", 40, 512, 420, size=17, weight=400, leading=27)
+           "봄밤의 강변을 걸어 보세요.", 40, 512, 420, font_size=17, weight=400, leading=27)
     return c
 
 
@@ -133,9 +133,9 @@ def mixed_paragraphs():
     anywhere the rules allow, justification opens the gaps between characters."""
     c = card()
     c.fill(INK)
-    c.text("Mixed Latin and CJK", 40, 58, size=28, weight=700)
+    c.text("Mixed Latin and CJK", 40, 58, font_size=28, weight=700)
     c.fill(MUTED)
-    c.text("left: justified Chinese with English words · right: Japanese, ragged, kinsoku", 40, 82, size=12.5)
+    c.text("left: justified Chinese with English words · right: Japanese, ragged, kinsoku", 40, 82, font_size=12.5)
     zh = ("doodla 是一个为 agent 设计的绘图库：用 Python 写 p5 风格的 program，就能得到 print-ready 的图片。"
           "它支持纸张、油墨、烫金等真实材质，也会报告画面的 facts，比如文字的对比度和边界。"
           "中文、日文和韩文的字体来自 Noto CJK，按需加载。")
@@ -149,10 +149,10 @@ def mixed_paragraphs():
         c.rect(x - 10, 106, 280, 420)
         c.no_stroke()
         c.fill(INK)
-        c.text(text, x, 118, 260, 400, size=20.5, leading=33, **kw)
+        c.text(text, x, 118, 260, 400, font_size=20.5, leading=33, **kw)
     c.fill(INK)
-    c.text("Korean: 한국어 문장 안의 English words와 숫자 2026도 자연스럽게.", 40, 560, 560, size=18)
-    c.text("Bopomofo ㄅㄆㄇㄈ · 全角！？ · Ｆｕｌｌｗｉｄｔｈ ＡＢＣ　１２３", 40, 600, size=18)
+    c.text("Korean: 한국어 문장 안의 English words와 숫자 2026도 자연스럽게.", 40, 560, 560, font_size=18)
+    c.text("Bopomofo ㄅㄆㄇㄈ · 全角！？ · Ｆｕｌｌｗｉｄｔｈ ＡＢＣ　１２３", 40, 600, font_size=18)
     return c
 
 
@@ -164,24 +164,24 @@ def regional_forms():
     """The same code points in each region's standard: lang= picks them."""
     c = card("#fbfaf7")
     c.fill(INK)
-    c.text("One code point, five regional forms", 30, 50, size=26, weight=700)
+    c.text("One code point, five regional forms", 30, 50, font_size=26, weight=700)
     c.fill(MUTED)
-    c.text("lang= 'zh-Hans', 'zh-Hant', 'zh-HK', 'ja', 'ko' on the same characters", 30, 74, size=12.5)
+    c.text("lang= 'zh-Hans', 'zh-Hant', 'zh-HK', 'ja', 'ko' on the same characters", 30, 74, font_size=12.5)
     top = 96
     for block, font in enumerate(("sans", "serif")):
         y0 = top + block * 272
         c.fill(MUTED)
-        c.text(font, 30, y0 + 18, size=13, weight=600)
+        c.text(font, 30, y0 + 18, font_size=13, weight=600)
         for row, (code, lang) in enumerate(REGIONS):
             y = y0 + 40 + row * 46
             if row % 2 == 0:
                 c.fill("#efebe3")
                 c.rect(24, y - 34, 592, 46)
             c.fill(MUTED)
-            c.text(code, 34, y, size=16, weight=700)
+            c.text(code, 34, y, font_size=16, weight=700)
             c.fill(INK)
             for k, ch in enumerate(REGION_CHARS):
-                c.text(ch, 100 + k * 64, y + 2, size=38, font=font, lang=lang)
+                c.text(ch, 100 + k * 64, y + 2, font_size=38, font=font, lang=lang)
     return c
 
 
@@ -189,22 +189,22 @@ def weights():
     """The variable weight axis from 100 to 900, sans and serif."""
     c = card()
     c.fill(INK)
-    c.text("Weights 100 to 900", 30, 50, size=26, weight=700)
+    c.text("Weights 100 to 900", 30, 50, font_size=26, weight=700)
     c.fill(MUTED)
-    c.text("variable CJK faces: any weight=; serif stops at 200", 30, 74, size=12.5)
+    c.text("variable CJK faces: any weight=; serif stops at 200", 30, 74, font_size=12.5)
     ws = [100, 200, 300, 400, 500, 600, 700, 800, 900]
     for k, w in enumerate(ws):
         x = 40 + k * 64
         c.fill(MUTED)
-        c.text(str(w), x + 24, 112, size=11, align="center")
+        c.text(str(w), x + 24, 112, font_size=11, align="center")
         c.fill(INK)
-        c.text("永", x, 180, size=52, weight=w)
-        c.text("永", x, 260, size=52, weight=w, font="serif")
-        c.text("한", x, 340, size=52, weight=w, lang="ko")
-        c.text("あ", x, 420, size=52, weight=w, font="serif")
+        c.text("永", x, 180, font_size=52, weight=w)
+        c.text("永", x, 260, font_size=52, weight=w, font="serif")
+        c.text("한", x, 340, font_size=52, weight=w, lang="ko")
+        c.text("あ", x, 420, font_size=52, weight=w, font="serif")
     c.fill(INK)
-    c.text("春眠不觉晓，处处闻啼鸟。", 40, 500, size=34, weight=250, font="serif")
-    c.text("夜来风雨声，花落知多少。", 40, 560, size=34, weight=850)
+    c.text("春眠不觉晓，处处闻啼鸟。", 40, 500, font_size=34, weight=250, font="serif")
+    c.text("夜来风雨声，花落知多少。", 40, 560, font_size=34, weight=850)
     return c
 
 
@@ -213,9 +213,9 @@ def flow_and_fit():
     line-start and line-end rules decide every break."""
     c = card()
     c.fill(INK)
-    c.text("Flow, fit and kinsoku", 30, 50, size=26, weight=700)
+    c.text("Flow, fit and kinsoku", 30, 50, font_size=26, weight=700)
     c.fill(MUTED)
-    c.text("inside= a circle; fit='box'; a 9-em column with closing marks", 30, 74, size=12.5)
+    c.text("inside= a circle; fit='box'; a 9-em column with closing marks", 30, 74, font_size=12.5)
     circ = _poly_circle(190, 300, 160)
     c.fill("#e6eef5")
     c.begin_shape()
@@ -225,7 +225,7 @@ def flow_and_fit():
     c.fill("#23395d")
     ja = ("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所で"
           "ニャーニャー泣いていた事だけは記憶している。吾輩はここで始めて人間というものを見た。")
-    c.text(ja, size=40, inside=circ, fit="box", align="center", valign="center", font="serif")
+    c.text(ja, font_size=40, inside=circ, fit="box", align="center", valign="center", font="serif")
     boxes = [(380, 110, 230, 90, "新年快乐"), (380, 214, 230, 150, "恭喜发财，万事如意，身体健康")]
     for x, y, w, h, t in boxes:
         c.stroke("#c9c2b6")
@@ -233,17 +233,17 @@ def flow_and_fit():
         c.rect(x, y, w, h)
         c.no_stroke()
         c.fill("#a5141c")
-        c.text(t, x + 6, y + 6, w - 12, h - 12, size=300, fit="box", align="center", valign="center",
+        c.text(t, x + 6, y + 6, w - 12, h - 12, font_size=300, fit="box", align="center", valign="center",
                weight=800, font="serif")
     col = "「わかりました。」と彼は言った。（でも、本当は――）ちょっと待って！ええ、そうです。"
     cw = 9 * 18
     c.fill("#efebe3")
     c.rect(392, 392, cw + 16, 150)
     c.fill(INK)
-    c.text(col, 400, 400, cw, 140, size=18, leading=27)
+    c.text(col, 400, 400, cw, 140, font_size=18, leading=27)
     c.fill(MUTED)
-    c.text("no line starts with 。」）！、", 392, 570, size=12)
-    c.text("no line ends with 「（", 392, 588, size=12)
+    c.text("no line starts with 。」）！、", 392, 570, font_size=12)
+    c.text("no line ends with 「（", 392, 588, font_size=12)
     return c
 
 
@@ -260,12 +260,12 @@ def seal_and_ring():
     red.circle(320, 300, 300)
     red.no_stroke()
     red.fill(255)
-    red.text_on_circle("恭贺新禧 · 吉祥如意 · 阖家幸福 · 万事顺遂 · ", 320, 300, 182, size=34, font="serif",
+    red.text_on_circle("恭贺新禧 · 吉祥如意 · 阖家幸福 · 万事顺遂 · ", (320, 300), 182, font_size=34, font="serif",
                        weight=700, stretch=True)
-    red.text("春", 320, 362, size=170, font="serif", weight=900, align="center")
+    red.text("春", 320, 362, font_size=170, font="serif", weight=900, align="center")
     c.foil(red, metal="copper", color="#b3261e", finish="matte", seed=4)
     c.fill(INK)
-    c.text("text_on_circle with Chinese, foil in red", 320, 600, size=14, align="center", fill="#6b625a")
+    c.text("text_on_circle with Chinese, foil in red", 320, 600, font_size=14, align="center", fill="#6b625a")
     return c
 
 

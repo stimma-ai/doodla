@@ -193,7 +193,7 @@ fluid.field(quantity='height')
 
 ### `fluid.fill`
 
-*method*. Floods a region with liquid: a polygon (an (N, 2) array, or a list of them, holes by even-odd), letter outlines from text_paths(), or a Field (0..1) giving the depth fraction per point. Example: `f = dd.fluid(absorbency=0); f.fill(dd.text_field("pour", x=150, y=150, align="center", valign="center", size=120), liquid="resin"); p.draw_fluid(f)` is glossy resin letters.
+*method*. Floods a region with liquid: a polygon (an (N, 2) array, or a list of them, holes by even-odd), letter outlines from text_paths(), or a Field (0..1) giving the depth fraction per point. Example: `f = dd.fluid(absorbency=0); f.fill(dd.text_field("pour", x=150, y=150, align="center", valign="center", font_size=120), liquid="resin"); p.draw_fluid(f)` is glossy resin letters.
 
 ```python
 fluid.fill(shape, depth=None, liquid='watercolor', color=None, viscosity=None, tension=None, wetting=None, density=None, pigment=None, opacity=None, gloss=None, solids=None, granulation=None)

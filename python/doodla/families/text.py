@@ -159,7 +159,7 @@ class TextState:
     def kwargs(self) -> dict:
         """The state as keyword arguments for the text ops."""
         weight = self.weight if self.weight is not None else (700.0 if self.style in ("bold", "bolditalic") else None)
-        kw = dict(font=self.font, size=self.size, align=self.align, valign=self.valign, wrap=self.wrap,
+        kw = dict(font=self.font, font_size=self.size, align=self.align, valign=self.valign, wrap=self.wrap,
                   hyphenate=self.hyphenate, tracking=self.tracking, features=self.features, lang=self.lang)
         if self.style is not None:
             kw["style"] = "italic" if self.style in ("italic", "bolditalic") else "normal"
@@ -346,6 +346,9 @@ def _install(ns: dict) -> None:
                 raise TypeError(
                     "text_field() needs a canvas grid: pass like=<layer> or extent=(width, height), or call it on a "
                     "canvas as p.text_field(...)")
+            if len(args) < 3 and "y" not in kwargs and "valign" not in kwargs:
+                # No baseline given: the text starts at the top of the field.
+                kwargs["valign"] = "top"
             return orig(*args, **kwargs)
 
         return wrapped
@@ -620,11 +623,16 @@ def _install(ns: dict) -> None:
                 pts.extend(map(tuple, np.asarray(c).tolist()))
         return pts
 
-    def text_field(self, text, x: float = 0.0, y: float = 0.0, width: float | None = None,
+    def text_field(self, text, x: float = 0.0, y: float | None = None, width: float | None = None,
                    height: float | None = None, kind: str = "coverage", spread: float = 4.0, **options):
         """Text as a Field on this surface's grid: 'coverage', 'distance', 'bevel' or
-        'halo' (see ``doodla.help('text_field')``)."""
+        'halo' (see ``doodla.help('text_field')``). Without ``y`` the text starts at
+        the top of the field."""
         kw = _kw(self, options)
+        if y is None:
+            y = 0.0
+            if "valign" not in options:
+                kw["valign"] = "top"
         tf = _paint(self).get("transform")
         if tf is not None:
             kw.setdefault("transform", tf)
@@ -648,11 +656,11 @@ def _install(ns: dict) -> None:
             kw["align"] = "start"
         return _Layer.text_on_path(self, str(text), path, **kw)
 
-    def text_on_circle(self, text, cx: float, cy: float, radius: float, **options):
-        """Draws text around a circle with the current text settings and paint (see
-        ``doodla.help('text_on_circle')``)."""
+    def text_on_circle(self, text, center, radius: float, **options):
+        """Draws text around a circle at ``center=(x, y)`` with the current text
+        settings and paint (see ``doodla.help('text_on_circle')``)."""
         kw = _one_line_kw(self, options)
-        return _Layer.text_on_circle(self, str(text), cx, cy, radius, **kw)
+        return _Layer.text_on_circle(self, str(text), center, radius, **kw)
 
     verbs = {
         "text": text,

@@ -723,7 +723,7 @@ pub const FILL: OpSpec = OpSpec {
     doc: "Floods a region with liquid: a polygon (an (N, 2) array, or a list of them, holes by even-odd), \
           letter outlines from text_paths(), or a Field (0..1) giving the depth fraction per point. Example: \
           `f = dd.fluid(absorbency=0); f.fill(dd.text_field(\"pour\", x=150, y=150, align=\"center\", \
-          valign=\"center\", size=120), liquid=\"resin\"); p.draw_fluid(f)` is glossy resin letters.",
+          valign=\"center\", font_size=120), liquid=\"resin\"); p.draw_fluid(f)` is glossy resin letters.",
     params: &[
         ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required).doc("The region: polygon(s) or a Field."),
         ParamSpec::new("depth", ParamKind::Length, DefaultValue::None)

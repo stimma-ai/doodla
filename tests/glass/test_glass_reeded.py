@@ -10,7 +10,7 @@ PITCH = 24.0
 
 def _card():
     lay = dd.Layer(256.0, 256.0, density=1.0, background="#f4efe4")
-    lay.text("OPEN", 128, 128, size=90, weight=900, align="center", valign="center", fill="#1f3a6b")
+    lay.text("OPEN", 128, 128, font_size=90, weight=900, align="center", valign="center", fill="#1f3a6b")
     return lay
 
 

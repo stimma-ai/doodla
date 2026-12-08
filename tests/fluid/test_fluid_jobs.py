@@ -66,7 +66,7 @@ def test_glossy_resin_letters():
     def prog(p):
         p.background(240, 236, 228)
         f = dd.fluid(absorbency=0)
-        f.fill(dd.text_field("pour", x=150, y=150, align="center", valign="center", size=120), liquid="resin")
+        f.fill(dd.text_field("pour", x=150, y=150, align="center", valign="center", font_size=120), liquid="resin")
         p.draw_fluid(f)
         seen.update(dd.fluid_film(f))
 

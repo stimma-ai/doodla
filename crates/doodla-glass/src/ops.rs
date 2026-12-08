@@ -401,11 +401,11 @@ fn text_coverage(env: Env, layer: &mut Layer, t: &TextBox) -> Result<Field> {
     ];
     match t.size {
         Some(sz) => {
-            args.push(("size".to_string(), Value::Float(sz)));
+            args.push(("font_size".to_string(), Value::Float(sz)));
             args.push(("fit".to_string(), Value::Str("shrink".into())));
         }
         None => {
-            args.push(("size".to_string(), Value::Float(h.max(1e-6))));
+            args.push(("font_size".to_string(), Value::Float(h.max(1e-6))));
             args.push(("fit".to_string(), Value::Str("box".into())));
         }
     }
@@ -509,7 +509,7 @@ pub const GLASS: OpSpec = OpSpec {
     name: "glass",
     family: "glass",
     kind: OpKind::Filter,
-    doc: "Shows the layer as seen through a sheet of glass: frosted, reeded, dimpled, hammered, pebbled, seeded (bubbles), glass blocks or prisms, or any height Field. The glass bends the view by its slopes, splits color at steep places, frosts, tints, and reflects highlights. Examples: `layer.glass(surface=\"frosted\")` puts the picture behind frosted glass; `layer.glass()` is reeded glass over it; `layer.glass(surface=\"clear\", frost=dd.text_field(\"Cafe\", x=500, y=500, size=200, align=\"center\", like=layer) * 12)` etches letters into a clear pane.",
+    doc: "Shows the layer as seen through a sheet of glass: frosted, reeded, dimpled, hammered, pebbled, seeded (bubbles), glass blocks or prisms, or any height Field. The glass bends the view by its slopes, splits color at steep places, frosts, tints, and reflects highlights. Examples: `layer.glass(surface=\"frosted\")` puts the picture behind frosted glass; `layer.glass()` is reeded glass over it; `layer.glass(surface=\"clear\", frost=dd.text_field(\"Cafe\", x=500, y=500, font_size=200, align=\"center\", like=layer) * 12)` etches letters into a clear pane.",
     params: &[
         ParamSpec::choice("surface", &Kind::NAMES, "reeded").doc(
             "The glass: 'clear', 'frosted', 'reeded', 'dimpled', 'hammered', 'pebbled', 'seeded', 'blocks' or 'prism'.",
@@ -1044,7 +1044,7 @@ pub const GLASS_SHAPE: OpSpec = OpSpec {
     name: "glass_shape",
     family: "glass",
     kind: OpKind::Filter,
-    doc: "Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape. Examples: `layer.glass_shape(\"Glass\")` makes the word glass letters in the middle of the page; `layer.glass_shape(dd.text_field(\"A\", x=500, y=700, size=600, align=\"center\", like=layer))` places the letter yourself.",
+    doc: "Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape. Examples: `layer.glass_shape(\"Glass\")` makes the word glass letters in the middle of the page; `layer.glass_shape(dd.text_field(\"A\", x=500, y=700, font_size=600, align=\"center\", like=layer))` places the letter yourself.",
     params: &[
         ParamSpec::new("shape", ParamKind::Any, DefaultValue::Required).placed().doc(
             "The shape: text (its letters fill the middle of the document), a Layer (its alpha), or a Field of coverage 0..1 or signed distance (text_field gives either).",

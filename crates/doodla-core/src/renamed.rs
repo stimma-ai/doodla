@@ -117,7 +117,14 @@ pub static RENAMED: &[Renamed] = &[
     r(&["smoke_line"], "y1", "points ([(x1, y1), (x2, y2)])"),
     r(&["smoke_line"], "x2", "points ([(x1, y1), (x2, y2)])"),
     r(&["smoke_line"], "y2", "points ([(x1, y1), (x2, y2)])"),
+    // text
+    r(TEXT_OPS, "size", "font_size"),
+    r(&["text_on_circle"], "cx", "center"),
+    r(&["text_on_circle"], "cy", "center"),
 ];
+
+/// Text ops, whose `size` (the font size) is now `font_size`.
+const TEXT_OPS: &[&str] = &["text", "text_field", "text_layout", "text_on_circle", "text_on_path", "text_paths"];
 
 /// Smoke source constructors, whose `amount` is now `emission`.
 const SMOKE_SOURCES: &[&str] = &["smoke_area", "smoke_line", "smoke_path", "smoke_point", "smoke_ring"];

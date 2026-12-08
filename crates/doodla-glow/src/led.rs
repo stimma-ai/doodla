@@ -205,7 +205,7 @@ pub const LED_MATRIX: OpSpec = OpSpec {
           Examples:\n\
           p.background(0); p.led_matrix(text=\"OPEN 24 HOURS\", region=(0, 400, 1000, 160))\n\
           p.led_matrix(text=\"NEXT TRAIN 4 MIN\", region=(0, 400, 1000, 120), scroll=12, t=t, color=\"#ffb000\")\n\
-          p.led_matrix(dd.text_field(\"LED\", 500, 600, size=400, align=\"center\"), pitch=12)",
+          p.led_matrix(dd.text_field(\"LED\", 500, 600, font_size=400, align=\"center\"), pitch=12)",
     params: &[
         ParamSpec::new("source", ParamKind::Any, doodla_core::op::DefaultValue::None)
             .doc("What to show: a Field of brightness 0..1, or a Layer of colors (or text= instead)."),
