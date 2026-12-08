@@ -132,7 +132,7 @@ def test_a_transparent_board_leaves_the_layer():
 
 def test_a_decimal_point_survives_tight_spacing():
     lay = black(160, 140)
-    lay.seven_segment("1.1", x=10, y=10, size=100, spacing=0, slant=0, unlit=0, glow=0, whiten=0)
+    lay.seven_segment("1.1", x=10, y=10, height=100, spacing=0, slant=0, unlit=0, glow=0, whiten=0)
     assert lay.numpy()[103, 75, 0] > 0.5
 
 
@@ -200,7 +200,7 @@ REGION_CASES = {
     "light_trail": lambda p: p.light_trail([(60, 300), (250, 220), (450, 320)], colors=["red", "cyan"], cycle=80,
                                            sparks=40, strobe=30, period=1, t=0.8),
     "laser_default": lambda p: p.laser_beams(count=1, haze=1, glow=0),
-    "laser_haze": lambda p: p.laser_beams(x=214, y=450, targets=[(214, 100)], haze=3, haze_scale=90, t=0.1, seed=4),
+    "laser_haze": lambda p: p.laser_beams(center=(214, 450), targets=[(214, 100)], haze=3, haze_scale=90, t=0.1, seed=4),
     "tube_face_graticule": lambda p: p.tube_face(graticule=8),
     "tube_face_raster": lambda p: p.tube_face(raster="scanlines", pitch=6, reflection=0, phosphor="gray"),
     "tube_face_mask": lambda p: p.tube_face(raster="shadow_mask", pitch=5),
@@ -211,8 +211,8 @@ REGION_CASES = {
     "flip_dot": lambda p: p.flip_dot(dd.Field(np.eye(4, dtype=np.float32), extent=(0, 0, 512, 512)), pitch=21,
                                      levels=0),
     "neon": lambda p: p.neon_tube(dd.vector_text("Hi", 256, 300, font_size=160, align="center", style="script"),
-                                  connect=True, supports=120, width=14),
-    "neon_wide": lambda p: p.neon_tube([(100, 200), (400, 260)], width=40, glow_radius=90),
+                                  connect=True, supports=120, diameter=14),
+    "neon_wide": lambda p: p.neon_tube([(100, 200), (400, 260)], diameter=40, glow_radius=90),
 }
 
 
@@ -256,7 +256,7 @@ MOTION = {
     "flip_dot": lambda lay, t: lay.flip_dot(
         dd.Field(np.clip(np.sin(np.linspace(0, 6, 64) + 8 * t) * np.ones((32, 1)), 0, 1).astype(np.float32),
                  extent=(0, 0, 160, 100)), pitch=10, levels=0),
-    "neon_flicker": lambda lay, t: lay.neon_tube([(20, 50), (140, 50)], width=10, flicker=1, t=t),
+    "neon_flicker": lambda lay, t: lay.neon_tube([(20, 50), (140, 50)], diameter=10, flicker=1, t=t),
 }
 
 

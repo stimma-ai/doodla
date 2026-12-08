@@ -86,7 +86,41 @@ pub static RENAMED: &[Renamed] = &[
     r(&["fluid.pour", "fluid.cover"], "amount", "volume_ml"),
     r(&["fluid.splatter"], "amount", "load"),
     r(&["draw_fluid"], "dry", "finish ('dry' or 'wet')"),
+    // glass
+    r(&["glass", "glass_panel", "glass_shape", "magnifier", "water", "wet_glass"], "tint", "tint_color"),
+    r(&["magnifier"], "x", "center"),
+    r(&["magnifier"], "y", "center"),
+    r(&["glass_panel"], "x", "rect"),
+    r(&["glass_panel"], "y", "rect"),
+    r(&["glass_panel"], "w", "rect"),
+    r(&["glass_panel"], "h", "rect"),
+    r(&["glass_panel"], "text_size", "font_size"),
+    r(&["wet_glass"], "size", "drop_radius"),
+    // glow
+    r(&["beam", "laser_beams", "light_trail"], "intensity", "brightness"),
+    r(&["laser_beams"], "x", "center"),
+    r(&["laser_beams"], "y", "center"),
+    r(&["flip_dot", "led_matrix"], "size", "diameter_fraction"),
+    r(&["neon_tube"], "width", "diameter"),
+    r(&["nixie", "seven_segment"], "size", "height"),
+    // smoke
+    r(&["smoke"], "light", "light_angle"),
+    r(&["clouds"], "sun", "light_angle"),
+    r(&["smoke"], "backlight_x", "backlight_position"),
+    r(&["smoke"], "backlight_y", "backlight_position"),
+    r(&["fog"], "light_x", "light_position"),
+    r(&["fog"], "light_y", "light_position"),
+    r(SMOKE_SOURCES, "amount", "emission"),
+    r(&["smoke_point", "smoke_ring"], "x", "center"),
+    r(&["smoke_point", "smoke_ring"], "y", "center"),
+    r(&["smoke_line"], "x1", "points ([(x1, y1), (x2, y2)])"),
+    r(&["smoke_line"], "y1", "points ([(x1, y1), (x2, y2)])"),
+    r(&["smoke_line"], "x2", "points ([(x1, y1), (x2, y2)])"),
+    r(&["smoke_line"], "y2", "points ([(x1, y1), (x2, y2)])"),
 ];
+
+/// Smoke source constructors, whose `amount` is now `emission`.
+const SMOKE_SOURCES: &[&str] = &["smoke_area", "smoke_line", "smoke_path", "smoke_point", "smoke_ring"];
 
 /// Stroke ops, whose `size` (the width of the tip) is now `tip_width`.
 const STROKES: &[&str] = &[

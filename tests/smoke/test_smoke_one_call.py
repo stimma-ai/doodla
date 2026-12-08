@@ -13,11 +13,11 @@ def _canvas():
 
 
 JOBS = {
-    "steam from a cup": lambda p: p.smoke(sources=dd.smoke_ring(500, 640, 120, radius_y=20), kind="steam", t=2.0),
+    "steam from a cup": lambda p: p.smoke(sources=dd.smoke_ring((500, 640), 120, radius_y=20), kind="steam", t=2.0),
     "smoke from text": lambda p: p.smoke(sources=p.text_paths("FIRE", 500, 700), t=2.0),
     "fog over a scene": lambda p: p.fog(t=2.0),
     "clouds in a sky": lambda p: p.clouds(t=2.0),
-    "a smoke ring": lambda p: p.smoke(sources=dd.smoke_ring(500, 800, 60, radius_y=18, roll=1, start=0), t=1.5),
+    "a smoke ring": lambda p: p.smoke(sources=dd.smoke_ring((500, 800), 60, radius_y=18, roll=1, start=0), t=1.5),
 }
 
 
@@ -43,7 +43,7 @@ def test_text_smoke_is_a_light_veil_not_a_wall():
 
 def test_smoke_ring_holds_together():
     layer = dd.Layer(1000, 1000, density=0.2)
-    layer.smoke(sources=dd.smoke_ring(500, 800, 60, radius_y=18, roll=1, start=0), t=1.5)
+    layer.smoke(sources=dd.smoke_ring((500, 800), 60, radius_y=18, roll=1, start=0), t=1.5)
     a = layer.numpy()[..., 3]
     ys, xs = np.nonzero(a > 0.1)
     # One compact rolling ring (about 360 x 160 document units), not torn into scraps.

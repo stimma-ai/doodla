@@ -9,7 +9,7 @@
 *filter*. Shows the layer as seen through a sheet of glass: frosted, reeded, dimpled, hammered, pebbled, seeded (bubbles), glass blocks or prisms, or any height Field. The glass bends the view by its slopes, splits color at steep places, frosts, tints, and reflects highlights. Examples: `layer.glass(surface="frosted")` puts the picture behind frosted glass; `layer.glass()` is reeded glass over it; `layer.glass(surface="clear", frost=dd.text_field("Cafe", x=500, y=500, size=200, align="center", like=layer) * 12)` etches letters into a clear pane.
 
 ```python
-layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, irregularity=0.15, thickness=None, ior=1.5, dispersion=0.3, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.35, caustics=0.0, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, grout='#cfcac0', seed=None, *, mask=None, amount=1.0)
+layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, irregularity=0.15, thickness=None, ior=1.5, dispersion=0.3, frost=None, tint_color='white', reflection=1.0, environment='softbox', edges=0.35, caustics=0.0, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, grout='#cfcac0', seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -24,7 +24,7 @@ layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, ir
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.3` | 0 to 2 | Color fringes where the surface is steep (red and blue bend differently), 0 none. |
 | `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
-| `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
+| `tint_color` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
 | `edges` | float | `0.35` | 0 to 1 | How dark steep places get, where light bends sharply at the glass rim. |
@@ -39,18 +39,15 @@ layer.glass(surface='reeded', height=None, scale=None, angle=0.0, depth=None, ir
 
 ### `glass_panel`
 
-*filter*. Lays a rounded rectangle of thick clear glass over the layer, the interface-style glass panel: the rounded rim bends and magnifies what is beneath, the face can be frosted and tinted, the rim catches soft highlights, and the panel casts a faint shadow. Examples: `layer.glass_panel(x=100, y=300, w=800, h=400, frost="2mm", text="Hello")` is a frosted card with text on it; `layer.glass_panel(x=100, y=100, w=800, h=800, surface="reeded")` a reeded glass panel.
+*filter*. Lays a rounded rectangle of thick clear glass over the layer, the interface-style glass panel: the rounded rim bends and magnifies what is beneath, the face can be frosted and tinted, the rim catches soft highlights, and the panel casts a faint shadow. Examples: `layer.glass_panel(rect=(100, 300, 800, 400), frost="2mm", text="Hello")` is a frosted card with text on it; `layer.glass_panel(rect=(100, 100, 800, 800), surface="reeded")` a reeded glass panel.
 
 ```python
-layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, surface='clear', scale=None, thickness=None, ior=1.5, dispersion=0.4, frost=None, tint='white', reflection=1.0, environment='softbox', edges=0.25, caustics=0.0, text=None, text_color='white', font='Inter', weight=700.0, text_size=None, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
+layer.glass_panel(rect=None, radius=None, bezel=None, surface='clear', scale=None, thickness=None, ior=1.5, dispersion=0.4, frost=None, tint_color='white', reflection=1.0, environment='softbox', edges=0.25, caustics=0.0, text=None, text_color='white', font='Inter', weight=700.0, font_size=None, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | `0.0` |  | Left edge. |
-| `y` | length | `0.0` |  | Top edge. |
-| `w` | length | `None` | 0 to 1e+06 | Width; default the canvas width less the margins. |
-| `h` | length | `None` | 0 to 1e+06 | Height; default the canvas height less the margins. |
+| `rect` | rect | `None` |  | (x, y, width, height) of the panel in document units; default the whole canvas. |
 | `radius` | length | `None` | 0 to 1e+06 | Corner radius; default a quarter of the shorter side. |
 | `bezel` | length | `None` | 0 to 1e+06 | Width of the curved rim, where the view bends; default about a sixth of the shorter side. |
 | `surface` | `'clear'` \| `'frosted'` \| `'reeded'` \| `'dimpled'` \| `'hammered'` \| `'pebbled'` \| `'seeded'` \| `'blocks'` \| `'prism'` | `'clear'` |  | Pattern of the face: 'clear', or the patterned glasses of glass(): 'reeded', 'dimpled', 'hammered' and so on. |
@@ -59,7 +56,7 @@ layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, surface
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.4` | 0 to 2 | Color fringes in the rim. |
 | `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
-| `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
+| `tint_color` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
 | `edges` | float | `0.25` | 0 to 1 | How dark the steepest rim gets. |
@@ -68,7 +65,7 @@ layer.glass_panel(x=0.0, y=0.0, w=None, h=None, radius=None, bezel=None, surface
 | `text_color` | color | `'white'` |  | Color of the text (its alpha makes it translucent). |
 | `font` | any | `'Inter'` |  | Font of the text. |
 | `weight` | float | `700.0` | 1 to 1000 | Weight of the text. |
-| `text_size` | length | `None` | 0 to 1e+06 | Size of the text; default as large as fits inside the rim. |
+| `font_size` | length | `None` | 0 to 1e+06 | Size of the text; default as large as fits inside the rim. |
 | `shadow` | float | `0.3` | 0 to 1 | Soft shadow the glass casts on what is beneath, 0 none. |
 | `light_angle` | angle | `-2.356194490192345` |  | Where the light comes from in the page plane: 0 from the right, '-90deg' from the top. |
 | `light_elevation` | angle | `0.9599310885968813` | 0.05 to 1.5708 | Height of the light above the page; lower stretches caustics and shadows. |
@@ -83,7 +80,7 @@ Also available as `glassPanel`.
 *filter*. Turns a shape into a piece of thick glass lying on the layer: glass letters, a glass badge. The rounded edges bend and split what is beneath, catch bright rim highlights and focus light beside the shape. Examples: `layer.glass_shape("Glass")` makes the word glass letters in the middle of the page; `layer.glass_shape(dd.text_field("A", x=500, y=700, size=600, align="center", like=layer))` places the letter yourself.
 
 ```python
-layer.glass_shape(shape, font='Inter', weight=900.0, profile='pillow', bevel=None, thickness=None, ior=1.5, dispersion=0.5, frost=None, tint='white', reflection=1.0, environment='studio', edges=0.35, caustics=0.5, shadow=0.45, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
+layer.glass_shape(shape, font='Inter', weight=900.0, profile='pillow', bevel=None, thickness=None, ior=1.5, dispersion=0.5, frost=None, tint_color='white', reflection=1.0, environment='studio', edges=0.35, caustics=0.5, shadow=0.45, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -97,7 +94,7 @@ layer.glass_shape(shape, font='Inter', weight=900.0, profile='pillow', bevel=Non
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.5` | 0 to 2 | Color fringes at the edges. |
 | `frost` | length or Field | `None` | 0 to 100000 | Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op. |
-| `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
+| `tint_color` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'studio'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
 | `edges` | float | `0.35` | 0 to 1 | How dark the steepest edges get. |
@@ -156,16 +153,15 @@ Also available as `heatHaze`.
 
 ### `magnifier`
 
-*filter*. Holds a round lens over the layer: what is beneath is magnified in the middle and bends away toward the rim, with color fringes and highlights. power below 1 makes a reducing lens. Example: `layer.magnifier(x=600, y=400, radius=150, rim=8)`.
+*filter*. Holds a round lens over the layer: what is beneath is magnified in the middle and bends away toward the rim, with color fringes and highlights. power below 1 makes a reducing lens. Example: `layer.magnifier(center=(600, 400), radius=150, rim=8)`.
 
 ```python
-layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a2a2c', thickness=None, ior=1.5, dispersion=0.4, tint='white', reflection=1.0, environment='softbox', edges=0.3, frost=None, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
+layer.magnifier(center=None, radius=None, power=2.0, rim=None, rim_color='#2a2a2c', thickness=None, ior=1.5, dispersion=0.4, tint_color='white', reflection=1.0, environment='softbox', edges=0.3, frost=None, caustics=0.0, shadow=0.3, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | `None` |  | Center; default the middle of the canvas. |
-| `y` | length | `None` |  | Center; default the middle of the canvas. |
+| `center` | point | `None` |  | Center (x, y); default the middle of the canvas. |
 | `radius` | length | `None` | 0 to 1e+06 | Radius of the lens; default a quarter of the shorter canvas side. |
 | `power` | float | `2.0` | 0.2 to 8 | Magnification in the middle: 2 doubles, 0.5 halves. |
 | `rim` | length | `None` | 0 to 100000 | Width of a frame around the lens; 0 for none. |
@@ -173,7 +169,7 @@ layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a
 | `thickness` | length | `None` | 0 to 1e+06 | How far what lies beneath is from the glass surface: more bends the view further. Default suits each op. |
 | `ior` | float | `1.5` | 1 to 2.5 | Index of refraction: 1.33 water, 1.5 window glass, 1.9 heavy crystal. Higher bends more. |
 | `dispersion` | float | `0.4` | 0 to 2 | Color fringes toward the rim. |
-| `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
+| `tint_color` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.0` | 0 to 5 | Strength of reflections and highlights; 1 is true to glass. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'softbox'` |  | What the glass reflects: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
 | `edges` | float | `0.3` | 0 to 1 | How dark the rim of the glass gets. |
@@ -191,7 +187,7 @@ layer.magnifier(x=None, y=None, radius=None, power=2.0, rim=None, rim_color='#2a
 *filter*. Puts the layer under a sheet of moving water seen from above: wind waves and rings spreading from points bend the view, focus sunlight into bright caustic networks on the bottom, tint it with depth, and glint. t moves the water. Examples: `layer.water()` is a sunlit pool over the picture; `layer.water(waves=0.1, points=[(500, 500)], t=0.6)` a ring spreading from a drop.
 
 ```python
-layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=None, ripple_height=1.0, caustics=0.85, tint='#cbe9e4', murk=0.08, ior=1.33, dispersion=0.1, reflection=1.0, environment='sky', glints=0.5, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
+layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=None, ripple_height=1.0, caustics=0.85, tint_color='#cbe9e4', murk=0.08, ior=1.33, dispersion=0.1, reflection=1.0, environment='sky', glints=0.5, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -204,7 +200,7 @@ layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=N
 | `ripple` | length | `None` | 0 to 1e+06 | Wavelength of the rings; default 6 mm. |
 | `ripple_height` | float | `1.0` | 0 to 4 | Height of the rings. |
 | `caustics` | float | `0.85` | 0 to 1 | Strength of the sunlight focused on the bottom, 0 none. |
-| `tint` | color | `'#cbe9e4'` |  | Color the water gives the bottom at the full depth; white is perfectly clear. |
+| `tint_color` | color | `'#cbe9e4'` |  | Color the water gives the bottom at the full depth; white is perfectly clear. |
 | `murk` | float | `0.08` | 0 to 1 | Light scattered in the water, veiling the bottom. |
 | `ior` | float | `1.33` | 1 to 2.5 | Index of refraction; 1.33 is water. |
 | `dispersion` | float | `0.1` | 0 to 2 | Color fringes in the caustics and slopes. |
@@ -224,12 +220,12 @@ layer.water(depth=None, scale=None, waves=0.55, angle=0.4, points=None, ripple=N
 *filter*. Shows the layer through a wet window: drops of many sizes, each a tiny upside-down view of the scene, misted condensation between them, and drops that have run down leaving clear trails. The scene beyond is softly out of focus. t makes the running drops move. Examples: `photo.wet_glass()` is rain on a window over the photo; `photo.wet_glass(fog=1, drops=0.3, trails=0.8)` a misted pane with drips; render frames with `t=frame / 30` to animate.
 
 ```python
-layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=None, ior=1.33, dispersion=0.2, tint='white', reflection=1.4, environment='window', edges=0.25, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
+layer.wet_glass(drop_radius=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=None, ior=1.33, dispersion=0.2, tint_color='white', reflection=1.4, environment='window', edges=0.25, light_angle=-2.356194490192345, light_elevation=0.9599310885968813, linear=True, t=None, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `size` | length | `None` | 0 to 100000 | Radius of a typical large drop; default 4 mm. |
+| `drop_radius` | length | `None` | 0 to 100000 | Radius of a typical large drop; default 4 mm. |
 | `drops` | float | `0.6` | 0 to 1 | How many drops, 0..1. |
 | `fog` | float | `0.5` | 0 to 1 | Condensation misting the glass between drops. |
 | `trails` | float | `0.4` | 0 to 1 | How many drops have run down, leaving clear trails. |
@@ -237,7 +233,7 @@ layer.wet_glass(size=None, drops=0.6, fog=0.5, trails=0.4, blur=None, thickness=
 | `thickness` | length | `None` | 0 to 1e+06 | How far what lies beneath is from the glass surface: more bends the view further. Default suits each op. |
 | `ior` | float | `1.33` | 1 to 2.5 | Index of refraction; 1.33 is water. |
 | `dispersion` | float | `0.2` | 0 to 2 | Color fringes in the drops. |
-| `tint` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
+| `tint_color` | color | `'white'` |  | Color of the glass: white is clear; thick edges show the color more deeply. |
 | `reflection` | float | `1.4` | 0 to 5 | Strength of the highlights on the drops. |
 | `environment` | `'studio'` \| `'softbox'` \| `'window'` \| `'dark'` \| `'sky'` | `'window'` |  | What the drops reflect: 'studio', 'softbox', 'window', 'dark' or 'sky'. |
 | `edges` | float | `0.25` | 0 to 1 | How dark the rims of the drops are. |

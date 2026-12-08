@@ -40,12 +40,12 @@ CASES = [
                "reflection": 0, "dispersion": 0, "edges": 0, "frost": 0}),
     ("glass", {"surface": "clear", "frost": 8, "environment": "sky"}),
     ("glass", {"height": "noise", "thickness": 20}),
-    ("glass_panel", {"x": 120, "y": 120, "w": 280, "h": 200}),
-    ("glass_panel", {"x": 120, "y": 120, "w": 280, "h": 200, "frost": 3, "tint": "#bcd6ff"}),
-    ("magnifier", {"x": 300, "y": 260, "radius": 110, "rim": 6}),
+    ("glass_panel", {"rect": (120, 120, 280, 200)}),
+    ("glass_panel", {"rect": (120, 120, 280, 200), "frost": 3, "tint_color": "#bcd6ff"}),
+    ("magnifier", {"center": (300, 260), "radius": 110, "rim": 6}),
     ("glass_shape", {"shape": "disk", "bevel": 20, "caustics": 0}),
-    ("wet_glass", {"size": 10, "t": 0.75}),
-    ("wet_glass", {"size": 6, "fog": 1.0, "trails": 1.0, "t": 3.0, "seed": 3}),
+    ("wet_glass", {"drop_radius": 10, "t": 0.75}),
+    ("wet_glass", {"drop_radius": 6, "fog": 1.0, "trails": 1.0, "t": 3.0, "seed": 3}),
     ("water", {"scale": 35, "depth": 40, "t": 0.75}),
     ("water", {"scale": 35, "depth": 40, "points": [(200, 220), (330, 300)], "t": 1.5}),
     ("heat_haze", {"strength": 16, "scale": 24, "t": 0.75}),
@@ -89,8 +89,8 @@ def test_regions_of_ordinary_glass_do_not_render_everything():
 
 def test_panel_and_lens_defaults_belong_to_the_document():
     # Size and placement defaults come from the document, not from the region.
-    for op, kw in (("glass_panel", {"x": 120, "y": 120}), ("magnifier", {})):
-        prog = _program(op, tint="black", reflection=0, shadow=0, **kw)
+    for op, kw in (("glass_panel", {}), ("magnifier", {})):
+        prog = _program(op, tint_color="black", reflection=0, shadow=0, **kw)
         full = dd.render(prog, density=1, facts=False).numpy(premultiplied=True)
         for region in ((400, 160, 64, 64), (320, 320, 64, 64)):
             part = dd.render(prog, density=1, region=region, facts=False).numpy(premultiplied=True)

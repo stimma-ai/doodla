@@ -68,7 +68,7 @@ def test_neon_tube_glows_and_paints_out_crossovers():
     lay = dark(300, 160, level=0.15)
     a = np.array([[30, 50], [120, 50]], float)
     b = np.array([[180, 120], [270, 120]], float)
-    lay.neon_tube([a, b], connect=True, width=12, color="#ff3020")
+    lay.neon_tube([a, b], connect=True, diameter=12, color="#ff3020")
     px = lay.numpy()
     assert px[50, 75, 0] > 0.8
     # Halfway along the painted-out crossover the tube is dark.
@@ -78,7 +78,7 @@ def test_neon_tube_glows_and_paints_out_crossovers():
 
 def test_neon_tube_with_brightness_zero_is_unlit_glass():
     lay = dark(200, 80, level=0.1)
-    lay.neon_tube(np.array([[20, 40], [180, 40]], float), brightness=0, width=14)
+    lay.neon_tube(np.array([[20, 40], [180, 40]], float), brightness=0, diameter=14)
     px = lay.numpy()
     assert 0.2 < px[40, 100, 0] < 0.8
     assert abs(px[40, 100, 0] - px[40, 100, 2]) < 0.15
@@ -101,8 +101,8 @@ def test_led_matrix_shows_a_field_and_a_layer():
 
 def test_seven_segment_eight_lights_more_than_one():
     a, b = dark(), dark()
-    a.seven_segment("8", x=60, y=10, size=100, glow=0, unlit=0)
-    b.seven_segment("1", x=60, y=10, size=100, glow=0, unlit=0)
+    a.seven_segment("8", x=60, y=10, height=100, glow=0, unlit=0)
+    b.seven_segment("1", x=60, y=10, height=100, glow=0, unlit=0)
     lit_a = (a.numpy()[..., 0] > 0.5).sum()
     lit_b = (b.numpy()[..., 0] > 0.5).sum()
     assert lit_b > 0 and lit_a > 2.5 * lit_b
@@ -128,7 +128,7 @@ def test_preview_matches_a_downsampled_final():
     def draw(density):
         lay = dark(300, 200, density=density)
         lay.beam(dd.vector_text("AB", 150, 140, font_size=90, align="center"), glow=1)
-        lay.neon_tube(np.array([[30, 170], [270, 170]], float), width=10)
+        lay.neon_tube(np.array([[30, 170], [270, 170]], float), diameter=10)
         return lay.numpy()
 
     lo = draw(1.0)
@@ -155,8 +155,8 @@ def test_glow_is_deterministic_across_threads(deterministic):
 def test_glow_scene_matches_golden(golden):
     lay = dark(160, 120, level=0.0)
     lay.beam(dd.vector_text("V", 40, 80, font_size=50), color="#46ff7e")
-    lay.neon_tube(np.array([[80, 40], [140, 40], [140, 90]], float), width=8, connect=False)
-    lay.seven_segment("7", x=90, y=60, size=40, glow=0.5)
+    lay.neon_tube(np.array([[80, 40], [140, 40], [140, 90]], float), diameter=8, connect=False)
+    lay.seven_segment("7", x=90, y=60, height=40, glow=0.5)
     lay.tube_face(reflection=0.3)
     golden(lay, "glow_scene")
 
@@ -188,7 +188,7 @@ def test_neon_tube_connect_has_no_interior_slash_on_E_and_A():
         lay = dark(180, 140, level=0.5)
         lay.neon_tube(
             dd.vector_text(letter, 90, 115, font_size=90, align="center"),
-            width=8,
+            diameter=8,
             connect=True,
             glow=0,
             spill=0,
@@ -203,11 +203,11 @@ def test_neon_tube_connect_has_no_interior_slash_on_E_and_A():
 def test_neon_tube_accepts_path_and_svg_string():
     lay_path = dark(220, 120, level=0.05)
     p = dd.Path().move_to(20, 60).curve_to(70, 10, 150, 110, 200, 60)
-    lay_path.neon_tube(p, color="#ff3060", width=10, glow=0.5)
+    lay_path.neon_tube(p, color="#ff3060", diameter=10, glow=0.5)
     assert lay_path.numpy()[..., 0].max() > 0.85
 
     lay_svg = dark(220, 120, level=0.05)
-    lay_svg.neon_tube("M 20,60 C 70,10 150,110 200,60", color="#ff3060", width=10, glow=0.5)
+    lay_svg.neon_tube("M 20,60 C 70,10 150,110 200,60", color="#ff3060", diameter=10, glow=0.5)
     assert lay_svg.numpy()[..., 0].max() > 0.85
     assert np.abs(lay_path.numpy() - lay_svg.numpy()).mean() < 0.01
 
@@ -218,7 +218,7 @@ def test_glow_physics_overlap_burns_white_while_halo_keeps_hue():
         [np.array([[20, 100], [180, 100]], float), np.array([[100, 20], [100, 180]], float)],
         color="#ff2010",
         width=4,
-        intensity=1.6,
+        brightness=1.6,
         glow=1.2,
         glow_radius=40,
         whiten=0.9,
@@ -242,11 +242,11 @@ def test_thin_beams_half_density_matches_full_downsampled():
         hi = dark(200, 200, density=1.0, level=0.0)
         for lay in (lo, hi):
             if kind == "beam":
-                lay.beam(np.array([[20, 100], [180, 100]], float), width=1.2, intensity=0.25, glow=0, haze=0)
+                lay.beam(np.array([[20, 100], [180, 100]], float), width=1.2, brightness=0.25, glow=0, haze=0)
             elif kind == "light_trail":
-                lay.light_trail(np.array([[20, 100], [180, 100]], float), width=1.2, intensity=0.25, glow=0, wobble=0)
+                lay.light_trail(np.array([[20, 100], [180, 100]], float), width=1.2, brightness=0.25, glow=0, wobble=0)
             else:
-                lay.laser_beams(x=100, y=195, count=3, spread=0.6, width=1.5, intensity=0.35, glow=0, haze=0.8, sheet=0.0)
+                lay.laser_beams(center=(100, 195), count=3, spread=0.6, width=1.5, brightness=0.35, glow=0, haze=0.8, sheet=0.0)
         lo_e = float(to_linear(lo.numpy())[..., :3].sum())
         hi_e = float(to_linear(hi.numpy()).reshape(100, 2, 100, 2, 4).mean((1, 3))[..., :3].sum())
         ratio = lo_e / max(hi_e, 1e-6)
@@ -256,7 +256,7 @@ def test_thin_beams_half_density_matches_full_downsampled():
 def test_nixie_renders_warm_tubes_and_is_deterministic():
     a, b = dark(320, 180, level=0.01), dark(320, 180, level=0.01)
     for lay in (a, b):
-        lay.nixie("23:59", x=160, y=20, size=140, align="center")
+        lay.nixie("23:59", x=160, y=20, height=140, align="center")
     pa = a.numpy()
     assert np.array_equal(pa, b.numpy())
     # Glowing orange cathodes inside the row; far corner stays dark.

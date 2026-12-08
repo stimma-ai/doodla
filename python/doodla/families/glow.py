@@ -33,6 +33,11 @@ def path_lines(path, tolerance: float = 0.25) -> list[np.ndarray]:
 
 
 def _convert(value):
+    from .growth import GrownLines
+
+    if isinstance(value, GrownLines):
+        # Grown lines carry a width column; here a third column means brightness.
+        return [np.asarray(a, np.float32)[:, :2] for a in value]
     if isinstance(value, (_native.Path, str)):
         return path_lines(value)
     if isinstance(value, (list, tuple)) and any(isinstance(v, (_native.Path, str)) for v in value):

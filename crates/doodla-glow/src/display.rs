@@ -64,7 +64,7 @@ pub const NIXIE: OpSpec = OpSpec {
           Without x, y and size the row of tubes is fitted to the document and centered.\n\n\
           Examples:\n\
           p.background(8, 6, 5); p.nixie(\"23:59\")  # a clock filling the document\n\
-          p.nixie(\"042\", x=500, y=200, size=300, align=\"center\")",
+          p.nixie(\"042\", x=500, y=200, height=300, align=\"center\")",
     params: &[
         ParamSpec::str("text", "").required().doc("Characters to display: 0-9, ':', '.', '-', and spaces."),
         ParamSpec::length("x", 0.0).optional().range(-1e9, 1e9).geo(doodla_core::op::Geo::X).doc(
@@ -75,7 +75,7 @@ pub const NIXIE: OpSpec = OpSpec {
             .range(-1e9, 1e9)
             .geo(doodla_core::op::Geo::Y)
             .doc("Top edge of the glass tubes; default centered."),
-        ParamSpec::length("size", 220.0)
+        ParamSpec::length("height", 220.0)
             .optional()
             .range(1e-3, 1e9)
             .sweep(60.0, 400.0)
@@ -244,8 +244,11 @@ fn nixie(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let spacing_f = p.f("spacing");
     let units: f64 = cells.iter().map(|&c| unit(c)).sum::<f64>() + spacing_f * cells.len().saturating_sub(1) as f64;
     let canvas = ctx.canvas;
-    let size_doc =
-        if p.is_set("size") { p.f("size") } else { (0.86 * canvas.w / units.max(0.1)).min(0.8 * canvas.h).max(1e-3) };
+    let size_doc = if p.is_set("height") {
+        p.f("height")
+    } else {
+        (0.86 * canvas.w / units.max(0.1)).min(0.8 * canvas.h).max(1e-3)
+    };
     let placed = p.is_set("x");
     let x_doc = if placed { p.f("x") } else { canvas.x + 0.5 * canvas.w };
     let y_doc = if p.is_set("y") { p.f("y") } else { canvas.y + 0.5 * (canvas.h - size_doc) };
@@ -667,7 +670,7 @@ pub const FLIP_DOT: OpSpec = OpSpec {
         ParamSpec::color("color", "#d8ff2a").doc("Matte front-face color for a Field source."),
         ParamSpec::color("back_color", "#1a1c20").doc("Matte back-face color when a disc is flipped off."),
         ParamSpec::color("board", "#0b0c0e").doc("Chassis frame color between pockets; none to leave the layer."),
-        ParamSpec::float("size", 0.80)
+        ParamSpec::float("diameter_fraction", 0.80)
             .range(0.2, 0.96)
             .sweep(0.5, 0.92)
             .doc("Disc diameter as a fraction of the pitch."),
@@ -725,7 +728,7 @@ fn flip_dot(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let levels = p.i("levels").max(0) as f32;
     let jitter = p.f("jitter") as f32;
     let seed = p.seed("seed");
-    let size_frac = p.f("size") as f32;
+    let size_frac = p.f("diameter_fraction") as f32;
 
     let (d, org) = (layer.density, layer.origin);
 
@@ -1021,7 +1024,7 @@ mod tests {
                 ("text", Value::Str("42".into())),
                 ("x", Value::Float(130.0)),
                 ("y", Value::Float(20.0)),
-                ("size", Value::Float(140.0)),
+                ("height", Value::Float(140.0)),
                 ("align", Value::Str("center".into())),
             ],
         );

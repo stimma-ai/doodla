@@ -225,7 +225,10 @@ pub const LED_MATRIX: OpSpec = OpSpec {
             .sweep(4.0, 30.0)
             .doc("Distance between LED centers; default 10, or with text= the height of the display over 9."),
         ParamSpec::color("color", "#ff3a1c").doc("LED color for a Field source or text."),
-        ParamSpec::float("size", 0.7).range(0.05, 1.0).sweep(0.3, 1.0).doc("LED diameter as a fraction of the pitch."),
+        ParamSpec::float("diameter_fraction", 0.7)
+            .range(0.05, 1.0)
+            .sweep(0.3, 1.0)
+            .doc("LED diameter as a fraction of the pitch."),
         ParamSpec::choice("shape", &["round", "square"], "round").doc("Shape of each LED."),
         ParamSpec::int("levels", 0).range(0.0, 256.0).doc("Brightness steps (2 is plain on and off); 0 is smooth."),
         ParamSpec::float("brightness", 1.0).range(0.0, 50.0).sweep(0.2, 3.0).doc("How bright lit LEDs are."),
@@ -330,7 +333,7 @@ fn led_matrix(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
         acc
     };
-    let size = p.f("size") as f32;
+    let size = p.f("diameter_fraction") as f32;
     let pitch_f = pitch as f32;
     let rr = 0.5 * pitch_f * size;
     let inv_rr = 1.0 / rr.max(1e-6);
@@ -588,7 +591,7 @@ pub const SEVEN_SEGMENT: OpSpec = OpSpec {
           digits are fitted to the document and centered.\n\n\
           Examples:\n\
           p.background(0); p.seven_segment(\"12:45\")  # a clock filling the document\n\
-          p.seven_segment(\"88.8\", x=40, y=300, size=200, color=\"#3cff6a\")",
+          p.seven_segment(\"88.8\", x=40, y=300, height=200, color=\"#3cff6a\")",
     params: &[
         ParamSpec::str("text", "").required().doc("What to show; '.' lights the previous digit's point."),
         ParamSpec::length("x", 0.0)
@@ -601,7 +604,7 @@ pub const SEVEN_SEGMENT: OpSpec = OpSpec {
             .range(-1e9, 1e9)
             .geo(doodla_core::op::Geo::Y)
             .doc("Top edge of the digits; default centered."),
-        ParamSpec::length("size", 100.0)
+        ParamSpec::length("height", 100.0)
             .optional()
             .range(1e-3, 1e9)
             .sweep(20.0, 300.0)
@@ -637,8 +640,11 @@ fn seven_segment(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         + slant_f
         + 0.1;
     let canvas = ctx.canvas;
-    let size_doc =
-        if p.is_set("size") { p.f("size") } else { (0.84 * canvas.w / units.max(0.1)).min(0.6 * canvas.h).max(1e-3) };
+    let size_doc = if p.is_set("height") {
+        p.f("height")
+    } else {
+        (0.84 * canvas.w / units.max(0.1)).min(0.6 * canvas.h).max(1e-3)
+    };
     let x_doc = if p.is_set("x") {
         p.f("x")
     } else {
@@ -799,7 +805,7 @@ mod tests {
                 ("y", Value::Float(10.0)),
                 ("slant", Value::Float(0.0)),
                 ("glow", Value::Float(0.0)),
-                ("size", Value::Float(100.0)),
+                ("height", Value::Float(100.0)),
             ],
         );
         // Right vertical (b) lit, left vertical (f) only faint.

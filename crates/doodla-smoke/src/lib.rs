@@ -49,7 +49,7 @@ fn global(_: &Params) -> f64 {
 }
 
 fn fog_reach(p: &Params) -> f64 {
-    if p.is_set("light_x") || p.is_set("light_y") { f64::INFINITY } else { 0.0 }
+    if p.is_set("light_position") { f64::INFINITY } else { 0.0 }
 }
 
 const fn opt_float(name: &'static str) -> ParamSpec {
@@ -183,9 +183,9 @@ pub const SMOKE: OpSpec = OpSpec {
           otherwise; letter outlines from text_paths() get a light amount and a soft spread.\n\n\
           Examples:\n\
           p.smoke(sources=(500, 900), t=t)  # an incense wisp rising from a point\n\
-          p.smoke(sources=dd.smoke_ring(500, 640, 120, radius_y=20), kind=\"steam\", t=t)  # steam off a cup rim\n\
+          p.smoke(sources=dd.smoke_ring((500, 640), 120, radius_y=20), kind=\"steam\", t=t)  # steam off a cup rim\n\
           p.smoke(sources=p.text_paths(\"FIRE\", 500, 700), t=t)  # smoke rising off letters\n\
-          p.smoke(sources=dd.smoke_ring(500, 800, 60, radius_y=18, roll=1, start=0), t=t)  # a smoke ring\n\
+          p.smoke(sources=dd.smoke_ring((500, 800), 60, radius_y=18, roll=1, start=0), t=t)  # a smoke ring\n\
           p.smoke(sources=[(430, 760)], kind=\"billows\", t=t, backlight=2)  # chimney smoke, lit from behind\n\
           To animate a sequence, render the program in a loop with advancing t= (e.g. t=i / 24 for 24 fps).",
     params: &[
@@ -240,7 +240,7 @@ pub const SMOKE: OpSpec = OpSpec {
             .range(0.0, 50.0)
             .sweep(0.2, 4.0)
             .doc("How opaque a full plume is; thin regions stay soft."),
-        ParamSpec::angle("light", -2.3).doc(
+        ParamSpec::angle("light_angle", -2.3).doc(
             "Direction the key light comes from, radians clockwise from the x axis (y down): -2.3 is the upper left.",
         ),
         ParamSpec::color("light_color", "#fff4e4").doc("Key light color."),
@@ -253,12 +253,9 @@ pub const SMOKE: OpSpec = OpSpec {
             .range(0.0, 50.0)
             .sweep(0.0, 4.0)
             .doc("Strength of a light behind the smoke: thin edges glow, thick cores stay dark."),
-        opt_len("backlight_x")
-            .range(-1e9, 1e9)
-            .doc("Backlight position x in document units; default the canvas center."),
-        opt_len("backlight_y")
-            .range(-1e9, 1e9)
-            .doc("Backlight position y in document units; default a third of the way down."),
+        ParamSpec::point("backlight_position")
+            .geo(doodla_core::op::Geo::None)
+            .doc("Where the backlight is, (x, y) in document units; default the middle, a third of the way down."),
         ParamSpec::color("backlight_color", "#ffd59a").doc("Backlight color."),
         ParamSpec::new("obstacle", ParamKind::Any, DefaultValue::None)
             .doc("A Field (or a Layer's alpha) the smoke flows around instead of through; 1 is solid."),
@@ -314,7 +311,7 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let lin = p.b("linear");
     let albedo = shade::working(color_or(p, "color", pre.color), lin);
     let opacity = or(p, "opacity", pre.opacity) as f32;
-    let ang = p.angle("light").rem_euclid(std::f64::consts::TAU);
+    let ang = p.angle("light_angle").rem_euclid(std::f64::consts::TAU);
     let key = shade::working(p.color("light_color"), lin);
     let back = p.f("backlight") as f32;
     let default_shadow = if has_toroidal { pre.shadow.max(0.65) } else { pre.shadow };
@@ -330,9 +327,11 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         shadow_len: (scale * 0.8) as f32,
         back: (back > 0.0).then(|| {
             let c = shade::working(p.color("backlight_color"), lin);
+            let [bx, by] =
+                p.point_doc("backlight_position").unwrap_or([canvas.x + canvas.w * 0.5, canvas.y + canvas.h / 3.0]);
             shade::BackLight {
-                x: if p.is_set("backlight_x") { p.f("backlight_x") } else { canvas.x + canvas.w * 0.5 } as f32,
-                y: if p.is_set("backlight_y") { p.f("backlight_y") } else { canvas.y + canvas.h / 3.0 } as f32,
+                x: bx as f32,
+                y: by as f32,
                 color: [c[0] * back, c[1] * back, c[2] * back],
                 distance: (long * 0.35) as f32,
             }
@@ -350,7 +349,7 @@ fn smoke_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
 // ---------------------------------------------------------------------------
 // sources
 
-const AMOUNT: ParamSpec = ParamSpec::float("amount", 1.0)
+const AMOUNT: ParamSpec = ParamSpec::float("emission", 1.0)
     .range(0.0, 1e6)
     .doc("How much smoke per second, as the density right at the source (1 is the kind's normal plume).");
 const TEMPERATURE: ParamSpec = ParamSpec::float("temperature", 1.0)
@@ -367,7 +366,7 @@ const ROLL: ParamSpec = ParamSpec::float("roll", 0.0)
 fn source_dict(p: &Params, kind: &str, geo: Vec<(&str, Value)>) -> Value {
     let mut d: Vec<(String, Value)> = vec![("type".into(), Value::Str(kind.into()))];
     d.extend(geo.into_iter().map(|(k, v)| (k.to_string(), v)));
-    for k in ["amount", "temperature", "size", "start", "stop"] {
+    for k in ["emission", "temperature", "size", "start", "stop"] {
         if p.is_set(k) {
             d.push((k.into(), Value::Float(p.f(k))));
         }
@@ -382,8 +381,7 @@ pub const SMOKE_POINT: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "A smoke source at a point (a cigarette, incense stick, chimney top), for smoke(sources=...).",
     params: &[
-        ParamSpec::length("x", 0.0).required().range(-1e9, 1e9).doc("x in document units."),
-        ParamSpec::length("y", 0.0).required().range(-1e9, 1e9).doc("y in document units."),
+        ParamSpec::point("center").required().geo(doodla_core::op::Geo::None).doc("Where, (x, y) in document units."),
         AMOUNT,
         TEMPERATURE,
         SIZE,
@@ -392,7 +390,7 @@ pub const SMOKE_POINT: OpSpec = OpSpec {
         ROLL,
     ],
     run: |_, p| {
-        let mut g = vec![("x", Value::Float(p.f("x"))), ("y", Value::Float(p.f("y")))];
+        let mut g = vec![("center", p.get("center").clone())];
         if p.is_set("roll") {
             g.push(("roll", Value::Float(p.f("roll"))));
         }
@@ -407,10 +405,8 @@ pub const SMOKE_LINE: OpSpec = OpSpec {
     kind: OpKind::Constructor,
     doc: "A smoke source along a straight line (a smoldering edge, a vent, a hot rim), for smoke(sources=...).",
     params: &[
-        ParamSpec::length("x1", 0.0).required().range(-1e9, 1e9).doc("Start x."),
-        ParamSpec::length("y1", 0.0).required().range(-1e9, 1e9).doc("Start y."),
-        ParamSpec::length("x2", 0.0).required().range(-1e9, 1e9).doc("End x."),
-        ParamSpec::length("y2", 0.0).required().range(-1e9, 1e9).doc("End y."),
+        ParamSpec::new("points", ParamKind::Points, DefaultValue::Required)
+            .doc("The two ends, [(x1, y1), (x2, y2)], in document units."),
         AMOUNT,
         TEMPERATURE,
         SIZE,
@@ -418,8 +414,17 @@ pub const SMOKE_LINE: OpSpec = OpSpec {
         STOP,
     ],
     run: |_, p| {
-        let g = ["x1", "y1", "x2", "y2"].map(|k| (k, Value::Float(p.f(k))));
-        Ok(source_dict(p, "line", g.to_vec()))
+        let Value::Points(pts) = p.get("points") else {
+            return Err(doodla_core::Error::type_("smoke_line: points expects [(x1, y1), (x2, y2)]"));
+        };
+        if pts.len() != 2 {
+            return Err(doodla_core::Error::value(format!(
+                "smoke_line: points needs the two ends of the line, got {} points",
+                pts.len()
+            )));
+        }
+        let ends = pts.iter().map(|q| Value::List(vec![Value::Float(q[0]), Value::Float(q[1])])).collect();
+        Ok(source_dict(p, "line", vec![("points", Value::List(ends))]))
     },
 };
 
@@ -431,8 +436,7 @@ pub const SMOKE_RING: OpSpec = OpSpec {
     doc: "A smoke source around a circle or ellipse (the rim of a cup, a ring of embers, or a rolling smoke ring), \
           for smoke(sources=...).",
     params: &[
-        ParamSpec::length("x", 0.0).required().range(-1e9, 1e9).doc("Center x."),
-        ParamSpec::length("y", 0.0).required().range(-1e9, 1e9).doc("Center y."),
+        ParamSpec::point("center").required().geo(doodla_core::op::Geo::None).doc("Center (x, y)."),
         ParamSpec::length("radius", 50.0).range(0.0, 1e7).doc("Radius in document units."),
         opt_len("radius_y").range(0.0, 1e7).doc("Vertical radius for an ellipse (a cup rim seen at an angle)."),
         AMOUNT,
@@ -443,8 +447,7 @@ pub const SMOKE_RING: OpSpec = OpSpec {
         ROLL,
     ],
     run: |_, p| {
-        let mut g =
-            vec![("x", Value::Float(p.f("x"))), ("y", Value::Float(p.f("y"))), ("radius", Value::Float(p.f("radius")))];
+        let mut g = vec![("center", p.get("center").clone()), ("radius", Value::Float(p.f("radius")))];
         if p.is_set("radius_y") {
             g.push(("radius_y", Value::Float(p.f("radius_y"))));
         }
@@ -579,8 +582,7 @@ mod tests {
                 "smoke_ring",
                 Target::None,
                 vec![
-                    ("x".into(), Value::Float(10.0)),
-                    ("y".into(), Value::Float(10.0)),
+                    ("center".into(), Value::List(vec![Value::Float(10.0), Value::Float(10.0)])),
                     ("radius".into(), Value::Float(4.0)),
                 ],
                 env(64.0, 64.0),

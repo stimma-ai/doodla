@@ -53,8 +53,8 @@ ARGS = {
     },
     "neon_tube": {"points": dd.vector_text("Neon", 500, 620, font_size=240, align="center", style="script"), "connect": True},
     "led_matrix": {"source": _WORD},
-    "seven_segment": {"text": "12:45", "x": 60, "y": 330, "size": 300},
-    "nixie": {"text": "23:59", "x": 500, "y": 310, "size": 300, "align": "center"},
+    "seven_segment": {"text": "12:45", "x": 60, "y": 330, "height": 300},
+    "nixie": {"text": "23:59", "x": 500, "y": 310, "height": 300, "align": "center"},
     "flip_dot": {"source": _WORD, "pitch": 18},
     "vector_text": {"text": "VECTOR TEXT", "x": 100, "y": 500, "font_size": 60},
 }
@@ -231,8 +231,8 @@ def rose(cx, cy, r, k=5, n=1600):
 
 def vector_green():
     lay = ground()
-    lay.beam(terrain(), color="#46ff7e", width=2.2, intensity=0.8)
-    lay.beam(dd.vector_text("SECTOR 7", 500, 210, font_size=80, align="center"), color="#46ff7e", width=3, intensity=1.3)
+    lay.beam(terrain(), color="#46ff7e", width=2.2, brightness=0.8)
+    lay.beam(dd.vector_text("SECTOR 7", 500, 210, font_size=80, align="center"), color="#46ff7e", width=3, brightness=1.3)
     lay.beam(star(500, 360, 34, 14), color="#46ff7e", width=3)
     lay.tube_face(phosphor="#08140c", reflection=0.35)
     return lay
@@ -243,7 +243,7 @@ def vector_amber():
     lay.beam(cube(700, 600, 150, 0.6, 0.45), color="#ffb000", afterglow="#ff7a00", width=3)
     lay.beam(
         dd.vector_text("AMBER\nSYSTEM\nREADY", 90, 330, font_size=72, spacing=0.3), color="#ffb000", afterglow="#ff7a00",
-        width=3.2, intensity=1.2,
+        width=3.2, brightness=1.2,
     )
     lay.beam(np.array([[90, 800], [520, 800]], float), color="#ffb000", width=3)
     lay.tube_face(phosphor="#160c03", raster="scanlines", pitch=5, raster_strength=0.35)
@@ -252,7 +252,7 @@ def vector_amber():
 
 def vector_white():
     lay = ground()
-    lay.beam(_sphere(500, 470, 290, spin=0.6), color="#dfe9ff", width=2.2, intensity=0.9, pacing="per_segment")
+    lay.beam(_sphere(500, 470, 290, spin=0.6), color="#dfe9ff", width=2.2, brightness=0.9, pacing="per_segment")
     lay.beam(dd.vector_text("WHITE P4", 500, 880, font_size=64, align="center"), color="#e8efff", width=3)
     lay.tube_face(phosphor="#0e1014", reflection=0.4)
     return lay
@@ -261,7 +261,7 @@ def vector_white():
 def vector_jitter():
     lay = ground()
     lines = dd.vector_text("UNSTEADY\nDEFLECTION", 500, 400, font_size=90, align="center")
-    lay.beam(lines, color="#46ff7e", width=3, jitter=2.5, flicker=0.8, t=0.43, intensity=1.2)
+    lay.beam(lines, color="#46ff7e", width=3, jitter=2.5, flicker=0.8, t=0.43, brightness=1.2)
     lay.beam(cube(500, 760, 110, 1.0), color="#46ff7e", width=3, jitter=1.5, flicker=0.5, t=0.43, focus=0.4)
     lay.tube_face(phosphor="#08140c", curvature=0.8)
     return lay
@@ -297,7 +297,7 @@ def decay(t):
     lay = ground()
     lay.beam(
         rose(500, 500, 380), color="#a9d8ff", afterglow="#b8ff4a", width=3, period=1.0, persistence=0.35,
-        repeat=False, t=t, intensity=1.3,
+        repeat=False, t=t, brightness=1.3,
     )
     lay.tube_face(phosphor="#0a120a", reflection=0.2)
     return lay
@@ -308,16 +308,16 @@ def neon_open():
     lay.neon_tube(
         dd.vector_text("Open", 500, 415, font_size=240, align="center", style="script"),
         color="#ff3b22",
-        width=16,
+        diameter=16,
         connect=True,
         supports=180,
     )
     lay.neon_tube(
         "M 170,495 Q 500,535 830,495",
         color="#ff9a2e",
-        width=11,
+        diameter=11,
     )
-    lay.neon_tube(heart(500, 725, 9.5), color="#ff2f9a", width=13)
+    lay.neon_tube(heart(500, 725, 9.5), color="#ff2f9a", diameter=13)
     return lay
 
 
@@ -326,33 +326,33 @@ def neon_bar():
     lay.neon_tube(
         dd.vector_text("Cocktails", 500, 335, font_size=170, align="center", style="script"),
         color="#2fd8ff",
-        width=13,
+        diameter=13,
         connect=True,
         supports=170,
     )
     lay.neon_tube(
         dd.vector_text("BAR & EATS", 390, 580, font_size=82, align="center", spacing=0.22),
         color="#ffd23a",
-        width=10.5,
+        diameter=10.5,
         connect=True,
         brightness=1.15,
     )
     lay.neon_tube(
         "M 795,475 L 925,475 L 860,550 L 795,475 M 860,550 L 860,625 M 822,625 L 898,625",
         color="#38ff8a",
-        width=10,
+        diameter=10,
         connect=True,
     )
-    lay.neon_tube(arrow(210, 0, 790, 795), color="#ff3b7a", width=12)
+    lay.neon_tube(arrow(210, 0, 790, 795), color="#ff3b7a", diameter=12)
     return lay
 
 
 def neon_off():
     """The same tubes switched on and off, in room light."""
     lay = bricks(seed=5, tone=(0.32, 0.15, 0.11))
-    lay.neon_tube(dd.vector_text("EAT", 500, 360, font_size=200, align="center"), color="#ff3b22", width=15,
+    lay.neon_tube(dd.vector_text("EAT", 500, 360, font_size=200, align="center"), color="#ff3b22", diameter=15,
                   brightness=0, connect=True, supports=150, shadow=0.8)
-    lay.neon_tube(dd.vector_text("EAT", 500, 790, font_size=200, align="center"), color="#ff3b22", width=15,
+    lay.neon_tube(dd.vector_text("EAT", 500, 790, font_size=200, align="center"), color="#ff3b22", diameter=15,
                   connect=True, supports=150, flicker=0.9, t=0.2, seed=2)
     return lay
 
@@ -364,7 +364,7 @@ def neon_closeup():
     a = np.array([[30, 110], [150, 110], [190, 70], [270, 70]], float)
     # The lower tube is painted out (brightness 0) along its right end.
     b = np.array([[40, 250, 1], [190, 250, 1], [200, 250, 0], [270, 250, 0]], float)
-    lay.neon_tube([a, b], color="#ff4f1f", width=26, connect=True, supports=110)
+    lay.neon_tube([a, b], color="#ff4f1f", diameter=26, connect=True, supports=110)
     return lay
 
 
@@ -378,34 +378,34 @@ def led_text():
 def led_color():
     lay = ground()
     img = inputs.photo(px=256)
-    lay.led_matrix(img, pitch=18, size=0.8, brightness=1.4)
+    lay.led_matrix(img, pitch=18, diameter_fraction=0.8, brightness=1.4)
     return lay
 
 
 def seg_clock():
     lay = ground((0.02, 0.015, 0.015))
-    lay.seven_segment("12:45", x=95, y=330, size=260, color="#ff2d1a")
-    lay.seven_segment("88.8", x=320, y=720, size=120, color="#ff2d1a", unlit=0.12)
+    lay.seven_segment("12:45", x=95, y=330, height=260, color="#ff2d1a")
+    lay.seven_segment("88.8", x=320, y=720, height=120, color="#ff2d1a", unlit=0.12)
     return lay
 
 
 def seg_meter():
     lay = ground((0.01, 0.02, 0.025))
-    lay.seven_segment("-3.14", x=110, y=240, size=200, color="#33e0ff", slant=0.08)
-    lay.seven_segment("A1 F0", x=110, y=600, size=150, color="#56ff6a", slant=0.0, thickness=0.18)
+    lay.seven_segment("-3.14", x=110, y=240, height=200, color="#33e0ff", slant=0.08)
+    lay.seven_segment("A1 F0", x=110, y=600, height=150, color="#56ff6a", slant=0.0, thickness=0.18)
     return lay
 
 
 def nixie_clock():
     lay = ground((0.014, 0.011, 0.010))
-    lay.nixie("23:59", x=500, y=310, size=310, align="center")
+    lay.nixie("23:59", x=500, y=310, height=310, align="center")
     return lay
 
 
 def nixie_digits():
     lay = ground((0.014, 0.011, 0.010))
-    lay.nixie("0146", x=500, y=125, size=320, align="center", spacing=0.12)
-    lay.nixie("7825", x=500, y=535, size=320, align="center", spacing=0.12)
+    lay.nixie("0146", x=500, y=125, height=320, align="center", spacing=0.12)
+    lay.nixie("7825", x=500, y=535, height=320, align="center", spacing=0.12)
     return lay
 
 
@@ -440,9 +440,9 @@ def lasers_fan():
 
 def lasers_aimed():
     lay = ground((0.008, 0.008, 0.012))
-    lay.laser_beams(x=60, y=520, targets=[(900, 180), (930, 470), (880, 820)], color="#ff2a6a", haze=0.9, t=2.0)
-    lay.laser_beams(x=930, y=1000, count=6, angle=-2.05, spread=0.55, color="#3a6bff", haze=0.9, t=2.0)
-    lay.laser_beams(x=120, y=1000, count=4, angle=-1.15, spread=0.3, color="#ffd23a", haze=0.9, t=2.0, width=2)
+    lay.laser_beams(center=(60, 520), targets=[(900, 180), (930, 470), (880, 820)], color="#ff2a6a", haze=0.9, t=2.0)
+    lay.laser_beams(center=(930, 1000), count=6, angle=-2.05, spread=0.55, color="#3a6bff", haze=0.9, t=2.0)
+    lay.laser_beams(center=(120, 1000), count=4, angle=-1.15, spread=0.3, color="#ffd23a", haze=0.9, t=2.0, width=2)
     return lay
 
 
@@ -465,7 +465,7 @@ def paint_steel_wool():
     th = np.linspace(0, 2 * np.pi * 3, 600)
     rr = 230 + 6 * np.sin(th * 7)
     lay.light_trail(np.stack([500 + rr * np.cos(th), 430 + rr * 0.35 * np.sin(th)], 1), colors="#ff9a3a", width=5,
-                    sparks=900, seed=3, intensity=0.8)
+                    sparks=900, seed=3, brightness=0.8)
     return lay
 
 

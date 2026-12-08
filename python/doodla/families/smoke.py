@@ -37,7 +37,7 @@ def _polylines(shape: Any) -> list:
 
 
 #: Letter outlines emit along every edge of every glyph, so by default each edge
-#: gives a light amount, and the smoke spreads enough to merge into one veil.
+#: gives a light emission, and the smoke spreads enough to merge into one veil.
 TEXT_AMOUNT = 0.035
 TEXT_LOOK = {"spread": 0.12, "turbulence": 0.35, "puff": 0.8}
 
@@ -52,7 +52,7 @@ def _has_text(sources: Any) -> bool:
 
 def _convert(sources: Any, path_fn) -> Any:
     if _is_outline(sources):
-        extra = {"amount": TEXT_AMOUNT} if _is_text(sources) else {}
+        extra = {"emission": TEXT_AMOUNT} if _is_text(sources) else {}
         return [path_fn(pl, closed=closed, **extra) for pl, closed in _polylines(sources)]
     if isinstance(sources, (list, tuple)) and any(_is_outline(s) for s in sources):
         out: list = []
@@ -69,7 +69,7 @@ def _install(ns: dict) -> None:
     def smoke_path(points, *args, **kwargs):
         if _is_outline(points):
             if _is_text(points):
-                kwargs.setdefault("amount", TEXT_AMOUNT)
+                kwargs.setdefault("emission", TEXT_AMOUNT)
             parts = [raw_path(pl, *args, **{"closed": closed, **kwargs}) for pl, closed in _polylines(points)]
             return parts[0] if len(parts) == 1 else parts
         return raw_path(points, *args, **kwargs)

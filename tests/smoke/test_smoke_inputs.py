@@ -32,9 +32,9 @@ def test_narrow_area_extent_is_cheap_and_finite():
 
 
 @pytest.mark.parametrize("call", [
-    lambda l: l.fog(light_x=1e8, light_y=48),
-    lambda l: l.clouds(sun=1e100),
-    lambda l: l.smoke(sources=(48, 90), light=1e100),
+    lambda l: l.fog(light_position=(1e8, 48)),
+    lambda l: l.clouds(light_angle=1e100),
+    lambda l: l.smoke(sources=(48, 90), light_angle=1e100),
 ])
 def test_extreme_finite_arguments_give_finite_pixels(call):
     layer = _layer()
@@ -51,7 +51,7 @@ def test_bad_fields_are_rejected_not_crashed_on():
     with pytest.raises(ValueError):
         _layer().smoke(sources=(48, 90), obstacle=dd.Field(np.empty((0, 1), np.float32)))
     with pytest.raises(ValueError):
-        _layer().fog(occluder=dd.Field(np.full((1, 1), np.nan, np.float32), extent=(0, 0, 96, 96)), light_x=48)
+        _layer().fog(occluder=dd.Field(np.full((1, 1), np.nan, np.float32), extent=(0, 0, 96, 96)), light_position=(48, 0))
 
 
 def test_source_counts_are_bounded():
@@ -61,12 +61,12 @@ def test_source_counts_are_bounded():
 
 def test_no_light_without_coverage():
     layer = _layer()
-    layer.fog(kind="mist", density=0, light_x=48, light_y=48)
+    layer.fog(kind="mist", density=0, light_position=(48, 48))
     assert np.abs(layer.numpy(premultiplied=True)).max() == 0.0
 
     # Thin backlit smoke: whatever light it adds comes with its coverage.
     layer = _layer()
-    layer.smoke(sources=(48, 70), opacity=1e-8, backlight=4, backlight_x=48, backlight_y=69, turbulence=0)
+    layer.smoke(sources=(48, 70), opacity=1e-8, backlight=4, backlight_position=(48, 69), turbulence=0)
     px = layer.numpy(premultiplied=True)
     rgb, a = px[..., :3].max(axis=2), px[..., 3]
     assert not ((rgb > 0) & (a <= 0)).any()
@@ -74,7 +74,7 @@ def test_no_light_without_coverage():
 
 def test_lit_fog_and_dust_keep_light_with_coverage():
     layer = _layer()
-    layer.fog(kind="mist", density=0.4, light_x=48, light_y=0, dust=1, seed=2)
+    layer.fog(kind="mist", density=0.4, light_position=(48, 0), dust=1, seed=2)
     px = _finite(layer)
     assert not ((px[..., :3].max(axis=2) > 0) & (px[..., 3] <= 0)).any()
 
@@ -89,8 +89,8 @@ def test_zero_coverage_is_a_clear_sky():
 def test_dust_motes_are_still_there_much_later():
     def dust(t):
         on, off = _layer(), _layer()
-        on.fog(kind="mist", density=0.4, light_x=48, light_y=48, dust=1, seed=2, t=t)
-        off.fog(kind="mist", density=0.4, light_x=48, light_y=48, dust=0, seed=2, t=t)
+        on.fog(kind="mist", density=0.4, light_position=(48, 48), dust=1, seed=2, t=t)
+        off.fog(kind="mist", density=0.4, light_position=(48, 48), dust=0, seed=2, t=t)
         return np.abs(on.numpy() - off.numpy()).max()
 
     assert dust(0.0) > 0.2

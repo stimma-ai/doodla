@@ -61,7 +61,7 @@ def cup(c, x=500.0, rim=640.0, r=150.0):
     c.stroke_weight(26)
     c.arc(x + r + 10, rim + 100, 110, 130, -1.4, 1.4)
     c.no_stroke()
-    return dd.smoke_ring(x, rim, r * 0.8, radius_y=18)
+    return dd.smoke_ring((x, rim), r * 0.8, radius_y=18)
 
 
 def chimney(c, x=430.0, top=760.0, w=110.0):
@@ -72,7 +72,7 @@ def chimney(c, x=430.0, top=760.0, w=110.0):
     c.rect(x - w / 2, top, w, 1000 - top)
     c.fill("#3e2924")
     c.rect(x - w / 2 - 12, top - 18, w + 24, 26)
-    return dd.smoke_line(x - w / 2 + 10, top - 22, x + w / 2 - 10, top - 22)
+    return dd.smoke_line([(x - w / 2 + 10, top - 22), (x + w / 2 - 10, top - 22)])
 
 
 def trees(px: int = CELL, ink: str = "#07090d"):
@@ -125,7 +125,7 @@ def hero_dark():
         sources=[(500, 965)],
         kind="wisps",
         t=3.4,
-        light=-2.5,
+        light_angle=-2.5,
         light_color="#f5f8ff",
         ambient="#323844",
     )
@@ -134,13 +134,13 @@ def hero_dark():
     c = canvas("#040507")
     c.smoke(
         sources=[
-            dd.smoke_point(445, 965, amount=0.95),
-            dd.smoke_point(545, 965, amount=0.85, temperature=1.15),
+            dd.smoke_point((445, 965), emission=0.95),
+            dd.smoke_point((545, 965), emission=0.85, temperature=1.15),
         ],
         kind="wisps",
         t=4.2,
         turbulence=0.58,
-        light=-0.6,
+        light_angle=-0.6,
         light_color="#e8f2ff",
         ambient="#262c38",
         seed=7,
@@ -149,56 +149,53 @@ def hero_dark():
 
     c = canvas("#040507")
     c.smoke(
-        sources=[dd.smoke_ring(500, 845, 118, radius_y=52, size=30, start=0.0, stop=0.35, roll=1.0)],
+        sources=[dd.smoke_ring((500, 845), 118, radius_y=52, size=30, start=0.0, stop=0.35, roll=1.0)],
         kind="wisps",
         t=2.0,
         rise=160,
         spread=0.015,
         life=6.0,
         opacity=2.25,
-        light=-2.2,
+        light_angle=-2.2,
         light_color="#fff7ea",
         ambient="#2b313e",
         backlight=1.25,
-        backlight_x=500,
-        backlight_y=450,
+        backlight_position=(500, 450),
         backlight_color="#d8e6ff",
     )
     out.append(("smoke ring on black", c))
 
     c = canvas("#040507")
     c.smoke(
-        sources=[dd.smoke_ring(500, 910, 56, radius_y=26, size=18, roll=1.0)],
+        sources=[dd.smoke_ring((500, 910), 56, radius_y=26, size=18, roll=1.0)],
         kind="wisps",
         t=4.6,
         rise=155,
         spread=0.015,
         life=5.8,
         opacity=2.2,
-        light=-2.1,
+        light_angle=-2.1,
         light_color="#f7f9ff",
         ambient="#29303c",
         backlight=0.8,
-        backlight_x=500,
-        backlight_y=360,
+        backlight_position=(500, 360),
         backlight_color="#cde0ff",
     )
     out.append(("rising smoke rings", c))
 
     c = canvas("#050608")
     c.smoke(
-        sources=[dd.smoke_line(430, 955, 570, 955, size=52)],
+        sources=[dd.smoke_line([(430, 955), (570, 955)], size=52)],
         kind="billows",
         t=4.0,
         wind=35,
         color="#d4d8e0",
-        light=-2.35,
+        light_angle=-2.35,
         light_color="#fff4e4",
         ambient="#1f2530",
         shadow=1.65,
         backlight=1.3,
-        backlight_x=520,
-        backlight_y=420,
+        backlight_position=(520, 420),
         backlight_color="#dce8ff",
     )
     out.append(("billows on black", c))
@@ -206,7 +203,7 @@ def hero_dark():
     c = canvas("#040507")
     heart = _heart_points(500.0, 720.0, scale=11.5, n=96)
     c.smoke(
-        sources=dd.smoke_path(heart, closed=True, amount=0.22, size=5.0, start=0.0, stop=0.75),
+        sources=dd.smoke_path(heart, closed=True, emission=0.22, size=5.0, start=0.0, stop=0.75),
         kind="wisps",
         t=1.15,
         rise=145,
@@ -215,7 +212,7 @@ def hero_dark():
         spread=0.040,
         puff=0.72,
         opacity=1.75,
-        light=-2.2,
+        light_angle=-2.2,
         light_color="#f4f8ff",
         ambient="#2a303b",
     )
@@ -266,7 +263,7 @@ def times():
     for t in (0.4, 1.0, 2.0, 3.5, 6.0, 10.0):
         c = canvas("#9fb3c6", "#d5d2cb")
         src = chimney(c, x=500)
-        c.smoke(sources=[dd.smoke_line(455, 738, 545, 738, start=0.0)], kind="billows", t=t, wind=40)
+        c.smoke(sources=[dd.smoke_line([(455, 738), (545, 738)], start=0.0)], kind="billows", t=t, wind=40)
         out.append((f"t = {t:g} s", c))
         _ = src
     return out
@@ -275,12 +272,12 @@ def times():
 def colored_and_lit():
     out = []
     c = canvas("#1b2a1d", "#3c4a33")
-    c.smoke(sources=[dd.smoke_point(420, 930, size=60)], kind="billows", t=3.0, color="#e0408f", opacity=3.0,
+    c.smoke(sources=[dd.smoke_point((420, 930), size=60)], kind="billows", t=3.0, color="#e0408f", opacity=3.0,
             ambient="#4a3f55", wind=50)
     out.append(("colored: magenta", c))
 
     c = canvas("#16181f", "#24242c")
-    c.smoke(sources=[dd.smoke_point(360, 940, size=50)], kind="billows", t=3.0, color="#3ac2c0",
+    c.smoke(sources=[dd.smoke_point((360, 940), size=50)], kind="billows", t=3.0, color="#3ac2c0",
             light_color="#ffb070", ambient="#304468", shadow=1.2)
     out.append(("teal under warm light", c))
 
@@ -288,18 +285,18 @@ def colored_and_lit():
     c.no_stroke()
     c.fill(255, 226, 170)
     c.circle(500, 330, 36)
-    c.smoke(sources=[(500, 960)], kind="wisps", t=3.0, backlight=2.5, backlight_x=500, backlight_y=330,
+    c.smoke(sources=[(500, 960)], kind="wisps", t=3.0, backlight=2.5, backlight_position=(500, 330),
             ambient="#101218", light_color="#202020")
     out.append(("wisps backlit", c))
 
     c = canvas("#2c1a2e", "#e08a4a")
-    c.smoke(sources=[dd.smoke_point(480, 1000, size=70)], kind="billows", t=4.0, backlight=2.0,
-            backlight_x=520, backlight_y=420, color="#8d8a86", ambient="#3a2a40", light_color="#ffb070")
+    c.smoke(sources=[dd.smoke_point((480, 1000), size=70)], kind="billows", t=4.0, backlight=2.0,
+            backlight_position=(520, 420), color="#8d8a86", ambient="#3a2a40", light_color="#ffb070")
     out.append(("billows against sunset", c))
 
     c = canvas("#0c0e12", "#181b22")
     src = incense(c, x=420)
-    c.smoke(sources=[src], kind="wisps", t=5.0, turbulence=0.9, light=-0.3, light_color="#7fb6ff",
+    c.smoke(sources=[src], kind="wisps", t=5.0, turbulence=0.9, light_angle=-0.3, light_color="#7fb6ff",
             ambient="#3a1f14", color="#ffffff")
     out.append(("wisps, blue key light", c))
 
@@ -307,7 +304,7 @@ def colored_and_lit():
     c.no_stroke()
     c.fill("#3a3f45")
     c.rect(0, 860, DOC, 140)
-    c.smoke(sources=[dd.smoke_line(380, 860, 620, 860, size=30)], kind="steam", t=2.0, opacity=1.6, shadow=1.2,
+    c.smoke(sources=[dd.smoke_line([(380, 860), (620, 860)], size=30)], kind="steam", t=2.0, opacity=1.6, shadow=1.2,
             wind=-50)
     out.append(("steam vent", c))
     return out
@@ -317,7 +314,7 @@ def obstacles():
     out = []
     c = canvas("#1a1d24", "#2a2e38")
     ob = sphere(c)
-    c.smoke(sources=[dd.smoke_point(500, 980, size=40)], kind="billows", t=4.0, obstacle=ob, texture=0.6)
+    c.smoke(sources=[dd.smoke_point((500, 980), size=40)], kind="billows", t=4.0, obstacle=ob, texture=0.6)
     sphere(c)  # drawn again on top: the smoke passes behind its silhouette edges
     out.append(("billows around a ball", c))
 
@@ -329,7 +326,7 @@ def obstacles():
 
     c = canvas("#2a2f39", "#3c4250")
     shelf = field(c, lambda x, y: ((np.abs(y - 420) < 22) & (x > 180) & (x < 820)).astype(np.float32))
-    c.smoke(sources=[dd.smoke_point(450, 980, size=45)], kind="billows", t=5.0, obstacle=shelf)
+    c.smoke(sources=[dd.smoke_point((450, 980), size=45)], kind="billows", t=5.0, obstacle=shelf)
     c.no_stroke()
     c.fill("#6b4a34")
     c.rect(180, 398, 640, 44)
@@ -347,7 +344,7 @@ def fog_cells():
     c = canvas("#0b1018", "#141b26")
     t = trees()
     c.image(t, 0, 0)
-    c.fog(kind="mist", t=0.0, density=0.6, color="#4a5566", light_x=860, light_y=-120, occluder=t, shafts=2.6,
+    c.fog(kind="mist", t=0.0, density=0.6, color="#4a5566", light_position=(860, -120), occluder=t, shafts=2.6,
           dust=0.6)
     out.append(("shafts through trees", c))
 
@@ -361,7 +358,7 @@ def fog_cells():
     for (x0, y0) in [(600, 120), (735, 120), (600, 255), (735, 255)]:
         c.rect(x0, y0, 120, 120)
     occ = dd.Field(wall, extent=(0.0, 0.0, DOC, DOC))
-    c.fog(kind="haze", t=0.0, density=0.45, color="#3a3430", light_x=1100, light_y=-250, occluder=occ, shafts=4.0,
+    c.fog(kind="haze", t=0.0, density=0.45, color="#3a3430", light_position=(1100, -250), occluder=occ, shafts=4.0,
           dust=0.8, light_color="#ffe2a8")
     out.append(("window light in haze", c))
 
@@ -381,7 +378,7 @@ def fog_cells():
     out.append(("clouds: cirrus", c))
 
     c = canvas("#40355a", "#f0a060")
-    c.clouds(t=0.0, coverage=0.5, sun=-0.15, light_color="#ffb070", shade="#5a4a78", color="#ffe8d0", seed=11)
+    c.clouds(t=0.0, coverage=0.5, light_angle=-0.15, light_color="#ffb070", shade="#5a4a78", color="#ffe8d0", seed=11)
     out.append(("sunset cumulus", c))
     return out
 
@@ -392,7 +389,7 @@ def shaped():
     c.text_size(250)
     c.text_align("center", "center")
     f = c.text_field("SMOKE", 500, 720)
-    c.smoke(sources=dd.smoke_area(f, amount=0.8, size=5, start=0.0, stop=0.5), kind="wisps", t=0.8, spread=0.06,
+    c.smoke(sources=dd.smoke_area(f, emission=0.8, size=5, start=0.0, stop=0.5), kind="wisps", t=0.8, spread=0.06,
             turbulence=0.7, laminar=40)
     out.append(("text puffed out", c))
 
@@ -409,7 +406,7 @@ def shaped():
     c.no_stroke()
     c.fill("#2a1a12")
     c.ellipse(500, 860, 300, 90)
-    c.smoke(sources=dd.smoke_ring(500, 850, 130, radius_y=36, amount=0.06), kind="wisps", t=3.0, puff=0.7, spread=0.07)
+    c.smoke(sources=dd.smoke_ring((500, 850), 130, radius_y=36, emission=0.06), kind="wisps", t=3.0, puff=0.7, spread=0.07)
     out.append(("ring of embers", c))
 
     c = canvas("#1a1c22", "#2b2e37")
@@ -431,12 +428,12 @@ def shaped():
     c.no_stroke()
     c.fill("#22150c")
     c.rect(150, 880, 700, 120)
-    c.smoke(sources=dd.smoke_line(170, 880, 830, 880, amount=0.06), kind="wisps", t=3.0, spread=0.07, puff=1.0)
+    c.smoke(sources=dd.smoke_line([(170, 880), (830, 880)], emission=0.06), kind="wisps", t=3.0, spread=0.07, puff=1.0)
     out.append(("smoldering edge", c))
 
     c = canvas("#0c0d10", "#15171c")
     pts = [(500 + 300 * np.cos(a), 640 + 120 * np.sin(a)) for a in np.linspace(0, 2 * np.pi, 9)[:-1]]
-    c.smoke(sources=[dd.smoke_point(x, y, amount=0.8, temperature=0.6 + 0.1 * i) for i, (x, y) in enumerate(pts)],
+    c.smoke(sources=[dd.smoke_point((x, y), emission=0.8, temperature=0.6 + 0.1 * i) for i, (x, y) in enumerate(pts)],
             kind="wisps", t=3.0)
     out.append(("eight candles", c))
     return out
@@ -445,20 +442,20 @@ def shaped():
 def behaviors():
     out = []
     c = canvas("#11141c", "#232836")
-    c.smoke(sources=[dd.smoke_point(500, 880, size=55, start=0.0, stop=0.30, roll=1.15)], kind="billows", t=1.6,
+    c.smoke(sources=[dd.smoke_point((500, 880), size=55, start=0.0, stop=0.30, roll=1.15)], kind="billows", t=1.6,
             turbulence=0.18, spread=0.025, life=5.0, texture=0.35)
     out.append(("rolling vortex puff", c))
 
     c = canvas("#10131a", "#212633")
-    c.smoke(sources=[dd.smoke_ring(500, 880, 46, radius_y=14, size=14, roll=1.0)], kind="wisps", t=4.2,
+    c.smoke(sources=[dd.smoke_ring((500, 880), 46, radius_y=14, size=14, roll=1.0)], kind="wisps", t=4.2,
             turbulence=0.14, spread=0.015, rise=140, life=5.5, opacity=2.2)
     out.append(("traveling smoke rings", c))
 
     c = canvas("#161922", "#282e3d")
     c.smoke(
         sources=[
-            dd.smoke_point(300, 820, size=36, temperature=2.2, amount=1.0),
-            dd.smoke_point(700, 340, size=36, temperature=-0.65, amount=1.0),
+            dd.smoke_point((300, 820), size=36, temperature=2.2, emission=1.0),
+            dd.smoke_point((700, 340), size=36, temperature=-0.65, emission=1.0),
         ],
         kind="billows",
         t=3.2,
@@ -479,7 +476,7 @@ def behaviors():
     c.fill("#0e1015")
     c.rect(667, 0, 333, DOC)
     lyr = dd.Layer(DOC, DOC, density=_d())
-    lyr.smoke(sources=[dd.smoke_line(120, 880, 880, 880, size=45)], kind="steam", t=2.0, opacity=1.2,
+    lyr.smoke(sources=[dd.smoke_line([(120, 880), (880, 880)], size=45)], kind="steam", t=2.0, opacity=1.2,
               color="#dde1e8", ambient="#8a909a")
     lyr.smoke(sources=[(180, 930), (500, 930), (820, 930)], kind="wisps", t=3.0, color="#6d7480",
               ambient="#484e58", opacity=2.0)
@@ -526,13 +523,13 @@ def wisps(p, t: float = 3.0):
 @dd.program(size=(1000, 1000))
 def billows(p, t: float = 4.0):
     p.background("#9fb3c6")
-    p.smoke(sources=[dd.smoke_line(440, 960, 560, 960)], kind="billows", t=t, wind=60, shadow=1.5)
+    p.smoke(sources=[dd.smoke_line([(440, 960), (560, 960)])], kind="billows", t=t, wind=60, shadow=1.5)
 
 
 @dd.program(size=(1000, 1000))
 def shafts(p, t: float = 0.0):
     p.background("#0b1018")
-    p.fog(kind="mist", t=t, density=0.55, light_x=860, light_y=-120, shafts=1.6, dust=0.5)
+    p.fog(kind="mist", t=t, density=0.55, light_position=(860, -120), shafts=1.6, dust=0.5)
 
 
 #: Showcase programs the benchmark times (targets: wisps 300 ms, billows 800 ms).

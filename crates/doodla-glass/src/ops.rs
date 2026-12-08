@@ -157,8 +157,8 @@ fn panel_reach(p: &Params) -> f64 {
     // The rim's width defaults to a share of the panel, which defaults to the document.
     let bezel = if p.is_set("bezel") {
         p.len("bezel")
-    } else if p.is_set("w") && p.is_set("h") {
-        p.len("w").min(p.len("h")) / 6.0
+    } else if let Some([_, _, w, h]) = p.rect("rect") {
+        w.min(h) / 6.0
     } else if p.is_set("thickness") {
         0.0
     } else {
@@ -190,7 +190,7 @@ fn magnifier_reach(p: &Params) -> f64 {
 }
 
 fn wet_reach(p: &Params) -> f64 {
-    let size = len_px_or(p, "size", 4.0 * px_per_mm(p)).max(0.5);
+    let size = len_px_or(p, "drop_radius", 4.0 * px_per_mm(p)).max(0.5);
     let thick = len_px_or(p, "thickness", size * 20.0);
     let blur = len_px_or(p, "blur", size * 0.5);
     let sigma = blur.max(size * 0.9 * p.f("fog"));
@@ -240,7 +240,7 @@ const P_FROST: ParamSpec =
     ParamSpec::length("frost", 0.0).varying().optional().range(0.0, FROST_MAX).doc(
         "Scattering blur of a frosted face; a Field frosts some places more than others. Default suits the surface or the op.",
     );
-const P_TINT: ParamSpec = ParamSpec::color("tint", "white")
+const P_TINT: ParamSpec = ParamSpec::color("tint_color", "white")
     .doc("Color of the glass: white is clear; thick edges show the color more deeply.");
 const P_REFLECTION: ParamSpec = ParamSpec::float("reflection", 1.0)
     .range(0.0, 5.0)
@@ -315,7 +315,7 @@ fn optics(ctx: &OpCtx, p: &Params, thickness_px: f64) -> Optics {
         thickness: thickness_px as f32,
         ior: p.f("ior") as f32,
         dispersion: 0.25 * p.f("dispersion") as f32,
-        tint: lin(p.color("tint")),
+        tint: lin(p.color("tint_color")),
         reflection: p.f("reflection") as f32,
         env: env(p),
         edges: p.f("edges") as f32,
@@ -874,18 +874,9 @@ pub const GLASS_PANEL: OpSpec = OpSpec {
     name: "glass_panel",
     family: "glass",
     kind: OpKind::Filter,
-    doc: "Lays a rounded rectangle of thick clear glass over the layer, the interface-style glass panel: the rounded rim bends and magnifies what is beneath, the face can be frosted and tinted, the rim catches soft highlights, and the panel casts a faint shadow. Examples: `layer.glass_panel(x=100, y=300, w=800, h=400, frost=\"2mm\", text=\"Hello\")` is a frosted card with text on it; `layer.glass_panel(x=100, y=100, w=800, h=800, surface=\"reeded\")` a reeded glass panel.",
+    doc: "Lays a rounded rectangle of thick clear glass over the layer, the interface-style glass panel: the rounded rim bends and magnifies what is beneath, the face can be frosted and tinted, the rim catches soft highlights, and the panel casts a faint shadow. Examples: `layer.glass_panel(rect=(100, 300, 800, 400), frost=\"2mm\", text=\"Hello\")` is a frosted card with text on it; `layer.glass_panel(rect=(100, 100, 800, 800), surface=\"reeded\")` a reeded glass panel.",
     params: &[
-        ParamSpec::length("x", 0.0).sweep(0.0, 300.0).geo(doodla_core::op::Geo::X).doc("Left edge."),
-        ParamSpec::length("y", 0.0).sweep(0.0, 600.0).geo(doodla_core::op::Geo::Y).doc("Top edge."),
-        ParamSpec::length("w", 0.0)
-            .optional()
-            .range(0.0, 1.0e6)
-            .doc("Width; default the canvas width less the margins."),
-        ParamSpec::length("h", 0.0)
-            .optional()
-            .range(0.0, 1.0e6)
-            .doc("Height; default the canvas height less the margins."),
+        ParamSpec::rect("rect").doc("(x, y, width, height) of the panel in document units; default the whole canvas."),
         ParamSpec::length("radius", 0.0)
             .optional()
             .range(0.0, 1.0e6)
@@ -918,7 +909,7 @@ pub const GLASS_PANEL: OpSpec = OpSpec {
         ParamSpec::color("text_color", "white").doc("Color of the text (its alpha makes it translucent)."),
         ParamSpec::new("font", ParamKind::Any, DefaultValue::Str("Inter")).doc("Font of the text."),
         ParamSpec::float("weight", 700.0).range(1.0, 1000.0).sweep(300.0, 900.0).doc("Weight of the text."),
-        ParamSpec::length("text_size", 0.0)
+        ParamSpec::length("font_size", 0.0)
             .optional()
             .range(0.0, 1.0e6)
             .doc("Size of the text; default as large as fits inside the rim."),
@@ -949,13 +940,13 @@ fn glass_panel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (w, h) = (layer.width, layer.height);
     let d = layer.density;
     let ext = layer.extent();
-    // Sizes default to the document, the position is placed on this layer's grid.
-    let x0 = (p.f("x") - ext.x) * d;
-    let y0 = (p.f("y") - ext.y) * d;
-    let pw = len_or(p, "w", canvas.w - 2.0 * (p.f("x") - canvas.x)) * d;
-    let ph = len_or(p, "h", canvas.h - 2.0 * (p.f("y") - canvas.y)) * d;
+    // The rectangle defaults to the document, and is placed on this layer's grid.
+    let [rx, ry, rw, rh] = p.rect_doc("rect").unwrap_or([canvas.x, canvas.y, canvas.w, canvas.h]);
+    let x0 = (rx - ext.x) * d;
+    let y0 = (ry - ext.y) * d;
+    let (pw, ph) = (rw * d, rh * d);
     if pw <= 0.0 || ph <= 0.0 {
-        return Err(Error::value("glass_panel: w and h must be positive"));
+        return Err(Error::value("glass_panel: the rect needs a positive width and height"));
     }
     if w == 0 || h == 0 {
         return Ok(Value::None);
@@ -1023,13 +1014,13 @@ fn glass_panel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         if !text.trim().is_empty() {
             // Inside the rim, in document units.
             let b = bezel as f64 / d;
-            let (px, py) = (p.f("x"), p.f("y"));
+            let (px, py) = (rx, ry);
             let t = TextBox {
                 text,
                 font: font_of(p, "font", "Inter"),
                 weight: p.f("weight"),
                 rect: [px + b, py + b, pw / d - 2.0 * b, ph / d - 2.0 * b],
-                size: p.is_set("text_size").then(|| p.f("text_size")),
+                size: p.is_set("font_size").then(|| p.f("font_size")),
             };
             let cov = text_coverage(env, layer, &t)?;
             let col = p.color("text_color").premultiplied();
@@ -1150,18 +1141,9 @@ pub const MAGNIFIER: OpSpec = OpSpec {
     name: "magnifier",
     family: "glass",
     kind: OpKind::Filter,
-    doc: "Holds a round lens over the layer: what is beneath is magnified in the middle and bends away toward the rim, with color fringes and highlights. power below 1 makes a reducing lens. Example: `layer.magnifier(x=600, y=400, radius=150, rim=8)`.",
+    doc: "Holds a round lens over the layer: what is beneath is magnified in the middle and bends away toward the rim, with color fringes and highlights. power below 1 makes a reducing lens. Example: `layer.magnifier(center=(600, 400), radius=150, rim=8)`.",
     params: &[
-        ParamSpec::length("x", 0.0)
-            .optional()
-            .sweep(0.0, 1000.0)
-            .geo(doodla_core::op::Geo::X)
-            .doc("Center; default the middle of the canvas."),
-        ParamSpec::length("y", 0.0)
-            .optional()
-            .sweep(0.0, 1000.0)
-            .geo(doodla_core::op::Geo::Y)
-            .doc("Center; default the middle of the canvas."),
+        ParamSpec::point("center").doc("Center (x, y); default the middle of the canvas."),
         ParamSpec::length("radius", 0.0)
             .optional()
             .range(0.0, 1.0e6)
@@ -1205,8 +1187,9 @@ fn magnifier(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let d = layer.density;
     let ext = layer.extent();
     // The lens defaults to the middle of the document, placed on this layer's grid.
-    let cx = ((len_or(p, "x", canvas.x + canvas.w * 0.5) - ext.x) * d) as f32;
-    let cy = ((len_or(p, "y", canvas.y + canvas.h * 0.5) - ext.y) * d) as f32;
+    let [mx, my] = p.point_doc("center").unwrap_or([canvas.x + canvas.w * 0.5, canvas.y + canvas.h * 0.5]);
+    let cx = ((mx - ext.x) * d) as f32;
+    let cy = ((my - ext.y) * d) as f32;
     let a = (len_or(p, "radius", canvas.w.min(canvas.h) * 0.25) * d).max(2.0) as f32;
     let m = p.f("power") as f32;
     let ior = p.f("ior") as f32;
@@ -1350,7 +1333,7 @@ pub const WET_GLASS: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Shows the layer through a wet window: drops of many sizes, each a tiny upside-down view of the scene, misted condensation between them, and drops that have run down leaving clear trails. The scene beyond is softly out of focus. t makes the running drops move. Examples: `photo.wet_glass()` is rain on a window over the photo; `photo.wet_glass(fog=1, drops=0.3, trails=0.8)` a misted pane with drips; render frames with `t=frame / 30` to animate.",
     params: &[
-        ParamSpec::length("size", 0.0)
+        ParamSpec::length("drop_radius", 0.0)
             .optional()
             .range(0.0, 1.0e5)
             .doc("Radius of a typical large drop; default 4 mm."),
@@ -1397,7 +1380,7 @@ fn wet_glass(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         return Ok(Value::None);
     }
     let d = layer.density;
-    let size = (len_or(p, "size", 4.0 * mm) * d).max(0.5) as f32;
+    let size = (len_or(p, "drop_radius", 4.0 * mm) * d).max(0.5) as f32;
     let spec = WetSpec {
         size,
         drops: p.f("drops") as f32,
@@ -1468,7 +1451,7 @@ pub const WATER: OpSpec = OpSpec {
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
             .doc("Strength of the sunlight focused on the bottom, 0 none."),
-        ParamSpec::color("tint", "#cbe9e4")
+        ParamSpec::color("tint_color", "#cbe9e4")
             .doc("Color the water gives the bottom at the full depth; white is perfectly clear."),
         ParamSpec::float("murk", 0.08)
             .range(0.0, 1.0)
@@ -1556,7 +1539,7 @@ fn water(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         soften(&mut hpx, w, h, 0.5);
     }
     let depth = len_px_or(p, "depth", 140.0 * px_per_mm(p));
-    let tint = lin(p.color("tint"));
+    let tint = lin(p.color("tint_color"));
     let o = Optics {
         thickness: depth as f32,
         ior: p.f("ior") as f32,

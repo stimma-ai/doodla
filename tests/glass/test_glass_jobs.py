@@ -27,7 +27,7 @@ def test_behind_frosted_glass():
 def test_reeded_glass_over_a_picture_and_a_reeded_panel():
     lay = picture()
     assert changed(lay, lay.copy().glass()) > 0.02
-    panel = lay.copy().glass_panel(x=20, y=20, w=120, h=120, surface="reeded")
+    panel = lay.copy().glass_panel(rect=(20, 20, 120, 120), surface="reeded")
     assert changed(lay, panel, np.s_[50:110, 50:110]) > 0.02
 
 
@@ -38,8 +38,8 @@ def test_rain_on_a_window():
 
 def test_a_glass_panel_with_text_on_it():
     lay = picture()
-    plain = lay.copy().glass_panel(x=20, y=40, w=120, h=80)
-    text = lay.copy().glass_panel(x=20, y=40, w=120, h=80, text="Hi", text_color="white")
+    plain = lay.copy().glass_panel(rect=(20, 40, 120, 80))
+    text = lay.copy().glass_panel(rect=(20, 40, 120, 80), text="Hi", text_color="white")
     d = np.abs(text.numpy() - plain.numpy())[..., :3].max(-1)
     ys, xs = np.nonzero(d > 0.1)
     assert len(ys) > 50

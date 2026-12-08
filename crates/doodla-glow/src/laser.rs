@@ -22,16 +22,7 @@ pub const LASER_BEAMS: OpSpec = OpSpec {
           so it is uneven and drifts with t. sheet= sweeps the fan into planes of light; targets= aims beams \
           at points, where they leave bright spots.",
     params: &[
-        ParamSpec::length("x", 0.0)
-            .optional()
-            .range(-1e9, 1e9)
-            .geo(doodla_core::op::Geo::X)
-            .doc("Projector x; default the document's center."),
-        ParamSpec::length("y", 0.0)
-            .optional()
-            .range(-1e9, 1e9)
-            .geo(doodla_core::op::Geo::Y)
-            .doc("Projector y; default the bottom edge."),
+        ParamSpec::point("center").doc("Where the projector is, (x, y); default the middle of the bottom edge."),
         ParamSpec::new("targets", ParamKind::Points, doodla_core::op::DefaultValue::None)
             .placed()
             .doc("Points to aim at, one beam each; overrides the fan."),
@@ -47,7 +38,7 @@ pub const LASER_BEAMS: OpSpec = OpSpec {
         ParamSpec::color("color", "#28ff4a").doc("Color of the light (532 nm green is the classic)."),
         ParamSpec::length("width", 1.5).range(0.0, 1e5).sweep(0.5, 6.0).doc("Width of a beam at the projector."),
         ParamSpec::float("divergence", 0.004).range(0.0, 0.2).doc("How much wider beams get per unit traveled."),
-        ParamSpec::float("intensity", 1.0).range(0.0, 100.0).sweep(0.2, 4.0).doc("Brightness."),
+        ParamSpec::float("brightness", 1.0).range(0.0, 100.0).sweep(0.2, 4.0).doc("Brightness."),
         ParamSpec::float("haze", 0.6)
             .range(0.0, 10.0)
             .sweep(0.0, 1.5)
@@ -86,8 +77,7 @@ fn laser_beams(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     // Defaults belong to the document, so a region of it shows the same beams.
     let canvas = ctx.canvas;
     let d = ctx.density;
-    let sx = if p.is_set("x") { p.f("x") } else { canvas.x + canvas.w * 0.5 };
-    let sy = if p.is_set("y") { p.f("y") } else { canvas.y + canvas.h };
+    let [sx, sy] = p.point_doc("center").unwrap_or([canvas.x + canvas.w * 0.5, canvas.y + canvas.h]);
     let far = ((canvas.w * canvas.w + canvas.h * canvas.h).sqrt() * d * 1.1) as f32;
     let targets = match p.get("targets") {
         Value::Points(pts) => Some(pts.clone()),
@@ -118,7 +108,7 @@ fn laser_beams(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         }
     };
     let color = color3(p.color("color"), fin.linear);
-    let intensity = p.f("intensity") as f32;
+    let intensity = p.f("brightness") as f32;
     let haze = p.f("haze") as f32;
     let hs = p.len("haze_scale").max(1e-3);
     let noise = Noise { seed: seed ^ 0x4A2E, period: [0; 3] };
@@ -277,8 +267,7 @@ mod tests {
         let mut reg = Registry::new();
         register(&mut reg);
         let args = vec![
-            ("x".to_string(), Value::Float(10.0)),
-            ("y".to_string(), Value::Float(100.0)),
+            ("center".to_string(), Value::List(vec![Value::Float(10.0), Value::Float(100.0)])),
             ("targets".to_string(), Value::Points(vec![[180.0, 40.0]])),
             ("glow".to_string(), Value::Float(0.0)),
         ];

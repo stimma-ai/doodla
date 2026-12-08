@@ -105,13 +105,27 @@ fn dict_get<'a>(d: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
 /// Hard limits on the numbers a source dict may hold (the same as the constructors').
 fn limits(key: &str) -> (f64, f64) {
     match key {
-        "amount" => (0.0, 1e6),
+        "emission" => (0.0, 1e6),
         "temperature" => (-10.0, 10.0),
         "size" | "radius" | "radius_y" => (0.0, 1e7),
         "roll" => (0.0, 4.0),
         "start" | "stop" => (-1e7, 1e7),
         _ => (-MAX_COORD, MAX_COORD),
     }
+}
+
+/// The `center` of a point or ring source dict.
+fn center(d: &[(String, Value)], kind: &str) -> Result<[f64; 2]> {
+    let pt = match dict_get(d, "center") {
+        Some(Value::List(xy)) if xy.len() == 2 => xy[0].as_f64().zip(xy[1].as_f64()),
+        Some(Value::Array(a)) if a.data.len() == 2 => Some((a.data[0] as f64, a.data[1] as f64)),
+        _ => None,
+    };
+    let (x, y) = pt.ok_or_else(|| Error::value(format!("smoke source '{kind}' needs a 'center' (x, y)")))?;
+    if !(x.is_finite() && y.is_finite() && x.abs() <= MAX_COORD && y.abs() <= MAX_COORD) {
+        return Err(Error::value(format!("smoke source '{kind}': center ({x}, {y}) is out of range")));
+    }
+    Ok([x, y])
 }
 
 fn from_dict(d: &[(String, Value)]) -> Result<Source> {
@@ -131,10 +145,17 @@ fn from_dict(d: &[(String, Value)]) -> Result<Source> {
     let need = |k: &str| f(k).ok_or_else(|| Error::value(format!("smoke source '{kind}' needs '{k}'")));
     let mut ring_radii = None;
     let shape = match kind {
-        "point" => Shape::Point { x: need("x")?, y: need("y")? },
-        "line" => Shape::Polyline { pts: vec![[need("x1")?, need("y1")?], [need("x2")?, need("y2")?]], closed: false },
+        "point" => {
+            let [x, y] = center(d, kind)?;
+            Shape::Point { x, y }
+        }
+        "line" => {
+            let pts = polyline(dict_get(d, "points").unwrap_or(&Value::None), "smoke_line")?;
+            Shape::Polyline { pts, closed: false }
+        }
         "ring" => {
-            let (cx, cy, r) = (need("x")?, need("y")?, need("radius")?.abs().max(1e-6));
+            let [cx, cy] = center(d, kind)?;
+            let r = need("radius")?.abs().max(1e-6);
             let ry = f("radius_y").map(f64::abs).unwrap_or(r).max(1e-6);
             ring_radii = Some([r, ry]);
             let n = 72;
@@ -160,7 +181,7 @@ fn from_dict(d: &[(String, Value)]) -> Result<Source> {
     };
     Ok(Source {
         shape,
-        amount: f("amount").unwrap_or(1.0),
+        amount: f("emission").unwrap_or(1.0),
         temperature: f("temperature").unwrap_or(1.0),
         size: f("size").filter(|s| *s > 0.0),
         start: f("start"),
@@ -784,10 +805,9 @@ mod tests {
             Value::List(vec![Value::Float(1.0), Value::Float(2.0)]),
             Value::Dict(vec![
                 ("type".into(), Value::Str("ring".into())),
-                ("x".into(), Value::Float(5.0)),
-                ("y".into(), Value::Float(5.0)),
+                ("center".into(), Value::List(vec![Value::Float(5.0), Value::Float(5.0)])),
                 ("radius".into(), Value::Float(3.0)),
-                ("amount".into(), Value::Float(2.0)),
+                ("emission".into(), Value::Float(2.0)),
             ]),
         ]);
         let s = parse(&v).unwrap();

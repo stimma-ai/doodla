@@ -26,7 +26,7 @@ INPUTS = {
 }
 ARGS = {
     "glass_shape": {"shape": _WORD},
-    "glass_panel": {"x": 150, "y": 300, "w": 700, "h": 400},
+    "glass_panel": {"rect": (150, 300, 700, 400)},
     "water": {"points": [(300, 300), (700, 650)]},
 }
 TARGETS = {
@@ -191,7 +191,7 @@ def surfaces(px):
         ("seeded", {}, "seeded (antique, bubbles)"),
         ("blocks", {}, "glass blocks"),
         ("prism", {}, "prisms"),
-        ("hammered", {"tint": "#8fc9a8", "irregularity": 0.6}, "green cathedral glass"),
+        ("hammered", {"tint_color": "#8fc9a8", "irregularity": 0.6}, "green cathedral glass"),
     ):
         lay = glass(photo("pearl-earring", px), surface=s, **kw)
         cells.append(lay)
@@ -261,7 +261,7 @@ def wet(px):
     lay = glass(inputs.scene(px), "wet_glass")
     cells.append(lay)
     labels.append("rain on a window")
-    lay = glass(photo("pearl-earring", px), "wet_glass", size="5mm", fog=0.7)
+    lay = glass(photo("pearl-earring", px), "wet_glass", drop_radius="5mm", fog=0.7)
     cells.append(lay)
     labels.append("big drops, misted")
     lay = glass(inputs.scene(px), "wet_glass", drops=0.25, fog=1.0, trails=0.7, seed=3)
@@ -300,7 +300,7 @@ def water(px):
     lay = glass(photo("pearl-earring", px), "water", waves=0.4, depth="60mm", points=[(560, 420)], caustics=0.5)
     cells.append(lay)
     labels.append("a painting under water")
-    lay = glass(inputs.scene(px), "water", waves=0.4, depth="80mm", tint="#9fc7b8", murk=0.25)
+    lay = glass(inputs.scene(px), "water", waves=0.4, depth="80mm", tint_color="#9fc7b8", murk=0.25)
     cells.append(lay)
     labels.append("green, murky")
     lay = glass(inputs.scene(px), "heat_haze", strength="4mm")
@@ -320,24 +320,24 @@ def water(px):
 
 def panels(px):
     cells, labels = [], []
-    lay = glass(busy(px), "glass_panel", x=120, y=300, w=760, h=400)
+    lay = glass(busy(px), "glass_panel", rect=(120, 300, 760, 400))
     cells.append(lay)
     labels.append("clear panel")
-    lay = glass(busy(px), "glass_panel", x=120, y=300, w=760, h=400, frost="2mm")
+    lay = glass(busy(px), "glass_panel", rect=(120, 300, 760, 400), frost="2mm")
     cells.append(lay)
     labels.append("frosted panel")
-    lay = glass(busy(px), "glass_panel", x=120, y=300, w=760, h=400, frost="1.5mm", tint="#bcd6ff")
+    lay = glass(busy(px), "glass_panel", rect=(120, 300, 760, 400), frost="1.5mm", tint_color="#bcd6ff")
     cells.append(lay)
     labels.append("frosted, tinted blue")
     lay = busy(px)
     for i, xx in enumerate((90, 380, 670)):
-        glass(lay, "glass_panel", x=xx, y=420, w=240, h=160, radius=80, bezel=40)
+        glass(lay, "glass_panel", rect=(xx, 420, 240, 160), radius=80, bezel=40)
     cells.append(lay)
     labels.append("pill buttons")
-    lay = glass(busy(px), "magnifier", x=520, y=540, radius=230, power=2.2, rim="10")
+    lay = glass(busy(px), "magnifier", center=(520, 540), radius=230, power=2.2, rim="10")
     cells.append(lay)
     labels.append("magnifier, 2.2x")
-    lay = glass(busy(px), "magnifier", x=500, y=500, radius=280, power=0.5, rim="6", rim_color="#b08d57")
+    lay = glass(busy(px), "magnifier", center=(500, 500), radius=280, power=0.5, rim="6", rim_color="#b08d57")
     cells.append(lay)
     labels.append("reducing lens, brass rim")
     return grid(cells, labels, cols=6, cell=px, title="Glass panels and lenses over a busy picture")
@@ -358,7 +358,7 @@ def letters(px):
     cells.append(lay)
     labels.append("on type")
     lay = dd.Layer(1000.0, 1000.0, density=px / 1000.0, background="#f3efe6")
-    glass(lay, "glass_shape", shape=words(lay, "Aa", 520, font="serif", weight=700), tint="#5fae7a", caustics=1.0)
+    glass(lay, "glass_shape", shape=words(lay, "Aa", 520, font="serif", weight=700), tint_color="#5fae7a", caustics=1.0)
     cells.append(lay)
     labels.append("green glass, caustics")
     lay = busy(px)
@@ -367,7 +367,7 @@ def letters(px):
     labels.append("frosted, round profile")
     lay = photo("blue-marble", px)
     glass(lay, "glass_shape", shape=words(lay, "Earth", 300, font="Inter", weight=900), profile="chisel",
-          tint="#a9d4ff")
+          tint_color="#a9d4ff")
     cells.append(lay)
     labels.append("chiseled, pale blue")
     return grid(cells, labels, cols=6, cell=px, title="Glass letterforms")
@@ -412,7 +412,7 @@ def any_field(px):
     lay = dd.Layer(1000.0, 1000.0, density=px / 1000.0, background="#f4efe4")
     lay.text(FINE_PRINT + " " + FINE_PRINT, 60, 70, 880, 880, size=40, font="EB Garamond", leading=50,
              fill="#2a2622")
-    glass(lay, "magnifier", x=560, y=330, radius=210, power=3.0, rim="14", rim_color="#3b2f22")
+    glass(lay, "magnifier", center=(560, 330), radius=210, power=3.0, rim="14", rim_color="#3b2f22")
     cells.append(lay)
     labels.append("fine print under a 3x lens")
     return grid(cells, labels, cols=6, cell=px, title="Any Field is glass")
@@ -427,9 +427,9 @@ def jobs(px):
     labels.append("glass(): reeded")
     cells.append(glass(inputs.scene(px), "wet_glass"))
     labels.append("wet_glass()")
-    cells.append(glass(busy(px), "glass_panel", x=120, y=300, w=760, h=400, frost="2mm", text="Hello"))
+    cells.append(glass(busy(px), "glass_panel", rect=(120, 300, 760, 400), frost="2mm", text="Hello"))
     labels.append('glass_panel(..., text="Hello")')
-    cells.append(glass(photo("pearl-earring", px), "glass_panel", x=150, y=120, w=700, h=760, surface="reeded"))
+    cells.append(glass(photo("pearl-earring", px), "glass_panel", rect=(150, 120, 700, 760), surface="reeded"))
     labels.append('glass_panel(..., surface="reeded")')
     cells.append(glass(photo("pearl-earring", px), "glass_shape", shape="Glass"))
     labels.append('glass_shape("Glass")')

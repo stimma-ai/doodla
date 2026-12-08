@@ -21,7 +21,7 @@ def _dark_picture(n=256):
 def test_magnifier_over_a_dark_picture_is_not_milky():
     a = _dark_picture()
     lens = dd.Layer.from_numpy(a.copy())
-    lens.magnifier(x=128, y=128, radius=80)
+    lens.magnifier(center=(128, 128), radius=80)
     yy, xx = np.mgrid[0:256, 0:256]
     r = np.hypot(xx + 0.5 - 128, yy + 0.5 - 128)
     inside = r < 0.85 * 80

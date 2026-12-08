@@ -25,7 +25,7 @@ def test_caustics_through_a_huge_thickness_stay_bounded():
 def test_late_wet_glass_frames_are_quick():
     lay = _flat(256, (0.3, 0.4, 0.5, 1.0))
     t0 = time.perf_counter()
-    lay.wet_glass(size=4, drops=1, trails=1, t=1_000_000)
+    lay.wet_glass(drop_radius=4, drops=1, trails=1, t=1_000_000)
     assert time.perf_counter() - t0 < 5
     assert np.isfinite(lay.numpy()).all()
 

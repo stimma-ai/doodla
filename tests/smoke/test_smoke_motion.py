@@ -26,11 +26,11 @@ def _smoke(sources, **kw):
 CLIPS = {
     "wisps": (_smoke([(50, 95)], kind="wisps"), 2.0, 0.3, 2),
     "billows": (_smoke([(50, 95)], kind="billows"), 2.0, 0.25, 2),
-    "steam": (_smoke([dd.smoke_ring(50, 80, 12, radius_y=3)], kind="steam"), 2.0, 0.12, 2),
-    "fog": (lambda layer, t: layer.fog(kind="mist", light_x=50, light_y=-10, dust=0.5, t=t), 2.0, 0.08, 1),
+    "steam": (_smoke([dd.smoke_ring((50, 80), 12, radius_y=3)], kind="steam"), 2.0, 0.12, 2),
+    "fog": (lambda layer, t: layer.fog(kind="mist", light_position=(50, -10), dust=0.5, t=t), 2.0, 0.08, 1),
     "clouds": (lambda layer, t: layer.clouds(coverage=0.6, t=t), 2.0, 0.05, 1),
     "vortex ring": (
-        _smoke([dd.smoke_ring(50, 86, 6, radius_y=2, size=3, start=0.0, stop=0.25, roll=1.0)], kind="wisps"),
+        _smoke([dd.smoke_ring((50, 86), 6, radius_y=2, size=3, start=0.0, stop=0.25, roll=1.0)], kind="wisps"),
         0.6,
         0.6,
         3,
@@ -102,13 +102,13 @@ def test_texture_phase_moves_continuously():
 
 @pytest.mark.parametrize("t", [4.0, 3.0 + 2 / 3, 2.5])
 def test_turbulent_plume_has_no_jumps_between_close_times(t):
-    kw = dict(sources=dd.smoke_point(48, 90, start=0), kind="billows", scale=16, rise=24, detail=0, seed=2)
+    kw = dict(sources=dd.smoke_point((48, 90), start=0), kind="billows", scale=16, rise=24, detail=0, seed=2)
     assert np.abs(_alpha(t - 1e-6, **kw) - _alpha(t + 1e-6, **kw)).max() < 0.02
 
 
 def test_short_puff_survives_large_timestamps():
     def peak(b):
-        src = dd.smoke_point(48, 70, start=b + 0.01, stop=b + 0.02, amount=3, size=5)
+        src = dd.smoke_point((48, 70), start=b + 0.01, stop=b + 0.02, emission=3, size=5)
         return _alpha(b + 0.1, sources=src, rise=20, spread=0, puff=0, turbulence=0, texture=0).max()
 
     assert peak(0.0) > 0.1

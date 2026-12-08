@@ -105,3 +105,15 @@ def test_draw_fluid_returns_the_layer_and_fluid_film_reports():
     mm = f.field("thickness_mm").numpy().max()
     units = f.field("height").numpy().max()
     assert mm > 0 and units > 0 and not np.isclose(mm, units)
+
+
+def test_smoke_sources_take_center_and_emission():
+    p = dd.smoke_point((50, 90), emission=2)
+    assert p["center"] == [50.0, 90.0] and p["emission"] == 2.0
+    line = dd.smoke_line([(20, 95), (40, 95)])
+    assert len(line["points"]) == 2
+    with pytest.raises(TypeError, match="'emission'"):
+        dd.smoke_point((1, 2), amount=2)
+    layer = dd.Layer(96, 96)
+    layer.smoke(sources=[p, line, dd.smoke_ring((48, 60), 8)], t=1.0)
+    assert layer.numpy()[..., 3].max() > 0

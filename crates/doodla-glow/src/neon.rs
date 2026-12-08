@@ -74,7 +74,7 @@ pub const NEON_TUBE: OpSpec = OpSpec {
             .doc("Lettering for text=: flowing script or block capitals."),
         ParamSpec::color("color", "#ff3b22")
             .doc("Color of the light: neon gas burns red-orange, argon blue; coated tubes give any color."),
-        ParamSpec::length("width", 12.0)
+        ParamSpec::length("diameter", 12.0)
             .optional()
             .range(0.0, 1e5)
             .sweep(4.0, 30.0)
@@ -144,8 +144,8 @@ fn shadow_geom(rad: f32) -> (f32, (f32, f32)) {
 
 /// Tube width in pixels: the argument, or for text a share of the fitted letters.
 fn tube_width(p: &Params, lines: &[input::Line], density: f64) -> f32 {
-    if p.is_set("width") || p.s("text").is_empty() {
-        return if p.is_set("width") { p.len("width") as f32 } else { (12.0 * density) as f32 };
+    if p.is_set("diameter") || p.s("text").is_empty() {
+        return if p.is_set("diameter") { p.len("diameter") as f32 } else { (12.0 * density) as f32 };
     }
     // Letters drawn with tube about a fourteenth of their height read as a sign.
     let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -159,7 +159,7 @@ fn tube_width(p: &Params, lines: &[input::Line], density: f64) -> f32 {
 
 fn neon_reach(p: &Params) -> f64 {
     let r = p.len("glow_radius") as f32;
-    let width = if p.is_set("width") { p.len("width") } else { 12.0 * p.density() };
+    let width = if p.is_set("diameter") { p.len("diameter") } else { 12.0 * p.density() };
     let lit = p.f("brightness") > 0.0 && r > 0.0;
     let mut reach = 0.0f64;
     let spill = p.f("spill") as f32;
@@ -177,7 +177,7 @@ fn neon_reach(p: &Params) -> f64 {
         reach = reach.max((off.0.hypot(off.1) + (3.5 * sigma).ceil() + 3.0) as f64);
     }
     // Text is fitted to the document: unknown from the arguments alone.
-    if !p.s("text").is_empty() && !p.is_set("width") {
+    if !p.s("text").is_empty() && !p.is_set("diameter") {
         return f64::INFINITY;
     }
     reach
@@ -869,7 +869,7 @@ mod tests {
             &mut l,
             vec![
                 ("points", pts(vec![20.0, 40.0, 140.0, 40.0], 2)),
-                ("width", Value::Float(10.0)),
+                ("diameter", Value::Float(10.0)),
                 ("electrodes", Value::Bool(false)),
             ],
         );
@@ -889,7 +889,7 @@ mod tests {
             &mut l,
             vec![
                 ("points", p),
-                ("width", Value::Float(10.0)),
+                ("diameter", Value::Float(10.0)),
                 ("glow", Value::Float(0.0)),
                 ("spill", Value::Float(0.0)),
                 ("bend", Value::Float(0.0)),
@@ -906,7 +906,7 @@ mod tests {
             &mut l,
             vec![
                 ("points", pts(vec![10.0, 20.0, 90.0, 20.0], 2)),
-                ("width", Value::Float(12.0)),
+                ("diameter", Value::Float(12.0)),
                 ("brightness", Value::Float(0.0)),
             ],
         );

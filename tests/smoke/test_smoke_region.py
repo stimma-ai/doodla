@@ -21,7 +21,7 @@ def _region_matches(prog, region, density=1.0, tol=1e-5):
 @dd.program(size=(384, 384))
 def plume(p):
     p.background(20)
-    p.smoke(sources=[dd.smoke_point(160, 270, size=12), dd.smoke_ring(250, 330, 20, roll=1.0)], t=2.5,
+    p.smoke(sources=[dd.smoke_point((160, 270), size=12), dd.smoke_ring((250, 330), 20, roll=1.0)], t=2.5,
             kind="billows")
 
 
@@ -44,7 +44,7 @@ WALL[50:145] = 1.0
 @dd.program(size=(384, 384))
 def shafts(p):
     p.background(10)
-    p.fog(kind="mist", density=0.3, patchiness=0, light_x=196, light_y=0,
+    p.fog(kind="mist", density=0.3, patchiness=0, light_position=(196, 0),
           occluder=dd.Field(WALL, extent=(0, 0, 384, 384)), dust=0.5, seed=2)
 
 

@@ -27,7 +27,7 @@ def test_wisps_on_black_laminar_stem_to_curling_filaments():
         sources=[(500, 965)],
         kind="wisps",
         t=3.4,
-        light=-2.5,
+        light_angle=-2.5,
         light_color="#f5f8ff",
         ambient="#323844",
     )
@@ -62,7 +62,7 @@ def test_smoke_ring_has_dark_hollow_center_expansion_and_wake():
     def ring_at(t):
         return _render_smoke(
             size=220,
-            sources=[dd.smoke_ring(500, 845, 118, radius_y=52, size=30, start=0.0, stop=0.35, roll=1.0)],
+            sources=[dd.smoke_ring((500, 845), 118, radius_y=52, size=30, start=0.0, stop=0.35, roll=1.0)],
             kind="wisps",
             t=t,
             rise=160,
@@ -70,8 +70,7 @@ def test_smoke_ring_has_dark_hollow_center_expansion_and_wake():
             life=6.0,
             opacity=2.25,
             backlight=1.2,
-            backlight_x=500,
-            backlight_y=450,
+            backlight_position=(500, 450),
         )[..., 3]
 
     early = ring_at(0.9)
@@ -117,7 +116,7 @@ def test_smoke_ring_has_dark_hollow_center_expansion_and_wake():
 def test_periodic_smoke_rings_spawn_multiple_separated_rings():
     a = _render_smoke(
         size=200,
-        sources=[dd.smoke_ring(500, 910, 56, radius_y=26, size=18, roll=1.0)],
+        sources=[dd.smoke_ring((500, 910), 56, radius_y=26, size=18, roll=1.0)],
         kind="wisps",
         t=4.6,
         rise=155,
@@ -137,18 +136,17 @@ def test_periodic_smoke_rings_spawn_multiple_separated_rings():
 def test_billows_on_black_have_volumetric_shading_and_soft_edges():
     rgba = _render_smoke(
         size=220,
-        sources=[dd.smoke_line(430, 955, 570, 955, size=52)],
+        sources=[dd.smoke_line([(430, 955), (570, 955)], size=52)],
         kind="billows",
         t=4.0,
         wind=35,
         color="#d4d8e0",
-        light=-2.35,
+        light_angle=-2.35,
         light_color="#fff4e4",
         ambient="#1f2530",
         shadow=1.65,
         backlight=1.3,
-        backlight_x=520,
-        backlight_y=420,
+        backlight_position=(520, 420),
     )
     a = rgba[..., 3]
     dense = a > 0.35
@@ -174,7 +172,7 @@ def test_shaped_rising_smoke_heart_and_area_stay_airy():
 
     a_heart = _render_smoke(
         size=220,
-        sources=dd.smoke_path(heart, closed=True, amount=0.22, size=5.0, start=0.0, stop=0.75),
+        sources=dd.smoke_path(heart, closed=True, emission=0.22, size=5.0, start=0.0, stop=0.75),
         kind="wisps",
         t=0.95,
         rise=120,
@@ -219,9 +217,9 @@ def test_high_turbulence_timed_smoke_has_no_sharp_cracks_or_cutoffs():
     a = _render_smoke(
         size=320,
         sources=[
-            dd.smoke_path(top_l, closed=False, amount=0.14, size=18, temperature=1.18, start=0.0, stop=2.2),
-            dd.smoke_path(top_r, closed=False, amount=0.14, size=18, temperature=1.08, start=0.0, stop=2.2),
-            dd.smoke_point(500.0, 620.0, amount=0.38, size=18, temperature=1.32, start=0.0, stop=2.8),
+            dd.smoke_path(top_l, closed=False, emission=0.14, size=18, temperature=1.18, start=0.0, stop=2.2),
+            dd.smoke_path(top_r, closed=False, emission=0.14, size=18, temperature=1.08, start=0.0, stop=2.2),
+            dd.smoke_point((500.0, 620.0), emission=0.38, size=18, temperature=1.32, start=0.0, stop=2.8),
         ],
         kind="wisps",
         t=3.6,

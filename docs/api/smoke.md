@@ -11,10 +11,10 @@
 Examples:
 p.background("#5b8fd0"); p.clouds(t=t)  # fair-weather cumulus
 p.clouds(kind="cirrus", coverage=0.6)  # thin high streaks
-p.clouds(sun=-0.15, light_color="#ffb070", shade="#5a4a78", coverage=0.5)  # sunset
+p.clouds(light_angle=-0.15, light_color="#ffb070", shade="#5a4a78", coverage=0.5)  # sunset
 
 ```python
-layer.clouds(kind='cumulus', t=None, coverage=0.5, scale=None, top=None, bottom=None, wind=None, sun=-0.8, color='#ffffff', shade='#8794aa', light_color='#fff3e2', softness=0.5, opacity=1.0, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.clouds(kind='cumulus', t=None, coverage=0.5, scale=None, top=None, bottom=None, wind=None, light_angle=-0.8, color='#ffffff', shade='#8794aa', light_color='#fff3e2', softness=0.5, opacity=1.0, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -26,7 +26,7 @@ layer.clouds(kind='cumulus', t=None, coverage=0.5, scale=None, top=None, bottom=
 | `top` | length | `None` |  | Top of the cloud band (y). Default the top of the canvas. |
 | `bottom` | length | `None` |  | Bottom of the cloud band (y), where cumulus have their flat bases. Default 60% down. |
 | `wind` | length | `None` | -1e+07 to 1e+07 | Drift to the right in document units per second. |
-| `sun` | angle | `-0.8` |  | Direction the sunlight comes from, radians clockwise from the x axis (y down). |
+| `light_angle` | angle | `-0.8` |  | Direction the sunlight comes from, radians clockwise from the x axis (y down). |
 | `color` | color | `'#ffffff'` |  | Color of the sunlit cloud. |
 | `shade` | color | `'#8794aa'` |  | Color of the shaded undersides (the sky light they get). |
 | `light_color` | color | `'#fff3e2'` |  | Sunlight color: warm it for sunset. |
@@ -43,11 +43,11 @@ layer.clouds(kind='cumulus', t=None, coverage=0.5, scale=None, top=None, bottom=
 
 Examples:
 p.fog(t=t)  # ground fog over the lower half of the scene
-p.fog(kind="haze", light_x=900, light_y=-100, dust=0.5, t=t)  # shafts through the dark parts
+p.fog(kind="haze", light_position=(900, -100), dust=0.5, t=t)  # shafts through the dark parts
 p.fog(kind="mist", patchiness=0.8, density=0.6, t=t)  # patchy mist everywhere
 
 ```python
-layer.fog(kind='ground', t=None, density=1.0, top=None, height=None, scale=None, patchiness=0.6, wind=None, color='#dde1e6', light_x=None, light_y=None, shafts=1.0, light_color='#fff0d2', occluder=None, dust=0.0, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.fog(kind='ground', t=None, density=1.0, top=None, height=None, scale=None, patchiness=0.6, wind=None, color='#dde1e6', light_position=None, shafts=1.0, light_color='#fff0d2', occluder=None, dust=0.0, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -61,8 +61,7 @@ layer.fog(kind='ground', t=None, density=1.0, top=None, height=None, scale=None,
 | `patchiness` | float | `0.6` | 0 to 1 | 0 even, 1 broken into banks and clear gaps. |
 | `wind` | length | `None` | -1e+07 to 1e+07 | Drift speed to the right, document units per second. Default slow. |
 | `color` | color | `'#dde1e6'` |  | Fog color in the ambient light. |
-| `light_x` | length | `None` | -1e+09 to 1e+09 | x of a light shining through the fog (it may be off canvas). No light, no shafts. |
-| `light_y` | length | `None` | -1e+09 to 1e+09 | y of the light. |
+| `light_position` | point | `None` |  | (x, y) of a light shining through the fog (it may be off canvas). No light, no shafts. |
 | `shafts` | float | `1.0` | 0 to 50 | Brightness of the light in the fog. |
 | `light_color` | color | `'#fff0d2'` |  | Color of the light. |
 | `occluder` | any | `None` |  | What blocks the light: a Field (1 solid) or a Layer's alpha. Default: the dark parts of the layer being drawn on (silhouettes against a bright sky). |
@@ -78,14 +77,14 @@ layer.fog(kind='ground', t=None, density=1.0, top=None, height=None, scale=None,
 
 Examples:
 p.smoke(sources=(500, 900), t=t)  # an incense wisp rising from a point
-p.smoke(sources=dd.smoke_ring(500, 640, 120, radius_y=20), kind="steam", t=t)  # steam off a cup rim
+p.smoke(sources=dd.smoke_ring((500, 640), 120, radius_y=20), kind="steam", t=t)  # steam off a cup rim
 p.smoke(sources=p.text_paths("FIRE", 500, 700), t=t)  # smoke rising off letters
-p.smoke(sources=dd.smoke_ring(500, 800, 60, radius_y=18, roll=1, start=0), t=t)  # a smoke ring
+p.smoke(sources=dd.smoke_ring((500, 800), 60, radius_y=18, roll=1, start=0), t=t)  # a smoke ring
 p.smoke(sources=[(430, 760)], kind="billows", t=t, backlight=2)  # chimney smoke, lit from behind
 To animate a sequence, render the program in a loop with advancing t= (e.g. t=i / 24 for 24 fps).
 
 ```python
-layer.smoke(sources, kind='wisps', t=None, rise=None, wind=0.0, turbulence=None, scale=None, detail=None, laminar=None, spread=None, life=None, size=None, puff=None, texture=None, color=None, opacity=None, light=-2.3, light_color='#fff4e4', ambient='#7a828f', shadow=None, backlight=0.0, backlight_x=None, backlight_y=None, backlight_color='#ffd59a', obstacle=None, seed=None, linear=True, *, mask=None, amount=1.0)
+layer.smoke(sources, kind='wisps', t=None, rise=None, wind=0.0, turbulence=None, scale=None, detail=None, laminar=None, spread=None, life=None, size=None, puff=None, texture=None, color=None, opacity=None, light_angle=-2.3, light_color='#fff4e4', ambient='#7a828f', shadow=None, backlight=0.0, backlight_position=None, backlight_color='#ffd59a', obstacle=None, seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -106,13 +105,12 @@ layer.smoke(sources, kind='wisps', t=None, rise=None, wind=0.0, turbulence=None,
 | `texture` | float | `None` | 0 to 1 | Lumpy cauliflower texture carried along with the smoke: 0 smooth. |
 | `color` | color | `None` |  | Color of the smoke itself (its albedo): pale gray for smoke, white for steam, dark for soot. |
 | `opacity` | float | `None` | 0 to 50 | How opaque a full plume is; thin regions stay soft. |
-| `light` | angle | `-2.3` |  | Direction the key light comes from, radians clockwise from the x axis (y down): -2.3 is the upper left. |
+| `light_angle` | angle | `-2.3` |  | Direction the key light comes from, radians clockwise from the x axis (y down): -2.3 is the upper left. |
 | `light_color` | color | `'#fff4e4'` |  | Key light color. |
 | `ambient` | color | `'#7a828f'` |  | Ambient light from the surroundings (fills the shadows). |
 | `shadow` | float | `None` | 0 to 8 | Self-shadowing: how much thick smoke shades itself away from the light. |
 | `backlight` | float | `0.0` | 0 to 50 | Strength of a light behind the smoke: thin edges glow, thick cores stay dark. |
-| `backlight_x` | length | `None` | -1e+09 to 1e+09 | Backlight position x in document units; default the canvas center. |
-| `backlight_y` | length | `None` | -1e+09 to 1e+09 | Backlight position y in document units; default a third of the way down. |
+| `backlight_position` | point | `None` |  | Where the backlight is, (x, y) in document units; default the middle, a third of the way down. |
 | `backlight_color` | color | `'#ffd59a'` |  | Backlight color. |
 | `obstacle` | any | `None` |  | A Field (or a Layer's alpha) the smoke flows around instead of through; 1 is solid. |
 | `seed` | seed | `None` |  | Random seed for the turbulence; defaults to the program seed. |
@@ -125,13 +123,13 @@ layer.smoke(sources, kind='wisps', t=None, rise=None, wind=0.0, turbulence=None,
 *constructor*. A smoke source spread over a Field or a Layer's alpha (text from text_field, a shape, embers), emitting in proportion to its value, for smoke(sources=...).
 
 ```python
-dd.smoke_area(field, amount=1.0, temperature=1.0, size=None, start=None, stop=None)
+dd.smoke_area(field, emission=1.0, temperature=1.0, size=None, start=None, stop=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `field` | any | required |  | A Field (0..1) or a Layer. |
-| `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
+| `emission` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |
@@ -144,16 +142,13 @@ Also available as `smokeArea`.
 *constructor*. A smoke source along a straight line (a smoldering edge, a vent, a hot rim), for smoke(sources=...).
 
 ```python
-dd.smoke_line(x1, y1, x2, y2, amount=1.0, temperature=1.0, size=None, start=None, stop=None)
+dd.smoke_line(points, emission=1.0, temperature=1.0, size=None, start=None, stop=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x1` | length | required | -1e+09 to 1e+09 | Start x. |
-| `y1` | length | required | -1e+09 to 1e+09 | Start y. |
-| `x2` | length | required | -1e+09 to 1e+09 | End x. |
-| `y2` | length | required | -1e+09 to 1e+09 | End y. |
-| `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
+| `points` | points | required |  | The two ends, [(x1, y1), (x2, y2)], in document units. |
+| `emission` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |
@@ -166,14 +161,14 @@ Also available as `smokeLine`.
 *constructor*. A smoke source along a polyline or a Path's outline (smoke rising off letters or a shape's edge), for smoke(sources=...).
 
 ```python
-dd.smoke_path(points, closed=False, amount=1.0, temperature=1.0, size=None, start=None, stop=None)
+dd.smoke_path(points, closed=False, emission=1.0, temperature=1.0, size=None, start=None, stop=None)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `points` | any | required |  | A list of (x, y) points, an (n, 2) array, or a Path. |
 | `closed` | bool | `False` |  | Join the last point back to the first. |
-| `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
+| `emission` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |
@@ -186,14 +181,13 @@ Also available as `smokePath`.
 *constructor*. A smoke source at a point (a cigarette, incense stick, chimney top), for smoke(sources=...).
 
 ```python
-dd.smoke_point(x, y, amount=1.0, temperature=1.0, size=None, start=None, stop=None, roll=0.0)
+dd.smoke_point(center, emission=1.0, temperature=1.0, size=None, start=None, stop=None, roll=0.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required | -1e+09 to 1e+09 | x in document units. |
-| `y` | length | required | -1e+09 to 1e+09 | y in document units. |
-| `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
+| `center` | point | required |  | Where, (x, y) in document units. |
+| `emission` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |
@@ -207,16 +201,15 @@ Also available as `smokePoint`.
 *constructor*. A smoke source around a circle or ellipse (the rim of a cup, a ring of embers, or a rolling smoke ring), for smoke(sources=...).
 
 ```python
-dd.smoke_ring(x, y, radius=50.0, radius_y=None, amount=1.0, temperature=1.0, size=None, start=None, stop=None, roll=0.0)
+dd.smoke_ring(center, radius=50.0, radius_y=None, emission=1.0, temperature=1.0, size=None, start=None, stop=None, roll=0.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | required | -1e+09 to 1e+09 | Center x. |
-| `y` | length | required | -1e+09 to 1e+09 | Center y. |
+| `center` | point | required |  | Center (x, y). |
 | `radius` | length | `50.0` | 0 to 1e+07 | Radius in document units. |
 | `radius_y` | length | `None` | 0 to 1e+07 | Vertical radius for an ellipse (a cup rim seen at an angle). |
-| `amount` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
+| `emission` | float | `1.0` | 0 to 1e+06 | How much smoke per second, as the density right at the source (1 is the kind's normal plume). |
 | `temperature` | float | `1.0` | -10 to 10 | Heat: hot smoke (>1) rises fast and stays tight; cool smoke (<=0) spreads and sinks. |
 | `size` | length | `None` | 0 to 1e+07 | Width of the source; default the smoke op's size. |
 | `start` | float | `None` | -1e+07 to 1e+07 | Time emission starts, seconds; default always on. |

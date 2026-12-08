@@ -510,7 +510,7 @@ pub const BEAM: OpSpec = OpSpec {
         ParamSpec::new("afterglow", ParamKind::Color, doodla_core::op::DefaultValue::None)
             .doc("Color the light fades to as it persists; default the beam color."),
         ParamSpec::length("width", 2.5).range(0.0, 1e5).sweep(0.8, 10.0).doc("Width of the spot."),
-        ParamSpec::float("intensity", 1.0).range(0.0, 100.0).sweep(0.2, 4.0).doc("Brightness of the beam."),
+        ParamSpec::float("brightness", 1.0).range(0.0, 100.0).sweep(0.2, 4.0).doc("Brightness of the beam."),
         ParamSpec::float("focus", 1.0)
             .range(0.0, 1.0)
             .sweep(0.0, 1.0)
@@ -574,7 +574,7 @@ fn beam(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let layer = ctx.layer()?;
     let color = color3(p.color("color"), fin.linear);
     let after = if p.is_set("afterglow") { color3(p.color("afterglow"), fin.linear) } else { color };
-    let intensity = p.f("intensity") as f32;
+    let intensity = p.f("brightness") as f32;
     let width = p.len("width") as f32;
     let focus = p.f("focus") as f32;
     let sigma_nom = spot_sigma(width).max(0.05);
@@ -633,7 +633,7 @@ pub const LIGHT_TRAIL: OpSpec = OpSpec {
             .sweep(40.0, 600.0)
             .doc("Distance over which the colors run once."),
         ParamSpec::length("width", 6.0).range(0.0, 1e5).sweep(1.0, 20.0).doc("Width of the streak."),
-        ParamSpec::float("intensity", 1.0).range(0.0, 100.0).sweep(0.2, 4.0).doc("Brightness."),
+        ParamSpec::float("brightness", 1.0).range(0.0, 100.0).sweep(0.2, 4.0).doc("Brightness."),
         ParamSpec::length("strobe", 0.0)
             .range(0.0, 1e9)
             .sweep(0.0, 60.0)
@@ -680,7 +680,7 @@ fn light_trail(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let seed = p.seed("seed");
     let layer = ctx.layer()?;
     let width = p.len("width") as f32;
-    let mut intensity = p.f("intensity") as f32;
+    let mut intensity = p.f("brightness") as f32;
     let sigma_nom = spot_sigma(width).max(0.05);
     let sigma = sigma_nom.max(0.5);
     let mut strokes = prepare(&lines, layer, 0.0, seed, 0.0);
@@ -758,7 +758,7 @@ fn light_trail(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             n: sparks,
             color: color3(p.color("spark_color"), fin.linear),
             width,
-            intensity: p.f("intensity") as f32,
+            intensity: p.f("brightness") as f32,
             seed,
             now: now.map(|n| (n, period)),
             view: view(layer, reach),
@@ -894,7 +894,7 @@ mod tests {
                 ("points", line(10.0, 20.0, 110.0, 20.0)),
                 ("glow", Value::Float(0.0)),
                 ("haze", Value::Float(0.0)),
-                ("intensity", Value::Float(0.3)),
+                ("brightness", Value::Float(0.3)),
             ],
         );
         assert!(l.pixel(10, 20)[1] > l.pixel(60, 20)[1]);
@@ -914,7 +914,7 @@ mod tests {
                 ("persistence", Value::Float(0.2)),
                 ("repeat", Value::Bool(false)),
                 ("t", Value::Float(0.7)),
-                ("intensity", Value::Float(0.4)),
+                ("brightness", Value::Float(0.4)),
             ],
         );
         // The spot is about 70% along: just behind it is bright, far behind dim, ahead dark.

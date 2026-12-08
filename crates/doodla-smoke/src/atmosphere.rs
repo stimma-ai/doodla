@@ -35,7 +35,7 @@ pub const FOG: OpSpec = OpSpec {
           motes glinting in the light. t drifts and evolves it.\n\n\
           Examples:\n\
           p.fog(t=t)  # ground fog over the lower half of the scene\n\
-          p.fog(kind=\"haze\", light_x=900, light_y=-100, dust=0.5, t=t)  # shafts through the dark parts\n\
+          p.fog(kind=\"haze\", light_position=(900, -100), dust=0.5, t=t)  # shafts through the dark parts\n\
           p.fog(kind=\"mist\", patchiness=0.8, density=0.6, t=t)  # patchy mist everywhere",
     params: &[
         ParamSpec::choice("kind", &["ground", "mist", "haze"], "ground")
@@ -57,10 +57,9 @@ pub const FOG: OpSpec = OpSpec {
             .doc("0 even, 1 broken into banks and clear gaps."),
         opt_len("wind").range(-1e7, 1e7).doc("Drift speed to the right, document units per second. Default slow."),
         ParamSpec::color("color", "#dde1e6").doc("Fog color in the ambient light."),
-        opt_len("light_x")
-            .range(-1e9, 1e9)
-            .doc("x of a light shining through the fog (it may be off canvas). No light, no shafts."),
-        opt_len("light_y").range(-1e9, 1e9).doc("y of the light."),
+        ParamSpec::point("light_position")
+            .geo(doodla_core::op::Geo::None)
+            .doc("(x, y) of a light shining through the fog (it may be off canvas). No light, no shafts."),
         ParamSpec::float("shafts", 1.0).range(0.0, 50.0).sweep(0.0, 3.0).doc("Brightness of the light in the fog."),
         ParamSpec::color("light_color", "#fff0d2").doc("Color of the light."),
         ParamSpec::new("occluder", ParamKind::Any, DefaultValue::None).doc(
@@ -149,8 +148,7 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         _ => 2,
     };
     let occluder = crate::field_arg(p, "occluder")?;
-    let light = (p.is_set("light_x") || p.is_set("light_y"))
-        .then(|| (or(p, "light_x", c.x + c.w * 0.5) as f32, or(p, "light_y", c.y - c.h * 0.1) as f32));
+    let light = p.point_doc("light_position").map(|[x, y]| (x as f32, y as f32));
     let shafts = p.f("shafts") as f32;
     let dust = p.f("dust") as f32;
     let lin = p.b("linear");
@@ -377,7 +375,7 @@ pub const CLOUDS: OpSpec = OpSpec {
           Examples:\n\
           p.background(\"#5b8fd0\"); p.clouds(t=t)  # fair-weather cumulus\n\
           p.clouds(kind=\"cirrus\", coverage=0.6)  # thin high streaks\n\
-          p.clouds(sun=-0.15, light_color=\"#ffb070\", shade=\"#5a4a78\", coverage=0.5)  # sunset",
+          p.clouds(light_angle=-0.15, light_color=\"#ffb070\", shade=\"#5a4a78\", coverage=0.5)  # sunset",
     params: &[
         ParamSpec::choice("kind", &["cumulus", "stratus", "cirrus"], "cumulus")
             .doc("cumulus (puffy heaps), stratus (flat gray layers), or cirrus (high thin streaks)."),
@@ -394,7 +392,7 @@ pub const CLOUDS: OpSpec = OpSpec {
         opt_len("top").doc("Top of the cloud band (y). Default the top of the canvas."),
         opt_len("bottom").doc("Bottom of the cloud band (y), where cumulus have their flat bases. Default 60% down."),
         opt_len("wind").range(-1e7, 1e7).doc("Drift to the right in document units per second."),
-        ParamSpec::angle("sun", -0.8)
+        ParamSpec::angle("light_angle", -0.8)
             .doc("Direction the sunlight comes from, radians clockwise from the x axis (y down)."),
         ParamSpec::color("color", "#ffffff").doc("Color of the sunlit cloud."),
         ParamSpec::color("shade", "#8794aa").doc("Color of the shaded undersides (the sky light they get)."),
@@ -640,7 +638,7 @@ fn clouds_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let soft = p.f("softness") as f32;
     let seed = p.seed("seed");
     let opacity = p.f("opacity") as f32;
-    let sun = p.angle("sun").rem_euclid(std::f64::consts::TAU);
+    let sun = p.angle("light_angle").rem_euclid(std::f64::consts::TAU);
     let sun_dir = [sun.cos() as f32, sun.sin() as f32];
     let lin = p.b("linear");
     let layer = ctx.layer()?;
