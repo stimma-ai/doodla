@@ -37,7 +37,7 @@ def drops_dry(p, seed: int = 4):
         (195, 225, 30, "#c0532d", "watercolor"),
         (140, 145, 12, "#1d2236", "ink"),
     ]:
-        f.drop(x, y, size=s, color=c, liquid=liq, pigment=1.0 if liq == "ink" else 0.9)
+        f.drop((x, y), diameter=s, color=c, liquid=liq, pigment=1.0 if liq == "ink" else 0.9)
     f.run(4)
     p.draw_fluid(f)
 
@@ -46,10 +46,10 @@ def drops_dry(p, seed: int = 4):
 def drops_wet(p, seed: int = 4):
     p.paper("cold_press")
     sheet = dd.paper_sheet("cold_press", like=p)
-    f = dd.fluid(paper=sheet, wet=1.0)
+    f = dd.fluid(paper=sheet, paper_wetness=1.0)
     for x, y, s, c in [(80, 85, 30, "#1d2236"), (200, 90, 40, "#8a1c2b"), (110, 205, 34, "#1f5fa8"),
                        (215, 210, 26, "#24613a")]:
-        f.drop(x, y, size=s, color=c, pigment=1.0)
+        f.drop((x, y), diameter=s, color=c, pigment=1.0)
     f.run(4)
     p.draw_fluid(f)
 
@@ -70,7 +70,7 @@ def running(p, seed: int = 5):
     p.background(232, 234, 236)
     f = dd.fluid(absorbency=0, roughness=0.35, tilt="70deg", direction="95deg")
     for i, x in enumerate(np.linspace(45, 255, 7)):
-        f.drop(x + 6 * np.sin(i * 2.1), 50 + 8 * np.cos(i * 1.7), size=20 + 7 * (i % 3), liquid="enamel",
+        f.drop(list(zip(x + 6 * np.sin(i * 2.1), 50 + 8 * np.cos(i * 1.7))), diameter=20 + 7 * (i % 3), liquid="enamel",
                color=["#1d3f72", "#c0392b", "#f2c14e"][i % 3])
     f.run(40)
     p.draw_fluid(f)
@@ -120,7 +120,7 @@ def splat(energy, angle=None, color="#121212"):
         sheet = dd.paper_sheet("hot_press", like=p)
         f = dd.fluid(paper=sheet)
         x = 150 if angle is None else 95
-        f.splatter(x, 150, size=250, energy=energy, angle=angle, color=color)
+        f.splatter((x, 150), diameter=250, energy=energy, angle=angle, color=color)
         f.run(1)
         p.draw_fluid(f)
 
@@ -134,7 +134,7 @@ def marble(p, seed: int = 11):
     t = np.linspace(0, 6 * np.pi, 200)
     r = 10 + 60 * t / t[-1]
     spiral = np.stack([150 + r * np.cos(t), 150 + r * np.sin(t)], 1)
-    f.pour(spiral, amount=4.0, duration=8, width=10, color=MARBLE, cycles=10)
+    f.pour(spiral, volume_ml=4.0, duration=8, width=10, color=MARBLE, cycles=10)
     f.run(3, tilt="25deg", direction="30deg")
     f.run(3, tilt="25deg", direction="200deg")
     p.draw_fluid(f, relief=0.6)
@@ -144,12 +144,12 @@ def marble(p, seed: int = 11):
 def bloom(p, seed: int = 3):
     p.paper("cold_press")
     sheet = dd.paper_sheet("cold_press", like=p)
-    f = dd.fluid(paper=sheet, wet=1.0)
+    f = dd.fluid(paper=sheet, paper_wetness=1.0)
     f.fill(np.array([[30, 40], [270, 40], [270, 260], [30, 260]], float), depth="0.2mm", liquid="watercolor",
            color="#e0a23a", pigment=0.5)
-    f.drop(150, 150, size=36, liquid="ink", color="#1b2d6b", pigment=1.2)
-    f.drop(85, 95, size=18, liquid="water")
-    f.drop(220, 200, size=22, liquid="ink", color="#7b1d4a", pigment=1.0)
+    f.drop((150, 150), diameter=36, liquid="ink", color="#1b2d6b", pigment=1.2)
+    f.drop((85, 95), diameter=18, liquid="water")
+    f.drop((220, 200), diameter=22, liquid="ink", color="#7b1d4a", pigment=1.0)
     f.run(5)
     p.draw_fluid(f)
 
@@ -163,7 +163,7 @@ def beads(p, seed: int = 9):
     for i in range(70):
         x, y = rng.uniform(25, 275, 2)
         s = float(rng.uniform(5, 26) * rng.uniform(0.5, 1.0))
-        f.drop(x, y, size=s, liquid="enamel", wetting=0.15, color=colors[i % len(colors)])
+        f.drop((x, y), diameter=s, liquid="enamel", wetting=0.15, color=colors[i % len(colors)])
     f.run(1)
     p.draw_fluid(f, relief=1.2, environment="softbox")
 
@@ -175,9 +175,9 @@ def pour_at(t):
         f = dd.fluid(absorbency=0, roughness=0.15, tilt="12deg", direction="60deg")
         path = np.array([[80, 70], [150, 120], [210, 110], [240, 200]], float)
         # One three-second pour, looked at t seconds after it starts.
-        f.pour(path, amount=2.2, duration=3.0, color=["#c0392b", "#f5f0e1"], cycles=3, wait=False)
+        f.pour(path, volume_ml=2.2, duration=3.0, color=["#c0392b", "#f5f0e1"], cycles=3, wait=False)
         f.run(t)
-        p.draw_fluid(f, dry=False)
+        p.draw_fluid(f, finish="wet")
 
     return prog
 
@@ -219,9 +219,9 @@ def splatter_composition(p, seed: int = 3):
     f = dd.fluid(paper=sheet)
     for i, (x, y, e) in enumerate([(250, 260, 0.7), (700, 300, 0.4), (480, 650, 0.9), (220, 780, 0.3),
                                    (800, 760, 0.6)]):
-        f.splatter(x, y, size=380, energy=e, seed=seed + i)
+        f.splatter((x, y), diameter=380, energy=e, seed=seed + i)
     rng = np.random.default_rng(seed)
-    f.drop(rng.uniform(80, 920, 12), rng.uniform(80, 920, 12), size=list(rng.uniform(15, 50, 12)))
+    f.drop(list(zip(rng.uniform(80, 920, 12), rng.uniform(80, 920, 12))), diameter=list(rng.uniform(15, 50, 12)))
     f.run(1)
     p.draw_fluid(f)
 
@@ -242,7 +242,7 @@ def full_pour(p, seed: int = 3):
     """A five-color dirty pour in the middle of a 10-inch board, tilted three ways."""
     p.background(242, 240, 236)
     f = dd.fluid(absorbency=0, roughness=0.1)
-    f.pour([[500, 500]], amount=40, duration=8, color=MARBLE, cycles=5)
+    f.pour([[500, 500]], volume_ml=40, duration=8, color=MARBLE, cycles=5)
     f.run(5, tilt="25deg", direction="20deg")
     f.run(5, tilt="25deg", direction="160deg")
     f.run(4, tilt="20deg", direction="270deg")
@@ -256,10 +256,10 @@ PROGRAMS = {"splatter_composition": splatter_composition, "drip_composition": dr
 
 def _prepared():
     """A fluid on the standard 1000-unit input, for timing draw_fluid alone."""
-    f = dd.fluid(canvas=dd.Layer(1000, 1000, density=0.25), absorbency=0.3)
+    f = dd.fluid(like=dd.Layer(1000, 1000, density=0.25), absorbency=0.3)
     for i, (x, y) in enumerate([(300, 300), (700, 350), (500, 700)]):
-        f.splatter(x, y, size=400, energy=0.6, seed=i)
-    f.pour([[500, 500], [600, 520]], amount=6, duration=2, color=["#c0392b", "#f2c14e"])
+        f.splatter((x, y), diameter=400, energy=0.6, seed=i)
+    f.pour([[500, 500], [600, 520]], volume_ml=6, duration=2, color=["#c0392b", "#f2c14e"])
     f.run(2)
     return f
 

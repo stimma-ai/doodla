@@ -74,6 +74,18 @@ pub static RENAMED: &[Renamed] = &[
     r(&["fluid.brush"], "size", "tip_width"),
     r(&["wash", "watercolor"], "wet", "paper_wetness (wet=True is paper_wetness=1)"),
     r(&["vector_text"], "size", "font_size"),
+    // fluid
+    r(&["fluid"], "canvas", "like"),
+    r(&["fluid"], "wet", "paper_wetness"),
+    r(&["fluid.bloom"], "wet", "paper_wetness"),
+    r(&["fluid.drop", "fluid.splatter", "fluid.bloom"], "x", "center"),
+    r(&["fluid.drop", "fluid.splatter", "fluid.bloom"], "y", "center"),
+    r(&["fluid.drop", "fluid.splatter", "fluid.bloom"], "size", "diameter"),
+    r(&["fluid.drip"], "size", "width"),
+    r(&["fluid.run", "fluid.drip", "fluid.bloom"], "time", "duration"),
+    r(&["fluid.pour", "fluid.cover"], "amount", "volume_ml"),
+    r(&["fluid.splatter"], "amount", "load"),
+    r(&["draw_fluid"], "dry", "finish ('dry' or 'wet')"),
 ];
 
 /// Stroke ops, whose `size` (the width of the tip) is now `tip_width`.

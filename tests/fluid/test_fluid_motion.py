@@ -11,21 +11,21 @@ FPS = 24
 def scene(kind):
     layer = dd.Layer(120, 120, density=1)
     if kind == "pour":
-        f = dd.fluid(canvas=layer, absorbency=0, roughness=0.1)
-        f.pour([[40, 40], [80, 70]], amount=0.6, duration=1.0, color=["#c0392b", "#f5f0e1"], cycles=2, wait=False,
+        f = dd.fluid(like=layer, absorbency=0, roughness=0.1)
+        f.pour([[40, 40], [80, 70]], volume_ml=0.6, duration=1.0, color=["#c0392b", "#f5f0e1"], cycles=2, wait=False,
                seed=1)
     elif kind == "drip":
-        f = dd.fluid(canvas=layer, absorbency=0, roughness=0.2)
-        f.drip([[15, 20], [105, 22]], size=10, color="#b5172b", time=0, seed=1)
+        f = dd.fluid(like=layer, absorbency=0, roughness=0.2)
+        f.drip([[15, 20], [105, 22]], width=10, color="#b5172b", duration=0, seed=1)
     else:
-        f = dd.fluid(canvas=layer, absorbency=0.3)
-        f.splatter(60, 60, size=80, energy=0.7, seed=2)
+        f = dd.fluid(like=layer, absorbency=0.3)
+        f.splatter((60, 60), diameter=80, energy=0.7, seed=2)
     return f
 
 
 def frame(f):
     layer = dd.Layer(120, 120, density=1, background=255)
-    layer.draw_fluid(f, dry=False)
+    layer.draw_fluid(f, finish="wet")
     return layer.numpy()[..., :3]
 
 

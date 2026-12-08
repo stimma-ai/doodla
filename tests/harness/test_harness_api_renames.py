@@ -92,3 +92,16 @@ def test_grown_lines_draw_as_pressure_strokes():
     assert np.array_equal(a.numpy(), b.numpy())
     with pytest.raises(TypeError, match="'tip_width'"):
         a.pencil([(0, 0), (10, 10)], size=3)
+
+
+def test_draw_fluid_returns_the_layer_and_fluid_film_reports():
+    layer = dd.Layer(120, 120, density=1)
+    f = dd.fluid(like=layer, cell=2)
+    f.drop((60, 60), diameter=30)
+    f.run(duration=1)
+    assert layer.draw_fluid(f) is layer
+    film = dd.fluid_film(f, like=layer)
+    assert set(film) == {"height", "coverage"}
+    mm = f.field("thickness_mm").numpy().max()
+    units = f.field("height").numpy().max()
+    assert mm > 0 and units > 0 and not np.isclose(mm, units)

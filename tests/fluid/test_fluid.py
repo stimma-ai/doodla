@@ -8,9 +8,10 @@ import doodla as dd
 def one_drop(p, seed: int = 1, dry: bool = True):
     p.background(255)
     f = dd.fluid(absorbency=0.3)
-    f.drop(100, 100, size=40, color="#1b2d6b")
+    f.drop((100, 100), diameter=40, color="#1b2d6b")
     f.run(1)
-    out = p.draw_fluid(f, dry=dry)
+    p.draw_fluid(f, finish="dry" if dry else "wet")
+    out = dd.fluid_film(f, like=p, finish="dry" if dry else "wet")
     assert set(out) == {"height", "coverage"}
 
 
@@ -18,8 +19,8 @@ def one_drop(p, seed: int = 1, dry: bool = True):
 def mixed(p, seed: int = 2):
     p.background(250, 248, 240)
     f = dd.fluid(absorbency=0, tilt="60deg")
-    f.splatter(60, 60, size=90, energy=0.6)
-    f.pour([[100, 40], [150, 60]], amount=0.4, duration=1.0, color=["#c0392b", "#2e6fb7"])
+    f.splatter((60, 60), diameter=90, energy=0.6)
+    f.pour([[100, 40], [150, 60]], volume_ml=0.4, duration=1.0, color=["#c0392b", "#2e6fb7"])
     f.brush(np.array([[30, 160], [170, 150]], float), tip_width=14, liquid="enamel", color="#2a9d8f")
     f.run(4)
     p.draw_fluid(f)
@@ -56,11 +57,11 @@ def test_preview_matches_final():
 
 def test_simulation_state_fields_and_volume():
     layer = dd.Layer(200, 200, density=1, background=255)
-    f = dd.fluid(canvas=layer, absorbency=0)
-    f.drop(100, 100, size=50, liquid="acrylic")
-    h0 = f.field("thickness")
+    f = dd.fluid(like=layer, absorbency=0)
+    f.drop((100, 100), diameter=50, liquid="acrylic")
+    h0 = f.field("thickness_mm")
     f.run(2)
-    h1 = f.field("thickness")
+    h1 = f.field("thickness_mm")
     assert isinstance(h1, dd.Field)
     v0, v1 = np.asarray(h0.numpy()).sum(), np.asarray(h1.numpy()).sum()
     assert v0 > 0 and abs(v1 - v0) / v0 < 0.05
@@ -68,19 +69,19 @@ def test_simulation_state_fields_and_volume():
 
 def test_tilt_runs_paint_downhill():
     layer = dd.Layer(200, 200, density=1, background=255)
-    f = dd.fluid(canvas=layer, absorbency=0)
+    f = dd.fluid(like=layer, absorbency=0)
     f.fill(np.array([[40, 20], [160, 20], [160, 40], [40, 40]], float), depth="2.5mm", liquid="enamel")
     f.run(15, tilt="90deg")
-    h = np.asarray(f.field("thickness").numpy())
+    h = np.asarray(f.field("thickness_mm").numpy())
     rows = np.nonzero(h.sum(1) > 0)[0]
     assert rows.max() > 0.3 * h.shape[0]
 
 
 def test_helpful_errors():
     layer = dd.Layer(100, 100, density=1)
-    f = dd.fluid(canvas=layer)
+    f = dd.fluid(like=layer)
     with pytest.raises(ValueError, match="Did you mean 'enamel'"):
-        f.drop(50, 50, liquid="enamle")
+        f.drop((50, 50), liquid="enamle")
     with pytest.raises(TypeError, match="needs a canvas"):
         dd.fluid()
 
@@ -94,10 +95,10 @@ def test_same_pixels_on_any_thread_count():
         layer = dd.Layer(120, 120, density=1, background=250)
         layer.paper("cold_press")
         sheet = dd.paper_sheet("cold_press", like=layer)
-        f = dd.fluid(canvas=layer, paper=sheet, tilt="50deg")
-        f.splatter(40, 40, size=70, energy=0.7, seed=2)
-        f.pour([[60, 30], [90, 50]], amount=0.2, duration=1, color=["#c0392b", "#2e6fb7"], seed=3)
-        f.drop(80, 90, size=20, liquid="watercolor")
+        f = dd.fluid(like=layer, paper=sheet, tilt="50deg")
+        f.splatter((40, 40), diameter=70, energy=0.7, seed=2)
+        f.pour([[60, 30], [90, 50]], volume_ml=0.2, duration=1, color=["#c0392b", "#2e6fb7"], seed=3)
+        f.drop((80, 90), diameter=20, liquid="watercolor")
         f.run(3)
         layer.draw_fluid(f)
         img = layer
@@ -107,10 +108,11 @@ def test_same_pixels_on_any_thread_count():
 
 def test_enamel_bead_forms_smooth_round_dome():
     layer = dd.Layer(200, 200, density=1, background=28)
-    f = dd.fluid(canvas=layer, absorbency=0, roughness=0.05)
-    f.drop(100, 100, size=36, liquid="enamel", wetting=0.15, color="#d62839")
+    f = dd.fluid(like=layer, absorbency=0, roughness=0.05)
+    f.drop((100, 100), diameter=36, liquid="enamel", wetting=0.15, color="#d62839")
     f.run(1)
-    out = layer.draw_fluid(f, relief=1.2)
+    layer.draw_fluid(f, relief=1.2)
+    out = dd.fluid_film(f, like=layer)
     h = np.asarray(out["height"].numpy())
     # Dome peaks at the center and is radially smooth (nearly identical along cardinal and diagonal axes).
     center = float(h[100, 100])
@@ -126,8 +128,8 @@ def test_wet_paper_feathers_and_backruns():
     def ink_drop(p, seed: int = 1, wet: float = 0.0):
         p.paper("cold_press")
         sheet = dd.paper_sheet("cold_press", like=p)
-        f = dd.fluid(paper=sheet, wet=wet)
-        f.drop(100, 100, size=36, liquid="ink", color="#1b2d6b", pigment=1.2)
+        f = dd.fluid(paper=sheet, paper_wetness=wet)
+        f.drop((100, 100), diameter=36, liquid="ink", color="#1b2d6b", pigment=1.2)
         f.run(4)
         p.draw_fluid(f)
 
@@ -150,12 +152,12 @@ def test_preview_matches_final_for_wet_paper_and_drips():
     def wet_and_drip(p, seed: int = 3):
         p.paper("cold_press")
         sheet = dd.paper_sheet("cold_press", like=p)
-        f = dd.fluid(paper=sheet, wet=0.9)
-        f.drop(70, 100, size=34, liquid="ink", color="#1b2d6b", pigment=1.1)
+        f = dd.fluid(paper=sheet, paper_wetness=0.9)
+        f.drop((70, 100), diameter=34, liquid="ink", color="#1b2d6b", pigment=1.1)
         f.run(3)
         p.draw_fluid(f)
         g = dd.fluid(absorbency=0, roughness=0.2, tilt="80deg")
-        g.drop(145, 45, size=28, liquid="enamel", color="#c0392b")
+        g.drop((145, 45), diameter=28, liquid="enamel", color="#c0392b")
         g.run(15)
         p.draw_fluid(g)
 

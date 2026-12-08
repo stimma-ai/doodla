@@ -33,7 +33,7 @@ pub fn register(reg: &mut Registry) {
         // over the whole document (a region render simulates the same sheet), and
         // read no pixels: local. Drawing depends on whole drops and pools (their
         // dome shape, rings and lighting), so it reads the whole sheet.
-        let reach = if op.name == "draw_fluid" { Reach::Fn(whole_sheet) } else { Reach::Local };
+        let reach = if matches!(op.name, "draw_fluid" | "fluid_film") { Reach::Fn(whole_sheet) } else { Reach::Local };
         reg.set_reach(op.name, reach);
     }
 }
@@ -69,14 +69,14 @@ mod tests {
         register(&mut reg);
         let f = reg.call("fluid", Target::None, vec![], env(100.0)).unwrap();
         let Value::Object(obj) = f else { panic!("not an object") };
-        let args = vec![("x".to_string(), Value::Float(50.0)), ("y".to_string(), Value::Float(50.0))];
+        let args = vec![("center".to_string(), Value::List(vec![Value::Float(50.0), Value::Float(50.0)]))];
         reg.call("fluid.drop", Target::Object(&obj), args, env(100.0)).unwrap();
-        reg.call("fluid.run", Target::Object(&obj), vec![("time".into(), Value::Float(1.0))], env(100.0)).unwrap();
+        reg.call("fluid.run", Target::Object(&obj), vec![("duration".into(), Value::Float(1.0))], env(100.0)).unwrap();
         let mut layer = Layer::filled(200, 200, 2.0, Color::WHITE);
         let out = reg
             .call("draw_fluid", Target::Layer(&mut layer), vec![("fluid".into(), Value::Object(obj))], env(100.0))
             .unwrap();
-        assert!(matches!(out, Value::Dict(_)));
+        assert!(matches!(out, Value::None));
         let c = layer.pixel(100, 100);
         assert!(c[0] < 0.6, "the drop is dark: {c:?}");
         let far = layer.pixel(10, 10);

@@ -19,13 +19,13 @@ def region_matches(prog, region, density=1.0, tol=1e-5):
 def busy(p, seed: int = 4):
     p.background(245, 242, 236)
     f = dd.fluid(paper="cold_press", tilt="40deg")
-    f.splatter(60, 60, size=90, energy=0.6)
-    f.drop(150, 50, size=30, liquid="watercolor", color="#2f6aa3")
-    f.pour([[110, 110], [160, 120]], amount=0.3, duration=1, color=["#c0392b", "#f2c14e"])
+    f.splatter((60, 60), diameter=90, energy=0.6)
+    f.drop((150, 50), diameter=30, liquid="watercolor", color="#2f6aa3")
+    f.pour([[110, 110], [160, 120]], volume_ml=0.3, duration=1, color=["#c0392b", "#f2c14e"])
     f.run(2)
     p.draw_fluid(f)
-    g = dd.fluid(canvas=p, absorbency=0)
-    g.drop(40, 130, size=20, liquid="enamel")
+    g = dd.fluid(like=p, absorbency=0)
+    g.drop((40, 130), diameter=20, liquid="enamel")
     g.run(0.5)
     p.draw_fluid(g)
 

@@ -10,7 +10,7 @@ import doodla as dd
 def test_antialiased_fluid_edges_on_strokes_and_filled_text():
     """Curved brush strokes and filled text have smooth fractional edge coverage."""
     layer = dd.Layer(300, 300, density=1, background=30)
-    f = dd.fluid(canvas=layer, absorbency=0, roughness=0.05)
+    f = dd.fluid(like=layer, absorbency=0, roughness=0.05)
     t = np.linspace(0.0, 1.0, 48)
     curve = np.stack([40 + 220 * t, 90 + 26 * np.sin(t * np.pi * 1.5)], 1)
     f.brush(curve, tip_width=28, load=0.85, liquid="enamel", color="#edae49")
@@ -19,7 +19,8 @@ def test_antialiased_fluid_edges_on_strokes_and_filled_text():
     )
     f.fill(word, depth="1.2mm", liquid="resin", color="#d99a1e", opacity=0.7, pigment=0.6)
     f.run(1)
-    out = layer.draw_fluid(f, relief=1.2)
+    layer.draw_fluid(f, relief=1.2)
+    out = dd.fluid_film(f, like=layer)
     cov = np.asarray(out["coverage"].numpy())
 
     interior = cov > 0.5
@@ -41,10 +42,11 @@ def test_antialiased_fluid_edges_on_strokes_and_filled_text():
 def test_enamel_bead_specular_aligned_and_round():
     """Glossy enamel beads are circular (no octagonal faceting) and lit from upper-left."""
     layer = dd.Layer(240, 240, density=1, background=28)
-    f = dd.fluid(canvas=layer, absorbency=0, roughness=0.05)
-    f.drop(120, 120, size=48, liquid="enamel", wetting=0.15, color="#d62839")
+    f = dd.fluid(like=layer, absorbency=0, roughness=0.05)
+    f.drop((120, 120), diameter=48, liquid="enamel", wetting=0.15, color="#d62839")
     f.run(1)
-    out = layer.draw_fluid(f, relief=1.2)
+    layer.draw_fluid(f, relief=1.2)
+    out = dd.fluid_film(f, like=layer)
 
     cov = np.asarray(out["coverage"].numpy())
     rgb = layer.numpy()[..., :3]
@@ -82,10 +84,11 @@ def test_enamel_bead_specular_aligned_and_round():
 def test_angled_enamel_splatter_has_tapered_rounded_heel():
     """Directional angled enamel splatters taper smoothly at the heel instead of squaring off."""
     layer = dd.Layer(300, 300, density=1, background=245)
-    f = dd.fluid(canvas=layer, absorbency=0.0, roughness=0.10)
-    f.splatter(95, 150, size=240, energy=0.72, angle="0deg", liquid="enamel", color="#8a1c2b")
+    f = dd.fluid(like=layer, absorbency=0.0, roughness=0.10)
+    f.splatter((95, 150), diameter=240, energy=0.72, angle="0deg", liquid="enamel", color="#8a1c2b")
     f.run(1.5)
-    out = layer.draw_fluid(f)
+    layer.draw_fluid(f)
+    out = dd.fluid_film(f, like=layer)
     cov = np.asarray(out["coverage"].numpy())
 
     # Isolate the main impact body on the rear side of the impact point (x <= 105).
@@ -129,10 +132,10 @@ def test_multicolor_pour_and_cover_produce_marbled_ribbons():
 
     # Check that a single 2-color pour has no crater dimple at its landing point.
     layer = dd.Layer(240, 240, density=1, background=244)
-    f = dd.fluid(canvas=layer, absorbency=0, roughness=0.08)
-    f.pour([[120, 120]], amount=1.2, duration=2.0, width=14, color=["#c0392b", "#f4efe6"], cycles=3)
+    f = dd.fluid(like=layer, absorbency=0, roughness=0.08)
+    f.pour([[120, 120]], volume_ml=1.2, duration=2.0, width=14, color=["#c0392b", "#f4efe6"], cycles=3)
     f.run(1.0)
-    h = np.asarray(f.field("thickness").numpy())
+    h = np.asarray(f.field("thickness_mm").numpy())
     cy, cx = h.shape[0] // 2, h.shape[1] // 2
     center_h = float(h[cy - 1 : cy + 2, cx - 1 : cx + 2].mean())
     ring_h = float(np.mean([h[cy, cx + 6], h[cy, cx - 6], h[cy + 6, cx], h[cy - 6, cx]]))

@@ -26,7 +26,7 @@ def ink(img):
 
 
 def test_an_ink_splatter_here():
-    img = job(lambda f: f.splatter(150, 150), paper="hot_press")
+    img = job(lambda f: f.splatter((150, 150)), paper="hot_press")
     dark = ink(img)
     assert dark[70:80, 70:80].mean() > 0.5, "a body where it hits"
     ys, xs = np.nonzero(dark)
@@ -52,7 +52,7 @@ def test_a_poured_paint_background_in_these_colors():
 
 
 def test_an_ink_drop_blooming_on_wet_paper():
-    img = job(lambda f: f.bloom(150, 150), paper="cold_press")
+    img = job(lambda f: f.bloom((150, 150)), paper="cold_press")
     dark = img.mean(-1) < 0.75
     ys, xs = np.nonzero(dark)
     size = max(xs.max() - xs.min(), ys.max() - ys.min()) * 2
@@ -67,7 +67,8 @@ def test_glossy_resin_letters():
         p.background(240, 236, 228)
         f = dd.fluid(absorbency=0)
         f.fill(dd.text_field("pour", x=150, y=150, align="center", valign="center", size=120), liquid="resin")
-        seen.update(p.draw_fluid(f))
+        p.draw_fluid(f)
+        seen.update(dd.fluid_film(f))
 
     img = dd.render(prog, width=WIDTH).numpy()[..., :3]
     height = np.asarray(seen["height"].numpy())
