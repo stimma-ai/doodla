@@ -85,7 +85,7 @@ def test_outline_ring_and_effect_only():
 
 
 def test_drop_shadow_beneath_and_color_overlay_keeps_alpha():
-    layer = square().drop_shadow(dx=6, dy=6, blur=1)
+    layer = square().drop_shadow(shadow_offset=(6, 6), blur=1)
     px = layer.numpy()
     assert np.allclose(px[32, 32], [0.2, 0.4, 0.9, 1.0], atol=1e-5)
     assert px[47, 47, 3] > 0.3
@@ -138,7 +138,7 @@ def test_pixelate_blocks_are_flat():
 def test_styles_grow_past_tightly_cropped_layer_bounds():
     tight = dd.Layer.from_numpy(np.full((24, 24, 4), [0.9, 0.3, 0.2, 1.0], np.float32))
     # Drop shadow must grow right/bottom/all around and stay aligned in document space.
-    shadowed = dd.Layer.copy(tight).drop_shadow(dx=10, dy=12, blur=6, opacity=0.9)
+    shadowed = dd.Layer.copy(tight).drop_shadow(shadow_offset=(10, 12), blur=6, opacity=0.9)
     x0, y0, x1, y1 = shadowed.extent
     assert x0 < 0 and y0 < 0 and x1 > 24 and y1 > 24
     ox, oy = round(-x0 * shadowed.density), round(-y0 * shadowed.density)
@@ -172,7 +172,7 @@ def test_drop_shadow_on_edge_text_in_program_stays_aligned_and_unclipped():
         g.fill("#1f6feb")
         g.rect(0, 0, 60, 40)
         g.text("Hi", 185, 70, size=36, align="center", valign="center", fill="#1f6feb")
-        g.drop_shadow(dx=14, dy=12, blur=8, opacity=0.85, color="#000000")
+        g.drop_shadow(shadow_offset=(14, 12), blur=8, opacity=0.85, color="#000000")
         grown.append(g.extent)
 
     res = edge_label.render(width=200)

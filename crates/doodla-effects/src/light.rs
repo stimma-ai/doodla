@@ -31,10 +31,9 @@ pub fn register(reg: &mut Registry) {
 
 const LINEAR: ParamSpec =
     ParamSpec::bool("linear", true).doc("Work in linear light, like real light (true), or on the encoded values.");
-const CX: ParamSpec =
-    ParamSpec::length("x", 0.0).optional().doc("Center x in document units; defaults to the layer's center.");
-const CY: ParamSpec =
-    ParamSpec::length("y", 0.0).optional().doc("Center y in document units; defaults to the layer's center.");
+const CENTER: ParamSpec = ParamSpec::point("center")
+    .geo(doodla_core::op::Geo::None)
+    .doc("Center (x, y) in document units; defaults to the middle of the document.");
 const THRESHOLD: ParamSpec = ParamSpec::float("threshold", 0.75)
     .range(0.0, 10.0)
     .sweep(0.3, 1.0)
@@ -501,7 +500,7 @@ pub const BLOOM: OpSpec = OpSpec {
     name: "bloom",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "Bright parts of the image bleed light into their surroundings, as in a real lens: a tight bright core plus wide, soft atmospheric tails that lift the surrounding darkness.",
+    doc: "Bright parts of the image bleed light into their surroundings, as in a real lens: a tight bright core plus wide, soft atmospheric tails that lift the surrounding darkness. (glow hazes everything by its brightness; outer_glow lights a shape's edge; fluid.bloom is ink spreading on wet paper.)",
     params: &[
         THRESHOLD,
         ParamSpec::float("knee", 0.5).range(0.0, 1.0).doc("Softness of the threshold, as a fraction of it."),
@@ -545,7 +544,7 @@ pub const GLOW: OpSpec = OpSpec {
     name: "glow",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "Everything glows softly, in proportion to its brightness: a dreamy haze over the whole image (bloom glows only from the brightest parts).",
+    doc: "Everything glows softly, in proportion to its brightness: a dreamy haze over the whole image (bloom glows only from the brightest parts; outer_glow lights a shape's edge).",
     params: &[
         ParamSpec::float("strength", 0.4).range(0.0, 20.0).sweep(0.0, 1.0).doc("How much light is added."),
         ParamSpec::length("radius", 20.0).range(0.0, 1e6).sweep(2.0, 80.0).doc("Reach of the glow, in document units."),
@@ -767,8 +766,7 @@ pub const VIGNETTE: OpSpec = OpSpec {
         ParamSpec::choice("shape", &["ellipse", "circle", "rectangle"], "ellipse")
             .doc("ellipse (fits the frame), circle, or rectangle (with rounded corners)."),
         ParamSpec::color("color", "black").doc("Color the edges fade to."),
-        CX,
-        CY,
+        CENTER,
         LINEAR,
     ],
     run: vignette,
@@ -847,8 +845,7 @@ pub const CHROMATIC_ABERRATION: OpSpec = OpSpec {
         ParamSpec::choice("mode", &["radial", "lateral"], "radial")
             .doc("radial (about a center) or lateral (along `angle`)."),
         ParamSpec::angle("angle", 0.0).doc("For lateral: the direction red shifts toward, in radians."),
-        CX,
-        CY,
+        CENTER,
         LINEAR,
     ],
     run: chromatic_aberration,
@@ -985,12 +982,9 @@ pub const LIGHT_RAYS: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "Clean shafts of light streaming from a bright source through the scene, like sun through clouds or trees.",
     params: &[
-        ParamSpec::length("x", 0.0)
-            .optional()
-            .doc("Light source x in document units; defaults to upper center (50% across)."),
-        ParamSpec::length("y", 0.0)
-            .optional()
-            .doc("Light source y in document units; defaults near the top (15% down)."),
+        ParamSpec::point("center")
+            .geo(doodla_core::op::Geo::None)
+            .doc("Light source (x, y) in document units; defaults to upper center (50% across, 15% down)."),
         ParamSpec::float("length", 0.65)
             .range(0.0, 0.99)
             .sweep(0.2, 0.95)
@@ -1079,8 +1073,7 @@ fn light_rays(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let tint = tint_of(p, "color");
     let ext = ctx.canvas;
     let layer = ctx.layer()?;
-    let lx_doc = if p.is_set("x") { p.f("x") } else { ext.x + ext.w * 0.5 };
-    let ly_doc = if p.is_set("y") { p.f("y") } else { ext.y + ext.h * 0.15 };
+    let [lx_doc, ly_doc] = p.point_doc("center").unwrap_or([ext.x + ext.w * 0.5, ext.y + ext.h * 0.15]);
     let (lx, ly) = doc_to_px(layer, lx_doc, ly_doc);
     in_linear(layer, p.b("linear"), |d, w, h| {
         if s <= 0.0 || len <= 0.0 {
@@ -1346,8 +1339,9 @@ pub const LENS_FLARE: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "A restrained lens flare from a light at (x, y): a glow and fine starburst at the light, a faint rainbow ring, and soft aperture-shaped ghosts strung along the line through the image center.",
     params: &[
-        ParamSpec::length("x", 0.0).optional().doc("Light x in document units; defaults to a third of the way across."),
-        ParamSpec::length("y", 0.0).optional().doc("Light y in document units; defaults to a quarter of the way down."),
+        ParamSpec::point("center")
+            .geo(doodla_core::op::Geo::None)
+            .doc("Light position (x, y) in document units; defaults to a third of the way across and a quarter down."),
         ParamSpec::float("strength", 1.0).range(0.0, 20.0).sweep(0.0, 2.0).doc("Overall brightness."),
         ParamSpec::float("ghosts", 1.0)
             .range(0.0, 5.0)
@@ -1380,8 +1374,7 @@ fn lens_flare(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let seed = p.seed("seed");
     let ext = ctx.canvas;
     let layer = ctx.layer()?;
-    let lx_doc = if p.is_set("x") { p.f("x") } else { ext.x + ext.w / 3.0 };
-    let ly_doc = if p.is_set("y") { p.f("y") } else { ext.y + ext.h / 4.0 };
+    let [lx_doc, ly_doc] = p.point_doc("center").unwrap_or([ext.x + ext.w / 3.0, ext.y + ext.h / 4.0]);
     let (lx, ly) = doc_to_px(layer, lx_doc, ly_doc);
     // Sizes and the axis through the center come from the document's frame.
     let (fx0, fy0, fw, fh) = frame_px(layer, ext);

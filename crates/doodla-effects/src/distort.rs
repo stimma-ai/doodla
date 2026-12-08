@@ -39,10 +39,9 @@ const fn edges(default: &'static str) -> ParamSpec {
 
 const LINEAR: ParamSpec =
     ParamSpec::bool("linear", true).doc("Resample in linear light (true) or on the encoded values.");
-const CX: ParamSpec =
-    ParamSpec::length("x", 0.0).optional().doc("Center x in document units; defaults to the layer's center.");
-const CY: ParamSpec =
-    ParamSpec::length("y", 0.0).optional().doc("Center y in document units; defaults to the layer's center.");
+const CENTER: ParamSpec = ParamSpec::point("center")
+    .geo(doodla_core::op::Geo::None)
+    .doc("Center (x, y) in document units; defaults to the middle of the document.");
 const RADIUS: ParamSpec = ParamSpec::length("radius", 0.0)
     .optional()
     .range(0.0, 1e9)
@@ -222,8 +221,7 @@ pub const RIPPLE: OpSpec = OpSpec {
             .range(1e-6, 1e9)
             .doc("Distance over which the ripples fade to about a third; none means no fading."),
         ParamSpec::float("phase", 0.0).doc("Shift of the rings in turns; animate it with t to make them travel."),
-        CX,
-        CY,
+        CENTER,
         edges("mirror"),
         LINEAR,
     ],
@@ -271,8 +269,7 @@ pub const TWIRL: OpSpec = OpSpec {
             .sweep(-6.0, 6.0)
             .doc("Rotation at the center, in radians ('180deg' works too)."),
         RADIUS,
-        CX,
-        CY,
+        CENTER,
         edges("extend"),
         LINEAR,
     ],
@@ -308,7 +305,7 @@ pub const PINCH: OpSpec = OpSpec {
     family: "effects",
     kind: OpKind::Filter,
     doc: "Pinches the layer toward a point, shrinking what is near it; the opposite of bulge.",
-    params: &[STRENGTH_01, RADIUS, CX, CY, edges("extend"), LINEAR],
+    params: &[STRENGTH_01, RADIUS, CENTER, edges("extend"), LINEAR],
     run: pinch,
 };
 
@@ -318,7 +315,7 @@ pub const BULGE: OpSpec = OpSpec {
     family: "effects",
     kind: OpKind::Filter,
     doc: "Bulges the layer out from a point, magnifying what is near it like a lens; the opposite of pinch.",
-    params: &[STRENGTH_01, RADIUS, CX, CY, edges("extend"), LINEAR],
+    params: &[STRENGTH_01, RADIUS, CENTER, edges("extend"), LINEAR],
     run: bulge,
 };
 
@@ -359,8 +356,7 @@ pub const SPHERIZE: OpSpec = OpSpec {
     params: &[
         ParamSpec::float("strength", 1.0).range(-1.0, 1.0).sweep(-1.0, 1.0).doc("-1 (concave) to 1 (a full sphere)."),
         RADIUS,
-        CX,
-        CY,
+        CENTER,
         ParamSpec::choice("shape", &["sphere", "horizontal", "vertical"], "sphere")
             .doc("sphere, or a cylinder curving left-right (horizontal) or up-down (vertical)."),
         edges("extend"),
@@ -417,8 +413,7 @@ pub const POLAR: OpSpec = OpSpec {
     params: &[
         ParamSpec::choice("mode", &["to_polar", "to_rect"], "to_polar").doc("to_polar or to_rect (the inverse)."),
         RADIUS,
-        CX,
-        CY,
+        CENTER,
         edges("transparent"),
         LINEAR,
     ],
@@ -848,8 +843,7 @@ pub const LENS_DISTORTION: OpSpec = OpSpec {
             .sweep(-1.0, 1.0)
             .doc("-1 (pincushion) to 1 (strong barrel)."),
         ParamSpec::bool("fit", true).doc("Scale so the corners stay at the corners (no empty edges)."),
-        CX,
-        CY,
+        CENTER,
         edges("transparent"),
         LINEAR,
     ],
@@ -897,8 +891,7 @@ pub const KALEIDOSCOPE: OpSpec = OpSpec {
         ParamSpec::angle("source_angle", 0.0)
             .doc("Which part of the layer the wedge is taken from, as an angle in radians."),
         ParamSpec::float("zoom", 1.0).range(0.01, 100.0).sweep(0.5, 3.0).doc("Magnification of the source wedge."),
-        CX,
-        CY,
+        CENTER,
         edges("mirror"),
         LINEAR,
     ],
@@ -938,8 +931,7 @@ pub const MIRROR: OpSpec = OpSpec {
         ParamSpec::choice("axis", &["vertical", "horizontal", "both"], "vertical")
             .doc("The mirror line: vertical, horizontal, or both."),
         ParamSpec::bool("flip", false).doc("Keep the other half instead (right or bottom)."),
-        CX,
-        CY,
+        CENTER,
         edges("mirror"),
         LINEAR,
     ],
@@ -966,10 +958,18 @@ pub const OFFSET: OpSpec = OpSpec {
     name: "offset",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "Shifts the layer by (dx, dy); by default what leaves one side comes back on the other, which is how to check a tile's seams.",
+    doc: "Shifts the layer by (dx, dy); give at least one of them. By default what leaves one side comes back on the other, which is how to check a tile's seams: layer.offset(dx=layer.width / 2, dy=layer.height / 2).",
     params: &[
-        ParamSpec::length("dx", 0.0).range(-1e9, 1e9).sweep(0.0, 500.0).doc("Shift to the right, in document units."),
-        ParamSpec::length("dy", 0.0).range(-1e9, 1e9).sweep(0.0, 500.0).doc("Shift down, in document units."),
+        ParamSpec::length("dx", 0.0)
+            .optional()
+            .range(-1e9, 1e9)
+            .sweep(0.0, 500.0)
+            .doc("Shift to the right, in document units (0 when only dy is given)."),
+        ParamSpec::length("dy", 0.0)
+            .optional()
+            .range(-1e9, 1e9)
+            .sweep(0.0, 500.0)
+            .doc("Shift down, in document units (0 when only dx is given)."),
         edges("wrap"),
         LINEAR,
     ],
@@ -977,7 +977,11 @@ pub const OFFSET: OpSpec = OpSpec {
 };
 
 fn offset(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let (dx, dy) = (p.len("dx") as f32, p.len("dy") as f32);
+    if !p.is_set("dx") && !p.is_set("dy") {
+        return Err(doodla_core::Error::type_("offset() needs dx=, dy= or both: how far to shift the layer"));
+    }
+    let d = p.density();
+    let (dx, dy) = ((p.f_or("dx", 0.0) * d) as f32, (p.f_or("dy", 0.0) * d) as f32);
     let o = opts(p);
     let layer = ctx.layer()?;
     warp_fn(layer, o, |x, y| [x - dx, y - dy]);
@@ -1442,7 +1446,8 @@ mod tests {
         ];
         for n in names {
             let mut l = checker(64);
-            call(n, &mut l, vec![]);
+            let args = if n == "offset" { vec![("dx", Value::Float(5.0))] } else { vec![] };
+            call(n, &mut l, args);
             assert!(l.data.iter().all(|v| v.is_finite()), "{n}");
             assert!(l.data.chunks_exact(4).all(|p| (0.0..=1.0).contains(&p[3])), "{n}");
         }

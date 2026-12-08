@@ -294,13 +294,11 @@ pub const DROP_SHADOW: OpSpec = OpSpec {
     name: "drop_shadow",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "A soft shadow of the layer's shape cast beneath it, offset by (dx, dy). Grows the layer's extent if the shadow reaches past its edge.",
+    doc: "A soft shadow of the layer's shape cast beneath it, moved by shadow_offset. Grows the layer's extent if the shadow reaches past its edge. (outer_glow lights the same edge without moving it; shadow in imagekit lifts a photo off the page.)",
     params: &[
-        ParamSpec::length("dx", 6.0)
-            .range(-1e6, 1e6)
-            .sweep(-30.0, 30.0)
-            .doc("Shadow offset to the right, in document units."),
-        ParamSpec::length("dy", 8.0).range(-1e6, 1e6).sweep(-30.0, 30.0).doc("Shadow offset down, in document units."),
+        ParamSpec::point("shadow_offset")
+            .geo(doodla_core::op::Geo::None)
+            .doc("(dx, dy): how far the shadow falls right and down, in document units; default (6, 8)."),
         ParamSpec::length("blur", 8.0)
             .range(0.0, 1e6)
             .sweep(0.0, 40.0)
@@ -316,8 +314,14 @@ pub const DROP_SHADOW: OpSpec = OpSpec {
     run: drop_shadow,
 };
 
+/// The `shadow_offset` parameter in pixels, or `(dx, dy)` document units by default.
+pub(crate) fn shadow_offset(p: &Params, dx: f64, dy: f64) -> [f32; 2] {
+    let [x, y] = p.point("shadow_offset").unwrap_or([dx * p.density(), dy * p.density()]);
+    [x as f32, y as f32]
+}
+
 fn drop_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let (dx, dy) = (p.len("dx") as f32, p.len("dy") as f32);
+    let [dx, dy] = shadow_offset(p, 6.0, 8.0);
     let sigma = p.len("blur") as f32;
     let spread = p.len("spread") as f32;
     let c = p.color("color");
@@ -347,8 +351,9 @@ pub const INNER_SHADOW: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "A shadow inside the shape along the edges facing away from the offset, so the shape looks cut into the surface.",
     params: &[
-        ParamSpec::length("dx", 4.0).range(-1e6, 1e6).sweep(-20.0, 20.0).doc("Offset to the right, in document units."),
-        ParamSpec::length("dy", 5.0).range(-1e6, 1e6).sweep(-20.0, 20.0).doc("Offset down, in document units."),
+        ParamSpec::point("shadow_offset")
+            .geo(doodla_core::op::Geo::None)
+            .doc("(dx, dy): where the light pushes the shadow, right and down, in document units; default (4, 5)."),
         ParamSpec::length("blur", 6.0).range(0.0, 1e6).sweep(0.0, 30.0).doc("Softness, in document units."),
         ParamSpec::length("choke", 0.0)
             .range(0.0, 1e6)
@@ -363,7 +368,7 @@ pub const INNER_SHADOW: OpSpec = OpSpec {
 };
 
 fn inner_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let (dx, dy) = (p.len("dx") as f32, p.len("dy") as f32);
+    let [dx, dy] = shadow_offset(p, 4.0, 5.0);
     let sigma = p.len("blur") as f32;
     let choke = p.len("choke") as f32;
     let c = rgb(p.color("color"));
@@ -387,7 +392,7 @@ pub const OUTER_GLOW: OpSpec = OpSpec {
     name: "outer_glow",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "Light radiating outward from the shape's edges, beneath it. Grows the layer's extent if the glow reaches past its edge.",
+    doc: "Light radiating outward from the shape's edges (its alpha), beneath it. Grows the layer's extent if the glow reaches past its edge. (glow and bloom light up bright pixels instead; neon draws a lit tube along the outline.)",
     params: &[
         ParamSpec::length("radius", 14.0)
             .range(0.0, 1e6)
@@ -597,8 +602,8 @@ pub const BEVEL: OpSpec = OpSpec {
         ParamSpec::choice("style", &["smooth", "chisel"], "smooth").doc("smooth (rounded) or chisel (hard facets)."),
         ParamSpec::choice("side", &["inside", "outside", "both"], "inside").doc("inside, outside, or both (emboss)."),
         ParamSpec::choice("direction", &["up", "down"], "up").doc("up (raised) or down (pressed in)."),
-        ParamSpec::angle("angle", -2.356).doc("Direction the light comes from, in radians (default: top left)."),
-        ParamSpec::angle("altitude", 0.6)
+        ParamSpec::angle("light_angle", -2.356).doc("Direction the light comes from, in radians (default: top left)."),
+        ParamSpec::angle("light_elevation", 0.6)
             .range(0.0, std::f64::consts::FRAC_PI_2)
             .doc("Height of the light above the surface, in radians (0: grazing, 1.57: overhead)."),
         ParamSpec::float("gloss", 0.0)
@@ -609,9 +614,9 @@ pub const BEVEL: OpSpec = OpSpec {
             .range(0.0, 1e6)
             .sweep(0.0, 10.0)
             .doc("Blurs the bevel's shape, in document units."),
-        ParamSpec::color("highlight", "white").doc("Color of the lit faces."),
+        ParamSpec::color("highlight_color", "white").doc("Color of the lit faces."),
         ParamSpec::float("highlight_opacity", 0.75).range(0.0, 1.0).doc("Opacity of the highlights."),
-        ParamSpec::color("shadow", "black").doc("Color of the shaded faces."),
+        ParamSpec::color("shadow_color", "black").doc("Color of the shaded faces."),
         ParamSpec::float("shadow_opacity", 0.6).range(0.0, 1.0).doc("Opacity of the shading."),
         EFFECT_ONLY,
     ],
@@ -623,13 +628,13 @@ fn bevel(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let depth = p.f("depth") as f32 * if p.s("direction") == "down" { -1.0 } else { 1.0 };
     let chisel = p.s("style") == "chisel";
     let side = p.s("side").to_string();
-    let az = p.angle("angle") as f32;
-    let alt = p.angle("altitude") as f32;
+    let az = p.angle("light_angle") as f32;
+    let alt = p.angle("light_elevation") as f32;
     let gloss = p.f("gloss") as f32;
     let soften = p.len("soften") as f32;
-    let hc = p.color("highlight");
+    let hc = p.color("highlight_color");
     let ho = p.f("highlight_opacity") as f32 * hc.a;
-    let sc = p.color("shadow");
+    let sc = p.color("shadow_color");
     let so = p.f("shadow_opacity") as f32 * sc.a;
     let eo = p.b("effect_only");
     let soft = soften + if chisel { 0.0 } else { size * 0.08 };
@@ -1009,7 +1014,7 @@ pub const LONG_SHADOW: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "A flat shadow extruded from the shape far in one direction, the classic flat-design long shadow. Grows the layer's extent if the shadow reaches past its edge.",
     params: &[
-        ParamSpec::angle("angle", 0.785)
+        ParamSpec::angle("shadow_angle", 0.785)
             .doc("Direction the shadow falls, in radians (default: down and to the right)."),
         ParamSpec::length("length", 200.0)
             .range(0.0, 1e6)
@@ -1026,7 +1031,7 @@ pub const LONG_SHADOW: OpSpec = OpSpec {
 };
 
 fn long_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let ang = p.angle("angle") as f32;
+    let ang = p.angle("shadow_angle") as f32;
     let len = p.len("length") as f32;
     let c = p.color("color");
     let fade = p.f("fade") as f32;
@@ -1096,12 +1101,12 @@ pub const NEON: OpSpec = OpSpec {
     name: "neon",
     family: "effects",
     kind: OpKind::Filter,
-    doc: "Turns the shape into a glowing neon sign: a bright tube along its outline (or the whole shape lit) with a white-hot core and a wide colored glow. Best over a dark background. Grows the layer's extent if the glow reaches past its edge.",
+    doc: "Turns the shape into a glowing neon sign: a bright tube along its outline (or the whole shape lit) with a white-hot core and a wide colored glow. Best over a dark background. Grows the layer's extent if the glow reaches past its edge. (To bend a glass tube along your own paths or text, use neon_tube in the glow family.)",
     params: &[
         ParamSpec::color("color", "#ff2fd0").doc("Color of the gas glow."),
         ParamSpec::length("width", 4.0).range(0.0, 1e6).sweep(1.0, 12.0).doc("Tube width, in document units."),
         ParamSpec::length("glow", 24.0).range(0.0, 1e6).sweep(4.0, 80.0).doc("Reach of the glow, in document units."),
-        ParamSpec::float("intensity", 1.0).range(0.0, 10.0).sweep(0.2, 2.0).doc("Brightness of the glow."),
+        ParamSpec::float("strength", 1.0).range(0.0, 10.0).sweep(0.2, 2.0).doc("Brightness of the glow."),
         ParamSpec::bool("tube", true).doc("Light a tube along the outline (true) or the whole shape (false)."),
         ParamSpec::float("fill", 0.0).range(0.0, 1.0).doc("Opacity of the original shape kept beneath the light."),
         ParamSpec::bool("effect_only", false).doc("Return only the light, on a transparent layer, ignoring `fill`."),
@@ -1113,7 +1118,7 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let col = crate::util::linear_rgb(p.color("color"));
     let wd = (p.len("width") as f32).max(0.5);
     let g = p.len("glow") as f32;
-    let k = p.f("intensity") as f32;
+    let k = p.f("strength") as f32;
     let tube = p.b("tube");
     let fill = if p.b("effect_only") { 0.0 } else { p.f("fill") as f32 };
     let layer = ctx.layer()?;
@@ -1205,6 +1210,10 @@ mod tests {
         l
     }
 
+    fn pair(x: f64, y: f64) -> Value {
+        Value::List(vec![Value::Float(x), Value::Float(y)])
+    }
+
     fn call(name: &str, l: &mut Layer, args: Vec<(&str, Value)>) {
         let mut reg = Registry::new();
         register(&mut reg);
@@ -1253,11 +1262,7 @@ mod tests {
     #[test]
     fn drop_shadow_sits_beneath_and_offsets() {
         let mut l = square();
-        call(
-            "drop_shadow",
-            &mut l,
-            vec![("dx", Value::Float(6.0)), ("dy", Value::Float(6.0)), ("blur", Value::Float(1.0))],
-        );
+        call("drop_shadow", &mut l, vec![("shadow_offset", pair(6.0, 6.0)), ("blur", Value::Float(1.0))]);
         assert_eq!(l.pixel(30, 30), [1.0, 1.0, 1.0, 1.0]);
         assert!(l.pixel(47, 47)[3] > 0.3);
         assert!(l.pixel(17, 17)[3] < 0.05);
@@ -1279,7 +1284,11 @@ mod tests {
         call(
             "long_shadow",
             &mut l,
-            vec![("angle", Value::Float(0.0)), ("length", Value::Float(10.0)), ("color", Value::Str("black".into()))],
+            vec![
+                ("shadow_angle", Value::Float(0.0)),
+                ("length", Value::Float(10.0)),
+                ("color", Value::Str("black".into())),
+            ],
         );
         assert!(l.pixel(53, 30)[3] > 0.99);
         assert!(l.pixel(55, 30)[3] < 0.01);
@@ -1289,11 +1298,7 @@ mod tests {
     fn tightly_cropped_styles_grow_extent_and_keep_alignment() {
         // Drop shadow on a zero-margin 24x24 square at (100, 200).
         let mut l = tight_square();
-        call(
-            "drop_shadow",
-            &mut l,
-            vec![("dx", Value::Float(10.0)), ("dy", Value::Float(12.0)), ("blur", Value::Float(4.0))],
-        );
+        call("drop_shadow", &mut l, vec![("shadow_offset", pair(10.0, 12.0)), ("blur", Value::Float(4.0))]);
         assert!(l.width > 24 && l.height > 24);
         assert!(l.origin.0 < 100.0 && l.origin.1 < 200.0);
         // Original square center at doc (112, 212) stays solid white.
@@ -1312,7 +1317,7 @@ mod tests {
             ("outer_glow", vec![("radius", Value::Float(10.0))]),
             ("outline", vec![("width", Value::Float(6.0)), ("color", Value::Str("red".into()))]),
             ("bevel", vec![("size", Value::Float(6.0)), ("side", Value::Str("outside".into()))]),
-            ("long_shadow", vec![("angle", Value::Float(0.0)), ("length", Value::Float(20.0))]),
+            ("long_shadow", vec![("shadow_angle", Value::Float(0.0)), ("length", Value::Float(20.0))]),
             ("neon", vec![("glow", Value::Float(8.0))]),
         ] {
             let mut g = tight_square();

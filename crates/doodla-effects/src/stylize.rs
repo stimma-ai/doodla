@@ -73,7 +73,7 @@ pub const DITHER: OpSpec = OpSpec {
         ParamSpec::new("palette", ParamKind::Any, DefaultValue::None).doc(
             "A list of colors to dither to (overrides levels), e.g. ['#0f380f', '#306230', '#8bac0f', '#9bbc0f'].",
         ),
-        ParamSpec::bool("mono", false).doc("Convert to gray first."),
+        ParamSpec::bool("monochrome", false).doc("Convert to gray first."),
         ParamSpec::length("size", 0.0)
             .range(0.0, 1e6)
             .sweep(0.0, 8.0)
@@ -211,7 +211,7 @@ fn dither(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         Value::None => None,
         v => Some(crate::styles::color_list(v, "dither")?),
     };
-    let mono = p.b("mono");
+    let mono = p.b("monochrome");
     let linear = p.b("linear");
     let cell = p.len("size") as f32;
     let layer = ctx.layer()?;
@@ -960,22 +960,22 @@ pub const GRAY_EMBOSS: OpSpec = OpSpec {
     kind: OpKind::Filter,
     doc: "The classic emboss filter: the image becomes a gray relief lit from one side, as if pressed into metal or clay. (For a raised paper emboss, see emboss.)",
     params: &[
-        ParamSpec::angle("angle", -2.356).doc("Direction the light comes from, in radians (default: top left)."),
+        ParamSpec::angle("light_angle", -2.356).doc("Direction the light comes from, in radians (default: top left)."),
         ParamSpec::float("height", 3.0).range(0.0, 100.0).sweep(0.5, 8.0).doc("Depth of the relief."),
         ParamSpec::length("distance", 1.5)
             .range(0.0, 1e6)
             .sweep(0.5, 6.0)
             .doc("Scale of the relief, in document units."),
-        ParamSpec::bool("keep_color", false).doc("Shade the original colors instead of turning gray."),
+        ParamSpec::bool("monochrome", true).doc("Turn the relief gray (True) or shade the original colors (False)."),
     ],
     run: gray_emboss,
 };
 
 fn gray_emboss(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
-    let ang = p.angle("angle") as f32;
+    let ang = p.angle("light_angle") as f32;
     let k = p.f("height") as f32;
     let sigma = (p.len("distance") as f32 * 0.5).max(0.4);
-    let keep = p.b("keep_color");
+    let keep = !p.b("monochrome");
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let mut l = luminance_plane(layer);
@@ -1355,7 +1355,7 @@ pub const OIL_PAINT: OpSpec = OpSpec {
             .doc("How firmly strokes keep to edges (higher: crisper, flatter)."),
         ParamSpec::float("relief", 0.35).range(0.0, 3.0).sweep(0.0, 1.5).doc("Height of the paint ridges (impasto)."),
         ParamSpec::float("stroke_length", 3.0).range(0.5, 20.0).doc("Length of the bristle texture, in brush widths."),
-        ParamSpec::angle("light", -2.356).doc("Direction the light comes from, for the ridges, in radians."),
+        ParamSpec::angle("light_angle", -2.356).doc("Direction the light comes from, for the ridges, in radians."),
         SEED,
     ],
     run: oil_paint,
@@ -1452,7 +1452,7 @@ fn oil_paint(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let q = p.f("sharpness") as f32;
     let relief = p.f("relief") as f32;
     let slen = p.f("stroke_length") as f32;
-    let la = p.angle("light") as f32;
+    let la = p.angle("light_angle") as f32;
     let seed = p.seed("seed");
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
@@ -1525,7 +1525,7 @@ pub const CARTOON: OpSpec = OpSpec {
             .doc("Ink line weight, in document units (0: no lines)."),
         ParamSpec::float("line_strength", 1.0).range(0.0, 5.0).doc("Darkness of the lines."),
         ParamSpec::float("saturation", 1.2).range(0.0, 4.0).doc("Color saturation of the fills."),
-        ParamSpec::color("ink", "#1a1614").doc("Line color."),
+        ParamSpec::color("ink_color", "#1a1614").doc("Line color."),
     ],
     run: cartoon,
 };
@@ -1536,7 +1536,7 @@ fn cartoon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let line = p.len("line") as f32;
     let ls = p.f("line_strength") as f32;
     let sat = p.f("saturation") as f32;
-    let ink = linear_rgb(p.color("ink"));
+    let ink = linear_rgb(p.color("ink_color"));
     let layer = ctx.layer()?;
     let (w, h) = (layer.width, layer.height);
     let orient = orientation(&layer.data, w, h, (sm * 0.5).max(1.5));
@@ -2182,8 +2182,10 @@ mod tests {
         register(&mut reg);
         for method in ["blue_noise", "ordered", "floyd_steinberg", "atkinson"] {
             let mut l = Layer::filled(64, 64, 1.0, Color::rgb(0.5, 0.5, 0.5));
-            let args =
-                vec![("method".to_string(), Value::Str(method.to_string())), ("mono".to_string(), Value::Bool(true))];
+            let args = vec![
+                ("method".to_string(), Value::Str(method.to_string())),
+                ("monochrome".to_string(), Value::Bool(true)),
+            ];
             reg.call("dither", Target::Layer(&mut l), args, Env::default()).unwrap();
             let mean = l.data.chunks_exact(4).map(|p| p[0]).sum::<f32>() / 4096.0;
             // Encoded 0.5 is about 0.21 linear: about a fifth of the dots are white

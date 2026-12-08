@@ -300,8 +300,8 @@ def light() -> Path:
         ("glow", n().glow(strength=0.5, radius=25)),
         ("halation", n().halation(strength=1.2, radius=12)),
         ("anamorphic_streaks", n().anamorphic_streaks()),
-        ("light_rays(through clouds)", photo().light_rays(x=620, y=120, length=0.8, threshold=0.75, strength=1.2)),
-        ("lens_flare", n().lens_flare(x=780, y=200)),
+        ("light_rays(through clouds)", photo().light_rays(center=(620, 120), length=0.8, threshold=0.75, strength=1.2)),
+        ("lens_flare", n().lens_flare(center=(780, 200))),
         ("chromatic_aberration", photo().chromatic_aberration(30)),
         ("chromatic_aberration(lateral)", photo().chromatic_aberration(16, mode="lateral", angle=0.5)),
         ("vignette", photo().vignette()),
@@ -311,7 +311,7 @@ def light() -> Path:
         ("soft_focus", photo().soft_focus()),
         ("soft_focus(strong)", photo().soft_focus(radius=30, strength=0.9)),
         ("bloom on photo", photo().bloom(threshold=0.7, strength=1.0)),
-        ("flare + streaks + bloom", n().bloom(strength=0.8).anamorphic_streaks(strength=0.6).lens_flare(x=780, y=200, strength=0.8)),
+        ("flare + streaks + bloom", n().bloom(strength=0.8).anamorphic_streaks(strength=0.6).lens_flare(center=(780, 200), strength=0.8)),
     ]
     return save(sheet([(nm, over(l, (0, 0, 0))) for nm, l in cells], 6, "effects: light"), "light")
 
@@ -324,8 +324,8 @@ def styles() -> Path:
     light_bg, dark_bg = (0.93, 0.92, 0.89), (0.09, 0.1, 0.13)
     ink = lambda l, c="#1f6feb": l.color_overlay(c)  # noqa: E731
     cells = [
-        ("drop_shadow", ink(T()).drop_shadow(dx=10, dy=14, blur=10), light_bg),
-        ("inner_shadow", ink(T(), "#d94d2b").inner_shadow(dx=6, dy=8, blur=6), light_bg),
+        ("drop_shadow", ink(T()).drop_shadow(shadow_offset=(10, 14), blur=10), light_bg),
+        ("inner_shadow", ink(T(), "#d94d2b").inner_shadow(shadow_offset=(6, 8), blur=6), light_bg),
         ("outer_glow", ink(T(), "#2a2140").outer_glow(radius=30, color="#ffcf5a"), dark_bg),
         ("inner_glow", ink(T(), "#3b2a6b").inner_glow(radius=24, color="#ffe08a"), dark_bg),
         ("outline(outside, 10)", ink(T(), "#f5c542").outline(10, color="#1a1a1a"), light_bg),
@@ -341,13 +341,13 @@ def styles() -> Path:
         ("gradient_overlay(radial)", T().gradient_overlay(["#ffffff", "#5ec8ff", "#1440a0"], kind="radial"), dark_bg),
         ("pattern_overlay(stripes)", ink(T(), "#e74c3c").pattern_overlay(opacity=0.3), light_bg),
         ("long_shadow", ink(T(), "#ffffff").long_shadow(length=500, color="#00000055"), (0.95, 0.35, 0.3)),
-        ("long_shadow(fade)", ink(T(), "#fdf6e3").long_shadow(angle=2.36, length=400, fade=1, color="#000000aa"), (0.16, 0.5, 0.73)),
+        ("long_shadow(fade)", ink(T(), "#fdf6e3").long_shadow(shadow_angle=2.36, length=400, fade=1, color="#000000aa"), (0.16, 0.5, 0.73)),
         ("neon(script)", script().neon(color="#ff2fd0", width=5), (0.04, 0.03, 0.06)),
         ("neon(filled, cyan)", T().neon(color="#2fe6ff", tube=False, width=5, glow=30), (0.04, 0.03, 0.06)),
-        ("icon: bevel+outline+shadow", I().bevel(size=12, gloss=0.4).outline(6, color="#5a3a00").drop_shadow(dx=8, dy=10, blur=8), light_bg),
-        ("icon: same on dark", I().bevel(size=12, gloss=0.4).outline(6, color="#5a3a00").drop_shadow(dx=8, dy=10, blur=8, opacity=0.9), dark_bg),
-        ("type: gold stack", serif().gradient_overlay(["#fff2b0", "#e0a526", "#8a5a0c"]).bevel(size=10, style="chisel", gloss=0.5).outline(5, color="#3d2606").drop_shadow(dx=8, dy=10, blur=6), light_bg),
-        ("type: sticker", ink(T(), "#ff5e7e").inner_glow(radius=10, color="white", opacity=0.5).outline(14, color="white").outline(3, color="#2b2b2b").drop_shadow(dx=6, dy=8, blur=8, opacity=0.4), dark_bg),
+        ("icon: bevel+outline+shadow", I().bevel(size=12, gloss=0.4).outline(6, color="#5a3a00").drop_shadow(shadow_offset=(8, 10), blur=8), light_bg),
+        ("icon: same on dark", I().bevel(size=12, gloss=0.4).outline(6, color="#5a3a00").drop_shadow(shadow_offset=(8, 10), blur=8, opacity=0.9), dark_bg),
+        ("type: gold stack", serif().gradient_overlay(["#fff2b0", "#e0a526", "#8a5a0c"]).bevel(size=10, style="chisel", gloss=0.5).outline(5, color="#3d2606").drop_shadow(shadow_offset=(8, 10), blur=6), light_bg),
+        ("type: sticker", ink(T(), "#ff5e7e").inner_glow(radius=10, color="white", opacity=0.5).outline(14, color="white").outline(3, color="#2b2b2b").drop_shadow(shadow_offset=(6, 8), blur=8, opacity=0.4), dark_bg),
         # One-call looks (layer_style).
         ("look: sticker", ink(T(), "#ff5e7e").layer_style("sticker"), (0.16, 0.5, 0.73)),
         ("look: badge", I().layer_style("badge", color="#5a3a00"), light_bg),
@@ -364,8 +364,8 @@ def stylize() -> Path:
     gb = ["#0f380f", "#306230", "#8bac0f", "#9bbc0f"]
     cells = [
         ("original", P()),
-        ("dither(blue_noise, mono)", P().dither(mono=True)),
-        ("dither(atkinson, mono, size 3)", P().dither("atkinson", mono=True, size=3)),
+        ("dither(blue_noise, mono)", P().dither(monochrome=True)),
+        ("dither(atkinson, mono, size 3)", P().dither("atkinson", monochrome=True, size=3)),
         ("dither(ordered, 4-color palette)", P().dither("ordered", palette=gb, size=3)),
         ("dither(floyd_steinberg, levels 2)", P().dither("floyd_steinberg")),
         ("pixelate(24)", P().pixelate(24)),

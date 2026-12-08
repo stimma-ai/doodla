@@ -30,7 +30,7 @@ Also available as `anamorphicStreaks`.
 *filter*. Makes the shape look raised by lighting a beveled edge: smooth (rounded) or chisel (hard, faceted). side='inside' bevels the shape's own edge, 'outside' raises it from the surface around, 'both' embosses across the edge.
 
 ```python
-layer.bevel(size=8.0, depth=1.0, style='smooth', side='inside', direction='up', angle=-2.356, altitude=0.6, gloss=0.0, soften=0.0, highlight='white', highlight_opacity=0.75, shadow='black', shadow_opacity=0.6, effect_only=False, *, mask=None, amount=1.0)
+layer.bevel(size=8.0, depth=1.0, style='smooth', side='inside', direction='up', light_angle=-2.356, light_elevation=0.6, gloss=0.0, soften=0.0, highlight_color='white', highlight_opacity=0.75, shadow_color='black', shadow_opacity=0.6, effect_only=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -40,13 +40,13 @@ layer.bevel(size=8.0, depth=1.0, style='smooth', side='inside', direction='up', 
 | `style` | `'smooth'` \| `'chisel'` | `'smooth'` |  | smooth (rounded) or chisel (hard facets). |
 | `side` | `'inside'` \| `'outside'` \| `'both'` | `'inside'` |  | inside, outside, or both (emboss). |
 | `direction` | `'up'` \| `'down'` | `'up'` |  | up (raised) or down (pressed in). |
-| `angle` | angle | `-2.356` |  | Direction the light comes from, in radians (default: top left). |
-| `altitude` | angle | `0.6` | 0 to 1.5708 | Height of the light above the surface, in radians (0: grazing, 1.57: overhead). |
+| `light_angle` | angle | `-2.356` |  | Direction the light comes from, in radians (default: top left). |
+| `light_elevation` | angle | `0.6` | 0 to 1.5708 | Height of the light above the surface, in radians (0: grazing, 1.57: overhead). |
 | `gloss` | float | `0.0` | 0 to 1 | Adds a sharp specular shine, like polished metal or enamel. |
 | `soften` | length | `0.0` | 0 to 1e+06 | Blurs the bevel's shape, in document units. |
-| `highlight` | color | `'white'` |  | Color of the lit faces. |
+| `highlight_color` | color | `'white'` |  | Color of the lit faces. |
 | `highlight_opacity` | float | `0.75` | 0 to 1 | Opacity of the highlights. |
-| `shadow` | color | `'black'` |  | Color of the shaded faces. |
+| `shadow_color` | color | `'black'` |  | Color of the shaded faces. |
 | `shadow_opacity` | float | `0.6` | 0 to 1 | Opacity of the shading. |
 | `effect_only` | bool | `False` |  | Return only the effect, on a transparent layer, instead of combining it with the layer. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -54,7 +54,7 @@ layer.bevel(size=8.0, depth=1.0, style='smooth', side='inside', direction='up', 
 
 ### `bloom`
 
-*filter*. Bright parts of the image bleed light into their surroundings, as in a real lens: a tight bright core plus wide, soft atmospheric tails that lift the surrounding darkness.
+*filter*. Bright parts of the image bleed light into their surroundings, as in a real lens: a tight bright core plus wide, soft atmospheric tails that lift the surrounding darkness. (glow hazes everything by its brightness; outer_glow lights a shape's edge; fluid.bloom is ink spreading on wet paper.)
 
 ```python
 layer.bloom(threshold=0.75, knee=0.5, strength=0.7, radius=30.0, color='white', linear=True, *, mask=None, amount=1.0)
@@ -76,15 +76,14 @@ layer.bloom(threshold=0.75, knee=0.5, strength=0.7, radius=30.0, color='white', 
 *filter*. Bulges the layer out from a point, magnifying what is near it like a lens; the opposite of pinch.
 
 ```python
-layer.bulge(strength=0.5, radius=None, x=None, y=None, edges='extend', linear=True, *, mask=None, amount=1.0)
+layer.bulge(strength=0.5, radius=None, center=None, edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `0.5` | 0 to 1 | How strong, 0 (none) to 1. |
 | `radius` | length | `None` | 0 to 1e+09 | Radius of the affected disc in document units; defaults to half the layer's shorter side. |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'extend'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -95,7 +94,7 @@ layer.bulge(strength=0.5, radius=None, x=None, y=None, edges='extend', linear=Tr
 *filter*. A cel-shaded cartoon: flat, smoothed color in a few tones with dark ink lines along the edges.
 
 ```python
-layer.cartoon(levels=5, smooth=4.0, line=1.5, line_strength=1.0, saturation=1.2, ink='#1a1614', *, mask=None, amount=1.0)
+layer.cartoon(levels=5, smooth=4.0, line=1.5, line_strength=1.0, saturation=1.2, ink_color='#1a1614', *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -105,7 +104,7 @@ layer.cartoon(levels=5, smooth=4.0, line=1.5, line_strength=1.0, saturation=1.2,
 | `line` | length | `1.5` | 0 to 100000 | Ink line weight, in document units (0: no lines). |
 | `line_strength` | float | `1.0` | 0 to 5 | Darkness of the lines. |
 | `saturation` | float | `1.2` | 0 to 4 | Color saturation of the fills. |
-| `ink` | color | `'#1a1614'` |  | Line color. |
+| `ink_color` | color | `'#1a1614'` |  | Line color. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -114,7 +113,7 @@ layer.cartoon(levels=5, smooth=4.0, line=1.5, line_strength=1.0, saturation=1.2,
 *filter*. Color fringing from a lens that bends each wavelength differently. radial grows toward the edges (the image is scaled per color about the center); lateral shifts colors along one direction. Rendered across the spectrum, so fringes are smooth rainbows, not three ghost copies.
 
 ```python
-layer.chromatic_aberration(strength=6.0, mode='radial', angle=0.0, x=None, y=None, linear=True, *, mask=None, amount=1.0)
+layer.chromatic_aberration(strength=6.0, mode='radial', angle=0.0, center=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -122,8 +121,7 @@ layer.chromatic_aberration(strength=6.0, mode='radial', angle=0.0, x=None, y=Non
 | `strength` | length | `6.0` | -100000 to 100000 | Spread between red and blue: at the corners for radial, everywhere for lateral, in document units. |
 | `mode` | `'radial'` \| `'lateral'` | `'radial'` |  | radial (about a center) or lateral (along `angle`). |
 | `angle` | angle | `0.0` |  | For lateral: the direction red shifts toward, in radians. |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `linear` | bool | `True` |  | Work in linear light, like real light (true), or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -211,7 +209,7 @@ layer.displace(field, distance=20.0, field_y=None, angle=0.0, mode='shift', edge
 *filter*. Reduces the image to a few levels per channel or to a palette, mixing them in a pattern so tones survive: ordered (crosshatched grid), blue_noise (even, grainless), or error diffusion (floyd_steinberg, or atkinson for crisp, high-contrast retro).
 
 ```python
-layer.dither(method='blue_noise', levels=2, palette=None, mono=False, size=0.0, linear=True, *, mask=None, amount=1.0)
+layer.dither(method='blue_noise', levels=2, palette=None, monochrome=False, size=0.0, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -219,7 +217,7 @@ layer.dither(method='blue_noise', levels=2, palette=None, mono=False, size=0.0, 
 | `method` | `'ordered'` \| `'blue_noise'` \| `'floyd_steinberg'` \| `'atkinson'` | `'blue_noise'` |  | How the levels are mixed. |
 | `levels` | int | `2` | 2 to 256 | Levels per channel when there is no palette. |
 | `palette` | any | `None` |  | A list of colors to dither to (overrides levels), e.g. ['#0f380f', '#306230', '#8bac0f', '#9bbc0f']. |
-| `mono` | bool | `False` |  | Convert to gray first. |
+| `monochrome` | bool | `False` |  | Convert to gray first. |
 | `size` | length | `0.0` | 0 to 1e+06 | Size of a dither dot in document units (0: one pixel); larger gives chunky retro pixels. |
 | `linear` | bool | `True` |  | Mix tones in linear light, so dithered grays match the original's brightness. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -227,16 +225,15 @@ layer.dither(method='blue_noise', levels=2, palette=None, mono=False, size=0.0, 
 
 ### `drop_shadow`
 
-*filter*. A soft shadow of the layer's shape cast beneath it, offset by (dx, dy). Grows the layer's extent if the shadow reaches past its edge.
+*filter*. A soft shadow of the layer's shape cast beneath it, moved by shadow_offset. Grows the layer's extent if the shadow reaches past its edge. (outer_glow lights the same edge without moving it; shadow in imagekit lifts a photo off the page.)
 
 ```python
-layer.drop_shadow(dx=6.0, dy=8.0, blur=8.0, spread=0.0, color='black', opacity=0.6, effect_only=False, *, mask=None, amount=1.0)
+layer.drop_shadow(shadow_offset=None, blur=8.0, spread=0.0, color='black', opacity=0.6, effect_only=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `dx` | length | `6.0` | -1e+06 to 1e+06 | Shadow offset to the right, in document units. |
-| `dy` | length | `8.0` | -1e+06 to 1e+06 | Shadow offset down, in document units. |
+| `shadow_offset` | point | `None` |  | (dx, dy): how far the shadow falls right and down, in document units; default (6, 8). |
 | `blur` | length | `8.0` | 0 to 1e+06 | Softness (Gaussian deviation), in document units. |
 | `spread` | length | `0.0` | 0 to 1e+06 | Grows the shape before blurring, in document units. |
 | `color` | color | `'black'` |  | Shadow color. |
@@ -285,7 +282,7 @@ layer.glitch(strength=1.0, shift=8.0, blocks=0.5, tear=0.5, seed=None, *, mask=N
 
 ### `glow`
 
-*filter*. Everything glows softly, in proportion to its brightness: a dreamy haze over the whole image (bloom glows only from the brightest parts).
+*filter*. Everything glows softly, in proportion to its brightness: a dreamy haze over the whole image (bloom glows only from the brightest parts; outer_glow lights a shape's edge).
 
 ```python
 layer.glow(strength=0.4, radius=20.0, color='white', linear=True, *, mask=None, amount=1.0)
@@ -328,15 +325,15 @@ Also available as `gradientOverlay`.
 *filter*. The classic emboss filter: the image becomes a gray relief lit from one side, as if pressed into metal or clay. (For a raised paper emboss, see emboss.)
 
 ```python
-layer.gray_emboss(angle=-2.356, height=3.0, distance=1.5, keep_color=False, *, mask=None, amount=1.0)
+layer.gray_emboss(light_angle=-2.356, height=3.0, distance=1.5, monochrome=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `angle` | angle | `-2.356` |  | Direction the light comes from, in radians (default: top left). |
+| `light_angle` | angle | `-2.356` |  | Direction the light comes from, in radians (default: top left). |
 | `height` | float | `3.0` | 0 to 100 | Depth of the relief. |
 | `distance` | length | `1.5` | 0 to 1e+06 | Scale of the relief, in document units. |
-| `keep_color` | bool | `False` |  | Shade the original colors instead of turning gray. |
+| `monochrome` | bool | `True` |  | Turn the relief gray (True) or shade the original colors (False). |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -387,13 +384,12 @@ Also available as `innerGlow`.
 *filter*. A shadow inside the shape along the edges facing away from the offset, so the shape looks cut into the surface.
 
 ```python
-layer.inner_shadow(dx=4.0, dy=5.0, blur=6.0, choke=0.0, color='black', opacity=0.7, blend='multiply', effect_only=False, *, mask=None, amount=1.0)
+layer.inner_shadow(shadow_offset=None, blur=6.0, choke=0.0, color='black', opacity=0.7, blend='multiply', effect_only=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `dx` | length | `4.0` | -1e+06 to 1e+06 | Offset to the right, in document units. |
-| `dy` | length | `5.0` | -1e+06 to 1e+06 | Offset down, in document units. |
+| `shadow_offset` | point | `None` |  | (dx, dy): where the light pushes the shadow, right and down, in document units; default (4, 5). |
 | `blur` | length | `6.0` | 0 to 1e+06 | Softness, in document units. |
 | `choke` | length | `0.0` | 0 to 1e+06 | Thickens the shadow's edge before blurring, in document units. |
 | `color` | color | `'black'` |  | Shadow color. |
@@ -410,7 +406,7 @@ Also available as `innerShadow`.
 *filter*. Kaleidoscope: one wedge of the layer is mirrored around a point to fill the circle.
 
 ```python
-layer.kaleidoscope(segments=8, angle=0.0, source_angle=0.0, zoom=1.0, x=None, y=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
+layer.kaleidoscope(segments=8, angle=0.0, source_angle=0.0, zoom=1.0, center=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -419,8 +415,7 @@ layer.kaleidoscope(segments=8, angle=0.0, source_angle=0.0, zoom=1.0, x=None, y=
 | `angle` | angle | `0.0` |  | Rotation of the mirror lines, in radians. |
 | `source_angle` | angle | `0.0` |  | Which part of the layer the wedge is taken from, as an angle in radians. |
 | `zoom` | float | `1.0` | 0.01 to 100 | Magnification of the source wedge. |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'mirror'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -431,15 +426,15 @@ layer.kaleidoscope(segments=8, angle=0.0, source_angle=0.0, zoom=1.0, x=None, y=
 *filter*. Finishes type or an icon in one call with a tuned stack of layer styles: sticker (white die-cut border and soft shadow), badge (bevel, outline and shadow), neon_sign (glowing tube, best on dark), long_shadow (flat icon), embossed (raised paper; emboss in the relief family is the full material), glow_title (glow on dark). Example: title.layer_style('badge', color='#5a3a00', size=4).
 
 ```python
-layer.layer_style(look='sticker', color=None, size=6.0, angle=0.7853981633974483, *, mask=None, amount=1.0)
+layer.layer_style(look='sticker', color=None, size=6.0, shadow_angle=0.7853981633974483, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `look` | `'sticker'` \| `'badge'` \| `'neon_sign'` \| `'long_shadow'` \| `'embossed'` \| `'glow_title'` | `'sticker'` |  | sticker: layer_style('sticker'); badge: layer_style('badge', color='#5a3a00'); neon_sign: layer_style('neon_sign', color='#2fe6ff'); long_shadow: layer_style('long_shadow', angle='45deg'); embossed: layer_style('embossed', color='#f3efe6'); glow_title: layer_style('glow_title', color='#ffcf5a'). |
+| `look` | `'sticker'` \| `'badge'` \| `'neon_sign'` \| `'long_shadow'` \| `'embossed'` \| `'glow_title'` | `'sticker'` |  | sticker: layer_style('sticker'); badge: layer_style('badge', color='#5a3a00'); neon_sign: layer_style('neon_sign', color='#2fe6ff'); long_shadow: layer_style('long_shadow', shadow_angle='45deg'); embossed: layer_style('embossed', color='#f3efe6'); glow_title: layer_style('glow_title', color='#ffcf5a'). |
 | `color` | color | `None` |  | The look's accent: sticker border, badge outline, neon gas, shadow, paper, or glow color. |
 | `size` | length | `6.0` | 0 to 100000 | Scale of the whole stack (outline width, bevel, shadow distance), in document units. |
-| `angle` | angle | `0.7853981633974483` |  | Direction shadows fall, in radians (default: down and to the right); light comes from the other side. |
+| `shadow_angle` | angle | `0.7853981633974483` |  | Direction shadows fall, in radians (default: down and to the right); light comes from the other side. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
 
@@ -450,15 +445,14 @@ Also available as `layerStyle`.
 *filter*. Lens distortion: positive strength bows straight lines outward (barrel, like a wide or fisheye lens), negative pulls them in (pincushion).
 
 ```python
-layer.lens_distortion(strength=0.5, fit=True, x=None, y=None, edges='transparent', linear=True, *, mask=None, amount=1.0)
+layer.lens_distortion(strength=0.5, fit=True, center=None, edges='transparent', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `0.5` | -1 to 1 | -1 (pincushion) to 1 (strong barrel). |
 | `fit` | bool | `True` |  | Scale so the corners stay at the corners (no empty edges). |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'transparent'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -471,13 +465,12 @@ Also available as `lensDistortion`.
 *filter*. A restrained lens flare from a light at (x, y): a glow and fine starburst at the light, a faint rainbow ring, and soft aperture-shaped ghosts strung along the line through the image center.
 
 ```python
-layer.lens_flare(x=None, y=None, strength=1.0, ghosts=1.0, blades=6, color='#ffd9a8', seed=None, linear=True, *, mask=None, amount=1.0)
+layer.lens_flare(center=None, strength=1.0, ghosts=1.0, blades=6, color='#ffd9a8', seed=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | `None` |  | Light x in document units; defaults to a third of the way across. |
-| `y` | length | `None` |  | Light y in document units; defaults to a quarter of the way down. |
+| `center` | point | `None` |  | Light position (x, y) in document units; defaults to a third of the way across and a quarter down. |
 | `strength` | float | `1.0` | 0 to 20 | Overall brightness. |
 | `ghosts` | float | `1.0` | 0 to 5 | Brightness of the ghosts and ring relative to the light. |
 | `blades` | int | `6` | 0 to 16 | Aperture blades, which set the ghost shape and starburst (0: round). |
@@ -516,13 +509,12 @@ Also available as `lightLeak`.
 *filter*. Clean shafts of light streaming from a bright source through the scene, like sun through clouds or trees.
 
 ```python
-layer.light_rays(x=None, y=None, length=0.65, strength=1.0, threshold=0.6, decay=1.0, color='#fff2d8', linear=True, *, mask=None, amount=1.0)
+layer.light_rays(center=None, length=0.65, strength=1.0, threshold=0.6, decay=1.0, color='#fff2d8', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `x` | length | `None` |  | Light source x in document units; defaults to upper center (50% across). |
-| `y` | length | `None` |  | Light source y in document units; defaults near the top (15% down). |
+| `center` | point | `None` |  | Light source (x, y) in document units; defaults to upper center (50% across, 15% down). |
 | `length` | float | `0.65` | 0 to 0.99 | How far the rays reach, as a fraction of the frame. |
 | `strength` | float | `1.0` | 0 to 20 | Brightness of the rays. |
 | `threshold` | float | `0.6` | 0 to 10 | Brightness (0..1, as displayed) above which pixels send out rays. |
@@ -558,12 +550,12 @@ layer.liquify(flow=None, path=None, distance=30.0, radius=40.0, edges='extend', 
 *filter*. A flat shadow extruded from the shape far in one direction, the classic flat-design long shadow. Grows the layer's extent if the shadow reaches past its edge.
 
 ```python
-layer.long_shadow(angle=0.785, length=200.0, color='#00000066', fade=0.0, effect_only=False, *, mask=None, amount=1.0)
+layer.long_shadow(shadow_angle=0.785, length=200.0, color='#00000066', fade=0.0, effect_only=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `angle` | angle | `0.785` |  | Direction the shadow falls, in radians (default: down and to the right). |
+| `shadow_angle` | angle | `0.785` |  | Direction the shadow falls, in radians (default: down and to the right). |
 | `length` | length | `200.0` | 0 to 1e+06 | How far it extends, in document units. |
 | `color` | color | `'#00000066'` |  | Shadow color (with alpha for a translucent shadow). |
 | `fade` | float | `0.0` | 0 to 1 | How much the shadow fades toward its end (1: to nothing). |
@@ -600,15 +592,14 @@ Also available as `meshWarp`.
 *filter*. Reflects one half of the layer onto the other: left onto right (vertical axis), top onto bottom (horizontal axis), or the top-left quarter into all four.
 
 ```python
-layer.mirror(axis='vertical', flip=False, x=None, y=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
+layer.mirror(axis='vertical', flip=False, center=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `axis` | `'vertical'` \| `'horizontal'` \| `'both'` | `'vertical'` |  | The mirror line: vertical, horizontal, or both. |
 | `flip` | bool | `False` |  | Keep the other half instead (right or bottom). |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'mirror'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -635,10 +626,10 @@ layer.mosaic(size=20.0, grout=2.0, grout_color='#d9d3c7', jitter=0.35, variation
 
 ### `neon`
 
-*filter*. Turns the shape into a glowing neon sign: a bright tube along its outline (or the whole shape lit) with a white-hot core and a wide colored glow. Best over a dark background. Grows the layer's extent if the glow reaches past its edge.
+*filter*. Turns the shape into a glowing neon sign: a bright tube along its outline (or the whole shape lit) with a white-hot core and a wide colored glow. Best over a dark background. Grows the layer's extent if the glow reaches past its edge. (To bend a glass tube along your own paths or text, use neon_tube in the glow family.)
 
 ```python
-layer.neon(color='#ff2fd0', width=4.0, glow=24.0, intensity=1.0, tube=True, fill=0.0, effect_only=False, *, mask=None, amount=1.0)
+layer.neon(color='#ff2fd0', width=4.0, glow=24.0, strength=1.0, tube=True, fill=0.0, effect_only=False, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -646,7 +637,7 @@ layer.neon(color='#ff2fd0', width=4.0, glow=24.0, intensity=1.0, tube=True, fill
 | `color` | color | `'#ff2fd0'` |  | Color of the gas glow. |
 | `width` | length | `4.0` | 0 to 1e+06 | Tube width, in document units. |
 | `glow` | length | `24.0` | 0 to 1e+06 | Reach of the glow, in document units. |
-| `intensity` | float | `1.0` | 0 to 10 | Brightness of the glow. |
+| `strength` | float | `1.0` | 0 to 10 | Brightness of the glow. |
 | `tube` | bool | `True` |  | Light a tube along the outline (true) or the whole shape (false). |
 | `fill` | float | `0.0` | 0 to 1 | Opacity of the original shape kept beneath the light. |
 | `effect_only` | bool | `False` |  | Return only the light, on a transparent layer, ignoring `fill`. |
@@ -655,16 +646,16 @@ layer.neon(color='#ff2fd0', width=4.0, glow=24.0, intensity=1.0, tube=True, fill
 
 ### `offset`
 
-*filter*. Shifts the layer by (dx, dy); by default what leaves one side comes back on the other, which is how to check a tile's seams.
+*filter*. Shifts the layer by (dx, dy); give at least one of them. By default what leaves one side comes back on the other, which is how to check a tile's seams: layer.offset(dx=layer.width / 2, dy=layer.height / 2).
 
 ```python
-layer.offset(dx=0.0, dy=0.0, edges='wrap', linear=True, *, mask=None, amount=1.0)
+layer.offset(dx=None, dy=None, edges='wrap', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
-| `dx` | length | `0.0` | -1e+09 to 1e+09 | Shift to the right, in document units. |
-| `dy` | length | `0.0` | -1e+09 to 1e+09 | Shift down, in document units. |
+| `dx` | length | `None` | -1e+09 to 1e+09 | Shift to the right, in document units (0 when only dy is given). |
+| `dy` | length | `None` | -1e+09 to 1e+09 | Shift down, in document units (0 when only dx is given). |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'wrap'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -675,7 +666,7 @@ layer.offset(dx=0.0, dy=0.0, edges='wrap', linear=True, *, mask=None, amount=1.0
 *filter*. Repaints the image in oil: flat strokes that follow its forms, crisp at edges, with raised brush ridges catching the light.
 
 ```python
-layer.oil_paint(brush=6.0, sharpness=8.0, relief=0.35, stroke_length=3.0, light=-2.356, seed=None, *, mask=None, amount=1.0)
+layer.oil_paint(brush=6.0, sharpness=8.0, relief=0.35, stroke_length=3.0, light_angle=-2.356, seed=None, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -684,7 +675,7 @@ layer.oil_paint(brush=6.0, sharpness=8.0, relief=0.35, stroke_length=3.0, light=
 | `sharpness` | float | `8.0` | 1 to 16 | How firmly strokes keep to edges (higher: crisper, flatter). |
 | `relief` | float | `0.35` | 0 to 3 | Height of the paint ridges (impasto). |
 | `stroke_length` | float | `3.0` | 0.5 to 20 | Length of the bristle texture, in brush widths. |
-| `light` | angle | `-2.356` |  | Direction the light comes from, for the ridges, in radians. |
+| `light_angle` | angle | `-2.356` |  | Direction the light comes from, for the ridges, in radians. |
 | `seed` | seed | `None` |  | Random seed; defaults to the program seed. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |
@@ -693,7 +684,7 @@ Also available as `oilPaint`.
 
 ### `outer_glow`
 
-*filter*. Light radiating outward from the shape's edges, beneath it. Grows the layer's extent if the glow reaches past its edge.
+*filter*. Light radiating outward from the shape's edges (its alpha), beneath it. Grows the layer's extent if the glow reaches past its edge. (glow and bloom light up bright pixels instead; neon draws a lit tube along the outline.)
 
 ```python
 layer.outer_glow(radius=14.0, spread=0.0, color='#ffd76a', opacity=0.9, effect_only=False, *, mask=None, amount=1.0)
@@ -776,15 +767,14 @@ layer.perspective(corners, edges='transparent', linear=True, *, mask=None, amoun
 *filter*. Pinches the layer toward a point, shrinking what is near it; the opposite of bulge.
 
 ```python
-layer.pinch(strength=0.5, radius=None, x=None, y=None, edges='extend', linear=True, *, mask=None, amount=1.0)
+layer.pinch(strength=0.5, radius=None, center=None, edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `0.5` | 0 to 1 | How strong, 0 (none) to 1. |
 | `radius` | length | `None` | 0 to 1e+09 | Radius of the affected disc in document units; defaults to half the layer's shorter side. |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'extend'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -828,15 +818,14 @@ layer.pointillize(size=10.0, background=None, variation=0.08, density=1.6, seed=
 *filter*. Bends the layer between rectangular and polar coordinates. to_polar rolls the image into a disc (top edge at the center, left-right becomes around); to_rect unrolls a disc into a strip.
 
 ```python
-layer.polar(mode='to_polar', radius=None, x=None, y=None, edges='transparent', linear=True, *, mask=None, amount=1.0)
+layer.polar(mode='to_polar', radius=None, center=None, edges='transparent', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `mode` | `'to_polar'` \| `'to_rect'` | `'to_polar'` |  | to_polar or to_rect (the inverse). |
 | `radius` | length | `None` | 0 to 1e+09 | Radius of the affected disc in document units; defaults to half the layer's shorter side. |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'transparent'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -847,7 +836,7 @@ layer.polar(mode='to_polar', radius=None, x=None, y=None, edges='transparent', l
 *filter*. Concentric ripples spreading from a point, like a stone dropped in water.
 
 ```python
-layer.ripple(amplitude=6.0, wavelength=50.0, decay=None, phase=0.0, x=None, y=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
+layer.ripple(amplitude=6.0, wavelength=50.0, decay=None, phase=0.0, center=None, edges='mirror', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -856,8 +845,7 @@ layer.ripple(amplitude=6.0, wavelength=50.0, decay=None, phase=0.0, x=None, y=No
 | `wavelength` | length | `50.0` | 1e-06 to 1e+09 | Distance between rings, in document units. |
 | `decay` | length | `None` | 1e-06 to 1e+09 | Distance over which the ripples fade to about a third; none means no fading. |
 | `phase` | float | `0.0` |  | Shift of the rings in turns; animate it with t to make them travel. |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'mirror'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -900,15 +888,14 @@ layer.solarize(threshold=0.5, *, mask=None, amount=1.0)
 *filter*. Wraps the layer around a sphere (or a cylinder) seen face on. Negative strength curves it the other way, like the inside of a bowl.
 
 ```python
-layer.spherize(strength=1.0, radius=None, x=None, y=None, shape='sphere', edges='extend', linear=True, *, mask=None, amount=1.0)
+layer.spherize(strength=1.0, radius=None, center=None, shape='sphere', edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `strength` | float | `1.0` | -1 to 1 | -1 (concave) to 1 (a full sphere). |
 | `radius` | length | `None` | 0 to 1e+09 | Radius of the affected disc in document units; defaults to half the layer's shorter side. |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `shape` | `'sphere'` \| `'horizontal'` \| `'vertical'` | `'sphere'` |  | sphere, or a cylinder curving left-right (horizontal) or up-down (vertical). |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'extend'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
@@ -944,15 +931,14 @@ Also available as `turbulentDisplace`.
 *filter*. Swirls the layer about a point: most at the center, easing to none at `radius`.
 
 ```python
-layer.twirl(angle=1.5, radius=None, x=None, y=None, edges='extend', linear=True, *, mask=None, amount=1.0)
+layer.twirl(angle=1.5, radius=None, center=None, edges='extend', linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
 |---|---|---|---|---|
 | `angle` | angle | `1.5` | -1000 to 1000 | Rotation at the center, in radians ('180deg' works too). |
 | `radius` | length | `None` | 0 to 1e+09 | Radius of the affected disc in document units; defaults to half the layer's shorter side. |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `edges` | `'transparent'` \| `'extend'` \| `'wrap'` \| `'mirror'` | `'extend'` |  | What shows where the map reaches past the layer: transparent, extend (repeat the edge), wrap (tile) or mirror. |
 | `linear` | bool | `True` |  | Resample in linear light (true) or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
@@ -981,7 +967,7 @@ layer.vhs(bleed=1.0, noise=0.4, tracking=0.5, jitter=0.5, seed=None, *, mask=Non
 *filter*. Darkens (or tints) the layer toward its edges, like light falling off in a lens.
 
 ```python
-layer.vignette(strength=0.6, size=0.55, feather=0.8, shape='ellipse', color='black', x=None, y=None, linear=True, *, mask=None, amount=1.0)
+layer.vignette(strength=0.6, size=0.55, feather=0.8, shape='ellipse', color='black', center=None, linear=True, *, mask=None, amount=1.0)
 ```
 
 | parameter | type | default | range | |
@@ -991,8 +977,7 @@ layer.vignette(strength=0.6, size=0.55, feather=0.8, shape='ellipse', color='bla
 | `feather` | float | `0.8` | 0.001 to 3 | Width of the fade, as a fraction of the frame. |
 | `shape` | `'ellipse'` \| `'circle'` \| `'rectangle'` | `'ellipse'` |  | ellipse (fits the frame), circle, or rectangle (with rounded corners). |
 | `color` | color | `'black'` |  | Color the edges fade to. |
-| `x` | length | `None` |  | Center x in document units; defaults to the layer's center. |
-| `y` | length | `None` |  | Center y in document units; defaults to the layer's center. |
+| `center` | point | `None` |  | Center (x, y) in document units; defaults to the middle of the document. |
 | `linear` | bool | `True` |  | Work in linear light, like real light (true), or on the encoded values. |
 | `mask` | field | `None` |  | Where the op applies: a Field (0..1) or a Layer's alpha. Elsewhere the layer is unchanged. |
 | `amount` | number or Field | `1.0` | 0 to 1 | Mix with the original, 0..1, a number or a Field. |

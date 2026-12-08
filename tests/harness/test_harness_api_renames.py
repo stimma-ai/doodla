@@ -61,3 +61,22 @@ def test_time_outside_a_program_is_zero():
     a.clouds(seed=1)
     b.clouds(seed=1, t=0)
     assert np.array_equal(a.numpy(), b.numpy())
+
+
+def test_effects_conventions():
+    layer = dd.Canvas(80, 60)
+    layer.background("white")
+    with pytest.raises(TypeError, match="needs dx=, dy= or both"):
+        layer.offset()
+    layer.offset(dx=10)  # one axis is enough
+    with pytest.raises(TypeError, match="'shadow_offset'"):
+        layer.drop_shadow(dx=3, dy=4)
+    with pytest.raises(TypeError, match="'center'"):
+        layer.twirl(x=10, y=10)
+    a = dd.Canvas(80, 60)
+    a.fill("black")
+    a.circle(20, 30, 20)
+    b = a.copy()
+    a.twirl(angle=2, radius=30, center=(20, 30))
+    b.twirl(angle=2, radius=30, center=("20px", "30px"))
+    assert np.array_equal(a.numpy(), b.numpy())

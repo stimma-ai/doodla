@@ -57,10 +57,10 @@ FILTERS = [
                                      extent=(0, 0, W, H)), distance=12)),
     ("wave", dict(amplitude=6, wavelength=50, angle=0.4)),
     ("ripple", dict(amplitude=4, wavelength=30)),
-    ("twirl", dict(angle=2, radius=60, x=200, y=150)),
-    ("pinch", dict(strength=0.6, radius=70, x=180, y=140)),
-    ("bulge", dict(strength=0.6, radius=70, x=180, y=140)),
-    ("spherize", dict(strength=0.8, radius=70, x=180, y=140, edges="transparent")),
+    ("twirl", dict(angle=2, radius=60, center=(200, 150))),
+    ("pinch", dict(strength=0.6, radius=70, center=(180, 140))),
+    ("bulge", dict(strength=0.6, radius=70, center=(180, 140))),
+    ("spherize", dict(strength=0.8, radius=70, center=(180, 140), edges="transparent")),
     ("mesh_warp", dict(jitter=12, cols=4, rows=3, seed=3)),
     ("offset", dict(dx=17.5, dy=-9, edges="extend")),
     ("turbulent_displace", dict(distance=10, scale=80, seed=2)),
@@ -89,8 +89,8 @@ FILTERS = [
 ]
 
 STYLES = [
-    ("drop_shadow", dict(dx=8, dy=10, blur=6)),
-    ("drop_shadow", dict(dx=-5, dy=6, blur=12, spread=3)),
+    ("drop_shadow", dict(shadow_offset=(8, 10), blur=6)),
+    ("drop_shadow", dict(shadow_offset=(-5, 6), blur=12, spread=3)),
     ("inner_shadow", dict(blur=5)),
     ("outer_glow", dict(radius=14)),
     ("inner_glow", dict(radius=14)),
@@ -130,7 +130,7 @@ def test_region_matches_full_render(op, kw, style):
 
 
 def test_region_matches_at_another_density():
-    for op, kw in (("bloom", dict(radius=8, threshold=0.6)), ("twirl", dict(angle=2, radius=60, x=200, y=150)),
+    for op, kw in (("bloom", dict(radius=8, threshold=0.6)), ("twirl", dict(angle=2, radius=60, center=(200, 150))),
                    ("pointillize", dict(size=8)), ("anamorphic_streaks", dict(length=40, threshold=0.6, angle=0.3))):
         prog = _program(op, kw, False)
         full = dd.render(prog, density=1.5, facts=False).numpy(premultiplied=True)
@@ -151,6 +151,6 @@ def test_every_effect_declares_its_reach():
 def test_bounded_reach_renders_less_than_the_document():
     # A region far from the document's edges, with a small reach, takes one pass and
     # does not render the whole document.
-    prog = _program("drop_shadow", dict(dx=4, dy=4, blur=3), True)
+    prog = _program("drop_shadow", dict(shadow_offset=(4, 4), blur=3), True)
     img = dd.render(prog, density=1, region=(200, 140, 10, 10), facts=False)
     assert img.timings.get("region_passes", 1) == 1

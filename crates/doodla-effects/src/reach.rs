@@ -74,7 +74,7 @@ fn mesh_warp(p: &Params) -> f64 {
 }
 
 fn offset(p: &Params) -> f64 {
-    moved(p, p.len("dx").hypot(p.len("dy")))
+    moved(p, (p.f_or("dx", 0.0) * p.density()).hypot(p.f_or("dy", 0.0) * p.density()))
 }
 
 fn turbulent(p: &Params) -> f64 {
@@ -101,7 +101,7 @@ fn halation(p: &Params) -> f64 {
 fn aberration(p: &Params) -> f64 {
     // Radial fringes move no pixel of the document by more than half the strength
     // about the document's center; another center can be anywhere.
-    if p.s("mode") == "radial" && (p.is_set("x") || p.is_set("y")) {
+    if p.s("mode") == "radial" && p.is_set("center") {
         return f64::INFINITY;
     }
     0.5 * p.len("strength").abs() + 4.0
@@ -117,11 +117,13 @@ fn soft_focus(p: &Params) -> f64 {
 }
 
 fn drop_shadow(p: &Params) -> f64 {
-    p.len("dx").hypot(p.len("dy")) + p.len("spread").abs() + T * p.len("blur").abs() + 4.0
+    let [dx, dy] = crate::styles::shadow_offset(p, 6.0, 8.0);
+    (dx as f64).hypot(dy as f64) + p.len("spread").abs() + T * p.len("blur").abs() + 4.0
 }
 
 fn inner_shadow(p: &Params) -> f64 {
-    p.len("dx").hypot(p.len("dy")) + p.len("choke").abs() + T * p.len("blur").abs() + 4.0
+    let [dx, dy] = crate::styles::shadow_offset(p, 4.0, 5.0);
+    (dx as f64).hypot(dy as f64) + p.len("choke").abs() + T * p.len("blur").abs() + 4.0
 }
 
 fn outer_glow(p: &Params) -> f64 {

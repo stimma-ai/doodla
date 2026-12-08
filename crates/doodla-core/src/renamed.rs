@@ -46,12 +46,44 @@ pub static RENAMED: &[Renamed] = &[
     // `t` is the program's time in seconds everywhere; 0..1 growth is `progress`.
     r(GROWTH, "t", "progress"),
     r(&["field_mix"], "t", "mix"),
+    // effects
+    r(CENTERED_EFFECTS, "x", "center"),
+    r(CENTERED_EFFECTS, "y", "center"),
+    r(&["drop_shadow", "inner_shadow"], "dx", "shadow_offset"),
+    r(&["drop_shadow", "inner_shadow"], "dy", "shadow_offset"),
+    r(&["bevel", "gray_emboss"], "angle", "light_angle"),
+    r(&["bevel"], "altitude", "light_elevation"),
+    r(&["bevel"], "highlight", "highlight_color"),
+    r(&["bevel"], "shadow", "shadow_color"),
+    r(&["long_shadow", "layer_style"], "angle", "shadow_angle"),
+    r(&["oil_paint"], "light", "light_angle"),
+    r(&["neon"], "intensity", "strength"),
+    r(&["cartoon"], "ink", "ink_color"),
+    r(&["dither"], "mono", "monochrome"),
+    r(&["gray_emboss"], "keep_color", "monochrome (keep_color=True is monochrome=False)"),
+];
+
+/// Effects that take one `center=(x, y)` in place of `x=` and `y=`.
+const CENTERED_EFFECTS: &[&str] = &[
+    "bulge",
+    "chromatic_aberration",
+    "kaleidoscope",
+    "lens_distortion",
+    "lens_flare",
+    "light_rays",
+    "mirror",
+    "pinch",
+    "polar",
+    "ripple",
+    "spherize",
+    "twirl",
+    "vignette",
 ];
 
 /// The error message for op `op` called with the old keyword `old`, if it was renamed.
 pub fn message(op: &str, old: &str) -> Option<String> {
     let hit = RENAMED.iter().find(|e| e.old == old && e.ops.contains(&op))?;
-    let is_name = hit.new.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '=');
+    let is_name = hit.new.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
     Some(if is_name {
         format!("{op}() has no argument '{old}': it is called '{}' now.", hit.new)
     } else {

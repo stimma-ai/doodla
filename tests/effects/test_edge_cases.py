@@ -137,7 +137,7 @@ def test_bevel_paint_applies_color_alpha_once():
     peaks = []
     for c in ("white", "#ffffff80"):
         layer = L(a.copy())
-        layer.bevel(size=4, style="chisel", angle=0, altitude=0, highlight=c, highlight_opacity=1,
+        layer.bevel(size=4, style="chisel", light_angle=0, light_elevation=0, highlight_color=c, highlight_opacity=1,
                     shadow_opacity=0, effect_only=True)
         peaks.append(layer.numpy()[..., 3].max())
     assert abs(peaks[1] / peaks[0] - 128 / 255) < 0.01
@@ -166,7 +166,7 @@ def test_styles_refuse_growth_that_cannot_fit():
     a = np.zeros((32, 32, 4), np.float32)
     a[8:24, 8:24] = 1
     with pytest.raises(ValueError, match="drop_shadow"):
-        L(a).drop_shadow(dx=1e6, dy=1e6, blur=0)
+        L(a).drop_shadow(shadow_offset=(1e6, 1e6), blur=0)
 
 
 # -- Distortions -------------------------------------------------------------------
@@ -235,7 +235,7 @@ def shadow_past_the_corner(p):
     g.no_stroke()
     g.fill(0, 0, 255)
     g.rect(20, 15, 20, 15)
-    g.drop_shadow(dx=6, dy=6, blur=1, opacity=1)
+    g.drop_shadow(shadow_offset=(6, 6), blur=1, opacity=1)
 
 
 def test_expanded_render_keeps_growth_right_and_below():

@@ -9,12 +9,11 @@ pub fn doc_to_px(layer: &Layer, x: f64, y: f64) -> (f32, f32) {
     (((x - layer.origin.0) * layer.density) as f32, ((y - layer.origin.1) * layer.density) as f32)
 }
 
-/// The point given by the optional `x` and `y` parameters, in pixels of `layer`; each
-/// missing coordinate falls back to the center of `frame` (the document, `ctx.canvas`,
-/// so a region render places it where the full render does).
+/// The point given by the optional `center` parameter, in pixels of `layer`; without
+/// it, the center of `frame` (the document, `ctx.canvas`, so a region render places it
+/// where the full render does).
 pub fn center(p: &Params, layer: &Layer, frame: Rect) -> (f32, f32) {
-    let x = if p.is_set("x") { p.f("x") } else { frame.x + frame.w / 2.0 };
-    let y = if p.is_set("y") { p.f("y") } else { frame.y + frame.h / 2.0 };
+    let [x, y] = p.point_doc("center").unwrap_or([frame.x + frame.w / 2.0, frame.y + frame.h / 2.0]);
     doc_to_px(layer, x, y)
 }
 

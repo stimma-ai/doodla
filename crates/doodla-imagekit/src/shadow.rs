@@ -330,7 +330,7 @@ pub fn apply(layer: &mut Layer, s: &Shadow, color: Color) -> Result<()> {
         // by `blur`, then put it under the picture.
         let mut ext = layer.clone();
         let args = vec![
-            ("angle".to_string(), Value::Float(s.angle as f64)),
+            ("shadow_angle".to_string(), Value::Float(s.angle as f64)),
             px_arg("length", s.distance),
             ("color".to_string(), Value::Color(Color::WHITE)),
             ("fade".to_string(), Value::Float(0.85)),

@@ -5,7 +5,7 @@
 //! title.layer_style("sticker")                       # white die-cut border, soft shadow
 //! badge.layer_style("badge", color="#5a3a00")         # bevel, dark outline, shadow
 //! sign.layer_style("neon_sign", color="#2fe6ff")      # glass tube and glow (on dark)
-//! icon.layer_style("long_shadow", angle="45deg")      # flat icon with a long shadow
+//! icon.layer_style("long_shadow", shadow_angle="45deg")      # flat icon with a long shadow
 //! seal.layer_style("embossed", color="#f3efe6")       # raised paper (see emboss)
 //! name.layer_style("glow_title", color="#ffcf5a")     # warm glow (on dark)
 //! ```
@@ -35,7 +35,7 @@ pub const LAYER_STYLE: OpSpec = OpSpec {
     doc: "Finishes type or an icon in one call with a tuned stack of layer styles: sticker (white die-cut border and soft shadow), badge (bevel, outline and shadow), neon_sign (glowing tube, best on dark), long_shadow (flat icon), embossed (raised paper; emboss in the relief family is the full material), glow_title (glow on dark). Example: title.layer_style('badge', color='#5a3a00', size=4).",
     params: &[
         ParamSpec::choice("look", &LOOKS, "sticker").doc(
-            "sticker: layer_style('sticker'); badge: layer_style('badge', color='#5a3a00'); neon_sign: layer_style('neon_sign', color='#2fe6ff'); long_shadow: layer_style('long_shadow', angle='45deg'); embossed: layer_style('embossed', color='#f3efe6'); glow_title: layer_style('glow_title', color='#ffcf5a').",
+            "sticker: layer_style('sticker'); badge: layer_style('badge', color='#5a3a00'); neon_sign: layer_style('neon_sign', color='#2fe6ff'); long_shadow: layer_style('long_shadow', shadow_angle='45deg'); embossed: layer_style('embossed', color='#f3efe6'); glow_title: layer_style('glow_title', color='#ffcf5a').",
         ),
         ParamSpec::color("color", "")
             .optional()
@@ -44,7 +44,7 @@ pub const LAYER_STYLE: OpSpec = OpSpec {
             .range(0.0, 1e5)
             .sweep(2.0, 14.0)
             .doc("Scale of the whole stack (outline width, bevel, shadow distance), in document units."),
-        ParamSpec::angle("angle", std::f64::consts::FRAC_PI_4)
+        ParamSpec::angle("shadow_angle", std::f64::consts::FRAC_PI_4)
             .sweep(0.0, std::f64::consts::TAU)
             .doc("Direction shadows fall, in radians (default: down and to the right); light comes from the other side."),
     ],
@@ -54,6 +54,11 @@ pub const LAYER_STYLE: OpSpec = OpSpec {
 /// A length in pixels as an argument.
 fn px(name: &str, v: f64) -> (String, Value) {
     (name.to_string(), Value::Str(format!("{v}px")))
+}
+
+/// An offset `(dx, dy)` in pixels as an argument.
+fn offset(name: &str, dx: f64, dy: f64) -> (String, Value) {
+    (name.to_string(), Value::List(vec![Value::Str(format!("{dx}px")), Value::Str(format!("{dy}px"))]))
 }
 
 fn num(name: &str, v: f64) -> (String, Value) {
@@ -75,7 +80,7 @@ fn accent(p: &Params, fallback: &str) -> Color {
 
 fn layer_style(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let s = p.len("size");
-    let ang = p.angle("angle");
+    let ang = p.angle("shadow_angle");
     let look = p.s("look").to_string();
     let env = Env { density: ctx.density, inch: ctx.inch, extent: ctx.extent, canvas: ctx.canvas, seed: ctx.seed };
     let mut reg = Registry::new();
@@ -92,13 +97,13 @@ fn layer_style(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let line = accent(p, "#3a2a14");
             call(
                 "bevel",
-                vec![px("size", 2.0 * s), num("gloss", 0.45), num("angle", light), num("highlight_opacity", 0.8)],
+                vec![px("size", 2.0 * s), num("gloss", 0.45), num("light_angle", light), num("highlight_opacity", 0.8)],
                 layer,
             )?;
             call("outline", vec![px("width", s), col("color", line)], layer)?;
             call(
                 "drop_shadow",
-                vec![px("dx", 1.2 * s * sx), px("dy", 1.2 * s * sy), px("blur", 1.3 * s), num("opacity", 0.5)],
+                vec![offset("shadow_offset", 1.2 * s * sx, 1.2 * s * sy), px("blur", 1.3 * s), num("opacity", 0.5)],
                 layer,
             )?;
         }
@@ -110,7 +115,7 @@ fn layer_style(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             let shade = accent(p, "#00000047");
             call(
                 "long_shadow",
-                vec![num("angle", ang), px("length", 40.0 * s), col("color", shade), num("fade", 0.35)],
+                vec![num("shadow_angle", ang), px("length", 40.0 * s), col("color", shade), num("fade", 0.35)],
                 layer,
             )?;
         }
@@ -124,8 +129,8 @@ fn layer_style(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
                     px("size", 1.2 * s),
                     num("depth", 0.7),
                     px("soften", 0.35 * s),
-                    num("angle", light),
-                    num("altitude", 0.75),
+                    num("light_angle", light),
+                    num("light_elevation", 0.75),
                     num("highlight_opacity", 0.9),
                     num("shadow_opacity", 0.45),
                     text("side", "both"),
@@ -134,7 +139,7 @@ fn layer_style(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             )?;
             call(
                 "drop_shadow",
-                vec![px("dx", 0.25 * s * sx), px("dy", 0.25 * s * sy), px("blur", 0.5 * s), num("opacity", 0.18)],
+                vec![offset("shadow_offset", 0.25 * s * sx, 0.25 * s * sy), px("blur", 0.5 * s), num("opacity", 0.18)],
                 layer,
             )?;
         }
@@ -158,7 +163,7 @@ fn layer_style(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             )?;
             call(
                 "drop_shadow",
-                vec![px("dx", 0.6 * s * sx), px("dy", 0.6 * s * sy), px("blur", 1.4 * s), num("opacity", 0.35)],
+                vec![offset("shadow_offset", 0.6 * s * sx, 0.6 * s * sy), px("blur", 1.4 * s), num("opacity", 0.35)],
                 layer,
             )?;
         }
