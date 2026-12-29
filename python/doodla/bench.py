@@ -98,6 +98,10 @@ def time_program(program, px: int, runs: int = 3, budget: float = 6.0) -> float:
 
 def run_family(family: str, sizes=SIZES, ops: list[str] | None = None) -> dict:
     """Benchmarks one family and returns the results as plain data."""
+    if family == "video":
+        from . import _video_bench
+
+        return _video_bench.run_video(ops=ops)
     mod = sheets.module(family)
     result: dict[str, Any] = {
         "family": family,
@@ -149,6 +153,10 @@ def load(family: str) -> dict | None:
 
 def table(result: dict, previous: dict | None = None) -> str:
     """The results as a plain-text table, with the change against ``previous``."""
+    if result.get("family") == "video":
+        from . import _video_bench
+
+        return _video_bench.table_video(result, previous)
     sizes = [str(s) for s in result["sizes"]]
     head = ["op", "kind"] + [f"{s} ms" for s in sizes] + ["target", ""]
     if previous:
@@ -188,10 +196,11 @@ def run(family: str = "all", sizes=SIZES, compare: bool = False, write: bool = T
     fams = sheets.families() if family == "all" else [family]
     out = {}
     for fam in fams:
-        has_ops = any(s["kind"] != "method" for s in sheets.specs(fam))
-        mod = sheets.module(fam)
-        if not has_ops and not getattr(mod, "PROGRAMS", None):
-            continue
+        if fam != "video":
+            has_ops = any(s["kind"] != "method" for s in sheets.specs(fam))
+            mod = sheets.module(fam)
+            if not has_ops and not getattr(mod, "PROGRAMS", None):
+                continue
         previous = load(fam)
         t0 = time.perf_counter()
         result = run_family(fam, sizes, ops)
