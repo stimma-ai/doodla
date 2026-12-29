@@ -57,6 +57,24 @@ bleed, and ``p.bleed_box`` is the rectangle to fill. Where the art stops at the
 trim, the bleed repeats the trim's edge pixels and the facts say so.
 ``image.trim`` is the finished piece in pixels.
 
+### `dd.render_frames(program, times, props=None, *, width=None, height=None, dpi=None, density=None, long_edge=None, seed=None, only=None, format='rgba_premul', dither=False)`
+
+Renders a sequence of frames for ``program`` at each time in ``times``,
+reusing the canvas and named-layer pixel buffers across frames.
+
+Returns a generator yielding one frame per time in ``times``, encoded according
+to ``format``:
+
+- ``"rgba_premul"`` (default): packed 8-bit premultiplied sRGB RGBA ``bytes``
+  (``width * height * 4`` bytes).
+- ``"rgba"``: packed 8-bit straight-alpha sRGB RGBA ``bytes``.
+- ``"numpy_premul"``: float32 ``(h, w, 4)`` premultiplied sRGB NumPy array.
+- ``"numpy"``: float32 ``(h, w, 4)`` straight-alpha sRGB NumPy array.
+- ``"image"``: an ``Image`` (as from ``render(..., facts=False)``).
+
+``dither=True`` enables blue-noise dithering for the 8-bit byte formats.
+``only="name"`` outputs a single named layer on transparency.
+
 ### `dd.look(img, grid=True, region=None, only=None, density=None, step=None, backdrop='checker', facts=False, path=None)`
 
 An inspection view of a render (an Image, a Layer or an image path).
@@ -98,6 +116,7 @@ what was drawn. Also usable as a ``dd.Image`` prop value.
 
 - `save(path, bits=8, dither=True, quality=92, background='white', dpi=None)`: Writes ``.png`` (``bits`` 8 or 16; 8-bit is dithered unless ``dither`` is false) or ``.jpg`` (``quality`` 1..100, transparency flattened onto ``background``). The file records the print resolution (``dpi``, default the render's own ``image.dpi``) so layout and print software open it at its real size. Returns the path.
 - `numpy(premultiplied=False)`: Float32 RGBA pixels, shape ``(h, w, 4)``, sRGB, straight alpha unless ``premultiplied``.
+- `rgba_bytes(premultiplied=False, dither=False)`: Packed 8-bit sRGB RGBA bytes (``width * height * 4``), straight alpha unless ``premultiplied``. Set ``dither=True`` to blue-noise dither smooth gradients.
 - `look(**kwargs)`: Inspection view; see ``doodla.look``.
 
 ## Conventions

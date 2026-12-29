@@ -70,6 +70,23 @@ pub fn set_origin(layer: &Bound<'_, PyLayer>, x: f64, y: f64) -> PyResult<()> {
     Ok(())
 }
 
+/// Moves a layer's pixel buffer out into a plain `Layer`, leaving `layer` empty.
+/// Used by the program renderer to hand finished surfaces directly to `Image`
+/// without copying their pixels.
+#[pyfunction]
+pub fn take_layer(layer: &Bound<'_, PyLayer>) -> PyLayer {
+    let mut l = layer.borrow_mut();
+    let prev = std::mem::replace(&mut l.inner, Arc::new(Layer::default()));
+    PyLayer { inner: prev }
+}
+
+/// Returns a plain `Layer` sharing `layer`'s pixel buffer copy-on-write (any later
+/// mutation copies automatically via `Arc::make_mut`).
+#[pyfunction]
+pub fn share_layer(layer: &Bound<'_, PyLayer>) -> PyLayer {
+    PyLayer { inner: layer.borrow().inner.clone() }
+}
+
 /// The document rectangle a canvas belongs to, when it is a region of a larger
 /// document: its `_document` attribute `(x, y, w, h)`, set by the program renderer.
 /// Verbs that fill "the whole canvas" with an image place it on this rectangle so a

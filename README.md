@@ -71,9 +71,13 @@ glow, water) reads it unless the call passes its own `t=`. Sizes are numbers in 
 (`"5in"`, `"210mm"`, `"a5"`), which set the unit to points.
 
 `dd.render(program, props, long_edge=|width=|height=|dpi=|density=, seed=, t=,
-region=, only=)` returns an `Image` with `.save()`, `.numpy()`, `.facts`, `.layers`,
-`.timings` and `.dpi`. Named layers (`p.layer("name", blend=, opacity=)`) composite in
-creation order. Errors inside a program point at the program's own line.
+region=, only=)` returns an `Image` with `.save()`, `.numpy()`, `.rgba_bytes()`,
+`.facts`, `.layers`, `.timings` and `.dpi`. For frame-by-frame animation,
+`dd.render_frames(program, times, props, ..., format="rgba_premul")` yields raw
+8-bit RGBA bytes (or `"rgba"`, `"numpy_premul"`, `"numpy"`, `"image"`) while
+reusing canvas buffers across frames. Named layers (`p.layer("name", blend=,
+opacity=)`) composite in creation order. Errors inside a program point at the
+program's own line.
 
 For a print shop, `dd.render(program, dpi=300, bleed=True)` renders past the trim by
 0.125 in (or `bleed="3mm"`) on every side. Positions do not move: draw backgrounds

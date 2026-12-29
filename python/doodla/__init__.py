@@ -13,13 +13,13 @@ from . import canvas as _canvas
 from .canvas import *  # noqa: F403 - the p5 constants, Path and Gradient
 from .look import compare, look
 from .program import Color, Program, load_program, program, prop, props
-from .render import Image, ProgramError, render
+from .render import Image, ProgramError, render, render_frames
 
 __version__ = _native.__version__
 
 __all__ = ["Canvas", "Field", "Layer", "help", "load_image", "ops"]
 __all__ += ["Color", "Image", "Program", "ProgramError", "compare", "load_program", "look", "program", "prop",
-            "props", "render"]
+            "props", "render", "render_frames"]
 __all__ += [n for n in _canvas.__all__ if n != "Canvas"]
 __all__ += _install(globals())
 

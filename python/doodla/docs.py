@@ -481,11 +481,11 @@ def index_markdown(families: dict[str, list[dict]]) -> str:
     lines = [HEADER + "# doodla API", "",
              "Programs, rendering and inspection are below. Ops are listed per family; "
              "[p5.md](p5.md) has the drawing verbs.", "", "## Programs and rendering", ""]
-    for name in ("program", "prop", "props", "render", "look", "compare", "help", "ops", "load_image"):
+    for name in ("program", "prop", "props", "render", "render_frames", "look", "compare", "help", "ops", "load_image"):
         fn = getattr(dd, name)
         lines += [f"### `dd.{name}{_sig(fn)}`", "", inspect.cleandoc(fn.__doc__ or ""), ""]
     lines += ["### `dd.Image`", "", inspect.cleandoc(dd.Image.__doc__ or ""), ""]
-    for n in ("save", "numpy", "look"):
+    for n in ("save", "numpy", "rgba_bytes", "look"):
         m = getattr(dd.Image, n)
         lines += [f"- `{n}{_sig(m)}`: {_first_para(m.__doc__)}"]
     lines += ["", CONVENTIONS]

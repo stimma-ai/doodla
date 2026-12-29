@@ -7,6 +7,7 @@ use doodla_core::{Field, Layer, Rect};
 use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use std::sync::Arc;
 
 /// RGBA pixels with a density (pixels per document unit). Filters and materials are
@@ -106,6 +107,20 @@ impl PyLayer {
             }
         }
         Ok(PyArray1::from_vec(py, data).reshape([l.height, l.width, 4])?.into_any())
+    }
+
+    /// Packed 8-bit sRGB RGBA bytes (`width * height * 4`), straight alpha unless
+    /// `premultiplied`. Set `dither=True` to blue-noise dither smooth gradients.
+    #[pyo3(signature = (premultiplied = false, dither = false))]
+    fn rgba_bytes<'py>(&self, py: Python<'py>, premultiplied: bool, dither: bool) -> PyResult<Bound<'py, PyBytes>> {
+        let layer = self.inner.clone();
+        let (w, h) = (layer.width, layer.height);
+        if w == 0 || h == 0 {
+            return Err(PyValueError::new_err("cannot encode an empty layer"));
+        }
+        PyBytes::new_with(py, w * h * 4, |buf| {
+            py.detach(|| image::write_rgba_u8(&layer, buf, premultiplied, dither)).map_err(to_pyerr)
+        })
     }
 
     /// Writes a PNG (`bits` 8, blue-noise dithered unless `dither` is false, or 16)

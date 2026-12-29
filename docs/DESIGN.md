@@ -74,7 +74,8 @@ Not goals: an interactive paint program, a GPU renderer, 3D, a UI.
 - Gradients interpolate in OKLab by default (`space=` selects sRGB, linear or
   OKLCH). `lerp_color` stays p5-compatible (mixed in the current color mode, as p5 does).
 - Export: PNG 8-bit (with blue-noise or ordered dither on by default to stop
-  banding) and 16-bit; JPEG; raw float to numpy.
+  banding) and 16-bit; JPEG; raw float to numpy; packed 8-bit RGBA bytes via
+  `.rgba_bytes(premultiplied=, dither=)`.
 
 ## Units and density
 
@@ -183,7 +184,10 @@ print(img.facts)
   `seed` and `t` are always available.
 - `dd.render(program_or_path, props=None, *, width=None, height=None,
   dpi=None, density=None, seed=None, t=None, region=None, only=None)` returns
-  an `Image` with `.save()`, `.numpy()`, `.facts`, `.layers`.
+  an `Image` with `.save()`, `.numpy()`, `.rgba_bytes()`, `.facts`, `.layers`.
+- `dd.render_frames(program_or_path, times, props=None, *, ..., format="rgba_premul",
+  dither=False)` yields one frame per time while reusing canvas and named-layer
+  buffers across frames.
 - `dd.Canvas(w, h, density=1)` for direct imperative use without a program.
 - Layers: `g = p.layer("border", blend=, opacity=)` returns a named surface the
   size of the canvas with the full drawing API; named layers composite over the

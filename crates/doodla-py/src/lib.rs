@@ -33,6 +33,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render::crop, m)?)?;
     m.add_function(wrap_pyfunction!(render::blend_modes, m)?)?;
     m.add_function(wrap_pyfunction!(render::set_origin, m)?)?;
+    m.add_function(wrap_pyfunction!(render::take_layer, m)?)?;
+    m.add_function(wrap_pyfunction!(render::share_layer, m)?)?;
     m.add_function(wrap_pyfunction!(bundled_fallback_font, m)?)?;
     canvas::register(m)?;
     Ok(())

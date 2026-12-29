@@ -206,6 +206,20 @@ class Program:
             raise ValueError(f"safe margin {safe!r} leaves no room inside a {w:g} x {h:g} document")
         self.file = inspect.getsourcefile(fn) or "<program>"
         self.schema = _schema(fn)
+        sig = inspect.signature(fn)
+        self._param_names = frozenset(sig.parameters)
+        self._accepts_any = any(p.kind is p.VAR_KEYWORD for p in sig.parameters.values())
+        self._schema_by_name = {e["name"]: e for e in self.schema}
+        self._defaults = {e["name"]: e["default"] for e in self.schema}
+        self._required = tuple(e["name"] for e in self.schema if e["required"])
+        self._coerce_defaults = tuple(
+            e for e in self.schema
+            if e["default"] is not None and (
+                e["type"] in ("image", "color")
+                or (e["type"] in ("list[image]", "list[color]") and isinstance(e["default"], list))
+            )
+        )
+        self._unused_props_cache: list[str] | None = None
         functools.update_wrapper(self, fn)
 
     @property
@@ -225,6 +239,12 @@ class Program:
 
         return render(self, props, **kwargs)
 
+    def render_frames(self, times, props: dict | None = None, **kwargs):
+        """Shorthand for ``dd.render_frames(self, times, props, ...)``."""
+        from .render import render_frames
+
+        return render_frames(self, times, props, **kwargs)
+
     def props(self) -> list[dict]:
         """The props schema as plain data."""
         return [{k: (_jsonable(v) if k == "default" else v) for k, v in e.items() if k != "implicit"}
@@ -234,31 +254,31 @@ class Program:
         """Prop values for a render: defaults overridden by ``props`` (checked and
         converted), plus ``seed`` and ``t`` when given. A required prop (one without a
         default) must be in ``props``."""
-        by_name = {e["name"]: e for e in self.schema}
-        values = {e["name"]: e["default"] for e in self.schema}
-        missing = [e["name"] for e in self.schema if e["required"] and e["name"] not in (props or {})]
-        if missing:
-            raise TypeError(f"{self.name} needs the prop{'s' if len(missing) > 1 else ''} "
-                            f"{', '.join(repr(m) for m in missing)}, which {'have' if len(missing) > 1 else 'has'} "
-                            f"no default")
-        for k, v in (props or {}).items():
-            if k not in by_name:
-                close = difflib.get_close_matches(k, list(by_name), n=1)
-                hint = f" Did you mean '{close[0]}'?" if close else ""
-                raise TypeError(f"{self.name} has no prop '{k}'.{hint} Props: {', '.join(by_name)}")
-            values[k] = coerce(by_name[k], v)
+        by_name = self._schema_by_name
+        values = self._defaults.copy()
+        if self._required:
+            given = props or ()
+            missing = [m for m in self._required if m not in given]
+            if missing:
+                raise TypeError(f"{self.name} needs the prop{'s' if len(missing) > 1 else ''} "
+                                f"{', '.join(repr(m) for m in missing)}, which {'have' if len(missing) > 1 else 'has'} "
+                                f"no default")
+        if props:
+            for k, v in props.items():
+                if k not in by_name:
+                    close = difflib.get_close_matches(k, list(by_name), n=1)
+                    hint = f" Did you mean '{close[0]}'?" if close else ""
+                    raise TypeError(f"{self.name} has no prop '{k}'.{hint} Props: {', '.join(by_name)}")
+                values[k] = coerce(by_name[k], v)
         if seed is not None:
             values["seed"] = int(seed)
         if t is not None:
             values["t"] = float(t)
-        for e in self.schema:
-            v = values[e["name"]]
-            if e["name"] in (props or {}) or v is None:
-                continue
-            # Defaults get the same conversion as given values: files become images,
-            # color names become Color values.
-            if e["type"] in ("image", "color") or (e["type"] in ("list[image]", "list[color]") and isinstance(v, list)):
-                values[e["name"]] = coerce(e, v)
+        if self._coerce_defaults:
+            given = props or ()
+            for e in self._coerce_defaults:
+                if e["name"] not in given:
+                    values[e["name"]] = coerce(e, values[e["name"]])
         return values
 
 

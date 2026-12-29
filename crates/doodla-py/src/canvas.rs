@@ -19,7 +19,7 @@ use doodla_vector::{Affine, BezPath, FillRule, Point, Vec2};
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyList, PyString, PyTuple};
 use std::sync::Arc;
 
 fn verr(msg: impl Into<String>) -> PyErr {
@@ -964,7 +964,8 @@ impl PyCanvas {
         if !(width > 0.0 && height > 0.0 && density > 0.0) {
             return Err(verr("Canvas width, height and density must be positive"));
         }
-        let mut l = Layer::with_doc_size(width, height, density);
+        let (pw, ph) = Layer::doc_pixels(width, height, density);
+        let mut l = Layer::new_tracked(pw, ph, density);
         if let Some(bg) = background {
             if !bg.is_none() {
                 l.fill(color_of(bg, &ColorMode::default())?);
@@ -989,6 +990,76 @@ impl PyCanvas {
         slf.as_super().inner = l;
         if size_changed {
             slf.st_mut().drop_clips();
+        }
+    }
+
+    /// Resets all drawing state and clears the pixel buffer for reuse on another frame
+    /// without reallocating when the pixel dimensions match and the buffer is unshared.
+    #[pyo3(signature = (width, height, density = 1.0, origin_x = 0.0, origin_y = 0.0))]
+    fn _reset_for_frame(
+        mut slf: PyRefMut<'_, Self>,
+        width: f64,
+        height: f64,
+        density: f64,
+        origin_x: f64,
+        origin_y: f64,
+    ) -> PyResult<()> {
+        if !(width > 0.0 && height > 0.0 && density > 0.0 && origin_x.is_finite() && origin_y.is_finite()) {
+            return Err(verr("Canvas width, height and density must be positive and origin finite"));
+        }
+        let (pw, ph) = Layer::doc_pixels(width, height, density);
+        slf.state = Some(Box::new(Canvas2D::new()));
+        slf.noise_seed = 0;
+        slf.noise_octaves = 4;
+        slf.noise_falloff = 0.5;
+        slf.perlin = None;
+        slf.maxes = default_maxes();
+        let sup = slf.as_super();
+        if let Some(l) = Arc::get_mut(&mut sup.inner) {
+            if l.width == pw && l.height == ph {
+                l.density = density;
+                l.origin = (origin_x, origin_y);
+                l.clear_transparent();
+                l.dirty_rows = Some((0, 0));
+                return Ok(());
+            }
+        }
+        let mut l = Layer::new_tracked(pw, ph, density);
+        l.origin = (origin_x, origin_y);
+        sup.inner = Arc::new(l);
+        Ok(())
+    }
+
+    /// Encodes packed 8-bit RGBA bytes and clears this canvas to transparent black
+    /// in the same pass when unshared, avoiding a separate full-frame clear before
+    /// the next frame.
+    #[pyo3(signature = (premultiplied = false, dither = false))]
+    fn _rgba_bytes_and_clear<'py>(
+        mut slf: PyRefMut<'_, Self>,
+        py: Python<'py>,
+        premultiplied: bool,
+        dither: bool,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let sup = slf.as_super();
+        let (w, h) = (sup.inner.width, sup.inner.height);
+        if w == 0 || h == 0 {
+            return Err(verr("cannot encode an empty layer"));
+        }
+        if Arc::strong_count(&sup.inner) == 1 {
+            let taken = std::mem::replace(&mut sup.inner, Arc::new(Layer::default()));
+            let mut owned = Arc::try_unwrap(taken).unwrap();
+            let res = PyBytes::new_with(py, w * h * 4, |buf| {
+                py.detach(|| doodla_core::image::write_rgba_u8_and_clear(&mut owned, buf, premultiplied, dither))
+                    .map_err(to_pyerr)
+            });
+            owned.dirty_rows = Some((0, 0));
+            sup.inner = Arc::new(owned);
+            res
+        } else {
+            let layer = sup.inner.clone();
+            PyBytes::new_with(py, w * h * 4, |buf| {
+                py.detach(|| doodla_core::image::write_rgba_u8(&layer, buf, premultiplied, dither)).map_err(to_pyerr)
+            })
         }
     }
 
@@ -1463,6 +1534,7 @@ impl PyCanvas {
     fn _opaque_filter(mut slf: PyRefMut<'_, Self>) {
         let sup = slf.as_super();
         let l = Arc::make_mut(&mut sup.inner);
+        l.mark_all_dirty();
         for px in l.data.chunks_exact_mut(4) {
             let a = px[3];
             if a > 0.0 && a < 1.0 {
@@ -1951,6 +2023,7 @@ impl PyCanvas {
         if shape != [l.height, l.width, 4] {
             return Err(verr(format!("pixels must have shape ({}, {}, 4), got {shape:?}", l.height, l.width)));
         }
+        l.mark_all_dirty();
         let k = if is_u8 { 1.0 / 255.0 } else { 1.0 };
         // Like a canvas's clamped pixel bytes: out-of-range values clamp, NaN is 0.
         let c = |v: f32| if v.is_nan() { 0.0 } else { (v * k).clamp(0.0, 1.0) };
@@ -1984,6 +2057,7 @@ impl PyCanvas {
             Err(f) => f,
         };
         let g = f.on_grid_of(l);
+        l.mark_all_dirty();
         for (px, m) in l.data.chunks_exact_mut(4).zip(&g.data) {
             let m = m.clamp(0.0, 1.0);
             px.iter_mut().for_each(|v| *v *= m);
