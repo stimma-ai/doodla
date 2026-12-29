@@ -11,7 +11,12 @@ use harfrust::Tag;
 use harfrust::font::Font as HrFont;
 use harfrust::font::Variation;
 use read_fonts::TableProvider;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
+
+type InstanceKey = (u32, Vec<(String, u32)>);
+type InstanceCache = HashMap<InstanceKey, HrFont>;
 
 /// A font face: one file (or one font of a collection) with what is needed to match
 /// and use it.
@@ -39,6 +44,8 @@ pub struct Face {
     pub source: (u64, usize, u32),
     /// Metrics per em (ascent and cap height positive up).
     pub metrics: FaceMetrics,
+    /// Cached variable-font instances keyed by `(weight_bits, sorted_axes_bits)`.
+    instances: RwLock<InstanceCache>,
 }
 
 /// A variation axis of a face.
@@ -137,7 +144,20 @@ impl Face {
             cap_height: cap / upem,
             x_height: xh / upem,
         };
-        Face { font, family, style_name, weight, italic, axes, upem, bundled, id: 0, source: (0, 0, 0), metrics }
+        Face {
+            font,
+            family,
+            style_name,
+            weight,
+            italic,
+            axes,
+            upem,
+            bundled,
+            id: 0,
+            source: (0, 0, 0),
+            metrics,
+            instances: RwLock::new(HashMap::new()),
+        }
     }
 
     /// The axis with this tag, if the face is variable along it.
@@ -215,9 +235,24 @@ impl Face {
         if all_default {
             return self.font.clone();
         }
+        let mut key_axes: Vec<(String, u32)> = vars.iter().map(|(t, v)| (t.clone(), v.to_bits())).collect();
+        key_axes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let key = (weight.to_bits(), key_axes);
+        if let Ok(cache) = self.instances.read() {
+            if let Some(cached) = cache.get(&key) {
+                return cached.clone();
+            }
+        }
         let vars: Vec<Variation> =
             vars.iter().filter_map(|(t, v)| tag_from_str(t).map(|t| Variation::new(t, *v))).collect();
-        self.font.instance_builder().variations(vars).build()
+        let built = self.font.instance_builder().variations(vars).build();
+        if let Ok(mut cache) = self.instances.write() {
+            if cache.len() >= 128 {
+                cache.clear();
+            }
+            cache.insert(key, built.clone());
+        }
+        built
     }
 }
 
@@ -242,14 +277,25 @@ pub fn tag_from_str(s: &str) -> Option<Tag> {
     Some(Tag::new(&t))
 }
 
-/// One bundled font file (deflate-compressed by `build.rs`).
+/// One bundled font file (deflate-compressed by `build.rs`) with static metadata so
+/// it can be matched without decompressing unrelated fonts at startup.
 struct Bundled {
+    family: &'static str,
+    italic: bool,
+    weight_min: f32,
+    weight_max: f32,
     data: &'static [u8],
 }
 
 macro_rules! bundled {
-    ($name:literal) => {
-        Bundled { data: include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".ttf.deflate")) }
+    ($name:literal, $family:literal, $italic:expr, $wmin:expr, $wmax:expr) => {
+        Bundled {
+            family: $family,
+            italic: $italic,
+            weight_min: $wmin,
+            weight_max: $wmax,
+            data: include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".ttf.deflate")),
+        }
     };
 }
 
@@ -258,18 +304,25 @@ macro_rules! bundled {
 /// frontends register them on demand with [`bundled_fallback_font`]).
 fn bundled_files() -> Vec<Bundled> {
     let mut files = vec![
-        bundled!("inter_roman"),
-        bundled!("inter_italic"),
-        bundled!("ebgaramond_roman"),
-        bundled!("ebgaramond_italic"),
-        bundled!("playfair_roman"),
-        bundled!("playfair_italic"),
-        bundled!("greatvibes_regular"),
-        bundled!("jetbrainsmono_roman"),
-        bundled!("jetbrainsmono_italic"),
+        bundled!("inter_roman", "Inter", false, 100.0, 900.0),
+        bundled!("inter_italic", "Inter", true, 100.0, 900.0),
+        bundled!("ebgaramond_roman", "EB Garamond", false, 400.0, 800.0),
+        bundled!("ebgaramond_italic", "EB Garamond", true, 400.0, 800.0),
+        bundled!("playfair_roman", "Playfair Display", false, 400.0, 900.0),
+        bundled!("playfair_italic", "Playfair Display", true, 400.0, 900.0),
+        bundled!("greatvibes_regular", "Great Vibes", false, 400.0, 400.0),
+        bundled!("jetbrainsmono_roman", "JetBrains Mono", false, 100.0, 800.0),
+        bundled!("jetbrainsmono_italic", "JetBrains Mono", true, 100.0, 800.0),
     ];
     if cfg!(feature = "fallback-fonts") {
-        files.extend(FALLBACK_DATA.iter().map(|&(_, data)| Bundled { data }));
+        let meta = [
+            ("Noto Naskh Arabic", 400.0, 700.0),
+            ("Noto Sans Hebrew", 100.0, 900.0),
+            ("Noto Sans Devanagari", 100.0, 900.0),
+        ];
+        for (&(_, data), (family, wmin, wmax)) in FALLBACK_DATA.iter().zip(meta) {
+            files.push(Bundled { family, italic: false, weight_min: wmin, weight_max: wmax, data });
+        }
     }
     files
 }
@@ -438,23 +491,76 @@ pub fn canonical_lang(tag: &str) -> String {
     t.to_string()
 }
 
-/// Every face this process knows: the bundled set first, then registered fonts.
+/// One lazily-inflated bundled font slot.
+struct BundledSlot {
+    id: usize,
+    family: &'static str,
+    norm_family: String,
+    italic: bool,
+    weight_min: f32,
+    weight_max: f32,
+    data: &'static [u8],
+    face: OnceLock<Option<Arc<Face>>>,
+}
+
+impl BundledSlot {
+    fn get(&self) -> Option<Arc<Face>> {
+        self.face
+            .get_or_init(|| {
+                Face::from_deflated(self.data, true).ok().map(|mut f| {
+                    f.id = self.id;
+                    Arc::new(f)
+                })
+            })
+            .clone()
+    }
+
+    fn score(&self, weight: f32, italic: bool) -> f32 {
+        let wd = if weight < self.weight_min {
+            self.weight_min - weight
+        } else if weight > self.weight_max {
+            weight - self.weight_max
+        } else {
+            0.0
+        };
+        let style = if self.italic == italic { 0.0 } else { 10_000.0 };
+        style + wd
+    }
+}
+
+/// Every face this process knows: the bundled set first (decompressed lazily on first
+/// use), then registered fonts.
 pub struct FontBook {
-    faces: RwLock<Vec<Arc<Face>>>,
+    bundled: Vec<BundledSlot>,
+    registered: RwLock<Vec<Arc<Face>>>,
+    generation: AtomicU64,
+    find_cache: RwLock<HashMap<(String, u32, bool), Arc<Face>>>,
 }
 
 /// The process-wide font book. Registering a font is idempotent for the same bytes.
 pub fn book() -> &'static FontBook {
     static BOOK: OnceLock<FontBook> = OnceLock::new();
     BOOK.get_or_init(|| {
-        let mut faces = Vec::new();
-        for b in bundled_files() {
-            if let Ok(mut f) = Face::from_deflated(b.data, true) {
-                f.id = faces.len();
-                faces.push(Arc::new(f));
-            }
+        let bundled = bundled_files()
+            .into_iter()
+            .enumerate()
+            .map(|(id, b)| BundledSlot {
+                id,
+                family: b.family,
+                norm_family: norm(b.family),
+                italic: b.italic,
+                weight_min: b.weight_min,
+                weight_max: b.weight_max,
+                data: b.data,
+                face: OnceLock::new(),
+            })
+            .collect();
+        FontBook {
+            bundled,
+            registered: RwLock::new(Vec::new()),
+            generation: AtomicU64::new(0),
+            find_cache: RwLock::new(HashMap::new()),
         }
-        FontBook { faces: RwLock::new(faces) }
     })
 }
 
@@ -463,14 +569,28 @@ fn norm(s: &str) -> String {
 }
 
 impl FontBook {
+    /// Monotonic counter incremented whenever a new font is registered.
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
     /// Every face, bundled first.
     pub fn faces(&self) -> Vec<Arc<Face>> {
-        self.faces.read().map(|f| f.clone()).unwrap_or_default()
+        let mut out: Vec<Arc<Face>> = self.bundled.iter().filter_map(BundledSlot::get).collect();
+        if let Ok(reg) = self.registered.read() {
+            out.extend(reg.iter().cloned());
+        }
+        out
     }
 
     /// The face with this id.
     pub fn face(&self, id: usize) -> Option<Arc<Face>> {
-        self.faces.read().ok()?.get(id).cloned()
+        if let Some(slot) = self.bundled.get(id) {
+            return slot.get();
+        }
+        let idx = id - self.bundled.len();
+        self.registered.read().ok()?.get(idx).cloned()
     }
 
     /// Adds every font in `data` (one font or a collection). Returns the faces added,
@@ -494,19 +614,27 @@ impl FontBook {
                 break;
             }
         }
-        let mut faces = self.faces.write().map_err(|_| Error::runtime("font book is poisoned"))?;
+        let mut reg = self.registered.write().map_err(|_| Error::runtime("font book is poisoned"))?;
         let mut out = Vec::new();
+        let mut changed = false;
         for mut f in added {
             // Only identical bytes are the same face; a different file that happens to
             // share the names (an edited or older version) is a face of its own.
-            if let Some(existing) = faces.iter().find(|g| g.source == f.source) {
+            if let Some(existing) = reg.iter().find(|g| g.source == f.source) {
                 out.push(existing.clone());
                 continue;
             }
-            f.id = faces.len();
+            f.id = self.bundled.len() + reg.len();
             let f = Arc::new(f);
-            faces.push(f.clone());
+            reg.push(f.clone());
             out.push(f);
+            changed = true;
+        }
+        if changed {
+            self.generation.fetch_add(1, Ordering::Release);
+            if let Ok(mut cache) = self.find_cache.write() {
+                cache.clear();
+            }
         }
         Ok(out)
     }
@@ -514,9 +642,16 @@ impl FontBook {
     /// Family names, in book order, without repeats.
     pub fn families(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for f in self.faces() {
-            if !out.contains(&f.family) {
-                out.push(f.family.clone());
+        for b in &self.bundled {
+            if !out.iter().any(|x| x == b.family) {
+                out.push(b.family.to_string());
+            }
+        }
+        if let Ok(reg) = self.registered.read() {
+            for f in reg.iter() {
+                if !out.contains(&f.family) {
+                    out.push(f.family.clone());
+                }
             }
         }
         out
@@ -526,24 +661,68 @@ impl FontBook {
     /// name (any case, spaces optional), a family plus style (`"Inter Bold"`), or a
     /// generic name (`"serif"`, `"sans"`, `"script"`, `"mono"`, `"display"`).
     pub fn find(&self, family: &str, weight: f32, italic: bool) -> Result<Arc<Face>> {
-        let faces = self.faces();
-        let want = norm(family);
-        let want = GENERIC_FAMILIES.iter().find(|(g, _)| norm(g) == want).map(|(_, f)| norm(f)).unwrap_or(want);
-        // Generic names ("serif", "sans", the default) always mean the bundled faces,
-        // so a registered font never changes what an unrelated program draws.
-        let generic = GENERIC_FAMILIES.iter().any(|(g, _)| norm(g) == norm(family));
-        let faces: Vec<Arc<Face>> = if generic { faces.into_iter().filter(|f| f.bundled).collect() } else { faces };
-        // Later registrations win over earlier ones with the same family.
-        let mut cands: Vec<&Arc<Face>> = faces.iter().rev().filter(|f| norm(&f.family) == want).collect();
-        if cands.is_empty() {
-            // "Family Style" written as one name.
-            let full: Vec<&Arc<Face>> =
-                faces.iter().rev().filter(|f| norm(&format!("{}{}", f.family, f.style_name)) == want).collect();
-            if let Some(f) = full.first() {
-                return Ok((*f).clone());
+        let cache_key = (family.to_string(), weight.to_bits(), italic);
+        if let Ok(cache) = self.find_cache.read() {
+            if let Some(hit) = cache.get(&cache_key) {
+                return Ok(hit.clone());
             }
-            cands = faces.iter().rev().filter(|f| want.starts_with(&norm(&f.family)) && !f.family.is_empty()).collect();
         }
+        let found = self.find_uncached(family, weight, italic)?;
+        if let Ok(mut cache) = self.find_cache.write() {
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(cache_key, found.clone());
+        }
+        Ok(found)
+    }
+
+    fn find_uncached(&self, family: &str, weight: f32, italic: bool) -> Result<Arc<Face>> {
+        let raw_want = norm(family);
+        let generic_target = GENERIC_FAMILIES.iter().find(|(g, _)| norm(g) == raw_want).map(|(_, f)| norm(f));
+        let generic = generic_target.is_some();
+        let want = generic_target.unwrap_or(raw_want);
+
+        // Fast path: match bundled slots by static metadata without inflating unrelated fonts.
+        let reg_matches: Vec<Arc<Face>> = if generic {
+            Vec::new()
+        } else {
+            self.registered
+                .read()
+                .map(|reg| reg.iter().rev().filter(|f| norm(&f.family) == want).cloned().collect())
+                .unwrap_or_default()
+        };
+        let bundled_slots: Vec<&BundledSlot> = self.bundled.iter().rev().filter(|b| b.norm_family == want).collect();
+        if !bundled_slots.is_empty() && reg_matches.is_empty() {
+            if let Some(slot) = bundled_slots.iter().copied().min_by(|a, b| {
+                a.score(weight, italic).partial_cmp(&b.score(weight, italic)).unwrap_or(std::cmp::Ordering::Equal)
+            }) {
+                if let Some(face) = slot.get() {
+                    return Ok(face);
+                }
+            }
+        }
+        if !bundled_slots.is_empty() || !reg_matches.is_empty() {
+            let mut pool: Vec<Arc<Face>> = reg_matches;
+            for slot in bundled_slots {
+                if let Some(face) = slot.get() {
+                    pool.push(face);
+                }
+            }
+            let cands: Vec<&Arc<Face>> = pool.iter().collect();
+            return best_match(&cands, weight, italic).ok_or_else(|| Error::lookup("no font"));
+        }
+
+        // Slow path: "Family Style" written as one name, or prefix match.
+        let faces = self.faces();
+        let faces: Vec<Arc<Face>> = if generic { faces.into_iter().filter(|f| f.bundled).collect() } else { faces };
+        let full: Vec<&Arc<Face>> =
+            faces.iter().rev().filter(|f| norm(&format!("{}{}", f.family, f.style_name)) == want).collect();
+        if let Some(f) = full.first() {
+            return Ok((*f).clone());
+        }
+        let cands: Vec<&Arc<Face>> =
+            faces.iter().rev().filter(|f| want.starts_with(&norm(&f.family)) && !f.family.is_empty()).collect();
         if cands.is_empty() {
             let names = self.families();
             let mut all: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
@@ -724,6 +903,12 @@ mod tests {
         assert!(b.find("Helvetca Neue", 400.0, false).is_err());
         let e = b.find("Intr", 400.0, false).unwrap_err();
         assert!(e.message.contains("Inter"), "{}", e.message);
+        for slot in &b.bundled {
+            let f = slot.get().unwrap();
+            assert_eq!(f.family, slot.family);
+            assert_eq!(f.italic, slot.italic);
+            assert_eq!(f.weight_range(), (slot.weight_min, slot.weight_max));
+        }
     }
 
     #[test]

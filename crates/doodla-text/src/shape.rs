@@ -7,9 +7,10 @@ use crate::fonts::{CjkRegion, Face, book, canonical_lang};
 use doodla_core::Result;
 use harfrust::font::Font as HrFont;
 use harfrust::{Buffer, Direction, Feature, Language, Script, ShapeOptions, ShaperFont};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use unicode_bidi::{BidiInfo, Level};
 use unicode_script::UnicodeScript;
 
@@ -69,6 +70,9 @@ impl ShapeStyle {
 /// A face at one design-space location, as used by shaped glyphs.
 #[derive(Clone)]
 pub struct FontInst {
+    /// Stable process-wide identifier for `(face, weight, axes, synth_bold)`, used as
+    /// a zero-allocation key for persistent glyph outline caches.
+    pub inst_id: u64,
     /// The face.
     pub face: Arc<Face>,
     /// The instance (variations applied).
@@ -253,6 +257,65 @@ fn effective_features(
     std::borrow::Cow::Owned(out)
 }
 
+/// Shapes `text` with `style`, returning a cached `Arc<Shaped>` when the same text,
+/// font settings, and font-book generation were shaped before.
+pub fn shape_cached(text: &str, style: &ShapeStyle) -> Result<Arc<Shaped>> {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    struct ShapeKey {
+        generation: u64,
+        face_id: usize,
+        weight: u32,
+        italic: bool,
+        axes: Vec<(String, u32)>,
+        features: String,
+        language: String,
+        direction: u8,
+        optical_size: Option<u32>,
+        suppress_ligatures: bool,
+        text: String,
+    }
+    static CACHE: OnceLock<Mutex<HashMap<ShapeKey, Arc<Shaped>>>> = OnceLock::new();
+
+    // Avoid caching huge multi-kilobyte blocks of prose.
+    if text.len() > 2048 {
+        return shape(text, style).map(Arc::new);
+    }
+
+    let mut axes: Vec<(String, u32)> = style.axes.iter().map(|(t, v)| (t.clone(), v.to_bits())).collect();
+    axes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let key = ShapeKey {
+        generation: book().generation(),
+        face_id: style.face.id,
+        weight: style.weight.to_bits(),
+        italic: style.italic,
+        axes,
+        features: style.features.clone(),
+        language: style.language.clone(),
+        direction: match style.direction {
+            BaseDirection::Auto => 0,
+            BaseDirection::Ltr => 1,
+            BaseDirection::Rtl => 2,
+        },
+        optical_size: style.optical_size.map(f32::to_bits),
+        suppress_ligatures: style.suppress_ligatures,
+        text: text.to_string(),
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(hit) = map.get(&key) {
+            return Ok(hit.clone());
+        }
+    }
+    let shaped = Arc::new(shape(text, style)?);
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= 1024 {
+            map.clear();
+        }
+        map.insert(key, shaped.clone());
+    }
+    Ok(shaped)
+}
+
 /// Shapes `text` with `style`, falling back to other bundled faces for characters
 /// the requested face lacks.
 pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
@@ -287,15 +350,6 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
 
     for pr in para_ranges {
         let ptext = &text[pr.clone()];
-        let region = lang_region.or_else(|| CjkRegion::from_text(ptext)).or(text_region).unwrap_or(CjkRegion::DEFAULT);
-        let set = match fallback_sets.iter().position(|(r, _)| *r == region) {
-            Some(i) => i,
-            None => {
-                fallback_sets.push((region, bk.fallbacks_for(style.italic, serif, region)));
-                fallback_sets.len() - 1
-            }
-        };
-        let fallbacks = &fallback_sets[set].1;
         let base = match style.direction {
             BaseDirection::Auto => None,
             BaseDirection::Ltr => Some(Level::ltr()),
@@ -308,73 +362,95 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
         };
         let run_start = out.runs.len();
         let chars: Vec<(usize, char)> = ptext.char_indices().collect();
-        let mut face_of: Vec<i32> = Vec::with_capacity(chars.len());
+        let all_in_primary = chars.iter().all(|&(_, c)| c == '\t' || c.is_control() || style.face.has_char(c));
+        let mut face_of: Vec<i32>;
         let mut script_of: Vec<unicode_script::Script> = Vec::with_capacity(chars.len());
+        let mut fallback_set_idx: Option<usize> = None;
 
-        let face_has = |fi: i32, c: char| -> bool {
-            if fi < 0 { style.face.has_char(c) } else { fallbacks[fi as usize].has_char(c) }
-        };
+        if all_in_primary {
+            face_of = vec![-1; chars.len()];
+            for &(_, c) in &chars {
+                script_of.push(c.script());
+            }
+        } else {
+            let region =
+                lang_region.or_else(|| CjkRegion::from_text(ptext)).or(text_region).unwrap_or(CjkRegion::DEFAULT);
+            let set = match fallback_sets.iter().position(|(r, _)| *r == region) {
+                Some(i) => i,
+                None => {
+                    fallback_sets.push((region, bk.fallbacks_for(style.italic, serif, region)));
+                    fallback_sets.len() - 1
+                }
+            };
+            fallback_set_idx = Some(set);
+            let fallbacks = &fallback_sets[set].1;
+            face_of = Vec::with_capacity(chars.len());
 
-        // Pass 1: assign strong characters and attaching marks; defer neutral punctuation/spaces.
-        for (k, &(_, c)) in chars.iter().enumerate() {
-            let prev = if k > 0 && face_of[k - 1] != UNRESOLVED { Some(face_of[k - 1]) } else { None };
-            let sc = c.script();
-            let f = if c == '\t' || c.is_control() {
-                prev.unwrap_or(-1)
-            } else if is_attaching(c) {
-                if let Some(p) = prev.filter(|&p| face_has(p, c)) {
-                    p
+            let face_has = |fi: i32, c: char| -> bool {
+                if fi < 0 { style.face.has_char(c) } else { fallbacks[fi as usize].has_char(c) }
+            };
+
+            // Pass 1: assign strong characters and attaching marks; defer neutral punctuation/spaces.
+            for (k, &(_, c)) in chars.iter().enumerate() {
+                let prev = if k > 0 && face_of[k - 1] != UNRESOLVED { Some(face_of[k - 1]) } else { None };
+                let sc = c.script();
+                let f = if c == '\t' || c.is_control() {
+                    prev.unwrap_or(-1)
+                } else if is_attaching(c) {
+                    if let Some(p) = prev.filter(|&p| face_has(p, c)) {
+                        p
+                    } else if style.face.has_char(c) {
+                        -1
+                    } else {
+                        fallbacks.iter().position(|f| f.has_char(c)).map(|i| i as i32).unwrap_or(-1)
+                    }
+                } else if is_neutral_script(sc) {
+                    UNRESOLVED
                 } else if style.face.has_char(c) {
                     -1
                 } else {
                     fallbacks.iter().position(|f| f.has_char(c)).map(|i| i as i32).unwrap_or(-1)
-                }
-            } else if is_neutral_script(sc) {
-                UNRESOLVED
-            } else if style.face.has_char(c) {
-                -1
-            } else {
-                fallbacks.iter().position(|f| f.has_char(c)).map(|i| i as i32).unwrap_or(-1)
-            };
-            face_of.push(f);
-            script_of.push(sc);
-        }
+                };
+                face_of.push(f);
+                script_of.push(sc);
+            }
 
-        // Pass 2: resolve neutral characters (spaces, brackets, digits, punctuation) so
-        // punctuation between a fallback run and primary text returns to the primary font,
-        // while spaces/punctuation inside a fallback-script run stay in that fallback font.
-        let mut prev_strong: Vec<Option<i32>> = vec![None; chars.len()];
-        let mut last_f = None;
-        for k in 0..chars.len() {
-            if face_of[k] != UNRESOLVED {
-                last_f = Some(face_of[k]);
-            }
-            prev_strong[k] = last_f;
-        }
-        let mut next_f = None;
-        for k in (0..chars.len()).rev() {
-            if face_of[k] != UNRESOLVED {
-                next_f = Some(face_of[k]);
-                continue;
-            }
-            let c = chars[k].1;
-            let pf = prev_strong[k];
-            let f = if style.face.has_char(c) {
-                // Only use a fallback font for a neutral char when surrounded by that same
-                // fallback font (or trailing a fallback run at the end of a paragraph).
-                match (pf, next_f) {
-                    (Some(fb), Some(nf)) if fb >= 0 && fb == nf && face_has(fb, c) => fb,
-                    (Some(fb), None) if fb >= 0 && face_has(fb, c) => fb,
-                    _ => -1,
+            // Pass 2: resolve neutral characters (spaces, brackets, digits, punctuation) so
+            // punctuation between a fallback run and primary text returns to the primary font,
+            // while spaces/punctuation inside a fallback-script run stay in that fallback font.
+            let mut prev_strong: Vec<Option<i32>> = vec![None; chars.len()];
+            let mut last_f = None;
+            for k in 0..chars.len() {
+                if face_of[k] != UNRESOLVED {
+                    last_f = Some(face_of[k]);
                 }
-            } else if let Some(fb) = pf.filter(|&fb| fb >= 0 && face_has(fb, c)) {
-                fb
-            } else if let Some(fb) = next_f.filter(|&fb| fb >= 0 && face_has(fb, c)) {
-                fb
-            } else {
-                fallbacks.iter().position(|f| f.has_char(c)).map(|i| i as i32).unwrap_or(-1)
-            };
-            face_of[k] = f;
+                prev_strong[k] = last_f;
+            }
+            let mut next_f = None;
+            for k in (0..chars.len()).rev() {
+                if face_of[k] != UNRESOLVED {
+                    next_f = Some(face_of[k]);
+                    continue;
+                }
+                let c = chars[k].1;
+                let pf = prev_strong[k];
+                let f = if style.face.has_char(c) {
+                    // Only use a fallback font for a neutral char when surrounded by that same
+                    // fallback font (or trailing a fallback run at the end of a paragraph).
+                    match (pf, next_f) {
+                        (Some(fb), Some(nf)) if fb >= 0 && fb == nf && face_has(fb, c) => fb,
+                        (Some(fb), None) if fb >= 0 && face_has(fb, c) => fb,
+                        _ => -1,
+                    }
+                } else if let Some(fb) = pf.filter(|&fb| fb >= 0 && face_has(fb, c)) {
+                    fb
+                } else if let Some(fb) = next_f.filter(|&fb| fb >= 0 && face_has(fb, c)) {
+                    fb
+                } else {
+                    fallbacks.iter().position(|f| f.has_char(c)).map(|i| i as i32).unwrap_or(-1)
+                };
+                face_of[k] = f;
+            }
         }
 
         // Resolve neutral scripts to a neighbor's.
@@ -414,7 +490,12 @@ pub fn shape(text: &str, style: &ShapeStyle) -> Result<Shaped> {
                 j += 1;
             }
             let end_b = if j < chars.len() { chars[j].0 } else { ptext.len() };
-            let inst_idx = if f < 0 { 0 } else { inst_for(&mut out.insts, &fallbacks[f as usize], style) };
+            let inst_idx = if f < 0 {
+                0
+            } else {
+                let fallbacks = &fallback_sets[fallback_set_idx.unwrap()].1;
+                inst_for(&mut out.insts, &fallbacks[f as usize], style)
+            };
             let range = (pr.start + b0)..(pr.start + end_b);
             let rtl_run = lvl.is_rtl();
             let g0 = out.glyphs.len();
@@ -484,6 +565,40 @@ fn synth_bold_for(face: &Face, weight: f32) -> f32 {
     if over < 50.0 { 0.0 } else { (over / 300.0 * 0.042).min(0.08) }
 }
 
+fn intern_inst_id(face: &Face, weight: f32, axes: &[(String, f32)], synth_bold: f32) -> u64 {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    struct InstKey {
+        face_id: usize,
+        weight: u32,
+        axes: Vec<(String, u32)>,
+        synth_bold: u32,
+    }
+    static INTERNER: OnceLock<Mutex<HashMap<InstKey, u64>>> = OnceLock::new();
+    let mut k_axes: Vec<(String, u32)> = Vec::new();
+    if let Some(a) = face.axis("wght") {
+        k_axes.push(("wght".to_string(), weight.clamp(a.min, a.max).to_bits()));
+    }
+    for (tag, v) in axes {
+        let Some(a) = face.axis(tag) else { continue };
+        k_axes.retain(|x| &x.0 != tag);
+        k_axes.push((tag.clone(), v.clamp(a.min, a.max).to_bits()));
+    }
+    k_axes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let key = InstKey {
+        face_id: face.id,
+        weight: if face.axis("wght").is_some() { 0 } else { weight.to_bits() },
+        axes: k_axes,
+        synth_bold: synth_bold.to_bits(),
+    };
+    let map = INTERNER.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        let next = guard.len() as u64 + 1;
+        *guard.entry(key).or_insert(next)
+    } else {
+        0
+    }
+}
+
 fn make_inst(face: &Arc<Face>, style: &ShapeStyle, primary: bool) -> FontInst {
     let mut axes = style.axes.clone();
     if let (Some(op), Some(_)) = (style.optical_size, face.axis("opsz")) {
@@ -492,12 +607,15 @@ fn make_inst(face: &Arc<Face>, style: &ShapeStyle, primary: bool) -> FontInst {
         }
     }
     let font = face.instance(style.weight, &axes);
+    let synth_bold = synth_bold_for(face, style.weight);
+    let inst_id = intern_inst_id(face, style.weight, &axes, synth_bold);
     FontInst {
+        inst_id,
         face: face.clone(),
         font,
         em: 1.0 / face.upem,
         synth_italic: primary && style.italic && !face.italic,
-        synth_bold: synth_bold_for(face, style.weight),
+        synth_bold,
     }
 }
 

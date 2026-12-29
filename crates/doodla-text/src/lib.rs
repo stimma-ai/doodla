@@ -16,6 +16,7 @@ pub mod merge;
 pub mod onpath;
 pub mod ops;
 pub mod outline;
+pub mod raster_cache;
 pub mod shape;
 
 use doodla_core::op::Registry;

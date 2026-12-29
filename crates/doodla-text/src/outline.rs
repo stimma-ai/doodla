@@ -1,11 +1,12 @@
 //! Glyph outlines and text as paths, in document units.
 
 use crate::layout::Layout;
+use crate::merge::{Loop, merge_contours};
 use crate::shape::{FontInst, Shaped};
 use harfrust::GlyphId;
 use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// One path command. Points are `(x, y)` in the path's units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -204,7 +205,152 @@ impl PathSink for Sink {
     }
 }
 
-/// Glyph outlines in ems (y up), cached per font instance and glyph for one call.
+type OutlineMap = HashMap<(u64, u32), Arc<Vec<Cmd>>>;
+type FlatContours = Vec<Vec<[f64; 2]>>;
+type FlatMap = HashMap<(u64, u32, u64), Arc<FlatContours>>;
+type MergedMap = HashMap<(u64, u32, u64), Arc<Vec<Loop>>>;
+type InkBoundsMap = HashMap<(u64, u32, bool), Option<[f64; 4]>>;
+
+/// Process-wide cache of raw glyph outlines in ems (y up), keyed by `(inst_id, gid)`.
+fn global_outline(fi: &FontInst, gid: u32) -> Arc<Vec<Cmd>> {
+    static CACHE: OnceLock<Mutex<OutlineMap>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (fi.inst_id, gid);
+    if fi.inst_id != 0 {
+        if let Ok(map) = cache.lock() {
+            if let Some(hit) = map.get(&key) {
+                return hit.clone();
+            }
+        }
+    }
+    let mut sink = Sink { cmds: Vec::new(), em: fi.em as f64 };
+    if let Some(g) = fi.font.outline_glyphs().get(GlyphId::new(gid)) {
+        let _ = g.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink);
+    }
+    if fi.synth_bold > 0.0 {
+        embolden(&mut sink.cmds, fi.synth_bold as f64);
+    }
+    let out = Arc::new(sink.cmds);
+    if fi.inst_id != 0 {
+        if let Ok(mut map) = cache.lock() {
+            if map.len() >= 8192 {
+                map.clear();
+            }
+            map.insert(key, out.clone());
+        }
+    }
+    out
+}
+
+/// Process-wide cache of flattened em-space contours, keyed by `(inst_id, gid, tol_em.to_bits())`.
+pub fn cached_flat_em(
+    insts: &[FontInst],
+    inst: u16,
+    gid: u32,
+    tol_em: f64,
+    cache: &mut OutlineCache,
+) -> Arc<FlatContours> {
+    static CACHE: OnceLock<Mutex<FlatMap>> = OnceLock::new();
+    let fi = &insts[inst as usize];
+    let key = (fi.inst_id, gid, tol_em.to_bits());
+    let global = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if fi.inst_id != 0 {
+        if let Ok(map) = global.lock() {
+            if let Some(hit) = map.get(&key) {
+                return hit.clone();
+            }
+        }
+    }
+    let cmds = cache.get(insts, inst, gid);
+    let flat = Arc::new(Path { cmds: (*cmds).clone() }.flatten(tol_em));
+    if fi.inst_id != 0 {
+        if let Ok(mut map) = global.lock() {
+            if map.len() >= 8192 {
+                map.clear();
+            }
+            map.insert(key, flat.clone());
+        }
+    }
+    flat
+}
+
+/// Process-wide cache of merged em-space stroke loops for a single glyph, keyed by
+/// `(inst_id, gid, tol_em.to_bits())`.
+pub fn cached_merged_em(fi: &FontInst, gid: u32, tol_em: f64, flat: &[Vec<[f64; 2]>]) -> Arc<Vec<Loop>> {
+    static CACHE: OnceLock<Mutex<MergedMap>> = OnceLock::new();
+    let key = (fi.inst_id, gid, tol_em.to_bits());
+    let global = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if fi.inst_id != 0 {
+        if let Ok(map) = global.lock() {
+            if let Some(hit) = map.get(&key) {
+                return hit.clone();
+            }
+        }
+    }
+    let merged = Arc::new(merge_contours(flat));
+    if fi.inst_id != 0 {
+        if let Ok(mut map) = global.lock() {
+            if map.len() >= 4096 {
+                map.clear();
+            }
+            map.insert(key, merged.clone());
+        }
+    }
+    merged
+}
+
+/// Em-space ink bounds `[min_x, min_y, max_x, max_y]` (y up, with `synth_italic`
+/// applied when set), flattened at `0.002` em and cached process-wide.
+pub fn layout_ink_bounds(shaped: &Shaped, layout: &Layout) -> Option<(f64, f64, f64, f64)> {
+    static CACHE: OnceLock<Mutex<InkBoundsMap>> = OnceLock::new();
+    let global = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut local = OutlineCache::default();
+    let s = layout.size;
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for g in &layout.glyphs {
+        let fi = &shaped.insts[g.inst as usize];
+        let key = (fi.inst_id, g.gid, fi.synth_italic);
+        let gb = if fi.inst_id != 0 { global.lock().ok().and_then(|m| m.get(&key).copied()) } else { None };
+        let gb = match gb {
+            Some(v) => v,
+            None => {
+                let cmds = local.get(&shaped.insts, g.inst, g.gid);
+                let k = if fi.synth_italic { SYNTH_SLANT } else { 0.0 };
+                let mut eb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+                for c in (Path { cmds: (*cmds).clone() }).flatten(0.002) {
+                    for p in c {
+                        let px = p[0] + k * p[1];
+                        let py = p[1];
+                        eb[0] = eb[0].min(px);
+                        eb[1] = eb[1].min(py);
+                        eb[2] = eb[2].max(px);
+                        eb[3] = eb[3].max(py);
+                    }
+                }
+                let val = (eb[0] <= eb[2]).then_some(eb);
+                if fi.inst_id != 0 {
+                    if let Ok(mut map) = global.lock() {
+                        if map.len() >= 8192 {
+                            map.clear();
+                        }
+                        map.insert(key, val);
+                    }
+                }
+                val
+            }
+        };
+        if let Some([x0, y0, x1, y1]) = gb {
+            b[0] = b[0].min(g.x + s * x0);
+            b[1] = b[1].min(g.y - s * y1);
+            b[2] = b[2].max(g.x + s * x1);
+            b[3] = b[3].max(g.y - s * y0);
+        }
+    }
+    (b[0] <= b[2]).then(|| (b[0], b[1], b[2] - b[0], b[3] - b[1]))
+}
+
+/// Glyph outlines in ems (y up), cached per font instance and glyph for one call,
+/// backed by the process-wide outline cache.
 #[derive(Default)]
 pub struct OutlineCache {
     map: HashMap<(u16, u32), Arc<Vec<Cmd>>>,
@@ -213,20 +359,7 @@ pub struct OutlineCache {
 impl OutlineCache {
     /// The outline of `gid` in instance `inst`, in ems with y up.
     pub fn get(&mut self, insts: &[FontInst], inst: u16, gid: u32) -> Arc<Vec<Cmd>> {
-        self.map
-            .entry((inst, gid))
-            .or_insert_with(|| {
-                let fi = &insts[inst as usize];
-                let mut sink = Sink { cmds: Vec::new(), em: fi.em as f64 };
-                if let Some(g) = fi.font.outline_glyphs().get(GlyphId::new(gid)) {
-                    let _ = g.draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink);
-                }
-                if fi.synth_bold > 0.0 {
-                    embolden(&mut sink.cmds, fi.synth_bold as f64);
-                }
-                Arc::new(sink.cmds)
-            })
-            .clone()
+        self.map.entry((inst, gid)).or_insert_with(|| global_outline(&insts[inst as usize], gid)).clone()
     }
 }
 

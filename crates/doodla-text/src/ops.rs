@@ -5,8 +5,8 @@ use crate::fonts::{Face, book};
 use crate::layout::{Fit, HAlign, Hyphenate, Layout, LayoutOpts, VAlign, Wrap, layout_fit_in};
 use crate::merge::{Loop, merge_contours, merge_glyphs};
 use crate::onpath::{CirclePath, OnPathOpts, PathAlign, Polyline, text_on_circle, text_on_path};
-use crate::outline::{OutlineCache, Path, ink_bounds, text_path};
-use crate::shape::{BaseDirection, ShapeStyle, Shaped, shape};
+use crate::outline::{OutlineCache, Path, cached_flat_em, cached_merged_em, layout_ink_bounds, text_path};
+use crate::shape::{BaseDirection, ShapeStyle, Shaped, shape_cached};
 use doodla_core::op::{
     Array, DefaultValue, Env, Object, OpCtx, OpKind, OpSpec, ParamKind, ParamSpec, Params, Reach, Registry, Value,
 };
@@ -420,12 +420,12 @@ fn read_inside(p: &Params) -> Result<Option<Vec<[f64; 2]>>> {
 }
 
 /// Shapes and lays out the text a call describes.
-fn read_text(ctx: &OpCtx, p: &Params) -> Result<(Shaped, Layout)> {
+fn read_text(ctx: &OpCtx, p: &Params) -> Result<(Arc<Shaped>, Layout)> {
     let (opts, fit) = read_layout(p)?;
     let inside = read_inside(p)?;
     let text = text_arg(p, "text", "");
     let mut style = read_style(p, ctx, opts.size)?;
-    let mut shaped = shape(text, &style)?;
+    let mut shaped = shape_cached(text, &style)?;
     let mut lay = layout_fit_in(&shaped, &opts, fit, inside.as_deref());
     if fit != Fit::None && !style.axes.iter().any(|(t, _)| t == "opsz") {
         if let Some(opsz) = style.face.axis("opsz") {
@@ -439,7 +439,7 @@ fn read_text(ctx: &OpCtx, p: &Params) -> Result<(Shaped, Layout)> {
                     break;
                 }
                 style.optical_size = Some(new_pt);
-                shaped = shape(text, &style)?;
+                shaped = shape_cached(text, &style)?;
                 lay = layout_fit_in(&shaped, &opts, fit, inside.as_deref());
             }
         }
@@ -474,43 +474,41 @@ type GlyphKey = ((u16, u32), [f64; 4]);
 /// Placed glyphs ready to paint: each glyph's contours in document units, and for
 /// each glyph the cache key and placement of its outline in ems, so its merged
 /// outline can come from a per-glyph cache.
-struct GlyphShapes {
+struct GlyphShapes<'a> {
     glyphs: Vec<Vec<Contour>>,
     /// `(inst, gid)` and `[x, y, size, slant]` per glyph, when placed by a plain
     /// translation and scale (not on a path).
     keys: Vec<Option<GlyphKey>>,
     /// Flattened outlines in ems.
     flat: HashMap<(u16, u32), Arc<Vec<Contour>>>,
+    /// Font instances and flattening tolerance for process-wide merged-loop caching.
+    insts: &'a [crate::shape::FontInst],
+    tol_em: f64,
 }
 
-impl GlyphShapes {
+impl<'a> GlyphShapes<'a> {
     /// Glyphs of a block layout, flattened to `tol_em`.
-    fn of_layout(shaped: &Shaped, lay: &Layout, cache: &mut OutlineCache, tol_em: f64) -> Self {
+    fn of_layout(shaped: &'a Shaped, lay: &Layout, cache: &mut OutlineCache, tol_em: f64) -> Self {
         let s = lay.size;
         let mut flat: HashMap<(u16, u32), Arc<Vec<Contour>>> = HashMap::new();
         let mut glyphs = Vec::with_capacity(lay.glyphs.len());
         let mut keys = Vec::with_capacity(lay.glyphs.len());
         for g in &lay.glyphs {
             let key = (g.inst, g.gid);
-            let contours = flat
-                .entry(key)
-                .or_insert_with(|| {
-                    let cmds = cache.get(&shaped.insts, g.inst, g.gid);
-                    Arc::new(Path { cmds: (*cmds).clone() }.flatten(tol_em))
-                })
-                .clone();
+            let contours =
+                flat.entry(key).or_insert_with(|| cached_flat_em(&shaped.insts, g.inst, g.gid, tol_em, cache)).clone();
             let k = if shaped.insts[g.inst as usize].synth_italic { crate::outline::SYNTH_SLANT } else { 0.0 };
             let place = [g.x, g.y, s, k];
             glyphs.push(contours.iter().map(|c| c.iter().map(|&q| map_em(q, place)).collect()).collect());
             keys.push(Some((key, place)));
         }
-        Self { glyphs, keys, flat }
+        Self { glyphs, keys, flat, insts: &shaped.insts, tol_em }
     }
 
     /// Glyphs already placed (on a path).
     fn placed(glyphs: Vec<Vec<Contour>>) -> Self {
         let keys = vec![None; glyphs.len()];
-        Self { glyphs, keys, flat: HashMap::new() }
+        Self { glyphs, keys, flat: HashMap::new(), insts: &[], tol_em: 0.0 }
     }
 
     /// Every contour, for filling.
@@ -526,7 +524,14 @@ impl GlyphShapes {
                 Some((key, place)) => {
                     let em = merged
                         .entry(key)
-                        .or_insert_with(|| Arc::new(self.flat.get(&key).map(|c| merge_contours(c)).unwrap_or_default()))
+                        .or_insert_with(|| {
+                            let c = self.flat.get(&key).map(|v| v.as_slice()).unwrap_or(&[]);
+                            if let Some(fi) = self.insts.get(key.0 as usize) {
+                                cached_merged_em(fi, key.1, self.tol_em, c)
+                            } else {
+                                Arc::new(merge_contours(c))
+                            }
+                        })
                         .clone();
                     em.iter().map(|(pts, closed)| (pts.iter().map(|&q| map_em(q, place)).collect(), *closed)).collect()
                 }
@@ -571,7 +576,7 @@ fn paint_glyphs(layer: &mut Layer, shapes: &GlyphShapes, p: &Params) -> Result<(
             .into_iter()
             .filter(|(pts, _)| pts.len() >= 2)
             .map(|(pts, closed)| {
-                doodla_vector::Polyline::from_points(pts.iter().map(|q| Point::new(q[0], q[1])).collect(), closed)
+                crate::raster_cache::polyline_with_corners(pts.iter().map(|q| Point::new(q[0], q[1])).collect(), closed)
             })
             .collect()
     };
@@ -674,10 +679,20 @@ fn tol_em_for(layer: &Layer, xf: doodla_vector::Affine, size: f64, px: f64) -> f
 
 fn run_text(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (shaped, lay) = read_text(ctx, p)?;
-    let mut cache = OutlineCache::default();
     let layer = ctx.layer()?;
     let xf = read_transform(p)?;
     let svg = flag(p, "svg", false);
+    if !svg {
+        let weight = num(p, "stroke_weight", 1.0);
+        let fill = p.is_set("fill").then(|| p.color("fill"));
+        let join = Join::parse(text_arg(p, "stroke_join", "round")).unwrap_or(Join::Round);
+        let stroke = p.is_set("stroke").then(|| p.color("stroke")).filter(|_| weight > 0.0).map(|c| (c, weight, join));
+        let behind = flag(p, "stroke_behind", false);
+        if crate::raster_cache::try_paint_cached(layer, &shaped, &lay, xf, fill, stroke, behind) {
+            return Ok(Value::None);
+        }
+    }
+    let mut cache = OutlineCache::default();
     let tol_em = tol_em_for(layer, xf, lay.size, if svg { 0.02 } else { 0.05 });
     let shapes = GlyphShapes::of_layout(&shaped, &lay, &mut cache, tol_em);
     if svg {
@@ -762,7 +777,7 @@ pub const TEXT_ON_CIRCLE: OpSpec = OpSpec {
 };
 
 /// Shapes the text of an on-path op and lays it out unwrapped, one line per line feed.
-fn path_lines(ctx: &OpCtx, p: &Params, text_dir: &str) -> Result<(Shaped, Layout)> {
+fn path_lines(ctx: &OpCtx, p: &Params, text_dir: &str) -> Result<(Arc<Shaped>, Layout)> {
     let size = num(p, "font_size", 12.0);
     let mut style = read_style_partial(p, ctx, size)?;
     style.direction = match text_dir {
@@ -770,7 +785,7 @@ fn path_lines(ctx: &OpCtx, p: &Params, text_dir: &str) -> Result<(Shaped, Layout
         "ltr" => BaseDirection::Ltr,
         _ => BaseDirection::Auto,
     };
-    let shaped = shape(text_arg(p, "text", ""), &style)?;
+    let shaped = shape_cached(text_arg(p, "text", ""), &style)?;
     let opts = LayoutOpts {
         size,
         tracking: num(p, "tracking", 0.0),
@@ -963,9 +978,7 @@ fn layout_dict(shaped: &Shaped, lay: &Layout, glyphs: bool, ink: Option<(f64, f6
 
 fn run_text_layout(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let (shaped, lay) = read_text(ctx, p)?;
-    let mut cache = OutlineCache::default();
-    let path = text_path(&shaped, &lay, &crate::outline::Affine::IDENTITY, &mut cache);
-    let ink = ink_bounds(&path, lay.size * 0.002);
+    let ink = layout_ink_bounds(&shaped, &lay);
     Ok(layout_dict(&shaped, &lay, flag(p, "glyphs", true), ink))
 }
 
