@@ -1030,6 +1030,12 @@ impl Registry {
                     return (spec.run)(&mut ctx, &params);
                 }
                 let original = (mask.is_some() || amount.is_some()).then(|| clone_layer_parallel(layer));
+                let preserves_dirty = matches!(spec.name, "text" | "drop_shadow" | "outer_glow" | "neon")
+                    && mask.is_none()
+                    && amount.is_none();
+                if !preserves_dirty {
+                    layer.mark_all_dirty();
+                }
                 ctx.target = Some(&mut *layer);
                 let out = (spec.run)(&mut ctx, &params)?;
                 if let Some(orig) = original {
@@ -1040,6 +1046,7 @@ impl Registry {
                             orig
                         };
                     apply_mix(layer, &orig, mask.as_ref(), amount.as_ref());
+                    layer.mark_all_dirty();
                 }
                 Ok(out)
             }

@@ -563,7 +563,7 @@ mod tests {
                 env(96.0, 96.0),
             )
             .unwrap();
-            l.data
+            std::mem::take(&mut l.data)
         };
         let a = render(1.0);
         assert_eq!(a, render(1.0));

@@ -53,6 +53,7 @@ impl Edge {
 /// The layer's position on the document's pixel grid anchors the blur, so the same
 /// document pixels blur the same way in any buffer that holds them.
 pub fn gaussian_layer(layer: &mut Layer, sigma_x: f32, sigma_y: f32, edge: Edge, linear: bool) {
+    layer.mark_all_dirty();
     let (w, h) = (layer.width, layer.height);
     let at = (layer.origin.0 * layer.density, layer.origin.1 * layer.density);
     gaussian_any::<4>(&mut layer.data, w, h, at, sigma_x, sigma_y, edge, linear);
@@ -166,6 +167,9 @@ struct Axis {
     wgt: Vec<f32>,
     /// Per source sample: the two cells it lies between and their weights.
     lerp: Vec<(usize, usize, f32, f32)>,
+    /// Compact lerp for non-wrapping axes where `c1 == c0 + 1`: `(c0, t)` so
+    /// `p * (1 - t) + q * t = (q - p) * t + p`.
+    lerp_compact: Vec<(u32, f32)>,
     /// Variance the reduction and the expansion add, in source samples squared.
     added: f64,
 }
@@ -188,6 +192,7 @@ impl Axis {
                 start: (0..=n).collect(),
                 wgt: vec![1.0; n],
                 lerp: (0..n).map(|i| (i, i, 1.0, 0.0)).collect(),
+                lerp_compact: Vec::new(),
                 added: 0.0,
             };
         }
@@ -246,7 +251,12 @@ impl Axis {
             lerp.push((a, b, (1.0 - t) as f32, t as f32));
         }
         let added = var + spread / n as f64 * step * step;
-        Axis { cells, step, first, start, wgt, lerp, added }
+        let lerp_compact = if edge != Edge::Wrap && cells >= 2 {
+            lerp.iter().map(|&(a, _, _, t)| (a as u32, t)).collect()
+        } else {
+            Vec::new()
+        };
+        Axis { cells, step, first, start, wgt, lerp, lerp_compact, added }
     }
 
     /// The deviation, in cells, the reduced grid must be blurred by so that the chain
@@ -283,10 +293,37 @@ fn reduce<const C: usize>(
     let mut narrow = vec![0.0f32; rw * h * C];
     crate::par::rows_mut_init(&mut narrow, rw * C, Vec::new, |lin: &mut Vec<f32>, y, out| {
         let mut srow = &src[y * w * C..(y + 1) * w * C];
+        if srow.iter().all(|&v| v == 0.0) {
+            return;
+        }
         if to_linear {
             lin.resize(w * C, 0.0);
             simd::copy_to_linear_premul_slice(srow, lin);
             srow = lin;
+        }
+        if C == 1 {
+            for j in 0..rw {
+                let (first, wts) = ax.taps(j);
+                let mut acc = 0.0f32;
+                if first >= 0 && first as usize + wts.len() <= w {
+                    let x = first as usize;
+                    if let [w0, w1, w2, w3] = *wts {
+                        acc = srow[x + 3].madd(w3, srow[x + 2].madd(w2, srow[x + 1].madd(w1, srow[x] * w0)));
+                    } else {
+                        for (&v, &wt) in srow[x..x + wts.len()].iter().zip(wts) {
+                            acc = v.madd(wt, acc);
+                        }
+                    }
+                } else {
+                    for (k, &wt) in wts.iter().enumerate() {
+                        if let Some(x) = edge_index(first + k as isize, w, edge) {
+                            acc = srow[x].madd(wt, acc);
+                        }
+                    }
+                }
+                out[j] = acc;
+            }
+            return;
         }
         for j in 0..rw {
             let (first, wts) = ax.taps(j);
@@ -319,7 +356,11 @@ fn reduce<const C: usize>(
         let (first, wts) = ay.taps(j);
         for (k, &wt) in wts.iter().enumerate() {
             let Some(y) = edge_index(first + k as isize, h, edge) else { continue };
-            for (d, &v) in row.iter_mut().zip(&narrow[y * rl..(y + 1) * rl]) {
+            let nrow = &narrow[y * rl..(y + 1) * rl];
+            if nrow.iter().all(|&v| v == 0.0) {
+                continue;
+            }
+            for (d, &v) in row.iter_mut().zip(nrow) {
                 *d = v.madd(wt, *d);
             }
         }
@@ -335,6 +376,10 @@ fn expand<const C: usize>(small: &[f32], ax: &Axis, ay: &Axis, dst: &mut [f32], 
     crate::par::rows_mut_init(dst, w * C, Vec::new, |mid: &mut Vec<f32>, y, row| {
         let (r0, r1, a, b) = ay.lerp[y];
         let (top, bot) = (&small[r0 * rl..(r0 + 1) * rl], &small[r1 * rl..(r1 + 1) * rl]);
+        if top.iter().all(|&v| v == 0.0) && (b == 0.0 || bot.iter().all(|&v| v == 0.0)) {
+            row.fill(0.0);
+            return;
+        }
         mid.resize(rl, 0.0);
         if b == 0.0 {
             mid.copy_from_slice(top);
@@ -342,6 +387,21 @@ fn expand<const C: usize>(small: &[f32], ax: &Axis, ay: &Axis, dst: &mut [f32], 
             for ((m, &p), &q) in mid.iter_mut().zip(top).zip(bot) {
                 *m = p * a + q * b;
             }
+        }
+        if C == 1 {
+            if !ax.lerp_compact.is_empty() {
+                for (dst_px, &(c0, t)) in row.iter_mut().zip(&ax.lerp_compact) {
+                    let i = c0 as usize;
+                    let p = mid[i];
+                    let q = mid[i + 1];
+                    *dst_px = (q - p).madd(t, p);
+                }
+            } else {
+                for (dst_px, &(c0, c1, s, t)) in row.iter_mut().zip(&ax.lerp) {
+                    *dst_px = mid[c0] * s + mid[c1] * t;
+                }
+            }
+            return;
         }
         for (px, &(c0, c1, s, t)) in row.chunks_exact_mut(C).zip(&ax.lerp) {
             let (p, q) = (&mid[c0 * C..c0 * C + C], &mid[c1 * C..c1 * C + C]);
@@ -358,6 +418,7 @@ fn expand<const C: usize>(small: &[f32], ax: &Axis, ay: &Axis, dst: &mut [f32], 
 /// Box blur of a layer: `passes` box filters of radius `rx`, `ry` pixels (fractional
 /// radii weight the outermost taps).
 pub fn box_layer(layer: &mut Layer, rx: f32, ry: f32, passes: usize, edge: Edge, linear: bool) {
+    layer.mark_all_dirty();
     separable_linear::<4>(
         &mut layer.data,
         layer.width,
@@ -485,6 +546,9 @@ fn separable_linear<const C: usize>(
 
 fn filter_rows<const C: usize>(data: &mut [f32], n: usize, plan: &Plan, edge: Edge, to_linear: bool, to_srgb: bool) {
     crate::par::rows_mut_init(data, n * C, RowScratch::default, |s, _, row| {
+        if row.iter().all(|&v| v == 0.0) {
+            return;
+        }
         if to_linear && C == 4 {
             simd::to_linear_premul_slice(row);
         }
@@ -990,7 +1054,7 @@ mod tests {
         let run = |t| {
             let mut l = base.clone();
             crate::par::with_threads(t, || gaussian_layer(&mut l, 9.0, 4.0, Edge::Transparent, true));
-            l.data
+            std::mem::take(&mut l.data)
         };
         assert_eq!(run(1), run(7));
     }

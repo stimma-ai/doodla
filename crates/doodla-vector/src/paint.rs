@@ -722,12 +722,13 @@ pub(crate) fn prepare_replace(layer: &mut Layer, paint: &Paint) {
     }
     match &paint.clip {
         Some(clip) if clip.len() == layer.width * layer.height => {
+            layer.mark_all_dirty();
             for (px, &m) in layer.data.chunks_exact_mut(4).zip(clip.iter()) {
                 let k = 1.0 - m.clamp(0.0, 1.0);
                 px.iter_mut().for_each(|v| *v *= k);
             }
         }
-        _ => layer.data.fill(0.0),
+        _ => layer.clear_transparent(),
     }
 }
 
@@ -795,6 +796,7 @@ pub(crate) fn fill_rect_aa(
         }
     };
 
+    layer.mark_dirty_rows(iy_start, iy_end);
     let rows = &mut layer.data[iy_start * row_len..iy_end * row_len];
     if bw * bh >= 96 * 96 && bh > 16 {
         par::bands_mut(rows, row_len, 16, |band_y, band| {

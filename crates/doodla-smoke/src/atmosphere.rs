@@ -202,7 +202,14 @@ fn fog_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             Some(o) => (**o).clone(),
             None => occluder_from(layer),
         };
-        let occ = occ.on_grid_of(&Layer { width: gw, height: gh, density: d / fd, origin: gorg, data: Vec::new() });
+        let occ = occ.on_grid_of(&Layer {
+            width: gw,
+            height: gh,
+            density: d / fd,
+            origin: gorg,
+            data: Vec::new(),
+            dirty_rows: None,
+        });
         let (ow, oh) = (occ.width, occ.height);
         let cell = (fd / d) as f32;
         let max_len = 1.5 * long as f32;

@@ -468,7 +468,7 @@ fn cross_stitch_op(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         let mut tmp = layer.clone();
         tmp.origin = (layer.origin.0 - ox, layer.origin.1 - oy);
         fabric::paint(&mut tmp, c);
-        layer.data = tmp.data;
+        std::mem::swap(&mut layer.data, &mut tmp.data);
     }
     draw(layer, &st, &lk);
     draw(layer, &back, &Look { shadow: 0.5, ..lk });

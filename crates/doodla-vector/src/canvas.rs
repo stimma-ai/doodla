@@ -498,12 +498,13 @@ impl Canvas2D {
     pub fn clear(&self, layer: &mut Layer) {
         match &self.style.clip {
             Some(clip) if clip.len() == layer.width * layer.height => {
+                layer.mark_all_dirty();
                 for (px, &m) in layer.data.chunks_exact_mut(4).zip(clip.iter()) {
                     let k = 1.0 - m.clamp(0.0, 1.0);
                     px.iter_mut().for_each(|v| *v *= k);
                 }
             }
-            _ => layer.data.fill(0.0),
+            _ => layer.clear_transparent(),
         }
     }
 

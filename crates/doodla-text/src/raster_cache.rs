@@ -12,11 +12,19 @@ use crate::shape::{FontInst, Shaped};
 use doodla_core::{Color, Layer};
 use doodla_vector::stroke::{self, Join, Polyline, StrokeStyle};
 use doodla_vector::{Affine, FillRule, Point};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+thread_local! {
+    static MERGE_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Subpixel quantization bins per pixel along each axis (max positional error 1/16 px).
 const SUB: f64 = 8.0;
+/// Smallest pixel font size eligible for the raster cache; tiny glyphs stay exact-vector
+/// so subpixel quantization never shifts thin sub-pixel stems.
+const MIN_CACHE_FONT_PX: f64 = 12.0;
 /// Largest pixel font size eligible for the raster cache.
 const MAX_CACHE_FONT_PX: f64 = 512.0;
 /// Largest pixel stroke width eligible for the raster cache.
@@ -99,6 +107,80 @@ pub fn polyline_with_corners(pts: Vec<Point>, closed: bool) -> Polyline {
     Polyline { pts, corner, closed }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StrokePolyKey {
+    inst_id: u64,
+    gid: u32,
+    size_q: u32,
+    synth_italic: bool,
+    stroke_q: u32,
+    join: u8,
+}
+
+type StrokePolys = Arc<Vec<Vec<Point>>>;
+
+fn stroke_poly_cache() -> &'static Mutex<HashMap<StrokePolyKey, StrokePolys>> {
+    static CACHE: OnceLock<Mutex<HashMap<StrokePolyKey, StrokePolys>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_stroke_polys(
+    fi: &FontInst,
+    gid: u32,
+    size_px: f64,
+    size_q: u32,
+    stroke_px: f64,
+    stroke_q: u32,
+    join: Join,
+    tol_em: f64,
+    flat: &[Vec<[f64; 2]>],
+) -> StrokePolys {
+    let key = StrokePolyKey {
+        inst_id: fi.inst_id,
+        gid,
+        size_q,
+        synth_italic: fi.synth_italic,
+        stroke_q,
+        join: join_tag(join),
+    };
+    if fi.inst_id != 0 {
+        if let Ok(map) = stroke_poly_cache().lock() {
+            if let Some(hit) = map.get(&key) {
+                return hit.clone();
+            }
+        }
+    }
+    let merged = cached_merged_em(fi, gid, tol_em, flat);
+    let k = if fi.synth_italic { SYNTH_SLANT } else { 0.0 };
+    let style = StrokeStyle { width: stroke_px, join, ..StrokeStyle::default() };
+    let r = stroke_px * 0.5;
+    let tol = 0.06;
+    let mut polys: Vec<Vec<Point>> = Vec::new();
+    doodla_vector::with_stroke_scratch(|scratch| {
+        for (pts, closed) in merged.iter() {
+            if pts.len() < 2 {
+                continue;
+            }
+            let mapped: Vec<Point> =
+                pts.iter().map(|&q| Point::new(size_px * (q[0] + k * q[1]), -size_px * q[1])).collect();
+            let pl = polyline_with_corners(mapped, *closed);
+            stroke::outline_const_scratch(&pl, r, &style, tol, scratch, &mut |c| {
+                polys.push(c.to_vec());
+            });
+        }
+    });
+    let out = Arc::new(polys);
+    if fi.inst_id != 0 {
+        if let Ok(mut map) = stroke_poly_cache().lock() {
+            if map.len() >= 2048 {
+                map.clear();
+            }
+            map.insert(key, out.clone());
+        }
+    }
+    out
+}
+
 /// Rasterizes one glyph's fill or stroke into a tight `GlyphMask`.
 #[allow(clippy::too_many_arguments)]
 fn rasterize_glyph(
@@ -106,7 +188,9 @@ fn rasterize_glyph(
     inst: u16,
     gid: u32,
     size_px: f64,
+    size_q: u32,
     stroke_px: f64,
+    stroke_q: u32,
     join: Join,
     sub_x: f64,
     sub_y: f64,
@@ -152,26 +236,15 @@ fn rasterize_glyph(
     let shift = Affine::translate((-ox as f64, -oy as f64));
     let mut cov = vec![0.0f32; w * h];
     if stroke_px > 0.0 {
-        let merged = cached_merged_em(fi, gid, tol_em, &flat);
-        let style = StrokeStyle { width: stroke_px, join, ..StrokeStyle::default() };
-        let r = stroke_px * 0.5;
-        let tol = 0.06;
+        let polys = cached_stroke_polys(fi, gid, size_px, size_q, stroke_px, stroke_q, join, tol_em, &flat);
+        let stroke_shift = Affine::translate((sub_x - ox as f64, sub_y - oy as f64));
         doodla_vector::with_rasterizer(|ras| {
-            doodla_vector::with_stroke_scratch(|scratch| {
-                ras.reset(w);
-                for (pts, closed) in merged.iter() {
-                    if pts.len() < 2 {
-                        continue;
-                    }
-                    let mapped: Vec<Point> = pts.iter().map(|&q| map(q)).collect();
-                    let pl = polyline_with_corners(mapped, *closed);
-                    stroke::outline_const_scratch(&pl, r, &style, tol, scratch, &mut |c| {
-                        ras.add_polygon_xf(c, shift);
-                    });
-                }
-                ras.render(&mut cov, w, h, FillRule::NonZero, |_y, x0, span, row| {
-                    row[x0..x0 + span.len()].copy_from_slice(span);
-                });
+            ras.reset(w);
+            for poly in polys.iter() {
+                ras.add_polygon_xf(poly, stroke_shift);
+            }
+            ras.render(&mut cov, w, h, FillRule::NonZero, |_y, x0, span, row| {
+                row[x0..x0 + span.len()].copy_from_slice(span);
             });
         });
     } else {
@@ -249,7 +322,19 @@ fn get_mask(
     }
     let q_size = size_q as f64 / 16.0;
     let q_stroke = stroke_q as f64 / 16.0;
-    let mask = rasterize_glyph(insts, inst, gid, q_size, q_stroke, join, sub_x as f64 / SUB, sub_y as f64 / SUB, cache);
+    let mask = rasterize_glyph(
+        insts,
+        inst,
+        gid,
+        q_size,
+        size_q,
+        q_stroke,
+        stroke_q,
+        join,
+        sub_x as f64 / SUB,
+        sub_y as f64 / SUB,
+        cache,
+    );
     if fi.inst_id != 0 {
         if let Ok(mut st) = store().lock() {
             let add = mask.cov.len() * 4;
@@ -285,6 +370,7 @@ fn blit_mask(layer: &mut Layer, dx: i32, dy: i32, w: usize, h: usize, cov: &[f32
     let cp = color.premultiplied();
     let (pr, pg, pb, pa) = (cp[0], cp[1], cp[2], cp[3]);
     let stride = layer.width * 4;
+    layer.mark_dirty_rows(y0 as usize, y1 as usize);
     for y in y0..y1 {
         let sy = (y - dy) as usize;
         let mrow = &cov[sy * w + sx0..sy * w + sx0 + span];
@@ -364,31 +450,39 @@ fn blit_masks(layer: &mut Layer, placed: &[(i32, i32, Arc<GlyphMask>)], color: C
     }
     let bw = (bx1 - bx0) as usize;
     let bh = (by1 - by0) as usize;
-    let mut acc = vec![0.0f32; bw * bh];
-    for (dx, dy, m) in placed {
-        let x0 = (*dx).max(bx0);
-        let y0 = (*dy).max(by0);
-        let x1 = (*dx + m.w as i32).min(bx1);
-        let y1 = (*dy + m.h as i32).min(by1);
-        if x0 >= x1 || y0 >= y1 {
-            continue;
-        }
-        let sx0 = (x0 - *dx) as usize;
-        let span = (x1 - x0) as usize;
-        for y in y0..y1 {
-            let sy = (y - *dy) as usize;
-            let dst_y = (y - by0) as usize;
-            let dst_x = (x0 - bx0) as usize;
-            let mrow = &m.cov[sy * m.w + sx0..sy * m.w + sx0 + span];
-            let arow = &mut acc[dst_y * bw + dst_x..dst_y * bw + dst_x + span];
-            for (d, &s) in arow.iter_mut().zip(mrow) {
-                if s > *d {
-                    *d = s;
+    MERGE_SCRATCH.with(|cell| {
+        let mut acc = cell.borrow_mut();
+        acc.clear();
+        acc.resize(bw * bh, 0.0);
+        for (dx, dy, m) in placed {
+            let x0 = (*dx).max(bx0);
+            let y0 = (*dy).max(by0);
+            let x1 = (*dx + m.w as i32).min(bx1);
+            let y1 = (*dy + m.h as i32).min(by1);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let sx0 = (x0 - *dx) as usize;
+            let span = (x1 - x0) as usize;
+            for y in y0..y1 {
+                let sy = (y - *dy) as usize;
+                let dst_y = (y - by0) as usize;
+                let dst_x = (x0 - bx0) as usize;
+                let mrow = &m.cov[sy * m.w + sx0..sy * m.w + sx0 + span];
+                let arow = &mut acc[dst_y * bw + dst_x..dst_y * bw + dst_x + span];
+                for (d, &s) in arow.iter_mut().zip(mrow) {
+                    if s > *d {
+                        *d = s;
+                    }
                 }
             }
         }
-    }
-    blit_mask(layer, bx0, by0, bw, bh, &acc, color);
+        blit_mask(layer, bx0, by0, bw, bh, &acc, color);
+        if acc.capacity() > 2 * 1024 * 1024 {
+            acc.clear();
+            acc.shrink_to_fit();
+        }
+    });
 }
 
 /// Attempts to draw `lay` into `layer` using cached per-glyph coverage bitmaps.
@@ -414,7 +508,7 @@ pub fn try_paint_cached(
     }
     let scale = a * layer.density;
     let size_px = lay.size * scale;
-    if !(size_px > 0.0 && size_px <= MAX_CACHE_FONT_PX) {
+    if !(MIN_CACHE_FONT_PX..=MAX_CACHE_FONT_PX).contains(&size_px) {
         return false;
     }
     let stroke_px = stroke.map(|(_, w, _)| w * scale).unwrap_or(0.0);
@@ -441,16 +535,19 @@ pub fn try_paint_cached(
     let mut fill_boxes: Vec<[i32; 4]> = Vec::with_capacity(lay.glyphs.len());
     let mut positions: Vec<(i64, i64, u8, u8)> = Vec::with_capacity(lay.glyphs.len());
 
+    // Use 1/4-px subpixel bins for display text (>= 24 px) and 1/8-px for small body text.
+    let (sub_div, sub_mul) = if size_px >= 24.0 { (4.0, 2u8) } else { (SUB, 1u8) };
+
     for g in &lay.glyphs {
         // Document-pixel coordinates of the glyph baseline origin.
         let doc_px_x = (a * g.x + e) * layer.density;
         let doc_px_y = (d * g.y + f) * layer.density;
-        let qx = (doc_px_x * SUB).round();
-        let qy = (doc_px_y * SUB).round();
-        let base_x = (qx / SUB).floor() as i64;
-        let base_y = (qy / SUB).floor() as i64;
-        let sub_x = (qx - base_x as f64 * SUB) as u8;
-        let sub_y = (qy - base_y as f64 * SUB) as u8;
+        let qx = (doc_px_x * sub_div).round();
+        let qy = (doc_px_y * sub_div).round();
+        let base_x = (qx / sub_div).floor() as i64;
+        let base_y = (qy / sub_div).floor() as i64;
+        let sub_x = ((qx - base_x as f64 * sub_div) as u8) * sub_mul;
+        let sub_y = ((qy - base_y as f64 * sub_div) as u8) * sub_mul;
         positions.push((base_x, base_y, sub_x, sub_y));
 
         // Always obtain fill masks when filling or to check whether glyph fills overlap

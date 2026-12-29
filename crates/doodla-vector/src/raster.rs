@@ -1716,6 +1716,7 @@ pub fn draw_circle_solid(
 
     let nrows = y1 - y0;
     let approx_area = nrows * ((r_max * 2.0) as usize).min(lw);
+    layer.mark_dirty_rows(y0, y1);
     let rows = &mut layer.data[y0 * row_len..y1 * row_len];
     if approx_area >= PAR_MIN_AREA && nrows >= BAND {
         par::bands_mut(rows, row_len, BAND, |band_y, band| {

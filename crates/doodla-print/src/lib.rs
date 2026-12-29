@@ -870,7 +870,7 @@ mod tests {
                     vec![("art", Value::Field(square_art(64))), ("ink", Value::Str("pink".into()))],
                 );
                 call(&r, "letterpress", &mut l, vec![("art", Value::Field(square_art(64)))]);
-                l.data
+                std::mem::take(&mut l.data)
             })
         };
         assert_eq!(run(1), run(5));

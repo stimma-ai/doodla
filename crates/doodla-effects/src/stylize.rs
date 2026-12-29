@@ -465,7 +465,7 @@ fn dither(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
         });
         layer.data = out;
     } else {
-        layer.data = work.data;
+        std::mem::swap(&mut layer.data, &mut work.data);
     }
     Ok(Value::None)
 }

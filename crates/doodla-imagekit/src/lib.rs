@@ -146,12 +146,12 @@ mod tests {
         let p1 = par::with_threads(1, || {
             let mut dst = Layer::filled(128, 128, 1.0, Color::parse("#f4f1ea").unwrap());
             collage::place(&mut dst, &img, &pl, sh, true).unwrap();
-            dst.data
+            std::mem::take(&mut dst.data)
         });
         let p4 = par::with_threads(4, || {
             let mut dst = Layer::filled(128, 128, 1.0, Color::parse("#f4f1ea").unwrap());
             collage::place(&mut dst, &img, &pl, sh, true).unwrap();
-            dst.data
+            std::mem::take(&mut dst.data)
         });
         assert_eq!(p1, p4);
     }

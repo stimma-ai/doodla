@@ -231,6 +231,128 @@ fn unpremul_rgba(p: &[f32]) -> [f32; 4] {
     }
 }
 
+#[inline(always)]
+fn clamped_rgba(p: &[f32]) -> [f32; 4] {
+    let c = |v: f32| if v <= 0.0 || v.is_nan() { 0.0 } else { v.min(1.0) };
+    [c(p[0]), c(p[1]), c(p[2]), c(p[3])]
+}
+
+/// Writes a layer's pixels as packed 8-bit sRGB RGBA into `dst` (`width * height * 4`
+/// bytes), straight alpha unless `premultiplied` is true, optionally blue-noise
+/// dithered.
+pub fn write_rgba_u8(layer: &Layer, dst: &mut [u8], premultiplied: bool, dither: bool) -> Result<()> {
+    let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 {
+        return Err(Error::value("cannot encode an empty layer"));
+    }
+    let expected = w * h * 4;
+    if dst.len() != expected {
+        return Err(Error::value(format!("RGBA buffer length mismatch: expected {expected}, got {}", dst.len())));
+    }
+    let (y0, y1) = layer.dirty_row_range();
+    let row_bytes = w * 4;
+    if y0 > 0 {
+        dst[..y0 * row_bytes].fill(0);
+    }
+    if y1 < h {
+        dst[y1 * row_bytes..].fill(0);
+    }
+    if y0 >= y1 {
+        return Ok(());
+    }
+    if !dither {
+        crate::par::rows_mut(&mut dst[y0 * row_bytes..y1 * row_bytes], row_bytes, |ry, row| {
+            crate::simd::rgba_f32_to_u8_row(layer.row(y0 + ry), row, premultiplied);
+        });
+    } else {
+        let map = blue_noise();
+        let (ox, oy) = dither_offset(layer);
+        crate::par::rows_mut(&mut dst[y0 * row_bytes..y1 * row_bytes], row_bytes, |ry, row| {
+            let srow = layer.row(y0 + ry);
+            let y = y0 + ry + oy;
+            let m0 = &map[((y) & 63) * BLUE..((y) & 63) * BLUE + BLUE];
+            let m1 = &map[((y + 37) & 63) * BLUE..((y + 37) & 63) * BLUE + BLUE];
+            let m2 = &map[((y + 11) & 63) * BLUE..((y + 11) & 63) * BLUE + BLUE];
+            let m3 = &map[((y + 53) & 63) * BLUE..((y + 53) & 63) * BLUE + BLUE];
+            for x in 0..w {
+                let o = x * 4;
+                let v = if premultiplied { clamped_rgba(&srow[o..o + 4]) } else { unpremul_rgba(&srow[o..o + 4]) };
+                let mx = x + ox;
+                row[o] = v[0].madd(255.0, m0[mx & 63]).min(255.0) as u8;
+                row[o + 1] = v[1].madd(255.0, m1[(mx + 19) & 63]).min(255.0) as u8;
+                row[o + 2] = v[2].madd(255.0, m2[(mx + 41) & 63]).min(255.0) as u8;
+                row[o + 3] = v[3].madd(255.0, m3[(mx + 29) & 63]).min(255.0) as u8;
+            }
+        });
+    }
+    Ok(())
+}
+
+/// Encodes a layer as packed 8-bit sRGB RGBA bytes (`width * height * 4` bytes).
+pub fn encode_rgba_u8(layer: &Layer, premultiplied: bool, dither: bool) -> Result<Vec<u8>> {
+    let mut out = vec![0u8; layer.width * layer.height * 4];
+    write_rgba_u8(layer, &mut out, premultiplied, dither)?;
+    Ok(out)
+}
+
+/// Like [`write_rgba_u8`], and clears `layer` to transparent black in the same pass
+/// (zeroing only non-zero blocks while hot in cache), leaving `layer` ready to reuse
+/// for the next frame with zero extra clear pass.
+pub fn write_rgba_u8_and_clear(layer: &mut Layer, dst: &mut [u8], premultiplied: bool, dither: bool) -> Result<()> {
+    let (w, h) = (layer.width, layer.height);
+    if w == 0 || h == 0 {
+        return Err(Error::value("cannot encode an empty layer"));
+    }
+    let expected = w * h * 4;
+    if dst.len() != expected {
+        return Err(Error::value(format!("RGBA buffer length mismatch: expected {expected}, got {}", dst.len())));
+    }
+    let (y0, y1) = layer.dirty_row_range();
+    let row_bytes = w * 4;
+    if y0 > 0 {
+        dst[..y0 * row_bytes].fill(0);
+    }
+    if y1 < h {
+        dst[y1 * row_bytes..].fill(0);
+    }
+    if y0 < y1 {
+        let (ox, oy) = if dither { dither_offset(layer) } else { (0, 0) };
+        let src_slice = &mut layer.data[y0 * row_bytes..y1 * row_bytes];
+        let dst_slice = &mut dst[y0 * row_bytes..y1 * row_bytes];
+        if !dither {
+            crate::par::rows_zip_mut_both(src_slice, row_bytes, dst_slice, row_bytes, |_, srow, drow| {
+                crate::simd::rgba_f32_to_u8_and_clear_row(srow, drow, premultiplied);
+            });
+        } else {
+            let map = blue_noise();
+            crate::par::rows_zip_mut_both(src_slice, row_bytes, dst_slice, row_bytes, |ry, srow, drow| {
+                let y = y0 + ry + oy;
+                let m0 = &map[((y) & 63) * BLUE..((y) & 63) * BLUE + BLUE];
+                let m1 = &map[((y + 37) & 63) * BLUE..((y + 37) & 63) * BLUE + BLUE];
+                let m2 = &map[((y + 11) & 63) * BLUE..((y + 11) & 63) * BLUE + BLUE];
+                let m3 = &map[((y + 53) & 63) * BLUE..((y + 53) & 63) * BLUE + BLUE];
+                for x in 0..w {
+                    let o = x * 4;
+                    let px = &mut srow[o..o + 4];
+                    if px[0] == 0.0 && px[1] == 0.0 && px[2] == 0.0 && px[3] == 0.0 {
+                        drow[o..o + 4].copy_from_slice(&[0; 4]);
+                        continue;
+                    }
+                    let v = if premultiplied { clamped_rgba(px) } else { unpremul_rgba(px) };
+                    px.copy_from_slice(&[0.0; 4]);
+                    let mx = x + ox;
+                    drow[o] = v[0].madd(255.0, m0[mx & 63]).min(255.0) as u8;
+                    drow[o + 1] = v[1].madd(255.0, m1[(mx + 19) & 63]).min(255.0) as u8;
+                    drow[o + 2] = v[2].madd(255.0, m2[(mx + 41) & 63]).min(255.0) as u8;
+                    drow[o + 3] = v[3].madd(255.0, m3[(mx + 29) & 63]).min(255.0) as u8;
+                }
+            });
+        }
+    }
+    layer.set_dirty_rows(0, 0);
+    Ok(())
+}
+
 /// Encodes a layer as RGBA PNG (straight alpha, sRGB).
 pub fn encode_png(layer: &Layer, opts: PngOptions) -> Result<Vec<u8>> {
     let (w, h) = (layer.width, layer.height);
@@ -244,39 +366,7 @@ pub fn encode_png(layer: &Layer, opts: PngOptions) -> Result<Vec<u8>> {
     let bpc = (bits / 8) as usize;
     let mut raw = vec![0u8; w * h * 4 * bpc];
     if bpc == 1 {
-        if opts.dither {
-            let map = blue_noise();
-            let (ox, oy) = dither_offset(layer);
-            crate::par::rows_mut(&mut raw, w * 4, |y, row| {
-                let srow = layer.row(y);
-                let y = y + oy;
-                let m0 = &map[((y) & 63) * BLUE..((y) & 63) * BLUE + BLUE];
-                let m1 = &map[((y + 37) & 63) * BLUE..((y + 37) & 63) * BLUE + BLUE];
-                let m2 = &map[((y + 11) & 63) * BLUE..((y + 11) & 63) * BLUE + BLUE];
-                let m3 = &map[((y + 53) & 63) * BLUE..((y + 53) & 63) * BLUE + BLUE];
-                for x in 0..w {
-                    let o = x * 4;
-                    let v = unpremul_rgba(&srow[o..o + 4]);
-                    let mx = x + ox;
-                    row[o] = v[0].madd(255.0, m0[mx & 63]).min(255.0) as u8;
-                    row[o + 1] = v[1].madd(255.0, m1[(mx + 19) & 63]).min(255.0) as u8;
-                    row[o + 2] = v[2].madd(255.0, m2[(mx + 41) & 63]).min(255.0) as u8;
-                    row[o + 3] = v[3].madd(255.0, m3[(mx + 29) & 63]).min(255.0) as u8;
-                }
-            });
-        } else {
-            crate::par::rows_mut(&mut raw, w * 4, |y, row| {
-                let srow = layer.row(y);
-                for x in 0..w {
-                    let o = x * 4;
-                    let v = unpremul_rgba(&srow[o..o + 4]);
-                    row[o] = v[0].madd(255.0, 0.5).min(255.0) as u8;
-                    row[o + 1] = v[1].madd(255.0, 0.5).min(255.0) as u8;
-                    row[o + 2] = v[2].madd(255.0, 0.5).min(255.0) as u8;
-                    row[o + 3] = v[3].madd(255.0, 0.5).min(255.0) as u8;
-                }
-            });
-        }
+        write_rgba_u8(layer, &mut raw, false, opts.dither)?;
     } else {
         crate::par::rows_mut(&mut raw, w * 8, |y, row| {
             let srow = layer.row(y);

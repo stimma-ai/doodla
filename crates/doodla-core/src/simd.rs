@@ -1416,6 +1416,268 @@ unsafe fn mix_rgba_mask_row_avx2(out: &mut [f32], orig: &[f32], mask: &[f32], am
     }
 }
 
+// ---------------------------------------------------------------------------
+// Premultiplied f32 RGBA -> 8-bit u8 RGBA (premultiplied or straight)
+
+/// Converts one row of premultiplied sRGB `f32` RGBA samples into 8-bit `u8` RGBA
+/// (premultiplied when `premultiplied` is true, straight alpha otherwise), without
+/// dithering. `src` and `dst` must have equal lengths that are a multiple of 4.
+pub(crate) fn rgba_f32_to_u8_row(src: &[f32], dst: &mut [u8], premultiplied: bool) {
+    debug_assert_eq!(src.len(), dst.len());
+    debug_assert_eq!(src.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        // SAFETY: AVX2 and FMA were checked at runtime.
+        unsafe {
+            rgba_f32_to_u8_row_avx2(src, dst, premultiplied);
+        }
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if has_neon() {
+        // SAFETY: NEON and FMA are mandatory on aarch64.
+        unsafe {
+            neon::rgba_f32_to_u8_row(src, dst, premultiplied);
+        }
+        return;
+    }
+    rgba_f32_to_u8_row_scalar(src, dst, premultiplied);
+}
+
+#[inline(always)]
+fn quantize_u8_scalar(v: f32) -> u8 {
+    if v <= 0.0 || v.is_nan() {
+        0
+    } else if v >= 1.0 {
+        255
+    } else {
+        v.madd(255.0, 0.5) as u8
+    }
+}
+
+#[inline]
+fn rgba_f32_to_u8_row_scalar(src: &[f32], dst: &mut [u8], premultiplied: bool) {
+    if premultiplied {
+        for (p, o) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            o[0] = quantize_u8_scalar(p[0]);
+            o[1] = quantize_u8_scalar(p[1]);
+            o[2] = quantize_u8_scalar(p[2]);
+            o[3] = quantize_u8_scalar(p[3]);
+        }
+    } else {
+        for (p, o) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            let a = p[3];
+            if a >= 1.0 {
+                o[0] = quantize_u8_scalar(p[0]);
+                o[1] = quantize_u8_scalar(p[1]);
+                o[2] = quantize_u8_scalar(p[2]);
+                o[3] = 255;
+            } else if a > 0.0 {
+                o[0] = quantize_u8_scalar(p[0] / a);
+                o[1] = quantize_u8_scalar(p[1] / a);
+                o[2] = quantize_u8_scalar(p[2] / a);
+                o[3] = quantize_u8_scalar(a);
+            } else {
+                o.copy_from_slice(&[0; 4]);
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn rgba_f32_to_u8_row_avx2(src: &[f32], dst: &mut [u8], premultiplied: bool) {
+    let n = src.len();
+    let s_ptr = src.as_ptr();
+    let d_ptr = dst.as_mut_ptr();
+    let zero = _mm256_setzero_ps();
+    let one = _mm256_set1_ps(1.0);
+    let k255 = _mm256_set1_ps(255.0);
+    let half = _mm256_set1_ps(0.5);
+    let zero128 = _mm_setzero_si128();
+    let mut i = 0usize;
+
+    if premultiplied {
+        while i + 16 <= n {
+            unsafe {
+                let v0 = _mm256_loadu_ps(s_ptr.add(i));
+                let v1 = _mm256_loadu_ps(s_ptr.add(i + 8));
+                let z = _mm256_castps_si256(_mm256_or_ps(v0, v1));
+                if _mm256_testz_si256(z, z) != 0 {
+                    _mm_storeu_si128(d_ptr.add(i) as *mut __m128i, zero128);
+                } else {
+                    // Put `zero` second in maxps so NaN yields 0.0.
+                    let c0 = _mm256_min_ps(_mm256_max_ps(v0, zero), one);
+                    let c1 = _mm256_min_ps(_mm256_max_ps(v1, zero), one);
+                    let i0 = _mm256_cvttps_epi32(_mm256_fmadd_ps(c0, k255, half));
+                    let i1 = _mm256_cvttps_epi32(_mm256_fmadd_ps(c1, k255, half));
+                    let p16 = _mm256_permute4x64_epi64(_mm256_packus_epi32(i0, i1), 0xD8);
+                    let lo = _mm256_castsi256_si128(p16);
+                    let hi = _mm256_extracti128_si256(p16, 1);
+                    _mm_storeu_si128(d_ptr.add(i) as *mut __m128i, _mm_packus_epi16(lo, hi));
+                }
+            }
+            i += 16;
+        }
+    } else {
+        while i + 16 <= n {
+            unsafe {
+                let v0 = _mm256_loadu_ps(s_ptr.add(i));
+                let v1 = _mm256_loadu_ps(s_ptr.add(i + 8));
+                let z = _mm256_castps_si256(_mm256_or_ps(v0, v1));
+                if _mm256_testz_si256(z, z) != 0 {
+                    _mm_storeu_si128(d_ptr.add(i) as *mut __m128i, zero128);
+                } else {
+                    let unp = |v: __m256| -> __m256 {
+                        let a = _mm256_permute_ps(v, 0xFF);
+                        let pos = _mm256_cmp_ps(a, zero, _CMP_GT_OQ);
+                        let need_div = _mm256_and_ps(pos, _mm256_cmp_ps(a, one, _CMP_LT_OQ));
+                        let u = if _mm256_movemask_ps(need_div) == 0 {
+                            v
+                        } else {
+                            let safe_a = _mm256_blendv_ps(one, a, need_div);
+                            let div = _mm256_div_ps(v, safe_a);
+                            _mm256_blend_ps(div, v, 0b1000_1000)
+                        };
+                        _mm256_and_ps(u, pos)
+                    };
+                    let u0 = unp(v0);
+                    let u1 = unp(v1);
+                    let c0 = _mm256_min_ps(_mm256_max_ps(u0, zero), one);
+                    let c1 = _mm256_min_ps(_mm256_max_ps(u1, zero), one);
+                    let i0 = _mm256_cvttps_epi32(_mm256_fmadd_ps(c0, k255, half));
+                    let i1 = _mm256_cvttps_epi32(_mm256_fmadd_ps(c1, k255, half));
+                    let p16 = _mm256_permute4x64_epi64(_mm256_packus_epi32(i0, i1), 0xD8);
+                    let lo = _mm256_castsi256_si128(p16);
+                    let hi = _mm256_extracti128_si256(p16, 1);
+                    _mm_storeu_si128(d_ptr.add(i) as *mut __m128i, _mm_packus_epi16(lo, hi));
+                }
+            }
+            i += 16;
+        }
+    }
+
+    if i < n {
+        rgba_f32_to_u8_row_scalar(&src[i..], &mut dst[i..], premultiplied);
+    }
+}
+
+/// Converts one row of premultiplied sRGB `f32` RGBA samples into 8-bit `u8` RGBA
+/// (premultiplied when `premultiplied` is true, straight alpha otherwise), without
+/// dithering, and zeroes non-zero blocks in `src` in place while they are hot in cache.
+pub(crate) fn rgba_f32_to_u8_and_clear_row(src: &mut [f32], dst: &mut [u8], premultiplied: bool) {
+    debug_assert_eq!(src.len(), dst.len());
+    debug_assert_eq!(src.len() % 4, 0);
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        // SAFETY: AVX2 and FMA were checked at runtime.
+        unsafe {
+            rgba_f32_to_u8_and_clear_row_avx2(src, dst, premultiplied);
+        }
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if has_neon() {
+        // SAFETY: NEON and FMA are mandatory on aarch64.
+        unsafe {
+            neon::rgba_f32_to_u8_and_clear_row(src, dst, premultiplied);
+        }
+        return;
+    }
+    rgba_f32_to_u8_and_clear_row_scalar(src, dst, premultiplied);
+}
+
+#[inline]
+fn rgba_f32_to_u8_and_clear_row_scalar(src: &mut [f32], dst: &mut [u8], premultiplied: bool) {
+    rgba_f32_to_u8_row_scalar(src, dst, premultiplied);
+    for v in src.iter_mut() {
+        if *v != 0.0 {
+            *v = 0.0;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn rgba_f32_to_u8_and_clear_row_avx2(src: &mut [f32], dst: &mut [u8], premultiplied: bool) {
+    let n = src.len();
+    let s_ptr = src.as_mut_ptr();
+    let d_ptr = dst.as_mut_ptr();
+    let zero = _mm256_setzero_ps();
+    let one = _mm256_set1_ps(1.0);
+    let k255 = _mm256_set1_ps(255.0);
+    let half = _mm256_set1_ps(0.5);
+    let zero128 = _mm_setzero_si128();
+    let mut i = 0usize;
+
+    if premultiplied {
+        while i + 16 <= n {
+            unsafe {
+                let v0 = _mm256_loadu_ps(s_ptr.add(i));
+                let v1 = _mm256_loadu_ps(s_ptr.add(i + 8));
+                let z = _mm256_castps_si256(_mm256_or_ps(v0, v1));
+                if _mm256_testz_si256(z, z) != 0 {
+                    _mm_storeu_si128(d_ptr.add(i) as *mut __m128i, zero128);
+                } else {
+                    let c0 = _mm256_min_ps(_mm256_max_ps(v0, zero), one);
+                    let c1 = _mm256_min_ps(_mm256_max_ps(v1, zero), one);
+                    let i0 = _mm256_cvttps_epi32(_mm256_fmadd_ps(c0, k255, half));
+                    let i1 = _mm256_cvttps_epi32(_mm256_fmadd_ps(c1, k255, half));
+                    let p16 = _mm256_permute4x64_epi64(_mm256_packus_epi32(i0, i1), 0xD8);
+                    let lo = _mm256_castsi256_si128(p16);
+                    let hi = _mm256_extracti128_si256(p16, 1);
+                    _mm_storeu_si128(d_ptr.add(i) as *mut __m128i, _mm_packus_epi16(lo, hi));
+                    _mm256_storeu_ps(s_ptr.add(i), zero);
+                    _mm256_storeu_ps(s_ptr.add(i + 8), zero);
+                }
+            }
+            i += 16;
+        }
+    } else {
+        while i + 16 <= n {
+            unsafe {
+                let v0 = _mm256_loadu_ps(s_ptr.add(i));
+                let v1 = _mm256_loadu_ps(s_ptr.add(i + 8));
+                let z = _mm256_castps_si256(_mm256_or_ps(v0, v1));
+                if _mm256_testz_si256(z, z) != 0 {
+                    _mm_storeu_si128(d_ptr.add(i) as *mut __m128i, zero128);
+                } else {
+                    let unp = |v: __m256| -> __m256 {
+                        let a = _mm256_permute_ps(v, 0xFF);
+                        let pos = _mm256_cmp_ps(a, zero, _CMP_GT_OQ);
+                        let need_div = _mm256_and_ps(pos, _mm256_cmp_ps(a, one, _CMP_LT_OQ));
+                        let u = if _mm256_movemask_ps(need_div) == 0 {
+                            v
+                        } else {
+                            let safe_a = _mm256_blendv_ps(one, a, need_div);
+                            let div = _mm256_div_ps(v, safe_a);
+                            _mm256_blend_ps(div, v, 0b1000_1000)
+                        };
+                        _mm256_and_ps(u, pos)
+                    };
+                    let u0 = unp(v0);
+                    let u1 = unp(v1);
+                    let c0 = _mm256_min_ps(_mm256_max_ps(u0, zero), one);
+                    let c1 = _mm256_min_ps(_mm256_max_ps(u1, zero), one);
+                    let i0 = _mm256_cvttps_epi32(_mm256_fmadd_ps(c0, k255, half));
+                    let i1 = _mm256_cvttps_epi32(_mm256_fmadd_ps(c1, k255, half));
+                    let p16 = _mm256_permute4x64_epi64(_mm256_packus_epi32(i0, i1), 0xD8);
+                    let lo = _mm256_castsi256_si128(p16);
+                    let hi = _mm256_extracti128_si256(p16, 1);
+                    _mm_storeu_si128(d_ptr.add(i) as *mut __m128i, _mm_packus_epi16(lo, hi));
+                    _mm256_storeu_ps(s_ptr.add(i), zero);
+                    _mm256_storeu_ps(s_ptr.add(i + 8), zero);
+                }
+            }
+            i += 16;
+        }
+    }
+
+    if i < n {
+        rgba_f32_to_u8_and_clear_row_scalar(&mut src[i..], &mut dst[i..], premultiplied);
+    }
+}
+
 /// Every vector kernel against its scalar fallback on random inputs, including the
 /// awkward values (zero and full alpha, out-of-gamut color, subnormal alpha) and
 /// lengths that leave a scalar tail.
@@ -1588,6 +1850,44 @@ mod tests {
             unsafe { sobel_normals_interior_avx2(&rows[0], &rows[1], &rows[2], &mut a, 2.0, 1.5) };
             sobel_normals_interior_scalar(&rows[0], &rows[1], &rows[2], &mut b, 2.0, 1.5);
             close(&a.concat(), &b.concat(), 1e-6, "normals");
+        }
+    }
+
+    #[test]
+    fn rgba_f32_to_u8_matches_scalar() {
+        if !avx() {
+            return;
+        }
+        for n in [1usize, 2, 3, 4, 5, 7, 8, 9, 17, 64] {
+            let mut src = pixels(n, 101 + n as u64);
+            // Mix in pure transparent blocks, negative values, >1, and NaN.
+            if n >= 8 {
+                for v in &mut src[16..32] {
+                    *v = 0.0;
+                }
+            }
+            if n >= 5 {
+                src[0] = -0.25;
+                src[1] = f32::NAN;
+                src[2] = 1.5;
+                src[3] = 1.2;
+            }
+            for premul in [false, true] {
+                let (mut a, mut b, mut c) = (vec![0u8; n * 4], vec![0u8; n * 4], vec![0u8; n * 4]);
+                unsafe { rgba_f32_to_u8_row_avx2(&src, &mut a, premul) };
+                rgba_f32_to_u8_row_scalar(&src, &mut b, premul);
+                let mut src_mut = src.clone();
+                unsafe { rgba_f32_to_u8_and_clear_row_avx2(&mut src_mut, &mut c, premul) };
+                assert_eq!(a, c);
+                assert!(src_mut.iter().all(|&v| v == 0.0 && !v.is_sign_negative()));
+                for (idx, (&x, &y)) in a.iter().zip(&b).enumerate() {
+                    assert!(
+                        x.abs_diff(y) <= 1,
+                        "rgba_f32_to_u8 premul={premul} n={n} idx={idx}: avx={x} scalar={y} src={:?}",
+                        &src[(idx / 4) * 4..(idx / 4) * 4 + 4]
+                    );
+                }
+            }
         }
     }
 }
@@ -2537,6 +2837,127 @@ mod neon {
             }
         }
     }
+
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn rgba_f32_to_u8_row(src: &[f32], dst: &mut [u8], premultiplied: bool) {
+        let n = src.len();
+        let s_ptr = src.as_ptr();
+        let d_ptr = dst.as_mut_ptr();
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let k255 = vdupq_n_f32(255.0);
+        let half = vdupq_n_f32(0.5);
+        let z8 = vdupq_n_u8(0);
+        let alpha_mask: uint32x4_t = vld1q_u32([0u32, 0, 0, u32::MAX].as_ptr());
+        let mut i = 0usize;
+
+        while i + 16 <= n {
+            unsafe {
+                let v0 = vld1q_f32(s_ptr.add(i));
+                let v1 = vld1q_f32(s_ptr.add(i + 4));
+                let v2 = vld1q_f32(s_ptr.add(i + 8));
+                let v3 = vld1q_f32(s_ptr.add(i + 12));
+                let bits = vorrq_u32(
+                    vorrq_u32(vreinterpretq_u32_f32(v0), vreinterpretq_u32_f32(v1)),
+                    vorrq_u32(vreinterpretq_u32_f32(v2), vreinterpretq_u32_f32(v3)),
+                );
+                if vmaxvq_u32(bits) == 0 {
+                    vst1q_u8(d_ptr.add(i), z8);
+                    i += 16;
+                    continue;
+                }
+                let prep = |v: float32x4_t| -> uint32x4_t {
+                    let u = if premultiplied {
+                        v
+                    } else {
+                        let a = vdupq_laneq_f32::<3>(v);
+                        let pos = vcgtq_f32(a, zero);
+                        let need_div = vandq_u32(pos, vcltq_f32(a, one));
+                        let safe_a = vbslq_f32(need_div, a, one);
+                        let div = vdivq_f32(v, safe_a);
+                        let keep_a = vbslq_f32(alpha_mask, v, div);
+                        mask_and(pos, keep_a)
+                    };
+                    // Clean NaN to 0 via comparison against 0.
+                    let clamped = vminq_f32(vmaxq_f32(mask_and(vcgtq_f32(u, zero), u), zero), one);
+                    vcvtq_u32_f32(vfmaq_f32(half, clamped, k255))
+                };
+                let q0 = vqmovn_u32(prep(v0));
+                let q1 = vqmovn_u32(prep(v1));
+                let q2 = vqmovn_u32(prep(v2));
+                let q3 = vqmovn_u32(prep(v3));
+                let lo = vqmovn_u16(vcombine_u16(q0, q1));
+                let hi = vqmovn_u16(vcombine_u16(q2, q3));
+                vst1q_u8(d_ptr.add(i), vcombine_u8(lo, hi));
+            }
+            i += 16;
+        }
+        if i < n {
+            rgba_f32_to_u8_row_scalar(&src[i..], &mut dst[i..], premultiplied);
+        }
+    }
+
+    #[target_feature(enable = "neon")]
+    pub(super) unsafe fn rgba_f32_to_u8_and_clear_row(src: &mut [f32], dst: &mut [u8], premultiplied: bool) {
+        let n = src.len();
+        let s_ptr = src.as_mut_ptr();
+        let d_ptr = dst.as_mut_ptr();
+        let zero = vdupq_n_f32(0.0);
+        let one = vdupq_n_f32(1.0);
+        let k255 = vdupq_n_f32(255.0);
+        let half = vdupq_n_f32(0.5);
+        let z8 = vdupq_n_u8(0);
+        let alpha_mask: uint32x4_t = vld1q_u32([0u32, 0, 0, u32::MAX].as_ptr());
+        let mut i = 0usize;
+
+        while i + 16 <= n {
+            unsafe {
+                let v0 = vld1q_f32(s_ptr.add(i));
+                let v1 = vld1q_f32(s_ptr.add(i + 4));
+                let v2 = vld1q_f32(s_ptr.add(i + 8));
+                let v3 = vld1q_f32(s_ptr.add(i + 12));
+                let bits = vorrq_u32(
+                    vorrq_u32(vreinterpretq_u32_f32(v0), vreinterpretq_u32_f32(v1)),
+                    vorrq_u32(vreinterpretq_u32_f32(v2), vreinterpretq_u32_f32(v3)),
+                );
+                if vmaxvq_u32(bits) == 0 {
+                    vst1q_u8(d_ptr.add(i), z8);
+                    i += 16;
+                    continue;
+                }
+                let prep = |v: float32x4_t| -> uint32x4_t {
+                    let u = if premultiplied {
+                        v
+                    } else {
+                        let a = vdupq_laneq_f32::<3>(v);
+                        let pos = vcgtq_f32(a, zero);
+                        let need_div = vandq_u32(pos, vcltq_f32(a, one));
+                        let safe_a = vbslq_f32(need_div, a, one);
+                        let div = vdivq_f32(v, safe_a);
+                        let keep_a = vbslq_f32(alpha_mask, v, div);
+                        mask_and(pos, keep_a)
+                    };
+                    let clamped = vminq_f32(vmaxq_f32(mask_and(vcgtq_f32(u, zero), u), zero), one);
+                    vcvtq_u32_f32(vfmaq_f32(half, clamped, k255))
+                };
+                let q0 = vqmovn_u32(prep(v0));
+                let q1 = vqmovn_u32(prep(v1));
+                let q2 = vqmovn_u32(prep(v2));
+                let q3 = vqmovn_u32(prep(v3));
+                let lo = vqmovn_u16(vcombine_u16(q0, q1));
+                let hi = vqmovn_u16(vcombine_u16(q2, q3));
+                vst1q_u8(d_ptr.add(i), vcombine_u8(lo, hi));
+                vst1q_f32(s_ptr.add(i), zero);
+                vst1q_f32(s_ptr.add(i + 4), zero);
+                vst1q_f32(s_ptr.add(i + 8), zero);
+                vst1q_f32(s_ptr.add(i + 12), zero);
+            }
+            i += 16;
+        }
+        if i < n {
+            rgba_f32_to_u8_and_clear_row_scalar(&mut src[i..], &mut dst[i..], premultiplied);
+        }
+    }
 }
 
 #[cfg(all(test, target_arch = "aarch64"))]
@@ -2685,6 +3106,26 @@ mod neon_tests {
             unsafe { neon::sobel_normals_interior(&rows[0], &rows[1], &rows[2], &mut a, 2.0, 1.5) };
             sobel_normals_interior_scalar(&rows[0], &rows[1], &rows[2], &mut b, 2.0, 1.5);
             close(&a.concat(), &b.concat(), 1e-6, "normals");
+        }
+    }
+
+    #[test]
+    fn rgba_f32_to_u8_matches_scalar() {
+        for n in [1usize, 2, 3, 4, 5, 7, 8, 9, 17, 64] {
+            let mut src = pixels(n, 101 + n as u64);
+            if n >= 8 {
+                for v in &mut src[16..32] {
+                    *v = 0.0;
+                }
+            }
+            for premul in [false, true] {
+                let (mut a, mut b) = (vec![0u8; n * 4], vec![0u8; n * 4]);
+                unsafe { neon::rgba_f32_to_u8_row(&src, &mut a, premul) };
+                rgba_f32_to_u8_row_scalar(&src, &mut b, premul);
+                for (idx, (&x, &y)) in a.iter().zip(&b).enumerate() {
+                    assert!(x.abs_diff(y) <= 1, "rgba_f32_to_u8 premul={premul} n={n} idx={idx}: neon={x} scalar={y}");
+                }
+            }
         }
     }
 }

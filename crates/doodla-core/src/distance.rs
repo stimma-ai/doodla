@@ -972,6 +972,64 @@ impl Bounded {
     }
 }
 
+/// Exact narrow-band signed distance for small `margin` (<= 8 px): each output row
+/// reads only seeds from rows within `±r`, visiting every seed that could possibly be
+/// within `margin` of any pixel in the row. Bit-exact for every pixel with
+/// `|d| <= margin`, and `±INFINITY` (matching sign) where no seed is within reach.
+fn solve_narrow_band(
+    v: &[f32],
+    w: usize,
+    h: usize,
+    rows: &[Vec<(u32, EdgePoint)>],
+    win: [usize; 4],
+    edge: Edge,
+    margin: f32,
+) -> Vec<f32> {
+    let [bx, by, bw, bh] = win;
+    let r = (margin.max(0.0) + 2.0).ceil() as usize;
+    let m_eff = margin.max(0.0) + 0.55;
+    let m_eff2 = m_eff * m_eff;
+    let mut out = vec![f32::INFINITY; bw * bh];
+    par::rows_mut(&mut out, bw, |ly, drow| {
+        let y = by + ly;
+        let py = y as f32 + 0.5;
+        let sy0 = y.saturating_sub(r);
+        let sy1 = (y + r + 1).min(h);
+        for srow in &rows[sy0..sy1] {
+            for &(_, p) in srow {
+                let dy_abs = (py - p.y).abs();
+                if dy_abs > m_eff {
+                    continue;
+                }
+                let dy_eff = (dy_abs - HALF_PIECE).max(0.0);
+                let rem2 = m_eff2 - dy_eff * dy_eff;
+                if rem2 < 0.0 {
+                    continue;
+                }
+                let x_reach = rem2.sqrt() + HALF_PIECE + 0.5;
+                let gx0 = ((p.x - x_reach).floor() as isize).max(bx as isize) as usize;
+                let gx1 = ((p.x + x_reach).ceil() as isize).min((bx + bw) as isize) as usize;
+                if gx0 >= gx1 {
+                    continue;
+                }
+                for x in gx0..gx1 {
+                    let d2 = p.dist2(x as f32 + 0.5, py);
+                    let slot = &mut drow[x - bx];
+                    if d2 < *slot {
+                        *slot = d2;
+                    }
+                }
+            }
+        }
+        let vrow = &v[y * w + bx..y * w + bx + bw];
+        for (o, &val) in drow.iter_mut().zip(vrow) {
+            let e = if o.is_finite() { o.sqrt() } else { f32::INFINITY };
+            *o = if edge.inside(val) { -e } else { e };
+        }
+    });
+    out
+}
+
 /// [`signed_distance`] on the bounding box of the edge grown by `margin` pixels; every
 /// pixel outside that window is at least `margin` from the edge. Cheaper when the
 /// shape is small or only distances near the edge matter.
@@ -981,10 +1039,19 @@ pub fn signed_distance_bounded(v: &[f32], w: usize, h: usize, edge: Edge, margin
     if w == 0 || h == 0 {
         return empty(false);
     }
-    let s = pack(seeds(v, w, h, edge), h);
-    let Some([sx0, sy0, sx1, sy1]) = s.bbox else {
+    let rows = seeds(v, w, h, edge);
+    let (mut sx0, mut sy0, mut sx1, mut sy1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for (y, r) in rows.iter().enumerate() {
+        if let (Some(first), Some(last)) = (r.first(), r.last()) {
+            sx0 = sx0.min(first.0 as usize);
+            sx1 = sx1.max(last.0 as usize + 1);
+            sy0 = sy0.min(y);
+            sy1 = sy1.max(y + 1);
+        }
+    }
+    if sx0 == usize::MAX {
         return empty(edge.inside(v[0]));
-    };
+    }
     let pad = if margin.is_finite() { margin.max(0.0).ceil() as usize + 2 } else { w.max(h) };
     let (x0, y0) = (sx0.saturating_sub(pad), sy0.saturating_sub(pad));
     let (x1, y1) = ((sx1 + pad).min(w), (sy1 + pad).min(h));
@@ -996,7 +1063,12 @@ pub fn signed_distance_bounded(v: &[f32], w: usize, h: usize, edge: Edge, margin
         false
     };
     let win = [x0, y0, x1 - x0, y1 - y0];
-    let data = solve(v, w, &s, win, edge, margin, false).0;
+    let data = if margin.is_finite() && margin <= 8.0 {
+        solve_narrow_band(v, w, h, &rows, win, edge, margin)
+    } else {
+        let s = pack(rows, h);
+        solve(v, w, &s, win, edge, margin, false).0
+    };
     Bounded { x0, y0, bw: x1 - x0, bh: y1 - y0, data, exterior_inside, empty: false }
 }
 

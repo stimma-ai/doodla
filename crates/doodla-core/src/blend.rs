@@ -278,11 +278,14 @@ pub fn composite(dst: &mut Layer, src: &Layer, opts: &Composite) {
     let (w, h) = (dst.width, dst.height);
     let x0 = dx.max(0) as usize;
     let x1 = (dx + src.width as i64).clamp(0, w as i64) as usize;
-    let y0 = dy.max(0) as usize;
-    let y1 = (dy + src.height as i64).clamp(0, h as i64) as usize;
+    // All modes except Add are strict no-ops when src is transparent black (0).
+    let (sy0, sy1) = if opts.mode == BlendMode::Add { (0, src.height) } else { src.dirty_row_range() };
+    let y0 = (dy + sy0 as i64).max(0) as usize;
+    let y1 = (dy + sy1 as i64).clamp(0, h as i64) as usize;
     if x0 >= x1 || y0 >= y1 {
         return;
     }
+    dst.mark_dirty_rows(y0, y1);
     let sx0 = (x0 as i64 - dx) as usize;
     let span = x1 - x0;
     let mask = opts.mask.map(|m| m.on_grid_of_cow(dst));
@@ -302,6 +305,7 @@ pub fn composite(dst: &mut Layer, src: &Layer, opts: &Composite) {
 /// Mixes `processed` back toward `original` by a per-pixel weight in 0..1 (1 keeps
 /// `processed`). This is how filters honor `mask=` and `amount=`.
 pub fn mix_by(processed: &mut Layer, original: &Layer, weight: &(dyn Fn(usize, usize) -> f32 + Sync)) {
+    processed.mark_all_dirty();
     let w = processed.width;
     crate::par::rows_zip_mut(&mut processed.data, w * 4, &original.data, w * 4, |y, out, orig| {
         for x in 0..w {
@@ -323,6 +327,7 @@ pub(crate) fn mix_layer_const(processed: &mut Layer, original: &Layer, amount: f
     if t >= 1.0 {
         return;
     }
+    processed.mark_all_dirty();
     let w = processed.width;
     crate::par::rows_zip_mut(&mut processed.data, w * 4, &original.data, w * 4, |_, out, orig| {
         crate::simd::mix_const_slice(out, orig, t);
@@ -331,6 +336,7 @@ pub(crate) fn mix_layer_const(processed: &mut Layer, original: &Layer, amount: f
 
 /// Mixes `processed` back toward `original` using a mask field and constant `amount` in `0..1`.
 pub(crate) fn mix_layer_mask(processed: &mut Layer, original: &Layer, mask: &Field, amount: f32) {
+    processed.mark_all_dirty();
     let amount = amount.clamp(0.0, 1.0);
     let w = processed.width;
     let m = mask.on_grid_of_cow(processed);

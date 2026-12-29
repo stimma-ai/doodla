@@ -99,7 +99,7 @@ fn run(reg: &Registry, op: &str, l: &Layer, scalar: bool) -> Vec<f32> {
     let r = reg.call(op, Target::Layer(&mut out), a, Env::default());
     simd::force_scalar(false);
     r.unwrap_or_else(|e| panic!("{op}: {}", e.message));
-    out.data
+    std::mem::take(&mut out.data)
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn check_posterize_and_threshold_boundaries(reg: &Registry) {
         let r = reg.call(op, Target::Layer(&mut out), a, Env::default());
         simd::force_scalar(false);
         r.unwrap_or_else(|e| panic!("{op}: {}", e.message));
-        out.data
+        std::mem::take(&mut out.data)
     };
 
     let bits = |v: &[f32]| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };

@@ -54,6 +54,20 @@ pub fn rows_zip_mut<A: Send, B: Sync>(
     a.par_chunks_mut(a_row).zip(b.par_chunks(b_row)).enumerate().for_each(|(y, (ra, rb))| f(y, ra, rb));
 }
 
+/// Two mutable buffers walked row by row together: `f(y, a_row, b_row)`.
+pub fn rows_zip_mut_both<A: Send, B: Send>(
+    a: &mut [A],
+    a_row: usize,
+    b: &mut [B],
+    b_row: usize,
+    f: impl Fn(usize, &mut [A], &mut [B]) + Sync + Send,
+) {
+    if a_row == 0 || b_row == 0 {
+        return;
+    }
+    a.par_chunks_mut(a_row).zip(b.par_chunks_mut(b_row)).enumerate().for_each(|(y, (ra, rb))| f(y, ra, rb));
+}
+
 /// Maps `0..n` to a vector in parallel, preserving order.
 pub fn map<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync + Send) -> Vec<R> {
     (0..n).into_par_iter().map(f).collect()

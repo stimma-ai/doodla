@@ -105,9 +105,19 @@ fn alpha_bounds(layer: &Layer) -> Option<[usize; 4]> {
     if w == 0 || h == 0 {
         return None;
     }
-    let rows = par::map(h, |y| {
+    let (dy0, dy1) = layer.dirty_row_range();
+    if dy0 >= dy1 {
+        return None;
+    }
+    let rows = par::map(dy1 - dy0, |ry| {
+        let y = dy0 + ry;
         let row = &layer.data[y * w * 4..(y + 1) * w * 4];
         let mut lo = 0usize;
+        while lo + 4 <= w
+            && !(row[lo * 4 + 3] > 0.0 || row[lo * 4 + 7] > 0.0 || row[lo * 4 + 11] > 0.0 || row[lo * 4 + 15] > 0.0)
+        {
+            lo += 4;
+        }
         while lo < w && !(row[lo * 4 + 3] > 0.0) {
             lo += 1;
         }
@@ -115,14 +125,23 @@ fn alpha_bounds(layer: &Layer) -> Option<[usize; 4]> {
             return None;
         }
         let mut hi = w;
+        while hi >= lo + 4
+            && !(row[(hi - 1) * 4 + 3] > 0.0
+                || row[(hi - 2) * 4 + 3] > 0.0
+                || row[(hi - 3) * 4 + 3] > 0.0
+                || row[(hi - 4) * 4 + 3] > 0.0)
+        {
+            hi -= 4;
+        }
         while hi > lo && !(row[(hi - 1) * 4 + 3] > 0.0) {
             hi -= 1;
         }
         Some((lo, hi))
     });
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
-    for (y, r) in rows.into_iter().enumerate() {
+    for (ry, r) in rows.into_iter().enumerate() {
         if let Some((lo, hi)) = r {
+            let y = dy0 + ry;
             x0 = x0.min(lo);
             y0 = y0.min(y);
             x1 = x1.max(hi);
@@ -141,7 +160,12 @@ fn pad_layer(layer: &mut Layer, add: [usize; 4]) {
     let (ow, oh) = (layer.width, layer.height);
     let nw = ow + add[0] + add[2];
     let nh = oh + add[1] + add[3];
-    let mut out = Layer::new(nw, nh, layer.density);
+    let prev_dirty = layer.dirty_rows;
+    let mut out = if prev_dirty.is_some() {
+        Layer::new_tracked(nw, nh, layer.density)
+    } else {
+        Layer::new(nw, nh, layer.density)
+    };
     out.origin = (layer.origin.0 - add[0] as f64 / layer.density, layer.origin.1 - add[1] as f64 / layer.density);
     let src = &layer.data;
     par::rows_mut(&mut out.data, nw * 4, |y, row| {
@@ -151,6 +175,9 @@ fn pad_layer(layer: &mut Layer, add: [usize; 4]) {
         let sy = y - add[1];
         row[add[0] * 4..(add[0] + ow) * 4].copy_from_slice(&src[sy * ow * 4..(sy + 1) * ow * 4]);
     });
+    if let Some((a, b)) = prev_dirty {
+        out.set_dirty_rows(a + add[1], b + add[1]);
+    }
     *layer = out;
 }
 
@@ -252,6 +279,7 @@ fn under_window(layer: &mut Layer, win: [usize; 4], e: &[f32], c: Color, op: f32
     let ww = wx1 - wx0;
     let w = layer.width;
     let cp = c.premultiplied();
+    let black = cp[0] == 0.0 && cp[1] == 0.0 && cp[2] == 0.0;
     let stride = w * 4;
     par::rows_mut(&mut layer.data[wy0 * stride..wy1 * stride], stride, |ry, row| {
         let erow = &e[ry * ww..(ry + 1) * ww];
@@ -265,6 +293,23 @@ fn under_window(layer: &mut Layer, win: [usize; 4], e: &[f32], c: Color, op: f32
                 px[3] = cp[3] * k;
             }
         } else {
+            if erow.iter().all(|&v| v <= 0.0) {
+                return;
+            }
+            if black {
+                let ca = cp[3];
+                for (px, &ev) in drow.chunks_exact_mut(4).zip(erow) {
+                    if ev <= 0.0 {
+                        continue;
+                    }
+                    let t = 1.0 - px[3];
+                    if t <= 0.0 {
+                        continue;
+                    }
+                    px[3] += ca * (ev * op).min(1.0) * t;
+                }
+                return;
+            }
             for (px, &ev) in drow.chunks_exact_mut(4).zip(erow) {
                 let k = (ev * op).clamp(0.0, 1.0);
                 if k <= 0.0 {
@@ -396,25 +441,29 @@ pub(crate) fn shadow_offset(p: &Params, dx: f64, dy: f64) -> [f32; 2] {
 }
 
 /// Extracts `layer`'s alpha inside `win` shifted by integer pixels `(idx, idy)`,
-/// with transparent zero outside the source bounds.
-fn alpha_window_shifted(layer: &Layer, win: [usize; 4], idx: isize, idy: isize) -> Vec<f32> {
+/// reading only pixels inside `bounds` (pixels outside `bounds` are guaranteed 0).
+fn alpha_window_shifted(layer: &Layer, win: [usize; 4], bounds: [usize; 4], idx: isize, idy: isize) -> Vec<f32> {
     let [wx0, wy0, wx1, wy1] = win;
+    let [bx0, by0, bx1, by1] = bounds;
     let ww = wx1 - wx0;
     let wh = wy1 - wy0;
-    let (lw, lh) = (layer.width as isize, layer.height as isize);
     let mut out = vec![0.0f32; ww * wh];
-    par::rows_mut(&mut out, ww, |ry, row| {
-        let sy = (wy0 + ry) as isize - idy;
-        if sy < 0 || sy >= lh {
-            return;
-        }
-        let srow = &layer.data[sy as usize * layer.width * 4..(sy as usize + 1) * layer.width * 4];
-        let sx_start = wx0 as isize - idx;
-        let x0 = (-sx_start).max(0) as usize;
-        let x1 = (lw - sx_start).clamp(0, ww as isize) as usize;
-        for rx in x0..x1 {
-            let sx = (sx_start + rx as isize) as usize;
-            row[rx] = srow[sx * 4 + 3];
+    let dst_y0 = (by0 as isize + idy).clamp(wy0 as isize, wy1 as isize) as usize;
+    let dst_y1 = (by1 as isize + idy).clamp(wy0 as isize, wy1 as isize) as usize;
+    let dst_x0 = (bx0 as isize + idx).clamp(wx0 as isize, wx1 as isize) as usize;
+    let dst_x1 = (bx1 as isize + idx).clamp(wx0 as isize, wx1 as isize) as usize;
+    if dst_y0 >= dst_y1 || dst_x0 >= dst_x1 {
+        return out;
+    }
+    let ry_off = dst_y0 - wy0;
+    let rx0 = dst_x0 - wx0;
+    let rx1 = dst_x1 - wx0;
+    let sx0 = (dst_x0 as isize - idx) as usize;
+    par::rows_mut(&mut out[ry_off * ww..(dst_y1 - wy0) * ww], ww, |ry, row| {
+        let sy = ((dst_y0 + ry) as isize - idy) as usize;
+        let srow = &layer.data[sy * layer.width * 4 + sx0 * 4..sy * layer.width * 4 + (sx0 + (rx1 - rx0)) * 4];
+        for (dst, px) in row[rx0..rx1].iter_mut().zip(srow.chunks_exact(4)) {
+            *dst = px[3];
         }
     });
     out
@@ -448,7 +497,7 @@ fn drop_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let org = doc_px_origin(layer);
     let worg = (org.0 + win[0] as i64, org.1 + win[1] as i64);
     let mut s = if spread == 0.0 && dx.fract() == 0.0 && dy.fract() == 0.0 {
-        alpha_window_shifted(layer, win, dx as isize, dy as isize)
+        alpha_window_shifted(layer, win, bounds, dx as isize, dy as isize)
     } else {
         let a0 = alpha_window(layer, win);
         let a = if spread != 0.0 { grown(&a0, ww, wh, spread) } else { a0 };
@@ -456,6 +505,7 @@ fn drop_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     };
     blur1(&mut s, ww, wh, sigma, worg);
     under_window(layer, win, &s, c, op, eo);
+    layer.set_dirty_rows(win[1], win[3]);
     Ok(Value::None)
 }
 
@@ -559,6 +609,7 @@ fn outer_glow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let a = if spread != 0.0 { grown(&a0, ww, wh, spread) } else { a0 };
     let g = glow_map(&a, ww, wh, r, worg);
     under_window(layer, win, &g, c, op, eo);
+    layer.set_dirty_rows(win[1], win[3]);
     Ok(Value::None)
 }
 
@@ -1246,31 +1297,43 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let Some((bounds, _)) = ensure_margin_bounds(layer, [need; 4], "neon")? else {
         return Ok(Value::None);
     };
-    let wpad = wd * 0.5 + blur_pad(g) + 2.0;
+    let wpad = wd * 0.5 + blur_pad(g).max(1.0) + 2.0;
     let win = window_around(bounds, layer.width, layer.height, [wpad; 4]);
     let [wx0, wy0, wx1, wy1] = win;
     let (ww, wh) = (wx1 - wx0, wy1 - wy0);
     let org = doc_px_origin(layer);
     let worg = (org.0 + wx0 as i64, org.1 + wy0 as i64);
-    let (a, _) = silhouette(&alpha_window(layer, win));
-    let sdf_margin = wd + 2.0;
-    let f =
-        doodla_core::distance::signed_distance_bounded(&a, ww, wh, doodla_core::distance::Edge::Coverage, sdf_margin);
-    let mut body = vec![0.0f32; ww * wh];
-    let mut core = vec![0.0f32; ww * wh];
-    let core_k = smoothstep(0.0, 1.0, wd / 2.0);
+
+    // Run SDF, body, and core only on a tight window around the shape itself.
     let half_wd = wd * 0.5;
+    let tight_pad = half_wd + 3.0;
+    let t_raw = window_around(bounds, layer.width, layer.height, [tight_pad; 4]);
+    let tight_win = [t_raw[0].max(wx0), t_raw[1].max(wy0), t_raw[2].min(wx1), t_raw[3].min(wy1)];
+    let [tx0, ty0, tx1, ty1] = tight_win;
+    let (tw, th) = (tx1 - tx0, ty1 - ty0);
+    let (a_tight, _) = silhouette(&alpha_window(layer, tight_win));
+    let sdf_margin = half_wd + 0.75;
+    let f = doodla_core::distance::signed_distance_bounded(
+        &a_tight,
+        tw,
+        th,
+        doodla_core::distance::Edge::Coverage,
+        sdf_margin,
+    );
+    let mut body_tight = vec![0.0f32; tw * th];
+    let mut core_tight = vec![0.0f32; tw * th];
+    let core_k = smoothstep(0.0, 1.0, wd / 2.0);
     let core_wd = wd / 7.0;
     if tube {
         if !f.empty {
             let (fx0, fy0, fbw, fbh) = (f.x0, f.y0, f.bw, f.bh);
-            par::rows_mut(&mut body[fy0 * ww..(fy0 + fbh) * ww], ww, |ry, brow| {
+            par::rows_mut(&mut body_tight[fy0 * tw..(fy0 + fbh) * tw], tw, |ry, brow| {
                 let drow = &f.data[ry * fbw..(ry + 1) * fbw];
                 for lx in 0..fbw {
                     brow[fx0 + lx] = cover(drow[lx].abs(), half_wd);
                 }
             });
-            par::rows_mut(&mut core[fy0 * ww..(fy0 + fbh) * ww], ww, |ry, crow| {
+            par::rows_mut(&mut core_tight[fy0 * tw..(fy0 + fbh) * tw], tw, |ry, crow| {
                 let drow = &f.data[ry * fbw..(ry + 1) * fbw];
                 for lx in 0..fbw {
                     crow[fx0 + lx] = cover(drow[lx].abs(), core_wd) * core_k;
@@ -1278,10 +1341,10 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             });
         }
     } else {
-        body.copy_from_slice(&a);
-        par::rows_mut(&mut core, ww, |y, crow| {
-            let arow = &a[y * ww..(y + 1) * ww];
-            for x in 0..ww {
+        body_tight.copy_from_slice(&a_tight);
+        par::rows_mut(&mut core_tight, tw, |y, crow| {
+            let arow = &a_tight[y * tw..(y + 1) * tw];
+            for x in 0..tw {
                 let av = arow[x];
                 if av > 0.0 {
                     crow[x] = cover(f.at(x, y), -half_wd) * av;
@@ -1289,29 +1352,103 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             }
         });
     }
-    let mut near = body.clone();
-    let mut far = body.clone();
-    blur1(&mut near, ww, wh, g * 0.3, worg);
-    blur1(&mut far, ww, wh, g, worg);
+
+    // Blur the tight near-glow only on its own smaller window, and the wide far-glow on `win`.
+    let n_pad = half_wd + blur_pad(g * 0.3).max(1.0) + 2.0;
+    let n_raw = window_around(bounds, layer.width, layer.height, [n_pad; 4]);
+    let near_win = [n_raw[0].max(wx0), n_raw[1].max(wy0), n_raw[2].min(wx1), n_raw[3].min(wy1)];
+    let [nx0, ny0, nx1, ny1] = near_win;
+    let (nw, nh) = (nx1 - nx0, ny1 - ny0);
+    let (near, far) = if g > 0.0 {
+        let mut near = vec![0.0f32; nw * nh];
+        let ox_n = tx0 - nx0;
+        let oy_n = ty0 - ny0;
+        for ry in 0..th {
+            near[(oy_n + ry) * nw + ox_n..(oy_n + ry) * nw + ox_n + tw]
+                .copy_from_slice(&body_tight[ry * tw..(ry + 1) * tw]);
+        }
+        blur1(&mut near, nw, nh, g * 0.3, (org.0 + nx0 as i64, org.1 + ny0 as i64));
+
+        let mut far = vec![0.0f32; ww * wh];
+        let ox_f = tx0 - wx0;
+        let oy_f = ty0 - wy0;
+        for ry in 0..th {
+            far[(oy_f + ry) * ww + ox_f..(oy_f + ry) * ww + ox_f + tw]
+                .copy_from_slice(&body_tight[ry * tw..(ry + 1) * tw]);
+        }
+        blur1(&mut far, ww, wh, g, worg);
+        (near, far)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
     // A thin tube holds little light; scale the glow so it reads at any width.
     let gain = if tube { (g / wd).sqrt().clamp(1.0, 6.0) * 0.9 } else { 1.0 };
     let kg = k * gain;
     let hot = [col[0] * 0.3 + 0.7, col[1] * 0.3 + 0.7, col[2] * 0.3 + 0.7];
+    let max_col = col[0].max(col[1]).max(col[2]);
+    let glow_srgb = if max_col > 1e-6 {
+        let inv = 1.0 / max_col;
+        [
+            color::linear_to_srgb_fast((col[0] * inv).min(1.0)),
+            color::linear_to_srgb_fast((col[1] * inv).min(1.0)),
+            color::linear_to_srgb_fast((col[2] * inv).min(1.0)),
+        ]
+    } else {
+        [0.0; 3]
+    };
     let stride = layer.width * 4;
+    let has_glow = g > 0.0;
     par::rows_mut(&mut layer.data[wy0 * stride..wy1 * stride], stride, |ry, row| {
-        let base = ry * ww;
+        let y = wy0 + ry;
+        let in_tight_y = y >= ty0 && y < ty1;
+        let in_near_y = has_glow && y >= ny0 && y < ny1;
         let drow = &mut row[wx0 * 4..wx1 * 4];
-        for x in 0..ww {
-            let i = base + x;
-            let b = body[i];
-            let glow = (near[i] * 1.1 + far[i] * 0.7) * kg;
-            let c0 = core[i] * 1.5;
+        let frow = if has_glow { &far[ry * ww..(ry + 1) * ww] } else { &[] };
+        let nrow = if in_near_y { &near[(y - ny0) * nw..(y - ny0 + 1) * nw] } else { &[] };
+        for rx in 0..ww {
+            let x = wx0 + rx;
+            let in_tight = in_tight_y && x >= tx0 && x < tx1;
+            if !in_tight {
+                if !has_glow {
+                    continue;
+                }
+                let nv = if in_near_y && x >= nx0 && x < nx1 { nrow[x - nx0] } else { 0.0 };
+                let glow = (nv * 1.1 + frow[rx] * 0.7) * kg;
+                let a_lin = max_col * glow;
+                if a_lin <= 1e-6 {
+                    // Outside `tight_win` (which encloses `bounds`), original pixels are already 0.
+                    continue;
+                }
+                let px = &mut drow[rx * 4..rx * 4 + 4];
+                if a_lin <= 1.0 {
+                    px[0] = glow_srgb[0] * a_lin;
+                    px[1] = glow_srgb[1] * a_lin;
+                    px[2] = glow_srgb[2] * a_lin;
+                    px[3] = a_lin;
+                } else {
+                    px[0] = color::linear_to_srgb_fast((col[0] * glow).min(1.0));
+                    px[1] = color::linear_to_srgb_fast((col[1] * glow).min(1.0));
+                    px[2] = color::linear_to_srgb_fast((col[2] * glow).min(1.0));
+                    px[3] = 1.0;
+                }
+                continue;
+            }
+            let ti = (y - ty0) * tw + (x - tx0);
+            let b = body_tight[ti];
+            let glow = if has_glow {
+                let nv = if in_near_y && x >= nx0 && x < nx1 { nrow[x - nx0] } else { 0.0 };
+                (nv * 1.1 + frow[rx] * 0.7) * kg
+            } else {
+                b * 1.8 * kg
+            };
+            let c0 = core_tight[ti] * 1.5;
             let bm = b * 1.2 + glow;
             let l0 = col[0] * bm + hot[0] * c0;
             let l1 = col[1] * bm + hot[1] * c0;
             let l2 = col[2] * bm + hot[2] * c0;
             let a_out = l0.max(l1).max(l2).min(1.0).max(b);
-            let px = &mut drow[x * 4..x * 4 + 4];
+            let px = &mut drow[rx * 4..rx * 4 + 4];
             let mut op = [0.0f32; 4];
             if a_out > 1e-6 {
                 let inv = 1.0 / a_out;
@@ -1330,6 +1467,7 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
             px.copy_from_slice(&op);
         }
     });
+    layer.set_dirty_rows(wy0, wy1);
     Ok(Value::None)
 }
 

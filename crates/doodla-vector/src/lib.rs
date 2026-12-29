@@ -79,6 +79,9 @@ pub(crate) fn paint_raster(ras: &mut Rasterizer, layer: &mut Layer, paint: &Pain
     paint::prepare_replace(layer, paint);
     let shader = paint::Shader::new(paint, to_pixels, layer.width);
     let (w, h) = (layer.width, layer.height);
+    if let Some(b) = ras.bounds(h) {
+        layer.mark_dirty_rows(b.y0, b.y1);
+    }
     ras.render(&mut layer.data, w * 4, h, rule, |y, x0, cov, row| shader.span(y, x0, cov, row));
 }
 
@@ -300,16 +303,23 @@ pub fn paint_mask(layer: &mut Layer, mask: &Layer, paint: &Paint, transform: Aff
         shader.span(y, x0, &cov, dst_row);
     };
 
-    if layer.height >= 64 && w * layer.height >= 16_384 {
-        par::bands_mut(&mut layer.data, stride, 16, |band_y, band| {
+    let (y0, y1) = mask.dirty_row_range();
+    if y0 >= y1 {
+        return;
+    }
+    layer.mark_dirty_rows(y0, y1);
+    let rows = &mut layer.data[y0 * stride..y1 * stride];
+    let bh = y1 - y0;
+    if bh >= 64 && w * bh >= 16_384 {
+        par::bands_mut(rows, stride, 16, |band_y, band| {
             let nrows = band.len() / stride;
             for r in 0..nrows {
-                shade_row(band_y + r, &mut band[r * stride..(r + 1) * stride]);
+                shade_row(y0 + band_y + r, &mut band[r * stride..(r + 1) * stride]);
             }
         });
     } else {
-        for (y, dst_row) in layer.data.chunks_mut(stride).enumerate() {
-            shade_row(y, dst_row);
+        for (r, dst_row) in rows.chunks_mut(stride).enumerate() {
+            shade_row(y0 + r, dst_row);
         }
     }
 }
