@@ -56,6 +56,49 @@ fn blur1(v: &mut [f32], w: usize, h: usize, sigma: f32, org: (i64, i64)) {
     }
 }
 
+/// Padding in pixels beyond a shape's non-transparent bounds so a Gaussian blur of
+/// `sigma` (including the reduced-grid tent when `sigma >= 8`) reaches zero cleanly
+/// inside the sub-window.
+fn blur_pad(sigma: f32) -> f32 {
+    if !(sigma > 0.0) {
+        return 0.0;
+    }
+    let mut f = 1usize;
+    while sigma / f as f32 >= 8.0 {
+        f *= 2;
+    }
+    let extra = if f > 1 { 2.0 * f as f32 + 2.0 } else { 2.0 };
+    (3.5 * sigma).ceil() + extra
+}
+
+/// Active pixel window `[wx0, wy0, wx1, wy1]` around `bounds` grown by `pad`
+/// (`[left, top, right, bottom]`) and clamped to `w x h`.
+fn window_around(bounds: [usize; 4], w: usize, h: usize, pad: [f32; 4]) -> [usize; 4] {
+    let p = |v: f32| v.max(0.0).ceil().min(1e9) as usize;
+    [
+        bounds[0].saturating_sub(p(pad[0])),
+        bounds[1].saturating_sub(p(pad[1])),
+        bounds[2].saturating_add(p(pad[2])).min(w),
+        bounds[3].saturating_add(p(pad[3])).min(h),
+    ]
+}
+
+/// Extracts the alpha channel of `layer` inside `win = [wx0, wy0, wx1, wy1]`.
+fn alpha_window(layer: &Layer, win: [usize; 4]) -> Vec<f32> {
+    let [wx0, wy0, wx1, wy1] = win;
+    let ww = wx1 - wx0;
+    let wh = wy1 - wy0;
+    let w = layer.width;
+    let mut out = vec![0.0f32; ww * wh];
+    par::rows_mut(&mut out, ww, |ry, row| {
+        let srow = &layer.data[(wy0 + ry) * w * 4 + wx0 * 4..(wy0 + ry) * w * 4 + wx1 * 4];
+        for (dst, px) in row.iter_mut().zip(srow.chunks_exact(4)) {
+            *dst = px[3];
+        }
+    });
+    out
+}
+
 /// Pixel bounding box `[x0, y0, x1, y1]` of pixels with `alpha > 0.0`, or `None` if empty.
 fn alpha_bounds(layer: &Layer) -> Option<[usize; 4]> {
     let (w, h) = (layer.width, layer.height);
@@ -64,15 +107,18 @@ fn alpha_bounds(layer: &Layer) -> Option<[usize; 4]> {
     }
     let rows = par::map(h, |y| {
         let row = &layer.data[y * w * 4..(y + 1) * w * 4];
-        let mut lo = usize::MAX;
-        let mut hi = 0usize;
-        for x in 0..w {
-            if row[x * 4 + 3] > 0.0 {
-                lo = lo.min(x);
-                hi = x + 1;
-            }
+        let mut lo = 0usize;
+        while lo < w && !(row[lo * 4 + 3] > 0.0) {
+            lo += 1;
         }
-        (lo != usize::MAX).then_some((lo, hi))
+        if lo == w {
+            return None;
+        }
+        let mut hi = w;
+        while hi > lo && !(row[(hi - 1) * 4 + 3] > 0.0) {
+            hi -= 1;
+        }
+        Some((lo, hi))
     });
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     for (y, r) in rows.into_iter().enumerate() {
@@ -109,11 +155,11 @@ fn pad_layer(layer: &mut Layer, add: [usize; 4]) {
 }
 
 /// Grows `layer` just enough that `need` pixels (`[left, top, right, bottom]`) of empty
-/// space surround its non-transparent content. Returns the pixels added on each side.
-/// Refuses (naming `op`) a growth that would not fit in memory.
-fn ensure_margin(layer: &mut Layer, need: [f32; 4], op: &str) -> Result<[usize; 4]> {
+/// space surround its non-transparent content. Returns the updated alpha bounds and the
+/// pixels added on each side, or `None` when the layer is completely transparent.
+fn ensure_margin_bounds(layer: &mut Layer, need: [f32; 4], op: &str) -> Result<Option<([usize; 4], [usize; 4])>> {
     let Some([x0, y0, x1, y1]) = alpha_bounds(layer) else {
-        return Ok([0; 4]);
+        return Ok(None);
     };
     let have = [x0, y0, layer.width - x1, layer.height - y1];
     let add: [usize; 4] = std::array::from_fn(|i| {
@@ -124,7 +170,14 @@ fn ensure_margin(layer: &mut Layer, need: [f32; 4], op: &str) -> Result<[usize; 
     let nh = layer.height.saturating_add(add[1]).saturating_add(add[3]);
     check_grid(op, "grown layer", nw, nh, MAX_PIXELS)?;
     pad_layer(layer, add);
-    Ok(add)
+    Ok(Some(([x0 + add[0], y0 + add[1], x1 + add[0], y1 + add[1]], add)))
+}
+
+/// Grows `layer` just enough that `need` pixels (`[left, top, right, bottom]`) of empty
+/// space surround its non-transparent content. Returns the pixels added on each side.
+/// Refuses (naming `op`) a growth that would not fit in memory.
+fn ensure_margin(layer: &mut Layer, need: [f32; 4], op: &str) -> Result<[usize; 4]> {
+    Ok(ensure_margin_bounds(layer, need, op)?.map(|(_, add)| add).unwrap_or([0; 4]))
 }
 
 /// The shape's silhouette: its alpha scaled so the peak is 1, and that peak. A
@@ -192,27 +245,49 @@ fn shifted(a: &[f32], w: usize, h: usize, dx: f32, dy: f32, outside: f32) -> Vec
     out
 }
 
-/// Puts an effect of strength `e` and color `c` beneath the layer (or alone).
-fn under(layer: &mut Layer, e: &[f32], c: Color, effect_only: bool) {
+/// Puts an effect of strength `e * op` and color `c` beneath `layer` inside `win`
+/// (or alone when `effect_only`). Pixels outside `win` must already be transparent.
+fn under_window(layer: &mut Layer, win: [usize; 4], e: &[f32], c: Color, op: f32, effect_only: bool) {
+    let [wx0, wy0, wx1, wy1] = win;
+    let ww = wx1 - wx0;
+    let w = layer.width;
     let cp = c.premultiplied();
-    let stride = layer.width * 4;
-    par::rows_mut(&mut layer.data, stride, |y, row| {
-        let w = row.len() / 4;
-        for x in 0..w {
-            let k = e[y * w + x].clamp(0.0, 1.0);
-            let px = &mut row[x * 4..x * 4 + 4];
-            if effect_only {
-                for ch in 0..4 {
-                    px[ch] = cp[ch] * k;
+    let stride = w * 4;
+    par::rows_mut(&mut layer.data[wy0 * stride..wy1 * stride], stride, |ry, row| {
+        let erow = &e[ry * ww..(ry + 1) * ww];
+        let drow = &mut row[wx0 * 4..wx1 * 4];
+        if effect_only {
+            for (px, &ev) in drow.chunks_exact_mut(4).zip(erow) {
+                let k = (ev * op).clamp(0.0, 1.0);
+                px[0] = cp[0] * k;
+                px[1] = cp[1] * k;
+                px[2] = cp[2] * k;
+                px[3] = cp[3] * k;
+            }
+        } else {
+            for (px, &ev) in drow.chunks_exact_mut(4).zip(erow) {
+                let k = (ev * op).clamp(0.0, 1.0);
+                if k <= 0.0 {
+                    continue;
                 }
-            } else {
                 let t = 1.0 - px[3];
-                for ch in 0..4 {
-                    px[ch] += cp[ch] * k * t;
+                if t <= 0.0 {
+                    continue;
                 }
+                let kt = k * t;
+                px[0] += cp[0] * kt;
+                px[1] += cp[1] * kt;
+                px[2] += cp[2] * kt;
+                px[3] += cp[3] * kt;
             }
         }
     });
+}
+
+/// Puts an effect of strength `e` and color `c` beneath the layer (or alone).
+fn under(layer: &mut Layer, e: &[f32], c: Color, effect_only: bool) {
+    let (w, h) = (layer.width, layer.height);
+    under_window(layer, [0, 0, w, h], e, c, 1.0, effect_only);
 }
 
 /// Paints inside the shape: `f(x, y)` gives a straight color and a strength for each
@@ -320,6 +395,31 @@ pub(crate) fn shadow_offset(p: &Params, dx: f64, dy: f64) -> [f32; 2] {
     [x as f32, y as f32]
 }
 
+/// Extracts `layer`'s alpha inside `win` shifted by integer pixels `(idx, idy)`,
+/// with transparent zero outside the source bounds.
+fn alpha_window_shifted(layer: &Layer, win: [usize; 4], idx: isize, idy: isize) -> Vec<f32> {
+    let [wx0, wy0, wx1, wy1] = win;
+    let ww = wx1 - wx0;
+    let wh = wy1 - wy0;
+    let (lw, lh) = (layer.width as isize, layer.height as isize);
+    let mut out = vec![0.0f32; ww * wh];
+    par::rows_mut(&mut out, ww, |ry, row| {
+        let sy = (wy0 + ry) as isize - idy;
+        if sy < 0 || sy >= lh {
+            return;
+        }
+        let srow = &layer.data[sy as usize * layer.width * 4..(sy as usize + 1) * layer.width * 4];
+        let sx_start = wx0 as isize - idx;
+        let x0 = (-sx_start).max(0) as usize;
+        let x1 = (lw - sx_start).clamp(0, ww as isize) as usize;
+        for rx in x0..x1 {
+            let sx = (sx_start + rx as isize) as usize;
+            row[rx] = srow[sx * 4 + 3];
+        }
+    });
+    out
+}
+
 fn drop_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let [dx, dy] = shadow_offset(p, 6.0, 8.0);
     let sigma = p.len("blur") as f32;
@@ -329,18 +429,33 @@ fn drop_shadow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let eo = p.b("effect_only");
     let layer = ctx.layer()?;
     let pad = spread.max(0.0) + 3.5 * sigma + 1.0;
-    ensure_margin(
+    let Some((bounds, _)) = ensure_margin_bounds(
         layer,
         [(-dx).max(0.0) + pad, (-dy).max(0.0) + pad, dx.max(0.0) + pad, dy.max(0.0) + pad],
         "drop_shadow",
-    )?;
-    let (w, h) = (layer.width, layer.height);
+    )?
+    else {
+        return Ok(Value::None);
+    };
+    let wpad = spread.max(0.0) + blur_pad(sigma) + 1.0;
+    let win = window_around(
+        bounds,
+        layer.width,
+        layer.height,
+        [(-dx).max(0.0) + wpad, (-dy).max(0.0) + wpad, dx.max(0.0) + wpad, dy.max(0.0) + wpad],
+    );
+    let (ww, wh) = (win[2] - win[0], win[3] - win[1]);
     let org = doc_px_origin(layer);
-    let a = grown(&alpha_of(layer), w, h, spread);
-    let mut s = shifted(&a, w, h, dx, dy, 0.0);
-    blur1(&mut s, w, h, sigma, org);
-    par::rows_mut(&mut s, w, |_, row| row.iter_mut().for_each(|v| *v *= op));
-    under(layer, &s, c, eo);
+    let worg = (org.0 + win[0] as i64, org.1 + win[1] as i64);
+    let mut s = if spread == 0.0 && dx.fract() == 0.0 && dy.fract() == 0.0 {
+        alpha_window_shifted(layer, win, dx as isize, dy as isize)
+    } else {
+        let a0 = alpha_window(layer, win);
+        let a = if spread != 0.0 { grown(&a0, ww, wh, spread) } else { a0 };
+        if dx != 0.0 || dy != 0.0 { shifted(&a, ww, wh, dx, dy, 0.0) } else { a }
+    };
+    blur1(&mut s, ww, wh, sigma, worg);
+    under_window(layer, win, &s, c, op, eo);
     Ok(Value::None)
 }
 
@@ -432,13 +547,18 @@ fn outer_glow(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let eo = p.b("effect_only");
     let layer = ctx.layer()?;
     let need = spread.max(0.0) + 2.2 * r + 1.0;
-    ensure_margin(layer, [need; 4], "outer_glow")?;
-    let (w, h) = (layer.width, layer.height);
+    let Some((bounds, _)) = ensure_margin_bounds(layer, [need; 4], "outer_glow")? else {
+        return Ok(Value::None);
+    };
+    let wpad = spread.max(0.0) + blur_pad(r * 0.6) + 1.0;
+    let win = window_around(bounds, layer.width, layer.height, [wpad; 4]);
+    let (ww, wh) = (win[2] - win[0], win[3] - win[1]);
     let org = doc_px_origin(layer);
-    let a = grown(&alpha_of(layer), w, h, spread);
-    let mut g = glow_map(&a, w, h, r, org);
-    par::rows_mut(&mut g, w, |_, row| row.iter_mut().for_each(|v| *v *= op));
-    under(layer, &g, c, eo);
+    let worg = (org.0 + win[0] as i64, org.1 + win[1] as i64);
+    let a0 = alpha_window(layer, win);
+    let a = if spread != 0.0 { grown(&a0, ww, wh, spread) } else { a0 };
+    let g = glow_map(&a, ww, wh, r, worg);
+    under_window(layer, win, &g, c, op, eo);
     Ok(Value::None)
 }
 
@@ -1123,64 +1243,93 @@ fn neon(ctx: &mut OpCtx, p: &Params) -> Result<Value> {
     let fill = if p.b("effect_only") { 0.0 } else { p.f("fill") as f32 };
     let layer = ctx.layer()?;
     let need = wd * 0.5 + 3.5 * g + 2.0;
-    ensure_margin(layer, [need; 4], "neon")?;
-    let (w, h) = (layer.width, layer.height);
+    let Some((bounds, _)) = ensure_margin_bounds(layer, [need; 4], "neon")? else {
+        return Ok(Value::None);
+    };
+    let wpad = wd * 0.5 + blur_pad(g) + 2.0;
+    let win = window_around(bounds, layer.width, layer.height, [wpad; 4]);
+    let [wx0, wy0, wx1, wy1] = win;
+    let (ww, wh) = (wx1 - wx0, wy1 - wy0);
     let org = doc_px_origin(layer);
-    let (a, _) = silhouette(&alpha_of(layer));
-    let f = Sdf::new(&a, w, h, wd + 2.0);
-    let mut body = vec![0.0f32; w * h];
-    let mut core = vec![0.0f32; w * h];
+    let worg = (org.0 + wx0 as i64, org.1 + wy0 as i64);
+    let (a, _) = silhouette(&alpha_window(layer, win));
+    let sdf_margin = wd + 2.0;
+    let f =
+        doodla_core::distance::signed_distance_bounded(&a, ww, wh, doodla_core::distance::Edge::Coverage, sdf_margin);
+    let mut body = vec![0.0f32; ww * wh];
+    let mut core = vec![0.0f32; ww * wh];
     let core_k = smoothstep(0.0, 1.0, wd / 2.0);
-    par::rows_zip_mut(&mut body, w, &f.d, w, |y, brow, drow| {
-        let arow = &a[y * w..(y + 1) * w];
-        for x in 0..w {
-            brow[x] = if tube { cover(drow[x].abs(), wd / 2.0) } else { arow[x] };
+    let half_wd = wd * 0.5;
+    let core_wd = wd / 7.0;
+    if tube {
+        if !f.empty {
+            let (fx0, fy0, fbw, fbh) = (f.x0, f.y0, f.bw, f.bh);
+            par::rows_mut(&mut body[fy0 * ww..(fy0 + fbh) * ww], ww, |ry, brow| {
+                let drow = &f.data[ry * fbw..(ry + 1) * fbw];
+                for lx in 0..fbw {
+                    brow[fx0 + lx] = cover(drow[lx].abs(), half_wd);
+                }
+            });
+            par::rows_mut(&mut core[fy0 * ww..(fy0 + fbh) * ww], ww, |ry, crow| {
+                let drow = &f.data[ry * fbw..(ry + 1) * fbw];
+                for lx in 0..fbw {
+                    crow[fx0 + lx] = cover(drow[lx].abs(), core_wd) * core_k;
+                }
+            });
         }
-    });
-    par::rows_zip_mut(&mut core, w, &f.d, w, |y, crow, drow| {
-        let arow = &a[y * w..(y + 1) * w];
-        for x in 0..w {
-            crow[x] = if tube { cover(drow[x].abs(), wd / 7.0) * core_k } else { cover(drow[x], -wd / 2.0) * arow[x] };
-        }
-    });
-    let mut near = body.clone();
-    let mut far = body.clone();
-    blur1(&mut near, w, h, g * 0.3, org);
-    blur1(&mut far, w, h, g, org);
-    // A thin tube holds little light; scale the glow so it reads at any width.
-    let gain = if tube { (g / wd).sqrt().clamp(1.0, 6.0) * 0.9 } else { 1.0 };
-    let hot = [col[0] * 0.3 + 0.7, col[1] * 0.3 + 0.7, col[2] * 0.3 + 0.7];
-    let mut out = vec![0.0f32; w * h * 4];
-    par::rows_mut(&mut out, w * 4, |y, row| {
-        for x in 0..w {
-            let i = y * w + x;
-            let glow = (near[i] * 1.1 + far[i] * 0.7) * k * gain;
-            let mut l = [0.0f32; 3];
-            for c in 0..3 {
-                l[c] = col[c] * (body[i] * 1.2 + glow) + hot[c] * core[i] * 1.5;
-            }
-            let a_out = l[0].max(l[1]).max(l[2]).min(1.0).max(body[i]);
-            let px = &mut row[x * 4..x * 4 + 4];
-            if a_out <= 1e-6 {
-                continue;
-            }
-            for c in 0..3 {
-                px[c] = color::linear_to_srgb((l[c] / a_out).min(1.0)) * a_out;
-            }
-            px[3] = a_out;
-        }
-    });
-    if fill > 0.0 {
-        par::rows_zip_mut(&mut out, w * 4, &layer.data, w * 4, |_, o, b| {
-            for (op, bp) in o.chunks_exact_mut(4).zip(b.chunks_exact(4)) {
-                let t = (1.0 - op[3]) * fill;
-                for c in 0..4 {
-                    op[c] += bp[c] * t;
+    } else {
+        body.copy_from_slice(&a);
+        par::rows_mut(&mut core, ww, |y, crow| {
+            let arow = &a[y * ww..(y + 1) * ww];
+            for x in 0..ww {
+                let av = arow[x];
+                if av > 0.0 {
+                    crow[x] = cover(f.at(x, y), -half_wd) * av;
                 }
             }
         });
     }
-    layer.data = out;
+    let mut near = body.clone();
+    let mut far = body.clone();
+    blur1(&mut near, ww, wh, g * 0.3, worg);
+    blur1(&mut far, ww, wh, g, worg);
+    // A thin tube holds little light; scale the glow so it reads at any width.
+    let gain = if tube { (g / wd).sqrt().clamp(1.0, 6.0) * 0.9 } else { 1.0 };
+    let kg = k * gain;
+    let hot = [col[0] * 0.3 + 0.7, col[1] * 0.3 + 0.7, col[2] * 0.3 + 0.7];
+    let stride = layer.width * 4;
+    par::rows_mut(&mut layer.data[wy0 * stride..wy1 * stride], stride, |ry, row| {
+        let base = ry * ww;
+        let drow = &mut row[wx0 * 4..wx1 * 4];
+        for x in 0..ww {
+            let i = base + x;
+            let b = body[i];
+            let glow = (near[i] * 1.1 + far[i] * 0.7) * kg;
+            let c0 = core[i] * 1.5;
+            let bm = b * 1.2 + glow;
+            let l0 = col[0] * bm + hot[0] * c0;
+            let l1 = col[1] * bm + hot[1] * c0;
+            let l2 = col[2] * bm + hot[2] * c0;
+            let a_out = l0.max(l1).max(l2).min(1.0).max(b);
+            let px = &mut drow[x * 4..x * 4 + 4];
+            let mut op = [0.0f32; 4];
+            if a_out > 1e-6 {
+                let inv = 1.0 / a_out;
+                op[0] = color::linear_to_srgb_fast((l0 * inv).min(1.0)) * a_out;
+                op[1] = color::linear_to_srgb_fast((l1 * inv).min(1.0)) * a_out;
+                op[2] = color::linear_to_srgb_fast((l2 * inv).min(1.0)) * a_out;
+                op[3] = a_out;
+            }
+            if fill > 0.0 {
+                let t = (1.0 - op[3]) * fill;
+                op[0] += px[0] * t;
+                op[1] += px[1] * t;
+                op[2] += px[2] * t;
+                op[3] += px[3] * t;
+            }
+            px.copy_from_slice(&op);
+        }
+    });
     Ok(Value::None)
 }
 
